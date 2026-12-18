@@ -53,8 +53,8 @@ function makeNavIconSvg(tab) {
     svg.appendChild(mk('polyline', { points: '1.75,11.25 5.25,7.5 8.25,9.5 13.25,3.75' }));
     svg.appendChild(mk('polyline', { points: '10.25,3.75 13.25,3.75 13.25,6.75' }));
   } else if (tab === 'letters') {
-    svg.appendChild(mk('rect', { x: 2, y: 2, width: 11, height: 11, rx: 2.5 }));
-    svg.appendChild(mk('circle', { cx: 7.5, cy: 7.5, r: 1.4, fill: 'currentColor', stroke: 'none' }));
+    svg.appendChild(mk('polyline', { points: '3,12.75 7.5,2.25 12,12.75' }));
+    svg.appendChild(mk('line', { x1: 4.5, y1: 9.25, x2: 10.5, y2: 9.25 }));
   } else if (tab === 'bigrams') {
     svg.appendChild(mk('rect', { x: 1.5, y: 2, width: 7.2, height: 7.2, rx: 1.8 }));
     svg.appendChild(mk('rect', { x: 6.3, y: 5.8, width: 7.2, height: 7.2, rx: 1.8 }));

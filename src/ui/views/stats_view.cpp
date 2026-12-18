@@ -110,12 +110,12 @@ QIcon makeNavIcon(int tabIndex, const QColor& color) {
       p.drawPolyline(arrow, 3);
       break;
     }
-    case 2:  // Letters: rounded keycap outline with subtle center dot
-      p.drawRoundedRect(QRectF(2.0, 2.0, 11.0, 11.0), 2.5, 2.5);
-      p.setPen(Qt::NoPen);
-      p.setBrush(color);
-      p.drawEllipse(QPointF(7.5, 7.5), 1.5, 1.5);
+    case 2: {  // Letters: crisp minimalist "A" glyph
+      const QPointF legs[] = {{3.0, 12.75}, {7.5, 2.25}, {12.0, 12.75}};
+      p.drawPolyline(legs, 3);
+      p.drawLine(QPointF(4.5, 9.25), QPointF(10.5, 9.25));
       break;
+    }
     case 3:  // Bigrams: two overlapping paired mini keycaps
       p.drawRoundedRect(QRectF(1.5, 2.0, 7.2, 7.2), 1.8, 1.8);
       p.drawRoundedRect(QRectF(6.3, 5.8, 7.2, 7.2), 1.8, 1.8);
