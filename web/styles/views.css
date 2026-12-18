@@ -717,7 +717,7 @@ main.practice-wrap {
 
 .slayout {
   display: grid;
-  grid-template-columns: var(--stats-nav-w, 124px) minmax(0, 1fr);
+  grid-template-columns: var(--stats-nav-w, 146px) minmax(0, 1fr);
   gap: 18px;
   align-items: start;
 }
@@ -731,22 +731,51 @@ main.practice-wrap {
 }
 
 .snav-esc {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-top: 14px;
-  padding: 6px 12px;
+  padding: 6px 10px;
   font-size: 11.5px;
   color: var(--muted);
   user-select: none;
 }
 
+.snav-kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text2);
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
 .snav button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   text-align: left;
   border: 0;
   background: none;
-  padding: 8px 12px;
+  padding: 8px 10px;
   border-radius: 8px;
   cursor: pointer;
   color: var(--text2);
   font-size: 13.5px;
+  white-space: nowrap;
+}
+
+.snav-ico {
+  flex: none;
+  opacity: 0.78;
+}
+
+.snav button.on .snav-ico {
+  opacity: 1;
 }
 
 .snav button:hover {
@@ -1357,6 +1386,21 @@ main.practice-wrap {
 }
 
 /* Trend Chart Full Height & Floating Pin Card */
+.trend-grid-line {
+  stroke: #e6e6ea;
+  opacity: 0.9;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .trend-grid-line {
+    stroke: #2f3036;
+  }
+}
+
+:root[data-theme="dark"] .trend-grid-line {
+  stroke: #2f3036;
+}
+
 .trend-chart-wrap {
   position: relative;
   min-height: 320px;

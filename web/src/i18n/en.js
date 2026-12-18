@@ -25,11 +25,11 @@ export const EN = {
 
   // Stats tabs
   'stats.tab.overview': 'Overview',
-  'stats.tab.trend': 'Trends',
+  'stats.tab.trend': 'Trend',
   'stats.tab.letters': 'Letters',
   'stats.tab.bigrams': 'Bigrams',
   'stats.tab.errors': 'Errors',
-  'stats.tab.records': 'History',
+  'stats.tab.records': 'Records',
 
   // Range filters
   'filter.all': 'All Time',
@@ -287,6 +287,11 @@ export const EN = {
   'rec.delete_confirm': 'Confirm delete',
   'rec.delete_cancel': 'Cancel',
   'nav.esc_back': 'Esc · Practice',
+  'nav.esc_back_label': 'to practice',
+  'trend.tip.wpm': 'Words per minute (5 chars = 1 word)',
+  'trend.tip.acc': 'First-try correct keystroke rate',
+  'trend.tip.rhythm': 'Keystroke interval spread (IQR); lower is steadier',
+  'trend.tip.start': "Extra pause before each word's first letter vs in-word letters",
   'data.section_about': 'About & Privacy',
   'data.about_privacy': 'WeakKey v{ver} · 100% local & offline in your browser (zero telemetry). Also available as native macOS & Windows desktop apps.',
   'overview.rhythm_iqr': 'Rhythm IQR',

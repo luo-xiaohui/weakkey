@@ -20,6 +20,56 @@ const TABLE_COLLAPSE_LIMIT = 60;
 const BIGRAM_SCATTER_TOP = 40;
 const RECORD_ROW_H = 32;
 const RECORD_OVERSCAN = 8;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function makeNavIconSvg(tab) {
+  const mk = (tag, attrs) => {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    return el;
+  };
+  const svg = mk('svg', {
+    class: 'snav-ico',
+    width: 15,
+    height: 15,
+    viewBox: '0 0 15 15',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': 1.6,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+  });
+  if (tab === 'overview') {
+    for (const [x, y] of [
+      [1.75, 1.75],
+      [8.5, 1.75],
+      [1.75, 8.5],
+      [8.5, 8.5],
+    ]) {
+      svg.appendChild(mk('rect', { x, y, width: 4.75, height: 4.75, rx: 1.2 }));
+    }
+  } else if (tab === 'trend') {
+    svg.appendChild(mk('polyline', { points: '1.75,11.25 5.25,7.5 8.25,9.5 13.25,3.75' }));
+    svg.appendChild(mk('polyline', { points: '10.25,3.75 13.25,3.75 13.25,6.75' }));
+  } else if (tab === 'letters') {
+    svg.appendChild(mk('rect', { x: 2, y: 2, width: 11, height: 11, rx: 2.5 }));
+    svg.appendChild(mk('circle', { cx: 7.5, cy: 7.5, r: 1.4, fill: 'currentColor', stroke: 'none' }));
+  } else if (tab === 'bigrams') {
+    svg.appendChild(mk('rect', { x: 1.5, y: 2, width: 7.2, height: 7.2, rx: 1.8 }));
+    svg.appendChild(mk('rect', { x: 6.3, y: 5.8, width: 7.2, height: 7.2, rx: 1.8 }));
+  } else if (tab === 'errors') {
+    svg.appendChild(mk('circle', { cx: 7.5, cy: 7.5, r: 5.75 }));
+    svg.appendChild(mk('line', { x1: 7.5, y1: 4.6, x2: 7.5, y2: 7.9 }));
+    svg.appendChild(mk('circle', { cx: 7.5, cy: 10.4, r: 0.9, fill: 'currentColor', stroke: 'none' }));
+  } else if (tab === 'records') {
+    for (const y of [3.5, 7.5, 11.5]) {
+      svg.appendChild(mk('line', { x1: 4.75, y1: y, x2: 13.25, y2: y }));
+      svg.appendChild(mk('circle', { cx: 2.1, cy: y, r: 0.95, fill: 'currentColor', stroke: 'none' }));
+    }
+  }
+  return svg;
+}
 
 function formatDateTime(ms) {
   if (!ms) return '\u2014';
@@ -193,7 +243,10 @@ export class StatsView {
       b.type = 'button';
       b.className = `snav-btn${settings.statsTab === tab ? ' on' : ''}`;
       if (settings.statsTab === tab) b.setAttribute('aria-current', 'page');
-      b.textContent = t(`stats.tab.${tab}`);
+      b.appendChild(makeNavIconSvg(tab));
+      const lbl = document.createElement('span');
+      lbl.textContent = t(`stats.tab.${tab}`);
+      b.appendChild(lbl);
       b.addEventListener('click', () => {
         if (settings.statsTab === tab) return;
         this.pendingDeleteId = null;
@@ -205,7 +258,13 @@ export class StatsView {
 
     const escHint = document.createElement('div');
     escHint.className = 'snav-esc';
-    escHint.textContent = t('nav.esc_back');
+    const escKbd = document.createElement('kbd');
+    escKbd.className = 'snav-kbd';
+    escKbd.textContent = 'Esc';
+    const escTxt = document.createElement('span');
+    escTxt.textContent = t('nav.esc_back_label');
+    escHint.appendChild(escKbd);
+    escHint.appendChild(escTxt);
     snav.appendChild(escHint);
     layout.appendChild(snav);
 

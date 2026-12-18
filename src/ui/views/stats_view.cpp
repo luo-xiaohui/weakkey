@@ -26,12 +26,14 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -80,6 +82,70 @@ const char* const kWheelTargetProp = "wkWheelTarget";
 constexpr int kFilterBarH = 32;
 constexpr int kNavItemH = 32;
 constexpr int kErrorsSideBySideMinW = 760;
+
+QIcon makeNavIcon(int tabIndex, const QColor& color) {
+  constexpr int kLogical = 15;
+  constexpr double kDpr = 2.0;
+  QPixmap pm(static_cast<int>(kLogical * kDpr), static_cast<int>(kLogical * kDpr));
+  pm.setDevicePixelRatio(kDpr);
+  pm.fill(Qt::transparent);
+
+  QPainter p(&pm);
+  p.setRenderHint(QPainter::Antialiasing, true);
+  const QPen pen(color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+  p.setPen(pen);
+  p.setBrush(Qt::NoBrush);
+
+  switch (tabIndex) {
+    case 0:  // Overview: 4 rounded 2x2 grid squares
+      p.drawRoundedRect(QRectF(1.75, 1.75, 4.75, 4.75), 1.2, 1.2);
+      p.drawRoundedRect(QRectF(8.5, 1.75, 4.75, 4.75), 1.2, 1.2);
+      p.drawRoundedRect(QRectF(1.75, 8.5, 4.75, 4.75), 1.2, 1.2);
+      p.drawRoundedRect(QRectF(8.5, 8.5, 4.75, 4.75), 1.2, 1.2);
+      break;
+    case 1: {  // Trend: rising polyline sparkline
+      const QPointF pts[] = {{1.75, 11.25}, {5.25, 7.5}, {8.25, 9.5}, {13.25, 3.75}};
+      p.drawPolyline(pts, 4);
+      const QPointF arrow[] = {{10.25, 3.75}, {13.25, 3.75}, {13.25, 6.75}};
+      p.drawPolyline(arrow, 3);
+      break;
+    }
+    case 2:  // Letters: rounded keycap outline with subtle center dot
+      p.drawRoundedRect(QRectF(2.0, 2.0, 11.0, 11.0), 2.5, 2.5);
+      p.setPen(Qt::NoPen);
+      p.setBrush(color);
+      p.drawEllipse(QPointF(7.5, 7.5), 1.5, 1.5);
+      break;
+    case 3:  // Bigrams: two overlapping paired mini keycaps
+      p.drawRoundedRect(QRectF(1.5, 2.0, 7.2, 7.2), 1.8, 1.8);
+      p.drawRoundedRect(QRectF(6.3, 5.8, 7.2, 7.2), 1.8, 1.8);
+      break;
+    case 4:  // Errors: subtle circle alert mark
+      p.drawEllipse(QPointF(7.5, 7.5), 5.75, 5.75);
+      p.drawLine(QPointF(7.5, 4.6), QPointF(7.5, 7.9));
+      p.setPen(Qt::NoPen);
+      p.setBrush(color);
+      p.drawEllipse(QPointF(7.5, 10.4), 0.9, 0.9);
+      break;
+    case 5:  // Records: 3-line list icon
+      p.drawLine(QPointF(4.75, 3.5), QPointF(13.25, 3.5));
+      p.drawLine(QPointF(4.75, 7.5), QPointF(13.25, 7.5));
+      p.drawLine(QPointF(4.75, 11.5), QPointF(13.25, 11.5));
+      p.setPen(Qt::NoPen);
+      p.setBrush(color);
+      p.drawEllipse(QPointF(2.1, 3.5), 0.95, 0.95);
+      p.drawEllipse(QPointF(2.1, 7.5), 0.95, 0.95);
+      p.drawEllipse(QPointF(2.1, 11.5), 0.95, 0.95);
+      break;
+    default:
+      break;
+  }
+
+  QIcon icon;
+  icon.addPixmap(pm, QIcon::Normal);
+  icon.addPixmap(pm, QIcon::Selected);
+  return icon;
+}
 
 QFrame* makeCard(QWidget* parent, QVBoxLayout** layoutOut) {
   auto* card = new QFrame(parent);
@@ -623,24 +689,26 @@ void StatsView::retranslateUi() {
       item->setToolTip(QStringLiteral("%1  (Ctrl+Shift+%2)").arg(T(tabKeys[i])).arg(i + 1));
     }
   }
-  navHint_->setText(L("Esc to practice", "Esc 返回练习"));
+  updateNavHint();
   syncNavFonts();
 
   trendMetricGroup_->button(0)->setText(QStringLiteral("WPM"));
+  trendMetricGroup_->button(0)->setToolTip(
+      L("Words per minute (5 chars = 1 word)", "每分钟词数（5 个字符 = 1 词）"));
   trendMetricGroup_->button(1)->setText(L("Accuracy", "准确率"));
+  trendMetricGroup_->button(1)->setToolTip(
+      L("First-try correct keystroke rate", "首次即按对的击键比例"));
   trendMetricGroup_->button(2)->setText(L("Rhythm", "节奏"));
+  trendMetricGroup_->button(2)->setToolTip(
+      L("Keystroke interval spread (IQR); lower is steadier", "击键间隔离散度（IQR），越低越稳"));
   trendMetricGroup_->button(3)->setText(L("Word start", "词首"));
+  trendMetricGroup_->button(3)->setToolTip(
+      L("Extra pause before each word's first letter vs in-word letters", "词首字母比词内字母多停顿的时间（ms）"));
   trendBasisGroup_->button(0)->setText(L("Full", "全组"));
   trendBasisGroup_->button(1)->setText(L("Probe", "随机词"));
   trendBasisGroup_->button(0)->parentWidget()->setToolTip(L("Full Session: every character of the round.\nProbe Only: just the random common words mixed "
                                  "into focused rounds — a fairer view of real progress (WPM / accuracy only).",
                                  "整组：整组所有字符\n探针：只算重点组里随机常用词部分，更能反映真实进步（仅影响 WPM / 准确率）"));
-  trendHelpIcon_->setToolTip(
-      L("<b>WPM</b> — words per minute (5 characters = 1 word).<br><b>Accuracy</b> — first-try correct keystrokes."
-        "<br><b>Rhythm IQR</b> — spread of your keystroke intervals; lower is steadier.<br><b>Word-Initial</b> — "
-        "extra pause before the first letter of each word compared with letters inside words.",
-        "<b>WPM</b>：每分钟词数（5 个字符 = 1 词）。<br><b>准确率</b>：首次即按对的比例。<br><b>节奏波动</b>：击键间隔的离散程度，越低越稳。"
-        "<br><b>词首停顿</b>：每个词第一个字母比词内字母多停顿的时间。"));
   trendResetZoomBtn_->setText(L("Reset", "重置"));
   updateTrendHint();
 
@@ -717,6 +785,7 @@ void StatsView::syncNavFonts() {
       item->setFont(f);
     }
   }
+  refreshNavIcons();
 }
 
 void StatsView::emitFilterChanges() {
@@ -727,7 +796,7 @@ void StatsView::emitFilterChanges() {
 
 void StatsView::setupUi() {
   auto* outer = new QHBoxLayout(this);
-  outer->setContentsMargins(20, 12, 20, 16);
+  outer->setContentsMargins(14, 12, 20, 16);
   outer->setSpacing(0);
 
   rootStack_ = new QStackedWidget(this);
@@ -802,6 +871,7 @@ void StatsView::setupUi() {
   statsNav_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   statsNav_->setSelectionMode(QAbstractItemView::SingleSelection);
   statsNav_->setUniformItemSizes(true);
+  statsNav_->setIconSize(QSize(15, 15));
   statsNav_->setCursor(Qt::PointingHandCursor);
   for (int i = 0; i < kTabCount; ++i) {
     auto* item = new QListWidgetItem(statsNav_);
@@ -811,9 +881,10 @@ void StatsView::setupUi() {
   navCol->addWidget(statsNav_);
   navCol->addStretch(1);
   navHint_ = new QLabel(col);
+  navHint_->setTextFormat(Qt::RichText);
   navHint_->setProperty("role", QStringLiteral("faint"));
   navHint_->setWordWrap(true);
-  navHint_->setContentsMargins(12, 0, 0, 2);
+  navHint_->setContentsMargins(10, 0, 0, 2);
   repolishWidget(navHint_);
   navCol->addWidget(navHint_);
   body->addLayout(navCol);
@@ -1135,12 +1206,6 @@ QWidget* StatsView::buildTrendPage() {
     return group;
   };
   trendMetricGroup_ = segments(4);
-  trendHelpIcon_ = new QLabel(QStringLiteral("?"), trendTab);
-  trendHelpIcon_->setObjectName(QStringLiteral("trendHelpIcon"));
-  trendHelpIcon_->setAlignment(Qt::AlignCenter);
-  trendHelpIcon_->setFixedSize(18, 18);
-  trendHelpIcon_->setCursor(Qt::WhatsThisCursor);
-  trTop->addWidget(trendHelpIcon_);
   trendBasisGroup_ = segments(2);
   trTop->addSpacing(4);
   trendHintLabel_ = new ElidedLabel(trendTab);
@@ -1585,21 +1650,18 @@ void StatsView::populateTab(int index) {
 
 void StatsView::restyleForTheme() {
   const auto& pal = ThemeManager::instance().palette();
-  if (trendHelpIcon_) {
-    trendHelpIcon_->setStyleSheet(QStringLiteral("QLabel#trendHelpIcon { border: 1px solid %1; border-radius: 9px; color: %2;"
-                                                 " font-size: 11px; font-weight: 700; background: transparent; }")
-                                      .arg(pal.borderStrong.name(), pal.textMuted.name()));
-  }
   if (statsNav_) {
     statsNav_->setStyleSheet(
         QStringLiteral("QListWidget#statsNav { background: transparent; border: none; padding: 0px; }"
-                       "QListWidget#statsNav::item { height: %1px; padding: 0px 12px; margin: 0px 0px 2px 0px;"
+                       "QListWidget#statsNav::item { height: %1px; padding: 0px 10px; margin: 0px 0px 2px 0px;"
                        "  border: none; border-radius: 8px; color: %2; background: transparent; }"
                        "QListWidget#statsNav::item:hover { background: %3; color: %4; }"
                        "QListWidget#statsNav::item:selected { background: %5; color: %4; }")
             .arg(kNavItemH)
             .arg(pal.textMuted.name(), pal.surfaceAlt.name(), pal.text.name(), pal.pill.name()));
   }
+  refreshNavIcons();
+  updateNavHint();
   refitFilterControls();
   if (allSessions_.empty()) {
     repopulateViews();
@@ -2554,9 +2616,31 @@ void StatsView::updateNavWidth() {
   for (int i = 0; i < statsNav_->count(); ++i) {
     if (const QListWidgetItem* item = statsNav_->item(i)) maxW = std::max(maxW, fm.horizontalAdvance(item->text()));
   }
-  const int w = std::clamp(std::max(tokens::kStatsNavWidth, maxW + 32), 116, 136);
+  const int w = std::clamp(std::max(tokens::kStatsNavWidth, maxW + 52), 136, 164);
   statsNav_->setFixedWidth(w);
   navHint_->setFixedWidth(w);
+}
+
+void StatsView::updateNavHint() {
+  if (!navHint_) return;
+  const auto& pal = ThemeManager::instance().palette();
+  const QString label = L("to practice", "返回练习");
+  navHint_->setText(
+      QStringLiteral("<span style=\"background:%1; border:1px solid %2; border-radius:4px; "
+                     "padding:1px 5px; color:%3; font-size:10px; font-weight:600;\">Esc</span>"
+                     "&nbsp;&nbsp;<span style=\"color:%4; font-size:11px;\">%5</span>")
+          .arg(pal.surfaceAlt.name(), pal.border.name(), pal.text2.name(), pal.textMuted.name(), label));
+}
+
+void StatsView::refreshNavIcons() {
+  if (!statsNav_) return;
+  const auto& pal = ThemeManager::instance().palette();
+  const int cur = statsNav_->currentRow();
+  for (int i = 0; i < statsNav_->count() && i < kTabCount; ++i) {
+    if (QListWidgetItem* item = statsNav_->item(i)) {
+      item->setIcon(makeNavIcon(i, i == cur ? pal.text : pal.textMuted));
+    }
+  }
 }
 
 // Scatter cards get a comfortable height from the page viewport: clamp(viewport − 140, 300, 440).

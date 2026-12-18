@@ -21,7 +21,7 @@ namespace weakkey::ui {
 
 namespace {
 
-constexpr double kPadL = 46.0;
+constexpr double kPadL = 52.0;
 constexpr double kPadR = 16.0;
 constexpr double kPadT = 26.0;
 constexpr double kPadB = 34.0;
@@ -346,7 +346,7 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
   const QFontMetricsF fm(small);
   const QColor series = pal.series;
   const QColor seriesSoft = pal.seriesSoft;
-  const QColor grid = pal.grid;
+  const QColor grid = pal.dark ? QColor(QStringLiteral("#2f3036")) : QColor(QStringLiteral("#e6e6ea"));
   const QColor axis = pal.axis;
   const QColor good = pal.ok;
   const QColor halo = pal.surface;
@@ -389,7 +389,7 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
                                  : L("Accuracy per round", "每组准确率");
         break;
       case Metric::RhythmIqr:
-        metricName = T("metric.rhythm_iqr") + QStringLiteral(" (IQR)");
+        metricName = L("Rhythm IQR (lower = steadier)", "节奏波动 IQR（越低越稳）");
         break;
       case Metric::WordInitial:
         metricName = L("Word-initial pause (ms)", "词首停顿（ms）");
@@ -478,7 +478,8 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
       lo = std::max(0.0, hi - 2.0);
     }
   }
-  const double step = niceStep(hi - lo, 4);
+  const int targetTicks = std::clamp(static_cast<int>(std::round(a.height() / 72.0)), 4, 8);
+  const double step = niceStep(hi - lo, targetTicks);
   lo = std::floor(lo / step) * step;
   hi = std::ceil(hi / step) * step;
   if (hi <= lo) {
@@ -486,12 +487,27 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
   }
   auto Y = [&](double v) { return a.top() + (1.0 - (v - lo) / (hi - lo)) * a.height(); };
 
+  const int activeIdxPre = (hoveredIdx_ >= 0 && static_cast<size_t>(hoveredIdx_) < n) ? hoveredIdx_
+                           : ((pinnedIdx_ >= 0 && static_cast<size_t>(pinnedIdx_) < n) ? pinnedIdx_ : -1);
+  std::optional<double> activePillY;
+  if (activeIdxPre >= 0 && finite[static_cast<size_t>(activeIdxPre)]) {
+    const double ax = X(static_cast<size_t>(activeIdxPre));
+    if (ax >= a.left() - 2.0 && ax <= a.right() + 2.0) {
+      const double pillH = std::max(18.0, QFontMetricsF(smallBold).height() + 4.0);
+      activePillY = std::clamp(Y(valueOf(points_[static_cast<size_t>(activeIdxPre)])),
+                               a.top() + pillH / 2.0, a.bottom() - pillH / 2.0);
+    }
+  }
+
   // Grid + Y labels
   p.setFont(small);
   for (double t = lo; t <= hi + step * 1e-6; t += step) {
     const double y = Y(t);
     p.setPen(QPen(grid, 1.0));
     p.drawLine(QPointF(a.left(), y), QPointF(a.right(), y));
+    if (activePillY && std::abs(y - *activePillY) < 14.0) {
+      continue;
+    }
     p.setPen(pal.textMuted);
     QString lbl = std::abs(step - std::round(step)) < 1e-9 ? QString::number(std::llround(t))
                                                            : QString::number(t, 'f', 1);
@@ -587,10 +603,16 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
                         : ((pinnedIdx_ >= 0 && static_cast<size_t>(pinnedIdx_) < n) ? pinnedIdx_ : -1);
 
   if (activeIdx >= 0) {
-    const double x = screenPts_[static_cast<size_t>(activeIdx)].x();
-    if (x >= a.left() - 2.0 && x <= a.right() + 2.0) {
+    const QPointF anchor = screenPts_[static_cast<size_t>(activeIdx)];
+    if (anchor.x() >= a.left() - 2.0 && anchor.x() <= a.right() + 2.0) {
       p.setPen(QPen(pal.textMuted, 1.0));
-      p.drawLine(QPointF(x, a.top()), QPointF(x, a.bottom()));
+      p.drawLine(QPointF(anchor.x(), a.top()), QPointF(anchor.x(), a.bottom()));
+      if (std::isfinite(anchor.y())) {
+        QPen hGuide(alpha(pal.textMuted, 0.55), 1.0);
+        hGuide.setDashPattern({3.0, 3.0});
+        p.setPen(hGuide);
+        p.drawLine(QPointF(a.left(), anchor.y()), QPointF(anchor.x(), anchor.y()));
+      }
     }
   }
 
@@ -620,6 +642,26 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
     }
   }
   p.restore();
+
+  if (activeIdx >= 0 && static_cast<size_t>(activeIdx) < n) {
+    const QPointF anchor = screenPts_[static_cast<size_t>(activeIdx)];
+    if (std::isfinite(anchor.y()) && anchor.x() >= a.left() - 2.0 && anchor.x() <= a.right() + 2.0) {
+      const QString valLbl = formatValue(valueOf(points_[static_cast<size_t>(activeIdx)]));
+      const QFontMetricsF pillFm(smallBold);
+      const double pillW = pillFm.horizontalAdvance(valLbl) + 8.0;
+      const double pillH = std::max(18.0, pillFm.height() + 4.0);
+      const double rightEdge = a.left() - 4.0;
+      const double pillX = std::max(2.0, rightEdge - pillW);
+      const double clampedY = std::clamp(anchor.y(), a.top() + pillH / 2.0, a.bottom() - pillH / 2.0);
+      const QRectF pillRect(pillX, clampedY - pillH / 2.0, std::min(pillW, rightEdge - pillX), pillH);
+      p.setPen(Qt::NoPen);
+      p.setBrush(pal.accent);
+      p.drawRoundedRect(pillRect, 4.0, 4.0);
+      p.setFont(smallBold);
+      p.setPen(pal.accentInk);
+      p.drawText(pillRect, Qt::AlignCenter, valLbl);
+    }
+  }
 
   if (targetVisible) {
     const QString lbl = targetLabel_.isEmpty() ? L("Target ", "目标 ") + formatValue(*target) : targetLabel_;

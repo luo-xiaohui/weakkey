@@ -25,11 +25,11 @@ export const ZH = {
 
   // Stats tabs
   'stats.tab.overview': '总览',
-  'stats.tab.trend': '趋势',
-  'stats.tab.letters': '字母',
-  'stats.tab.bigrams': '组合',
-  'stats.tab.errors': '错误',
-  'stats.tab.records': '记录',
+  'stats.tab.trend': '速度趋势',
+  'stats.tab.letters': '字母分析',
+  'stats.tab.bigrams': '组合分析',
+  'stats.tab.errors': '错误类型',
+  'stats.tab.records': '练习记录',
 
   // Range filters
   'filter.all': '全部',
@@ -287,6 +287,11 @@ export const ZH = {
   'rec.delete_confirm': '确认删除',
   'rec.delete_cancel': '取消',
   'nav.esc_back': 'Esc · 返回练习',
+  'nav.esc_back_label': '返回练习',
+  'trend.tip.wpm': '每分钟词数（5 个字符 = 1 词）',
+  'trend.tip.acc': '首次即按对的击键比例',
+  'trend.tip.rhythm': '击键间隔离散度（IQR），越低越稳',
+  'trend.tip.start': '词首字母比词内字母多停顿的时间（ms）',
   'data.section_about': '关于与隐私',
   'data.about_privacy': 'WeakKey v{ver} · 100% 本地离线运行（零遥测上传）。同步提供原生 macOS / Windows 桌面端。',
   'overview.rhythm_iqr': '节奏波动',

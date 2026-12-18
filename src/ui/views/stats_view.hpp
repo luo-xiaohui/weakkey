@@ -113,6 +113,8 @@ class StatsView : public QWidget {
   // Layout helpers
   void refitFilterControls();
   void updateNavWidth();
+  void updateNavHint();
+  void refreshNavIcons();
   void updateScatterHeights();
   void fitTableHeight(QTableWidget* table);
   void applyBigramRowLimit();
@@ -184,7 +186,6 @@ class StatsView : public QWidget {
   // Trend tab
   QButtonGroup* trendMetricGroup_ = nullptr;
   QButtonGroup* trendBasisGroup_ = nullptr;
-  QLabel* trendHelpIcon_ = nullptr;
   QLabel* trendHintLabel_ = nullptr;
   QLabel* trendRangeLabel_ = nullptr;
   QPushButton* trendResetZoomBtn_ = nullptr;

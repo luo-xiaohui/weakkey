@@ -10,6 +10,19 @@ function svgEl(tag, attrs = {}) {
   return el;
 }
 
+function niceStep(range, count) {
+  if (!(range > 0) || !Number.isFinite(range) || count <= 0) return 1;
+  const raw = range / count;
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const norm = raw / mag;
+  let nice = 10.0;
+  if (norm <= 1.0) nice = 1.0;
+  else if (norm <= 2.0) nice = 2.0;
+  else if (norm <= 2.5) nice = 2.5;
+  else if (norm <= 5.0) nice = 5.0;
+  return nice * mag;
+}
+
 /**
  * Fritsch-Carlson monotone cubic spline path builder.
  */
@@ -110,10 +123,10 @@ export function renderTrendView(
   const metricBtns = document.createElement('div');
   metricBtns.className = 'btns';
   const metrics = [
-    ['wpm', t('metric.wpm')],
-    ['acc', t('metric.acc')],
-    ['rhythm', t('metric.rhythm_iqr')],
-    ['start', t('metric.word_initial')],
+    ['wpm', t('metric.wpm'), t('trend.tip.wpm')],
+    ['acc', t('metric.acc'), t('trend.tip.acc')],
+    ['rhythm', t('metric.rhythm_iqr'), t('trend.tip.rhythm')],
+    ['start', t('metric.word_initial'), t('trend.tip.start')],
   ];
 
   const rightControls = document.createElement('div');
@@ -234,6 +247,13 @@ export function renderTrendView(
     return `${v >= 0 ? '+' : ''}${Math.round(v)} ms`;
   };
 
+  const formatAxisPillVal = (v) => {
+    if (trendState.activeMetric === 'wpm') return v.toFixed(1);
+    if (trendState.activeMetric === 'acc') return `${v.toFixed(1)}%`;
+    if (trendState.activeMetric === 'rhythm') return `${Math.round(v)}%`;
+    return `${v >= 0 ? '+' : ''}${Math.round(v)} ms`;
+  };
+
   const updatePinCard = (allPts) => {
     if (trendState.pinnedIdx == null) {
       pinCard.hidden = true;
@@ -312,20 +332,32 @@ export function renderTrendView(
       (_, i) => i >= Math.floor(trendState.zoomStart) && i <= Math.ceil(trendState.zoomEnd)
     );
 
-    let minY = Infinity;
-    let maxY = -Infinity;
+    let lo = Infinity;
+    let hi = -Infinity;
     for (const p of visible) {
-      if (p.val < minY) minY = p.val;
-      if (p.val > maxY) maxY = p.val;
+      if (p.val < lo) lo = p.val;
+      if (p.val > hi) hi = p.val;
     }
-    if (minY === maxY) {
-      minY = trendState.activeMetric === 'start' ? minY - 10 : Math.max(0, minY - 5);
-      maxY = maxY + (trendState.activeMetric === 'start' ? 10 : 5);
-    } else {
-      const margin = (maxY - minY) * 0.12;
-      minY = trendState.activeMetric === 'start' ? minY - margin : Math.max(0, minY - margin);
-      maxY = maxY + margin;
+    const minPad = trendState.activeMetric === 'acc' ? 1.0 : trendState.activeMetric === 'wpm' ? 3.0 : 2.0;
+    const pad = Math.max((hi - lo) * 0.12, minPad);
+    lo -= pad;
+    hi += pad;
+    if (trendState.activeMetric !== 'start') lo = Math.max(lo, 0.0);
+    if (trendState.activeMetric === 'acc') {
+      hi = Math.min(hi, 100.0);
+      if (hi - lo < 2.0) {
+        lo = Math.max(0.0, hi - 2.0);
+      }
     }
+    const targetTicks = Math.max(4, Math.min(8, Math.round(innerH / 72)));
+    const step = niceStep(hi - lo, targetTicks);
+    lo = Math.floor(lo / step) * step;
+    hi = Math.ceil(hi / step) * step;
+    if (hi <= lo) hi = lo + step;
+    if (trendState.activeMetric !== 'start' && lo < 0) lo = 0;
+    if (trendState.activeMetric === 'acc' && hi > 100) hi = 100;
+    const minY = lo;
+    const maxY = hi;
 
     const xOf = (i) => {
       const span = Math.max(1, trendState.zoomEnd - trendState.zoomStart);
@@ -333,34 +365,46 @@ export function renderTrendView(
     };
     const yOf = (v) => padT + innerH - ((v - minY) / Math.max(1e-6, maxY - minY)) * innerH;
 
-    // Gridlines
-    for (let g = 0; g <= 4; g++) {
-      const y = padT + (innerH * g) / 4;
-      const val = maxY - ((maxY - minY) * g) / 4;
+    // Gridlines & nice Y-axis ticks (1:1 with Desktop)
+    const isIntStep = Math.abs(step - Math.round(step)) < 1e-9;
+    for (let tVal = minY; tVal <= maxY + step * 1e-6; tVal += step) {
+      const y = yOf(tVal);
       svg.appendChild(
         svgEl('line', {
+          class: 'trend-grid-line',
           x1: padL,
           x2: W - padR,
           y1: y,
           y2: y,
-          stroke: 'var(--grid)',
           'stroke-width': 1,
         })
       );
       const lbl = svgEl('text', {
-        class: 'axis-text',
-        x: padL - 6,
+        class: 'axis-text trend-y-tick',
+        x: padL - 8,
         y: y + 4,
         'text-anchor': 'end',
       });
+      lbl.dataset.y = String(y);
+      const baseNum = isIntStep ? String(Math.round(tVal)) : tVal.toFixed(1);
       lbl.textContent =
         trendState.activeMetric === 'acc' || trendState.activeMetric === 'rhythm'
-          ? `${Math.round(val)}%`
+          ? `${baseNum}%`
           : trendState.activeMetric === 'start'
-            ? `${val >= 0 ? '+' : ''}${Math.round(val)}`
-            : String(Math.round(val));
+            ? `${tVal > 0 ? '+' : ''}${baseNum}`
+            : baseNum;
       svg.appendChild(lbl);
     }
+    svg.appendChild(
+      svgEl('line', {
+        x1: padL,
+        x2: W - padR,
+        y1: H - padB,
+        y2: H - padB,
+        stroke: 'var(--axis)',
+        'stroke-width': 1,
+      })
+    );
 
     // Spline coords include 1 neighbor on each side (clipped to plot rect);
     // visible dots & X-axis ticks strictly fall inside [zoomStart, zoomEnd]
@@ -453,6 +497,83 @@ export function renderTrendView(
       svg.appendChild(plotGroup);
     }
 
+    // Crosshair overlay (vertical line, horizontal dashed guide, Y-axis value pill)
+    const crosshairGroup = svgEl('g', {
+      class: 'trend-crosshair',
+      'pointer-events': 'none',
+    });
+    svg.appendChild(crosshairGroup);
+
+    const renderCrosshair = (coord) => {
+      crosshairGroup.replaceChildren();
+      const yTicks = svg.querySelectorAll('.trend-y-tick');
+      if (!coord || !Number.isFinite(coord.y)) {
+        for (const el of yTicks) el.removeAttribute('opacity');
+        return;
+      }
+      const pillH = 18;
+      const clampedY = Math.max(padT + pillH / 2, Math.min(padT + innerH - pillH / 2, coord.y));
+      for (const el of yTicks) {
+        const ty = parseFloat(el.dataset.y || '0');
+        if (Math.abs(ty - clampedY) < 14) el.setAttribute('opacity', '0');
+        else el.removeAttribute('opacity');
+      }
+      crosshairGroup.appendChild(
+        svgEl('line', {
+          x1: coord.x,
+          x2: coord.x,
+          y1: padT,
+          y2: padT + innerH,
+          stroke: 'var(--muted)',
+          'stroke-width': 1,
+          opacity: 0.7,
+        })
+      );
+      crosshairGroup.appendChild(
+        svgEl('line', {
+          x1: padL,
+          x2: coord.x,
+          y1: coord.y,
+          y2: coord.y,
+          stroke: 'var(--muted)',
+          'stroke-width': 1,
+          'stroke-dasharray': '3 3',
+          opacity: 0.55,
+        })
+      );
+      const valLbl = formatAxisPillVal(coord.pt.val);
+      const estW = Math.max(30, Math.round(valLbl.length * 6.8 + 10));
+      const rightEdge = padL - 4;
+      const pillW = Math.min(estW, rightEdge - 2);
+      const pillX = rightEdge - pillW;
+      crosshairGroup.appendChild(
+        svgEl('rect', {
+          x: pillX,
+          y: clampedY - pillH / 2,
+          width: pillW,
+          height: pillH,
+          rx: 4,
+          fill: 'var(--accent)',
+        })
+      );
+      const pillText = svgEl('text', {
+        x: pillX + pillW / 2,
+        y: clampedY,
+        fill: 'var(--accent-ink)',
+        'font-size': 11,
+        'font-weight': 600,
+        'text-anchor': 'middle',
+        'dominant-baseline': 'central',
+      });
+      pillText.textContent = valLbl;
+      crosshairGroup.appendChild(pillText);
+    };
+
+    const pinnedCoord =
+      trendState.pinnedIdx != null
+        ? visibleCoords.find((c) => c.globalI === trendState.pinnedIdx) || null
+        : null;
+
     // Points (strictly within visible zoom window)
     for (const c of visibleCoords) {
       const isPinned = trendState.pinnedIdx === c.globalI;
@@ -468,12 +589,16 @@ export function renderTrendView(
       g.appendChild(circle);
 
       g.addEventListener('mouseenter', (ev) => {
+        renderCrosshair(c);
         showTip(
           ev,
           `${formatDateShort(c.pt.session.startedAt)} \u00b7 ${formatMetricVal(c.pt.val)} \u00b7 #${c.globalI + 1}`
         );
       });
-      g.addEventListener('mouseleave', hideTip);
+      g.addEventListener('mouseleave', () => {
+        hideTip();
+        renderCrosshair(pinnedCoord);
+      });
       g.addEventListener('click', (ev) => {
         ev.stopPropagation();
         trendState.pinnedIdx = trendState.pinnedIdx === c.globalI ? null : c.globalI;
@@ -481,6 +606,10 @@ export function renderTrendView(
         scheduleDraw();
       });
       svg.appendChild(g);
+    }
+
+    if (pinnedCoord) {
+      renderCrosshair(pinnedCoord);
     }
 
     updatePinCard(allPts);
@@ -699,11 +828,12 @@ export function renderTrendView(
     resetZoom();
   });
 
-  for (const [mKey, mLabel] of metrics) {
+  for (const [mKey, mLabel, mTip] of metrics) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `btn${trendState.activeMetric === mKey ? ' on' : ''}`;
     btn.textContent = mLabel;
+    btn.title = mTip;
     btn.addEventListener('click', () => {
       trendState.activeMetric = mKey;
       trendState.pinnedIdx = null;
