@@ -9,6 +9,9 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
+import { EN } from '../src/i18n/en.js';
+import { ZH } from '../src/i18n/zh.js';
+
 import {
   COLD_SESSIONS,
   WORD_CAP,
@@ -593,6 +596,64 @@ test('7d. CSV formula injection escaping and Colemak-DH ANSI Angle Mod finger pa
   assert.equal(fingerInfoOf('z', 'colemak-dh').finger, 'l_index');
   assert.equal(fingerInfoOf('k', 'colemak-dh').finger, 'r_index');
   assert.equal(fingerInfoOf('h', 'colemak-dh').finger, 'r_index');
+});
+
+// 8. Track 3 UI/UX Polish Regression Assertions
+test('8a. CSS class unification, toolbar purification, scatter plot & practice summary contracts', () => {
+  const htmlTpl = fs.readFileSync(path.join(ROOT, 'web', 'index.template.html'), 'utf8');
+  const baseCss = fs.readFileSync(path.join(ROOT, 'web', 'styles', 'base.css'), 'utf8');
+  const viewsCss = fs.readFileSync(path.join(ROOT, 'web', 'styles', 'views.css'), 'utf8');
+  const tokensCss = fs.readFileSync(path.join(ROOT, 'web', 'styles', 'tokens.css'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'web', 'src', 'ui', 'app.js'), 'utf8');
+  const statsJs = fs.readFileSync(path.join(ROOT, 'web', 'src', 'ui', 'stats_view.js'), 'utf8');
+  const scatterJs = fs.readFileSync(path.join(ROOT, 'web', 'src', 'ui', 'scatter_plot.js'), 'utf8');
+  const practiceJs = fs.readFileSync(path.join(ROOT, 'web', 'src', 'ui', 'practice_view.js'), 'utf8');
+  const enJs = fs.readFileSync(path.join(ROOT, 'web', 'src', 'i18n', 'en.js'), 'utf8');
+  const zhJs = fs.readFileSync(path.join(ROOT, 'web', 'src', 'i18n', 'zh.js'), 'utf8');
+
+  // P0 CSS classes unified
+  for (const sel of ['.ch.cur.wrong', '.custom-textarea', '.bar-track > .bar', '.focus-chip.on', '.slayout', '.snav', '.conf-matrix', '.res-actions']) {
+    assert.ok(viewsCss.includes(sel), `views.css must define ${sel}`);
+  }
+  for (const sel of ['.mgrp', '.mlbl', '.chk-row', '.tag', '.sel-sm', '.tnum', '.global-banner']) {
+    assert.ok(baseCss.includes(sel), `base.css must define ${sel}`);
+  }
+  assert.equal(baseCss.includes('.dot-badge'), false, 'base.css must not define .dot-badge');
+  assert.ok(tokensCss.includes('--accent-ink: #1d1d1f'), 'tokens.css must define WCAG AA --accent-ink');
+  assert.ok(tokensCss.includes('--accent-text: #a44e09'), 'tokens.css must define WCAG AA --accent-text');
+
+  // Toolbar purification
+  assert.equal(htmlTpl.includes('id="bLangToggle"'), false, 'Redundant bLangToggle must be removed');
+  assert.ok(/<button[^>]+id="brandHome"/.test(htmlTpl), 'brandHome must be a semantic <button>');
+  assert.equal(/id="bDisp"[^>]*data-prac/.test(htmlTpl), false, 'bDisp must remain visible on Stats view');
+  assert.equal(appJs.includes('•'), false, 'bData must not append bullet dot to label');
+
+  // Scatter plot X-axis (exLatSigned) & 160->450ms hold gesture
+  assert.ok(statsJs.includes('exLatSigned'), 'stats_view.js must use signed exLatSigned for scatter X-axis');
+  assert.ok(scatterJs.includes('HOLD_DEADZONE_MS = 160'), 'scatter_plot.js must use 160ms deadzone');
+  assert.ok(scatterJs.includes('HOLD_TRIGGER_MS = 450'), 'scatter_plot.js must use 450ms hold trigger');
+  assert.equal(enJs.includes('380ms'), false, 'en.js must not hardcode 380ms');
+  assert.equal(zhJs.includes('380ms'), false, 'zh.js must not hardcode 380ms');
+
+  // Stats nav & Practice summary contracts
+  assert.equal(statsJs.includes('nav.back_practice'), false, 'Stats view must not render redundant back button');
+  assert.ok(practiceJs.includes('isAccOk'), 'practice_view.js must use isAccOk() for target accuracy');
+  assert.ok(practiceJs.includes('this.dom.textCanvas.hidden = true'), 'practice_view.js must hide textCanvas on session complete');
+});
+
+test('8b. All static i18n keys used in web/src/ui/*.js exist in both en.js and zh.js', () => {
+  const uiDir = path.join(ROOT, 'web', 'src', 'ui');
+  const missing = [];
+  for (const file of fs.readdirSync(uiDir)) {
+    if (!file.endsWith('.js')) continue;
+    const src = fs.readFileSync(path.join(uiDir, file), 'utf8');
+    for (const m of src.matchAll(/\bt\(\s*'([a-z0-9_.]+)'/g)) {
+      const key = m[1];
+      if (!(key in EN)) missing.push(`EN missing ${key} (${file})`);
+      if (!(key in ZH)) missing.push(`ZH missing ${key} (${file})`);
+    }
+  }
+  assert.deepEqual(missing, [], `Missing i18n keys:\n${missing.join('\n')}`);
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

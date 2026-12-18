@@ -19,7 +19,7 @@ import {
 import { TypingEngine } from '../core/typing_engine.js';
 import { IdbRepo } from '../storage/idb_repo.js';
 import { loadSettings, saveSettings } from '../storage/settings.js';
-import { parseBackupJson } from '../storage/backup_codec.js';
+import { exportBackupJson, parseBackupJson } from '../storage/backup_codec.js';
 import { getLang, setLanguage, t } from '../i18n/index.js';
 import { KeyboardWidget } from './keyboard_widget.js';
 import { PracticeView } from './practice_view.js';
@@ -77,6 +77,7 @@ export class WeakKeyApp {
       getAggregate: () => this.aggCache,
       getImpact: () => this.impactCache,
       getAppVersion: () => window.__WEAKKEY_VERSION__ || '2.0.0',
+      getPendingCount: () => this.repo.getPendingCount(),
       isDemoMode: () => this.demoMode,
       onImportAtomic: async (records) => {
         if (this.demoMode) {
@@ -134,6 +135,7 @@ export class WeakKeyApp {
       onRestart: () => this.restartCurrentSession(),
       onNext: () => this.startNewSession(),
       onDismissColdReveal: () => this._updateSettings({ coldRevealShown: true }),
+      onToggleSessionHeatmap: (rec) => this._updateSessionHeatmap(rec),
       showTip: (ev, text) => this._showTip(ev, text),
       hideTip: () => this._hideTip(),
     });
@@ -142,14 +144,18 @@ export class WeakKeyApp {
       getSessions: () => this.activeSessions(),
       getSummaries: () => this.summaries,
       getSettings: () => this.settings,
+      getActiveFocus: (mode) => this._getActiveFocus(mode),
       isDemoMode: () => this.demoMode,
       onUpdateSettings: (patch) => this._updateSettings(patch),
       onTogglePin: (mode, key) => this.toggleManualFocus(mode, key),
       onClearPins: (mode) => this.clearManualFocus(mode),
-      onOpenDetail: (isLetter, key) => this.detailDialog.open(isLetter, key),
+      onOpenDetail: (isLetter, key, snapshot) => this.detailDialog.open(isLetter, key, snapshot),
       onStartDrill: (rec, sum) => {
         this.setView('practice');
         this.startDrillSession(rec, sum);
+      },
+      onDeleteSession: async (id) => {
+        await this.deleteSessionById(id);
       },
       onEnterDemo: () => this.enterDemoMode(),
       onBackToPractice: () => this.setView('practice'),
@@ -173,7 +179,6 @@ export class WeakKeyApp {
       bRestart: $('bRestart'),
       bNext: $('bNext'),
       bDisp: $('bDisp'),
-      bLangToggle: $('bLangToggle'),
       bNavPractice: $('bNavPractice'),
       bNavStats: $('bNavStats'),
       bData: $('bData'),
@@ -263,6 +268,33 @@ export class WeakKeyApp {
     this.keyboard.updateHeatmap(this.settings.heatMode, this.aggCache, focusSet);
   }
 
+  _updateSessionHeatmap(record) {
+    if (!record) {
+      this._updateKeyboardHeatmap();
+      return;
+    }
+    const mode = this.settings.heatMode === 'off' ? 'lat' : this.settings.heatMode;
+    const focusSet = new Set(record.mode === 'letter' ? record.focus || [] : []);
+    this.keyboard.updateHeatmap(mode, aggregate([record]), focusSet);
+  }
+
+  _getActiveFocus(mode) {
+    const manual = mode === 'letter' ? this.settings.manualLetter : this.settings.manualBigram;
+    if (manual && manual.length) return manual.slice();
+    const ranked = rankImpact(mode, this.impactCache);
+    return ranked.slice(0, mode === 'letter' ? 3 : 4).map((x) => x.key);
+  }
+
+  async deleteSessionById(id) {
+    if (this.demoMode || !id) return;
+    await this.repo.deleteSession(id);
+    this.realSessions = this.realSessions.filter((s) => s.id !== id);
+    this._rebuildCaches();
+    this._refreshChrome();
+    if (this.view === 'stats') this.statsView.render();
+    this._showToast(t('records.deleted'));
+  }
+
   _refreshChrome() {
     // Demo banner
     this.dom.demoBanner.hidden = !this.demoMode;
@@ -294,13 +326,10 @@ export class WeakKeyApp {
     this.dom.bNavPractice.setAttribute('aria-selected', String(this.view === 'practice'));
     this.dom.bNavStats.setAttribute('aria-selected', String(this.view === 'stats'));
 
-    const count = this.activeSessions().length;
-    const latest = count ? this.activeSessions()[count - 1].startedAt || 0 : 0;
-    const needsBackup = !this.demoMode && count > 0 && (!this.settings.backupTs || latest > this.settings.backupTs);
-    this.dom.bData.textContent = needsBackup ? `${t('nav.data')} •` : t('nav.data');
-
-    const lang = getLang();
-    this.dom.bLangToggle.textContent = lang === 'zh' ? '中·EN' : 'EN·中';
+    this.dom.bData.textContent = t('nav.data');
+    this.dom.bData.title = this.settings.backupTs
+      ? t('data.last_backup', { time: new Date(this.settings.backupTs).toLocaleString() })
+      : t('data.never_backed_up');
 
     // Footer
     const ver = window.__WEAKKEY_VERSION__ || '2.0.0';
@@ -692,7 +721,28 @@ export class WeakKeyApp {
 
   _setTypingFocusMode(active) {
     const on = Boolean(active && this.settings.focusFade && this.view === 'practice');
-    this.dom.toolbar.classList.toggle('faded', on);
+    this.dom.toolbar.classList.toggle('typing-fade', on);
+  }
+
+  _exportQuickBackup() {
+    const sessions = this.activeSessions();
+    if (!sessions.length) return;
+    const json = exportBackupJson(sessions, this.settings, window.__WEAKKEY_VERSION__ || '2.0.0');
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `weakkey-backup-${dateStr}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (!this.demoMode) {
+      this._updateSettings({ backupTs: Date.now() });
+      this._refreshChrome();
+    }
+    this._showToast(t('data.backup_started'));
   }
 
   _renderStorageBanner(pendingCount) {
@@ -705,13 +755,22 @@ export class WeakKeyApp {
     banner.replaceChildren();
     const span = document.createElement('span');
     span.textContent = t('practice.storage_warn', { n: pendingCount });
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'btn btn-sm';
-    btn.textContent = t('practice.retry_save');
-    btn.addEventListener('click', () => this.repo.retryPending());
+    const actRow = document.createElement('div');
+    actRow.className = 'row2';
+    const btnExport = document.createElement('button');
+    btnExport.type = 'button';
+    btnExport.className = 'btn btn-sm primary';
+    btnExport.textContent = t('practice.export_backup');
+    btnExport.addEventListener('click', () => this._exportQuickBackup());
+    const btnRetry = document.createElement('button');
+    btnRetry.type = 'button';
+    btnRetry.className = 'btn btn-sm';
+    btnRetry.textContent = t('practice.retry_save');
+    btnRetry.addEventListener('click', () => this.repo.retryPending());
+    actRow.appendChild(btnExport);
+    actRow.appendChild(btnRetry);
     banner.appendChild(span);
-    banner.appendChild(btn);
+    banner.appendChild(actRow);
   }
 
   _showImeWarning() {
@@ -788,7 +847,10 @@ export class WeakKeyApp {
   }
 
   _bindEvents() {
-    this.dom.brandHome.addEventListener('click', () => this.setView('practice'));
+    this.dom.brandHome.addEventListener('click', () => {
+      this.dom.brandHome.blur();
+      this.setView('practice');
+    });
     this.dom.bExitDemo.addEventListener('click', () => this.exitDemoMode());
 
     this.dom.selMode.addEventListener('change', () => {
@@ -832,8 +894,9 @@ export class WeakKeyApp {
       this.dom.bDisp.setAttribute('aria-expanded', String(willOpen));
       if (willOpen) {
         const rect = this.dom.bDisp.getBoundingClientRect();
+        const menuW = this.dom.dispMenu.offsetWidth || 340;
         this.dom.dispMenu.style.top = `${rect.bottom + 6}px`;
-        this.dom.dispMenu.style.left = `${Math.max(8, Math.min(window.innerWidth - 310, rect.left))}px`;
+        this.dom.dispMenu.style.left = `${Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.left))}px`;
       }
     });
 
@@ -842,13 +905,6 @@ export class WeakKeyApp {
         this.dom.dispMenu.hidden = true;
         this.dom.bDisp.setAttribute('aria-expanded', 'false');
       }
-    });
-
-    this.dom.bLangToggle.addEventListener('click', () => {
-      const next = getLang() === 'zh' ? 'en' : 'zh';
-      this._updateSettings({ lang: next });
-      setLanguage(next);
-      this._onLanguageChanged();
     });
 
     this.dom.bNavPractice.addEventListener('click', () => {
@@ -880,6 +936,11 @@ export class WeakKeyApp {
         if (!this.dom.dispMenu.hidden) {
           this.dom.dispMenu.hidden = true;
           this.dom.bDisp.setAttribute('aria-expanded', 'false');
+          return;
+        }
+        if (this.view === 'stats') {
+          ev.preventDefault();
+          this.setView('practice');
           return;
         }
         if (this.view === 'practice') {

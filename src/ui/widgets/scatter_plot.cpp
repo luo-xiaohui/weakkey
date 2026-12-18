@@ -4,6 +4,7 @@
 #include "ui/theme_manager.hpp"
 
 #include <QContextMenuEvent>
+#include <QCursor>
 #include <QFocusEvent>
 #include <QFontMetricsF>
 #include <QKeyEvent>
@@ -11,12 +12,12 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRadialGradient>
 #include <QResizeEvent>
 #include <QTimer>
 
 #include <algorithm>
 #include <cmath>
-#include <initializer_list>
 #include <numeric>
 
 namespace weakkey::ui {
@@ -28,7 +29,8 @@ constexpr double kPadR = 20.0;
 constexpr double kPadT = 34.0;
 constexpr double kPadB = 42.0;
 constexpr double kPinMargin = 0.35;
-constexpr qint64 kLongPressMs = 380;
+constexpr int kHoldDelayMs = 160;
+constexpr int kLongPressMs = 450;
 constexpr double kDragCancelPx = 10.0;
 constexpr int kUndoToastMs = 2500;
 
@@ -208,7 +210,8 @@ ScatterPlotWidget::ScatterPlotWidget(QWidget* parent) : QWidget(parent) {
   setMouseTracking(true);
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
   holdTimer_ = new QTimer(this);
-  holdTimer_->setInterval(16);
+  holdTimer_->setSingleShot(true);
+  holdTimer_->setTimerType(Qt::PreciseTimer);
   connect(holdTimer_, &QTimer::timeout, this, &ScatterPlotWidget::onHoldTick);
   toastTimer_ = new QTimer(this);
   toastTimer_->setSingleShot(true);
@@ -278,24 +281,59 @@ void ScatterPlotWidget::hideToast() {
 
 void ScatterPlotWidget::setData(const std::vector<ScatterDatum>& data, const QString& subtitle) {
   cancelHold();
+  const QString hoverKey = hoveredIdx_ >= 0 ? data_[static_cast<size_t>(hoveredIdx_)].key : QString();
   data_ = data;
   subtitle_ = subtitle;
-  hoveredIdx_ = -1;
-  hoveredGroup_.clear();
-  unsetCursor();
+  hasManual_ = std::any_of(data_.begin(), data_.end(), [](const auto& d) { return d.isManual; });
+  for (auto& d : data_) {
+    // Older producers supplied the union of manual and recommended keys in isFocus.
+    if (d.isFocus && !d.isManual) d.isAutoRecommended = true;
+    d.isFocus = hasManual_ ? d.isManual : d.isAutoRecommended;
+  }
+  impactOrder_.resize(data_.size());
+  std::iota(impactOrder_.begin(), impactOrder_.end(), 0);
+  std::stable_sort(impactOrder_.begin(), impactOrder_.end(), [this](int l, int r) {
+    return data_[static_cast<size_t>(l)].impactSec > data_[static_cast<size_t>(r)].impactSec;
+  });
+  if (keyboardFocusVisible_) selectByImpact(0);
   computeProjection();
+  hoverCursor_ = mapFromGlobal(QCursor::pos());
+  setHovered(underMouse() && rect().contains(hoverCursor_) ? indexOfKey(hoverKey) : -1);
   update();
 }
 
-void ScatterPlotWidget::cancelHold() {
-  if (holdTimer_ && holdTimer_->isActive()) {
-    holdTimer_->stop();
+void ScatterPlotWidget::setHovered(int index) {
+  hoveredIdx_ = index;
+  hoveredGroup_.clear();
+  if (index >= 0) {
+    hoveredGroup_ = findNearbyIndices(plotted_[static_cast<size_t>(index)].screenPos);
+    const auto it = std::find(hoveredGroup_.begin(), hoveredGroup_.end(), index);
+    if (it != hoveredGroup_.end()) std::rotate(hoveredGroup_.begin(), it, it + 1);
+    setCursor(Qt::PointingHandCursor);
+  } else {
+    unsetCursor();
   }
-  const bool wasActive = pressedIdx_ >= 0 || holdProgress_ > 0.0;
+}
+
+void ScatterPlotWidget::selectByImpact(int step) {
+  if (impactOrder_.empty()) {
+    selectedKey_.clear();
+    return;
+  }
+  const auto it = std::find(impactOrder_.begin(), impactOrder_.end(), indexOfKey(selectedKey_));
+  const int count = static_cast<int>(impactOrder_.size());
+  const int rank = it == impactOrder_.end() ? 0 : (static_cast<int>(it - impactOrder_.begin()) + step + count) % count;
+  const int index = impactOrder_[static_cast<size_t>(rank)];
+  selectedKey_ = data_[static_cast<size_t>(index)].key;
+}
+
+void ScatterPlotWidget::cancelHold() {
+  holdTimer_->stop();
+  const bool hadArc = holdProgress_ > 0.0;
   pressedIdx_ = -1;
   longPressFired_ = false;
   holdProgress_ = 0.0;
-  if (wasActive) {
+  if (hadArc) {
     update();
   }
 }
@@ -306,7 +344,10 @@ void ScatterPlotWidget::onHoldTick() {
     return;
   }
   const qint64 ms = holdElapsed_.elapsed();
-  holdProgress_ = std::clamp(static_cast<double>(ms) / static_cast<double>(kLongPressMs), 0.0, 1.0);
+  if (ms <= kHoldDelayMs) {
+    holdTimer_->start(std::max(1, kHoldDelayMs - static_cast<int>(ms)));
+    return;
+  }
   if (ms >= kLongPressMs) {
     const int hit = pressedIdx_;
     cancelHold();
@@ -315,6 +356,8 @@ void ScatterPlotWidget::onHoldTick() {
     emitDetailFor(hit);
     return;
   }
+  holdProgress_ = static_cast<double>(ms - kHoldDelayMs) / (kLongPressMs - kHoldDelayMs);
+  holdTimer_->start(std::min(16, kLongPressMs - static_cast<int>(ms)));
   update();
 }
 
@@ -322,8 +365,7 @@ void ScatterPlotWidget::resizeEvent(QResizeEvent* event) {
   QWidget::resizeEvent(event);
   computeProjection();
   // Screen positions changed: any hover state is stale.
-  hoveredIdx_ = -1;
-  hoveredGroup_.clear();
+  setHovered(-1);
 }
 
 QSize ScatterPlotWidget::sizeHint() const {
@@ -342,18 +384,17 @@ void ScatterPlotWidget::computeProjection() {
     return;
   }
 
-  std::vector<double> xs;
-  std::vector<double> ys;
-  xs.reserve(data_.size());
-  ys.reserve(data_.size());
+  std::vector<double> sx;
+  std::vector<double> sy;
+  sx.reserve(data_.size());
+  sy.reserve(data_.size());
   for (const auto& d : data_) {
-    xs.push_back(d.xMs);
-    ys.push_back(d.yErrPct);
+    sx.push_back(d.xMs);
+    sy.push_back(d.yErrPct);
   }
-  std::vector<double> sx = xs;
-  std::vector<double> sy = ys;
   std::sort(sx.begin(), sx.end());
   std::sort(sy.begin(), sy.end());
+  medianError_ = quantileSorted(sy, 0.5);
 
   double xlo = sx.front();
   double xhi = sx.back();
@@ -377,11 +418,12 @@ void ScatterPlotWidget::computeProjection() {
   xMin_ = xlo - xsp * 0.06;
   xMax_ = xhi + xsp * 0.06;
   yMax_ = std::max(3.0, yhi * 1.08);
-  const double yMin = -yMax_ * 0.05;
+  // Leave a caption row clear of the cluster of dots at zero errors.
+  yMin_ = -yMax_ * 34.0 / std::max(1.0, plotArea_.height() - 34.0);
 
   const QRectF& a = plotArea_;
   auto X = [&](double v) { return a.left() + (v - xMin_) / (xMax_ - xMin_) * a.width(); };
-  auto Y = [&](double v) { return a.top() + (1.0 - (v - yMin) / (yMax_ - yMin)) * a.height(); };
+  auto Y = [&](double v) { return a.top() + (1.0 - (v - yMin_) / (yMax_ - yMin_)) * a.height(); };
 
   const double r = data_.size() <= 24 ? 10.5 : 9.5;
   plotted_.resize(data_.size());
@@ -395,9 +437,9 @@ void ScatterPlotWidget::computeProjection() {
     pp.dataIndex = static_cast<int>(i);
     pp.radius = r;
     const int px = d.xMs > xMax_ ? 1 : (d.xMs < xMin_ ? -1 : 0);
-    const int py = d.yErrPct > yMax_ ? 1 : (d.yErrPct < yMin ? -1 : 0);
+    const int py = d.yErrPct > yMax_ ? 1 : (d.yErrPct < yMin_ ? -1 : 0);
     pp.clamped = px != 0 || py != 0;
-    pp.screenPos = QPointF(X(std::clamp(d.xMs, xMin_, xMax_)), Y(std::clamp(d.yErrPct, yMin, yMax_)));
+    pp.screenPos = QPointF(X(std::clamp(d.xMs, xMin_, xMax_)), Y(std::clamp(d.yErrPct, yMin_, yMax_)));
     if (px > 0) {
       pp.clampEdge = 1;
       pinR.push_back(&pp);
@@ -488,8 +530,6 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
 
   QFont small;
   small.setPixelSize(11);
-  QFont smallBold = small;
-  smallBold.setWeight(QFont::DemiBold);
   const QFontMetricsF fmS(small);
   // Chart tokens
   const QColor grid = pal.dark ? QColor("#2c2d31") : QColor("#ececee");   // --grid
@@ -497,22 +537,22 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   const QColor dotTok = pal.dark ? QColor("#34353a") : QColor("#e9e9ec"); // --dot
   const QColor heatTok = pal.dark ? QColor("#ff5a46") : QColor("#e0412f"); // --heat
   const QColor text2 = pal.dark ? QColor("#c4c4c8") : QColor("#48484d");  // --text2
-  const QColor accentInk = pal.dark ? QColor("#1a1a1a") : QColor("#ffffff");
   const QColor halo = pal.surface;
 
-  // Header: the right-hand quadrant hint is measured first; the subtitle gets the rest.
+  // Keep the legend on one line. The subtitle gives up space first.
   {
-    const QFontMetricsF fmB(smallBold);
-    const double headerW = std::max(0.0, width() - kPadL - kPadR);
-    const QString hintFull = L("↗ fix first", "↗ 优先攻克");
-    const QString hint = fmB.elidedText(hintFull, Qt::ElideLeft, headerW * 0.62);
-    const double hintW = fmB.horizontalAdvance(hint);
-    p.setFont(smallBold);
+    const QString legend = L("Next-round focus · Redder = more time lost / 1k words",
+                             "下一组重点 · 越红 = 每千词多花越多");
+    const double legendW = fmS.horizontalAdvance(legend);
+    const double legendX = width() - kPadR - legendW;
+    p.setPen(Qt::NoPen);
+    p.setBrush(pal.accent);
+    p.drawEllipse(QPointF(legendX - 9.0, 12.0), 4.0, 4.0);
+    p.setFont(small);
     p.setPen(text2);
-    p.drawText(QPointF(width() - kPadR - hintW, 16.0), hint);
-    const double subW = headerW - hintW - 16.0;
+    p.drawText(QPointF(legendX, 16.0), legend);
+    const double subW = legendX - 26.0 - kPadL;
     if (!subtitle_.isEmpty() && subW > 24.0) {
-      p.setFont(small);
       p.setPen(pal.textMuted);
       p.drawText(QPointF(kPadL, 16.0), fmS.elidedText(subtitle_, Qt::ElideRight, subW));
     }
@@ -529,28 +569,16 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   }
 
   const QRectF& a = plotArea_;
-  const double yMin = -yMax_ * 0.05;
   auto X = [&](double v) { return a.left() + (v - xMin_) / (xMax_ - xMin_) * a.width(); };
-  auto Y = [&](double v) { return a.top() + (1.0 - (v - yMin) / (yMax_ - yMin)) * a.height(); };
+  auto Y = [&](double v) { return a.top() + (1.0 - (v - yMin_) / (yMax_ - yMin_)) * a.height(); };
 
-  // Median error rate splits the "easy to get wrong" half.
-  std::vector<double> ys;
-  ys.reserve(data_.size());
-  for (const auto& d : data_) {
-    ys.push_back(d.yErrPct);
-  }
-  std::sort(ys.begin(), ys.end());
-  const double medY = std::clamp(ys[ys.size() / 2], yMin, yMax_);
   const double x0 = X(0.0);
-  const double yMed = Y(medY);
+  const double yMed = Y(std::clamp(medianError_, yMin_, yMax_));
 
   // Grid
   p.setFont(small);
-  const auto yTicks = ticksWithin(yMin, yMax_, 4);
+  const auto yTicks = ticksWithin(0.0, yMax_, 4);
   for (double t : yTicks) {
-    if (t < 0) {
-      continue;
-    }
     const double y = Y(t);
     if (std::abs(t) > 1e-9) {
       p.setPen(QPen(grid, 1.0));
@@ -585,47 +613,11 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     haloText(p, QPointF(x0 + 4.0, a.top() + 11.0), QStringLiteral("0 ms"), small, pal.textMuted, halo);
   }
 
-  // Faint quadrant captions: measured with real font metrics and only drawn where they cover no
-  // dot (each caption tries a couple of vertical slots before giving up).
-  {
-    QFont qf;
-    qf.setPixelSize(11);
-    const QFontMetricsF fmQ(qf);
-    const QColor qc = pal.textMuted;
-    const auto clearOfDots = [&](const QRectF& box) {
-      for (const auto& pp : plotted_) {
-        const QRectF dot(pp.screenPos.x() - pp.radius - 2.0, pp.screenPos.y() - pp.radius - 2.0,
-                         2.0 * pp.radius + 4.0, 2.0 * pp.radius + 4.0);
-        if (box.intersects(dot)) return false;
-      }
-      return true;
-    };
-    const auto place = [&](const QString& text, double anchorX, std::initializer_list<double> baselines,
-                           bool alignRight, double maxWidth) {
-      const double w = fmQ.horizontalAdvance(text);
-      if (w > maxWidth) return;
-      const double left = alignRight ? anchorX - w : anchorX;
-      for (double baseline : baselines) {
-        const QRectF box(left - 2.0, baseline - fmQ.ascent() - 1.0, w + 4.0, fmQ.height() + 2.0);
-        if (!a.contains(box) || !clearOfDots(box)) continue;
-        haloText(p, QPointF(anchorX, baseline), text, qf, qc, halo, alignRight ? Qt::AlignRight : Qt::AlignLeft);
-        return;
-      }
-    };
-    const double y0 = Y(0.0);
-    const double lh = fmQ.height() + 2.0;
-    const double leftRoom = x0 - a.left() - 12.0;
-    const double rightRoom = a.right() - x0 - 12.0;
-    place(L("Fast but error-prone", "快但易错"), a.left() + 6.0, {a.top() + 12.0, a.top() + 12.0 + lh}, false, leftRoom);
-    place(L("Fast & accurate", "又快又准"), a.left() + 6.0, {y0 - 6.0, y0 - 6.0 - lh}, false, leftRoom);
-    place(L("Slow but accurate", "慢但较准"), a.right() - 6.0, {y0 - 6.0, y0 - 6.0 - lh}, true, rightRoom);
-  }
-
   // Axis titles
   p.setFont(small);
   p.setPen(pal.textMuted);
   {
-    const QString xl = L("Slower than similar keys (ms, right = slower)", "比同类多耗时（ms，越右越慢）");
+    const QString xl = L("Time vs. similar keys (ms, slower →)", "相对同类耗时（ms，右侧更慢）");
     p.drawText(QPointF(a.center().x() - fmS.horizontalAdvance(xl) / 2.0, height() - 6.0), xl);
     p.save();
     p.translate(13.0, a.center().y());
@@ -635,30 +627,20 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     p.restore();
   }
 
-  // Draw order: plain → highlighted → impact, hovered last (brought to front).
+  // Bring the active point above its neighbours, including during keyboard navigation.
+  const int active = hasFocus() && keyboardFocusVisible_ ? indexOfKey(selectedKey_) : hoveredIdx_;
   double maxImpact = 0.0;
   for (const auto& d : data_) {
     maxImpact = std::max(maxImpact, d.impactSec);
   }
-  std::vector<int> order(data_.size());
-  std::iota(order.begin(), order.end(), 0);
-  std::stable_sort(order.begin(), order.end(), [&](int l, int r) {
-    const auto& dl = data_[static_cast<size_t>(l)];
-    const auto& dr = data_[static_cast<size_t>(r)];
-    const bool hl = dl.isFocus || dl.isManual;
-    const bool hr = dr.isFocus || dr.isManual;
-    if (hl != hr) {
-      return !hl;
-    }
-    return dl.impactSec < dr.impactSec;
-  });
-  if (hoveredIdx_ >= 0) {
-    auto it = std::find(order.begin(), order.end(), hoveredIdx_);
-    if (it != order.end()) {
-      order.erase(it);
-      order.push_back(hoveredIdx_);
-    }
-  }
+  std::vector<int> order(impactOrder_.rbegin(), impactOrder_.rend());
+  const auto priority = [&](int idx) {
+    const auto& d = data_[static_cast<size_t>(idx)];
+    if (idx == active) return 3;
+    if (d.isFocus) return 2;
+    return d.isTopImpact ? 1 : 0;
+  };
+  std::stable_sort(order.begin(), order.end(), [&](int l, int r) { return priority(l) < priority(r); });
 
   const QFont dotFont = ThemeManager::monoFont(data_.size() <= 24 ? 11 : 10, QFont::DemiBold);
   const QFontMetricsF fmDot(dotFont);
@@ -682,24 +664,13 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     labelRect[i] = QRectF(pp.screenPos.x() - w / 2.0, pp.screenPos.y() - h / 2.0, w, h);
   }
   {
-    std::vector<int> prio(nPts);
-    std::iota(prio.begin(), prio.end(), 0);
-    std::stable_sort(prio.begin(), prio.end(), [&](int l, int r) {
-      const auto& dl = data_[static_cast<size_t>(l)];
-      const auto& dr = data_[static_cast<size_t>(r)];
-      const int pl = (l == hoveredIdx_ ? 4 : 0) + (dl.isFocus || dl.isManual ? 2 : 0);
-      const int pr = (r == hoveredIdx_ ? 4 : 0) + (dr.isFocus || dr.isManual ? 2 : 0);
-      if (pl != pr) {
-        return pl > pr;
-      }
-      return dl.impactSec > dr.impactSec;
-    });
     std::vector<int> accepted;
     accepted.reserve(nPts);
-    for (int idx : prio) {
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+      const int idx = *it;
       const auto ui = static_cast<size_t>(idx);
       int blocker = -1;
-      if (!plotted_[ui].clamped && idx != hoveredIdx_) {
+      if (!plotted_[ui].clamped && idx != active) {
         for (int a : accepted) {
           if (labelRect[ui].intersects(labelRect[static_cast<size_t>(a)].adjusted(-1.0, -1.0, 1.0, 1.0))) {
             blocker = a;
@@ -714,6 +685,16 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
         accepted.push_back(idx);
       }
     }
+  }
+
+  // Quadrant captions share the label, point, edge annotation and pill exclusion areas.
+  std::vector<QRectF> occupied;
+  occupied.emplace_back(x0 + 2.0, a.top(), fmS.horizontalAdvance(QStringLiteral("0 ms")) + 4.0, fmS.height() + 2.0);
+  for (size_t i = 0; i < nPts; ++i) {
+    const auto& pp = plotted_[i];
+    const double r = pp.radius + 2.5;
+    occupied.emplace_back(pp.screenPos.x() - r, pp.screenPos.y() - r, 2.0 * r, 2.0 * r);
+    if (showLabel[i]) occupied.push_back(labelRect[i]);
   }
 
   // Pinned labels first so dots stay above them
@@ -745,15 +726,17 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     const bool labelLeft = pp.labelPos.x() < pp.screenPos.x();
     const QString txt = labelLeft ? parts.join(QStringLiteral(" · ")) + QLatin1Char(' ') + arrow
                                   : arrow + QLatin1Char(' ') + parts.join(QStringLiteral(" · "));
+    const double w = fmS.horizontalAdvance(txt);
+    occupied.emplace_back(pp.labelPos.x() - (labelLeft ? w : 0.0) - 2.0, pp.labelPos.y() - fmS.ascent() - 2.0,
+                          w + 4.0, fmS.height() + 4.0);
     haloText(p, pp.labelPos, txt, small, text2, halo, labelLeft ? Qt::AlignRight : Qt::AlignLeft);
   }
 
-  const std::vector<int>& group = hoveredGroup_;
   struct PendingLabel {
     int idx;
     QColor ink;
     QColor stroke;
-    bool dimmed;
+    QColor fill;
   };
   std::vector<PendingLabel> pending;
   pending.reserve(nPts);
@@ -761,37 +744,23 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     const auto& pp = plotted_[static_cast<size_t>(idx)];
     const auto& d = data_[static_cast<size_t>(idx)];
     const bool isHover = idx == hoveredIdx_;
-    const bool inGroup = std::find(group.begin(), group.end(), idx) != group.end();
     const double r = pp.radius + (isHover ? 1.5 : 0.0);
     const double heat = maxImpact > 0.0 ? std::clamp(d.impactSec / maxImpact, 0.0, 1.0) : 0.0;
 
-    // Reference dot: fill --dot @ 86% (focus = accent with --accent-ink text), stroke --card 1.5,
-    // selected (manual) stroke --text 2, hover ring --text 2.5. Bottleneck dots ramp toward --heat.
-    QColor fill;
-    QColor stroke = pal.surface;
-    double strokeW = 1.5;
-    QColor ink = pal.text;
-    QColor labelEdge = axis;
-    if (d.isFocus) {
-      fill = pal.accent;
-      ink = accentInk;
-      labelEdge = pal.accent;
-    } else {
-      fill = alpha(mix(dotTok, heatTok, 0.78 * std::pow(heat, 1.3)), 0.86);
-    }
-    if (d.isManual) {
-      stroke = pal.text;
-      strokeW = 2.0;
-    }
+    // Fill encodes next-round focus or impact. Only a manual pin has a strong outline.
+    const QColor fill = d.isFocus ? pal.accent : mix(dotTok, heatTok, 0.52 * std::pow(heat, 0.8));
+    const QColor ink = d.isFocus ? pal.accentInk : pal.text;
+    const QColor stroke = d.isManual ? (pal.dark ? QColor("#f5f5f7") : pal.text) : pal.surface;
+    const double strokeW = d.isManual ? 2.0 : 1.5;
     if (isHover) {
-      stroke = pal.text;
-      strokeW = 2.5;
-    }
-    if (hoveredIdx_ >= 0 && !inGroup) {
-      fill = alpha(fill, fill.alphaF() * 0.5);
-      stroke = alpha(stroke, stroke.alphaF() * 0.5);
-      ink = alpha(ink, 0.55);
-      labelEdge = alpha(labelEdge, 0.5);
+      const QPointF center = pp.screenPos + QPointF(0.0, 2.0);
+      const double radius = r + 6.0;
+      QRadialGradient shadow(center, radius);
+      shadow.setColorAt(0.5, QColor(0, 0, 0, pal.dark ? 125 : 65));
+      shadow.setColorAt(1.0, Qt::transparent);
+      p.setPen(Qt::NoPen);
+      p.setBrush(shadow);
+      p.drawEllipse(center, radius, radius);
     }
 
     p.setPen(QPen(stroke, strokeW));
@@ -799,7 +768,7 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     p.drawEllipse(pp.screenPos, r, r);
 
     // Smooth circular progress ring while holding down for long-press detail view
-    if (idx == pressedIdx_ && holdProgress_ > 0.05) {
+    if (idx == pressedIdx_ && holdProgress_ > 0.0) {
       const double hr = r + 4.0;
       const QRectF arcRect(pp.screenPos.x() - hr, pp.screenPos.y() - hr, hr * 2.0, hr * 2.0);
       QPen ringPen(pal.accent, 2.8, Qt::SolidLine, Qt::RoundCap);
@@ -809,27 +778,23 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     }
 
     if (showLabel[static_cast<size_t>(idx)]) {
-      pending.push_back({idx, ink, labelEdge, hoveredIdx_ >= 0 && !inGroup});
+      pending.push_back({idx, ink, stroke, fill});
     }
   }
 
-  // Labels after all dots, so no later (semi-transparent) dot can smear an earlier label.
+  // Draw labels above all fills, including overlapping points.
   p.setFont(dotFont);
   for (const auto& pl : pending) {
     const auto ui = static_cast<size_t>(pl.idx);
     const auto& d = data_[ui];
     const auto& pp = plotted_[ui];
-    QColor ink = pl.ink;
     if (capsule[ui]) {
       const QRectF cr = labelRect[ui];
-      p.setPen(QPen(pl.stroke, 1.0));
-      p.setBrush(alpha(pal.surface, pl.dimmed ? 0.6 : 0.94));
+      p.setPen(QPen(pl.stroke, d.isManual ? 2.0 : 1.0));
+      p.setBrush(pl.fill);
       p.drawRoundedRect(cr, cr.height() / 2.0, cr.height() / 2.0);
-      if (d.isFocus) {
-        ink = alpha(pal.text, ink.alphaF());  // capsule sits on the card colour
-      }
     }
-    p.setPen(ink);
+    p.setPen(pl.ink);
     const double tw = fmDot.horizontalAdvance(d.key);
     p.drawText(QPointF(pp.screenPos.x() - tw / 2.0, pp.screenPos.y() + (fmDot.ascent() - fmDot.descent()) / 2.0),
                d.key);
@@ -877,6 +842,7 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
         }
       }
       placedPills.push_back(pill);
+      occupied.push_back(pill);
       p.setPen(QPen(pal.surface, 1.0));
       p.setBrush(alpha(pal.text, hoveredIdx_ >= 0 && static_cast<int>(i) != hoveredIdx_ ? 0.45 : 0.78));
       p.drawRoundedRect(pill, h / 2.0, h / 2.0);
@@ -885,13 +851,35 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     }
   }
 
-  // Keyboard selection ring (Enter / context menu target) while the chart has focus
-  if (hasFocus()) {
+  // Search inward from each corner, keeping captions clear of all accepted labels.
+  const auto caption = [&](const QString& text, bool right, bool top) {
+    const double w = fmS.horizontalAdvance(text) + 4.0;
+    const double h = fmS.height() + 2.0;
+    const double room = (right ? a.right() - x0 : x0 - a.left()) - 8.0;
+    for (int row = 0; row < 3; ++row) {
+      const double y = top ? a.top() + 2.0 + row * h : a.bottom() - 2.0 - (row + 1) * h;
+      if (top ? y + h > yMed : y < yMed) break;
+      for (double offset = 0; offset + w <= room; offset += 6.0) {
+        const double x = right ? a.right() - 4.0 - w - offset : a.left() + 4.0 + offset;
+        const QRectF box(x, y, w, h);
+        if (std::any_of(occupied.begin(), occupied.end(), [&](const QRectF& r) { return r.intersects(box); })) continue;
+        occupied.push_back(box);
+        haloText(p, QPointF(x + 2.0, y + fmS.ascent() + 1.0), text, small, pal.textMuted, halo);
+        return;
+      }
+    }
+  };
+  caption(L("Fast, error-prone", "快但易错"), false, true);
+  caption(L("Slow & error-prone ↗", "又慢又易错 ↗"), true, true);
+  caption(L("Fast & accurate", "又快又准"), false, false);
+  caption(L("Slow, accurate", "慢但较准"), true, false);
+
+  if (hasFocus() && keyboardFocusVisible_) {
     const int sel = indexOfKey(selectedKey_);
     if (sel >= 0 && sel < static_cast<int>(plotted_.size())) {
       const auto& sp = plotted_[static_cast<size_t>(sel)];
       p.setBrush(Qt::NoBrush);
-      p.setPen(QPen(pal.accent, 2.0, Qt::DotLine));
+      p.setPen(QPen(pal.textMuted, 1.5, Qt::DashLine));
       p.drawEllipse(sp.screenPos, sp.radius + 4.0, sp.radius + 4.0);
     }
   }
@@ -930,52 +918,43 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     toastUndoRect_ = QRectF(ux - 6.0, card.top(), uw + 14.0, card.height());
   }
 
-  // Floating tooltip card aggregating overlapped neighbours
+  // The hovered key owns the metrics. List neighbours once without repeating detailHint.
   if (hoveredIdx_ >= 0 && hoveredIdx_ < static_cast<int>(data_.size())) {
-    std::vector<TipLine> lines;
-    const auto& d0 = data_[static_cast<size_t>(hoveredIdx_)];
-    auto metrics = [](const ScatterDatum& d) {
-      return L("%1 · %2% errors · %3 s/1k words", "%1 · 出错 %2% · 影响 %3 s/千词")
-          .arg(signedMs(d.xMs))
-          .arg(d.yErrPct, 0, 'f', 1)
-          .arg(d.impactSec, 0, 'f', 1);
-    };
-    if (group.size() <= 1) {
-      QString title = d0.key;
-      QString sub = d0.categoryLabel;
-      if (d0.isFocus) {
-        sub += (sub.isEmpty() ? QString() : QStringLiteral(" · ")) + L("Current focus", "当前重点");
-      }
-      if (d0.isManual) {
-        sub += (sub.isEmpty() ? QString() : QStringLiteral(" · ")) + T("focus.manual");
-      }
-      lines.push_back({title, sub, true});
-      lines.push_back({QString(), L("vs similar keys  %1", "比同类多耗时  %1").arg(signedMs(d0.xMs)), false});
-      lines.push_back({QString(), L("Error rate  %1%", "出错率  %1%").arg(d0.yErrPct, 0, 'f', 1), false});
-      lines.push_back({QString(), L("Impact  %1 s / 1k words", "影响  %1 s / 千词").arg(d0.impactSec, 0, 'f', 1), false});
-      if (d0.sampleN > 0) {
-        lines.push_back({QString(), L("Samples  %1", "样本  %1").arg(timesText(d0.sampleN)), false});
-      }
-      if (!d0.detailHint.isEmpty()) {
-        lines.push_back({QString(), d0.detailHint, true});
-      }
-      if (plotted_[static_cast<size_t>(hoveredIdx_)].clamped) {
-        lines.push_back({QString(), L("Off the chart — pinned to the edge", "超出坐标范围，贴边显示"), true});
-      }
-    } else {
-      lines.push_back({L("%1 overlapping points", "此处 %1 个点重叠").arg(group.size()), QString(), false});
-      const size_t shown = std::min<size_t>(group.size(), 6);
-      for (size_t i = 0; i < shown; ++i) {
-        const auto& d = data_[static_cast<size_t>(group[i])];
-        lines.push_back({d.key, metrics(d), i != 0});
-      }
-      if (group.size() > shown) {
-        lines.push_back({QString(), L("…and %1 more", "…另有 %1 个").arg(group.size() - shown), true});
-      }
+    const auto& d = data_[static_cast<size_t>(hoveredIdx_)];
+    std::vector<TipLine> lines{{d.key, d.categoryLabel, true}};
+    QString status;
+    if (d.isManual) {
+      status = d.isAutoRecommended ? L("Manual focus · also recommended", "手动专练 · 也是自动推荐")
+                                   : L("Manual focus", "手动专练");
+    } else if (d.isAutoRecommended) {
+      status = hasManual_ ? L("Auto recommendation (replaced by manual focus)", "自动推荐（已由手动专练替代）")
+                          : L("Auto recommendation", "自动推荐");
     }
-    lines.push_back({QString(), L("Click to pin/unpin · long-press or right-click for details",
-                                  "单击切换专练 · 长按或右键查看详情"), true});
-    paintTipCard(p, QRectF(rect()), hoverCursor_, lines, pal);
+    if (!status.isEmpty()) lines.push_back({status, {}});
+    lines.push_back({L("Time vs. similar keys", "相对同类"), signedMs(d.xMs)});
+    lines.push_back({L("Error rate", "出错率"), QStringLiteral("%1%").arg(d.yErrPct, 0, 'f', 1)});
+    if (d.errPenaltyMs > 0.0) {
+      lines.push_back({L("Correction penalty", "纠错折算"), signedMs(d.errPenaltyMs)});
+    }
+    lines.push_back({L("Samples", "样本"), groupedNumber(d.sampleN)});
+    lines.push_back({L("Time lost / 1k words", "每千词多花"), L("%1 s", "%1 秒").arg(d.impactSec, 0, 'f', 1)});
+    if (plotted_[static_cast<size_t>(hoveredIdx_)].clamped) {
+      lines.push_back({{}, L("Off the chart — pinned to the edge", "超出坐标范围，贴边显示"), true});
+    }
+    const auto& group = hoveredGroup_;
+    if (group.size() > 1) {
+      QStringList others;
+      for (size_t i = 1; i < std::min<size_t>(group.size(), 6); ++i) {
+        others << data_[static_cast<size_t>(group[i])].key;
+      }
+      if (group.size() > 6) others << QStringLiteral("+%1").arg(group.size() - 6);
+      lines.push_back({L("Nearby", "附近还有"), others.join(QStringLiteral(" · ")), true});
+    }
+    lines.push_back({{}, L("Click to pin/unpin · Hold or right-click for details",
+                           "单击切换专练 · 长按或右键查看详情"), true});
+    QRectF bounds(rect());
+    if (!toastUndoRect_.isEmpty()) bounds.setBottom(toastUndoRect_.top() - 4.0);
+    paintTipCard(p, bounds, hoverCursor_, lines, pal);
   }
 }
 
@@ -983,37 +962,29 @@ void ScatterPlotWidget::mouseMoveEvent(QMouseEvent* event) {
   const QPointF pos = event->position();
   if (pressedIdx_ >= 0) {
     const QPointF d = pos - pressOrigin_;
-    if (std::hypot(d.x(), d.y()) > kDragCancelPx) {
-      cancelHold();
+    if (std::hypot(d.x(), d.y()) <= kDragCancelPx) {
+      // Ignore small pointer movements during a press, including the initial silent interval.
+      event->accept();
+      return;
     }
+    cancelHold();
   }
-  const int best = hitTestDots(plotted_, pos);
+  const bool overUndo = toastUndoRect_.contains(pos);
+  const int best = overUndo ? -1 : hitTestDots(plotted_, pos);
   const bool changed = best != hoveredIdx_;
   hoverCursor_ = pos.toPoint();
-  if (changed) {
-    hoveredIdx_ = best;
-    if (best < 0 && toastUndoRect_.contains(pos)) {
-      setCursor(Qt::PointingHandCursor);
-    } else if (best >= 0) {
-      hoveredGroup_ = findNearbyIndices(plotted_[static_cast<size_t>(best)].screenPos, 18.0);
-      auto it = std::find(hoveredGroup_.begin(), hoveredGroup_.end(), best);
-      if (it != hoveredGroup_.end() && it != hoveredGroup_.begin()) {
-        std::rotate(hoveredGroup_.begin(), it, it + 1);
-      }
-      setCursor(Qt::PointingHandCursor);
-    } else {
-      hoveredGroup_.clear();
-      unsetCursor();
-    }
-  }
-  // Repaint only when hover state changes, or while a tooltip card is following the cursor.
-  if (changed || best >= 0) {
-    update();
-  }
+  if (changed) setHovered(best);
+  if (overUndo) setCursor(Qt::PointingHandCursor);
+  else if (best < 0) unsetCursor();
+  if (changed || best >= 0) update();
   QWidget::mouseMoveEvent(event);
 }
 
 void ScatterPlotWidget::mousePressEvent(QMouseEvent* event) {
+  if (keyboardFocusVisible_) {
+    keyboardFocusVisible_ = false;
+    update();
+  }
   if (event->button() == Qt::LeftButton && !toastKey_.isEmpty() && toastUndoRect_.contains(event->position())) {
     const QString key = toastKey_;
     hideToast();
@@ -1030,9 +1001,7 @@ void ScatterPlotWidget::mousePressEvent(QMouseEvent* event) {
       longPressFired_ = false;
       holdProgress_ = 0.0;
       holdElapsed_.restart();
-      if (holdTimer_) {
-        holdTimer_->start();
-      }
+      holdTimer_->start(kHoldDelayMs);
       event->accept();
       return;
     }
@@ -1069,21 +1038,19 @@ void ScatterPlotWidget::mouseReleaseEvent(QMouseEvent* event) {
 
 void ScatterPlotWidget::keyPressEvent(QKeyEvent* event) {
   const int key = event->key();
-  if (key == Qt::Key_Return || key == Qt::Key_Enter) {
-    const int sel = indexOfKey(selectedKey_);
-    if (sel >= 0) {
-      emitDetailFor(sel);
-      event->accept();
-      return;
-    }
-  } else if (key == Qt::Key_Space) {
-    const int sel = indexOfKey(selectedKey_);
-    if (sel >= 0) {
-      toggleFocusWithUndo(sel);
-      event->accept();
-      return;
-    }
-  } else if (key == Qt::Key_Escape && !toastText_.isEmpty()) {
+  const bool prev = key == Qt::Key_Left || key == Qt::Key_Up;
+  const bool next = key == Qt::Key_Right || key == Qt::Key_Down;
+  const bool enter = key == Qt::Key_Return || key == Qt::Key_Enter;
+  if (prev || next || enter || key == Qt::Key_Space) {
+    keyboardFocusVisible_ = true;
+    selectByImpact(prev ? -1 : next ? 1 : 0);
+    update();
+    event->accept();
+    if (enter) emitDetailFor(indexOfKey(selectedKey_));
+    if (key == Qt::Key_Space && !event->isAutoRepeat()) toggleFocusWithUndo(indexOfKey(selectedKey_));
+    return;
+  }
+  if (key == Qt::Key_Escape && !toastText_.isEmpty()) {
     hideToast();
     event->accept();
     return;
@@ -1093,10 +1060,8 @@ void ScatterPlotWidget::keyPressEvent(QKeyEvent* event) {
 
 void ScatterPlotWidget::contextMenuEvent(QContextMenuEvent* event) {
   cancelHold();
-  int hit = hitTestDots(plotted_, QPointF(event->pos()));
-  if (hit < 0 && event->reason() == QContextMenuEvent::Keyboard) {
-    hit = indexOfKey(selectedKey_);
-  }
+  const int hit = event->reason() == QContextMenuEvent::Keyboard
+                      ? indexOfKey(selectedKey_) : hitTestDots(plotted_, QPointF(event->pos()));
   if (hit < 0 || hit >= static_cast<int>(data_.size())) {
     QWidget::contextMenuEvent(event);
     return;
@@ -1120,17 +1085,36 @@ void ScatterPlotWidget::contextMenuEvent(QContextMenuEvent* event) {
   }
 }
 
+void ScatterPlotWidget::hideEvent(QHideEvent* event) {
+  cancelHold();
+  setHovered(-1);
+  QWidget::hideEvent(event);
+}
+
+void ScatterPlotWidget::focusInEvent(QFocusEvent* event) {
+  QWidget::focusInEvent(event);
+  const auto reason = event->reason();
+  keyboardFocusVisible_ = reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason ||
+                          reason == Qt::ShortcutFocusReason;
+  if (keyboardFocusVisible_) {
+    selectByImpact(0);
+    update();
+  }
+}
+
 void ScatterPlotWidget::focusOutEvent(QFocusEvent* event) {
-  update();  // drop the selection ring
+  cancelHold();
+  if (keyboardFocusVisible_) {
+    keyboardFocusVisible_ = false;
+    update();
+  }
   QWidget::focusOutEvent(event);
 }
 
 void ScatterPlotWidget::leaveEvent(QEvent* event) {
   cancelHold();
   if (hoveredIdx_ >= 0 || !hoveredGroup_.empty()) {
-    hoveredIdx_ = -1;
-    hoveredGroup_.clear();
-    unsetCursor();
+    setHovered(-1);
     update();
   }
   QWidget::leaveEvent(event);

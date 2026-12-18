@@ -55,6 +55,9 @@ class MainWindow : public QMainWindow {
 
  protected:
   void closeEvent(QCloseEvent* event) override;
+  void showEvent(QShowEvent* event) override;
+  void changeEvent(QEvent* event) override;
+  bool eventFilter(QObject* watched, QEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
 
  private:
@@ -69,6 +72,8 @@ class MainWindow : public QMainWindow {
   void updatePracticeControlsVisibility();
   void updateBackupIndicator();
   void updateCompactToolbar();
+  void fitToolbarControls();
+  void resetDisplayButton();
   void openDisplayMenu();
   void openDataDialog();
   void refreshDataDialog();
@@ -143,6 +148,7 @@ class MainWindow : public QMainWindow {
   QComboBox* targetAccCombo_ = nullptr;
   QPushButton* retryTbBtn_ = nullptr;
   QPushButton* nextTbBtn_ = nullptr;
+  QPointer<QWidget> displayPopup_;
   QPushButton* displayBtn_ = nullptr;
   QPushButton* brandBtn_ = nullptr;
   QPushButton* practiceNavBtn_ = nullptr;

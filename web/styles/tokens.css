@@ -13,7 +13,9 @@
   --key-border: #d2d2d6;
   --key-ink: #3a3a3c;
   --accent: #e8892f;
-  --accent-ink: #ffffff;
+  --accent-ink: #1d1d1f;
+  --accent-text: #a44e09;
+  --toolbar-h: 52px;
   --err: #d33a3a;
   --err-soft: #fbe1e1;
   --focus-soft: #fff0d9;
@@ -56,6 +58,7 @@
     --key-ink: #d6d6da;
     --accent: #f0953a;
     --accent-ink: #1a1a1a;
+    --accent-text: #f0953a;
     --err: #ff6b6b;
     --err-soft: #4a2224;
     --focus-soft: rgba(240, 149, 58, 0.16);
@@ -94,6 +97,7 @@
   --key-ink: #d6d6da;
   --accent: #f0953a;
   --accent-ink: #1a1a1a;
+  --accent-text: #f0953a;
   --err: #ff6b6b;
   --err-soft: #4a2224;
   --focus-soft: rgba(240, 149, 58, 0.16);

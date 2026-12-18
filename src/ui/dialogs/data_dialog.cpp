@@ -27,6 +27,8 @@
 #include <QVariant>
 #include <QVBoxLayout>
 
+#include <QLocale>
+
 #include <algorithm>
 #include <cstddef>
 #include <exception>
@@ -131,6 +133,26 @@ void DataDialog::setupUi() {
   };
   addDivider();
 
+  // Backup & restore comes first: it protects the user's data; analysis exports are secondary.
+  backupTitle_ = new QLabel(this);
+  backupTitle_->setProperty("role", QStringLiteral("title"));
+  root->addWidget(backupTitle_);
+  backupDesc_ = new QLabel(this);
+  backupDesc_->setWordWrap(true);
+  backupDesc_->setProperty("role", QStringLiteral("muted"));
+  root->addWidget(backupDesc_);
+
+  auto* bkRow = new QHBoxLayout();
+  bkRow->setSpacing(10);
+  exportBackupBtn_ = new QPushButton(this);
+  importBackupBtn_ = new QPushButton(this);
+  bkRow->addWidget(exportBackupBtn_);
+  bkRow->addWidget(importBackupBtn_);
+  bkRow->addStretch(1);
+  root->addLayout(bkRow);
+
+  addDivider();
+
   analysisTitle_ = new QLabel(this);
   analysisTitle_->setProperty("role", QStringLiteral("title"));
   root->addWidget(analysisTitle_);
@@ -148,24 +170,6 @@ void DataDialog::setupUi() {
   analysisRow->addStretch(1);
   root->addLayout(analysisRow);
 
-  addDivider();
-
-  backupTitle_ = new QLabel(this);
-  backupTitle_->setProperty("role", QStringLiteral("title"));
-  root->addWidget(backupTitle_);
-  backupDesc_ = new QLabel(this);
-  backupDesc_->setWordWrap(true);
-  backupDesc_->setProperty("role", QStringLiteral("muted"));
-  root->addWidget(backupDesc_);
-
-  auto* bkRow = new QHBoxLayout();
-  bkRow->setSpacing(10);
-  exportBackupBtn_ = new QPushButton(this);
-  importBackupBtn_ = new QPushButton(this);
-  bkRow->addWidget(exportBackupBtn_);
-  bkRow->addWidget(importBackupBtn_);
-  bkRow->addStretch(1);
-  root->addLayout(bkRow);
 
   statusLabel_ = new QLabel(this);
   statusLabel_->setTextFormat(Qt::PlainText);
@@ -236,23 +240,41 @@ void DataDialog::retranslateUi() {
 }
 
 void DataDialog::refreshInfo() {
+  constexpr int64_t kBackupNudgeMs = 7LL * 24 * 60 * 60 * 1000;
   int64_t totalKeys = 0;
   int unbacked = 0;
+  int64_t oldestUnbacked = std::numeric_limits<int64_t>::max();
   for (const auto& s : sessions_) {
     totalKeys += static_cast<int64_t>(s.events.size());
     if (s.startedAtMs > settings_.backupTsMs || unbackedPendingIds_.contains(s.id)) {
       ++unbacked;
+      oldestUnbacked = std::min(oldestUnbacked, s.startedAtMs);
     }
   }
   const auto n = static_cast<long long>(sessions_.size());
   QString summaryText;
   if (sessions_.empty()) {
     summaryText = L("No practice rounds yet.", "当前还没有练习记录。");
-  } else if (unbacked > 0) {
-    summaryText = L("%1 · %2 — %3 not backed up yet.", "共 %1、%2，其中 %3尚未备份。")
-                      .arg(sessionsText(n), keysText(totalKeys), sessionsText(unbacked));
   } else {
-    summaryText = L("%1 · %2 — all backed up.", "共 %1、%2，均已备份。").arg(sessionsText(n), keysText(totalKeys));
+    // backupTsMs is a watermark: every round started on or before it is inside a backup.
+    const QString totals = L("%1 · %2", "共 %1、%2").arg(sessionsText(n), keysText(totalKeys));
+    QString backupPart;
+    if (settings_.backupTsMs <= 0) {
+      backupPart = L("not backed up yet", "尚未备份");
+    } else {
+      const QDate d = QDateTime::fromMSecsSinceEpoch(settings_.backupTsMs).date();
+      const bool sameYear = d.year() == QDate::currentDate().year();
+      const QString dateStr =
+          I18n::instance().isChinese()
+              ? (sameYear ? QStringLiteral("%1 月 %2 日").arg(d.month()).arg(d.day())
+                          : QStringLiteral("%1 年 %2 月 %3 日").arg(d.year()).arg(d.month()).arg(d.day()))
+              : QLocale(QLocale::English).toString(d, sameYear ? QStringLiteral("MMM d") : QStringLiteral("MMM d, yyyy"));
+      backupPart = L("backed up through %1", "已备份至 %1").arg(dateStr);
+      if (unbacked > 0) {
+        backupPart += L(" (%1 not yet)", "（其中 %1未备份）").arg(sessionsText(unbacked));
+      }
+    }
+    summaryText = totals + QStringLiteral(" · ") + backupPart;
   }
   const QString where = dbPath_.isEmpty()
                             ? L("Stored in memory only for this session.", "本次会话仅保存在内存中。")
@@ -264,7 +286,11 @@ void DataDialog::refreshInfo() {
     button->setEnabled(canExport);
     button->setToolTip(canExport ? QString() : L("Nothing to export yet", "暂无练习记录可导出"));
   }
-  applyVariant(exportBackupBtn_, unbacked > 0 ? QStringLiteral("primary") : QString());
+  // Primary emphasis only when it really matters: rounds not written to the database, or rounds
+  // left unbacked for more than 7 days (same rule as the toolbar backup dot).
+  const bool stale = unbacked > 0 && QDateTime::currentMSecsSinceEpoch() - oldestUnbacked > kBackupNudgeMs;
+  const bool urgent = canExport && (!unbackedPendingIds_.empty() || stale);
+  applyVariant(exportBackupBtn_, urgent ? QStringLiteral("primary") : QString());
 }
 
 void DataDialog::refreshTheme() {

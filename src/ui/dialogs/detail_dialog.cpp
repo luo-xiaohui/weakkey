@@ -9,12 +9,14 @@
 
 #include <QEvent>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLayoutItem>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QScreen>
 #include <QShortcut>
 #include <QStyle>
 #include <QTextBrowser>
@@ -68,7 +70,7 @@ QString focusStateBadge(core::FocusState st, const ThemePalette& pal) {
       break;
     case core::FocusState::Active:
       bg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
-      fg = pal.accent;
+      fg = pal.accentText;
       break;
     case core::FocusState::Past:
       return {};
@@ -115,8 +117,16 @@ void DetailDialog::retranslateUi() {
 }
 
 void DetailDialog::setupUi() {
-  resize(680, 640);
-  setMinimumSize(560, 520);
+  // Cap the launch size to the usable screen height so 1366×768 @125% (≈574 px usable) never
+  // pushes the footer off-screen.
+  {
+    QScreen* scr = parentWidget() ? parentWidget()->screen() : nullptr;
+    if (scr == nullptr) scr = QGuiApplication::primaryScreen();
+    const int availH = scr ? scr->availableGeometry().height() : 800;
+    const int maxH = std::max(380, availH - 48);
+    setMinimumSize(560, std::min(520, maxH));
+    resize(680, std::min(640, maxH));
+  }
 
   auto* root = new QVBoxLayout(this);
   root->setContentsMargins(20, 16, 20, 16);
@@ -311,7 +321,12 @@ void DetailDialog::refreshNearby() {
   auto* label = new QLabel(L("Overlapping nearby:", "邻近重叠："), nearbyContainer_);
   label->setProperty("role", QStringLiteral("muted"));
   nearbyLayout_->addWidget(label);
+  // At most 6 chips keep the row inside the dialog width; the rest are summarised as "+N".
+  constexpr int kMaxNearbyChips = 6;
+  int shown = 0;
   for (const QString& key : nearbyKeys_) {
+    if (shown >= kMaxNearbyChips) break;
+    ++shown;
     auto* chip = new QPushButton(key, nearbyContainer_);
     chip->setCursor(Qt::PointingHandCursor);
     chip->setMaximumHeight(26);
@@ -323,6 +338,13 @@ void DetailDialog::refreshNearby() {
       navigateTo({isLetter_, key, std::move(nearby)});
     });
     nearbyLayout_->addWidget(chip);
+  }
+  if (const auto extra = nearbyKeys_.size() - shown; extra > 0) {
+    QStringList rest = nearbyKeys_.mid(shown);
+    auto* more = new QLabel(QStringLiteral("+%1").arg(extra), nearbyContainer_);
+    more->setProperty("role", QStringLiteral("muted"));
+    more->setToolTip(rest.join(QStringLiteral("  ")));
+    nearbyLayout_->addWidget(more);
   }
   nearbyLayout_->addStretch(1);
 }
@@ -377,7 +399,7 @@ void DetailDialog::loadKey() {
           " &nbsp;<span style='font-size:16px;font-weight:600;color:%4;'>%5</span>"
           " &nbsp;<span style='font-size:12px;color:%6;'>%7</span>%8")
           .arg(badgeBg,
-               pal.accent.name(),
+               pal.accentText.name(),
                htmlEsc(key),
                pal.text.name(),
                isLetter_ ? L("Letter detail", "字母详情") : L("Bigram detail", "组合详情"),
@@ -490,7 +512,7 @@ void DetailDialog::loadKey() {
               ".right { text-align: right; }"
               "a { color: %4; text-decoration: none; }"
               "</style>")
-              .arg(pal.text.name(), pal.textMuted.name(), pal.border.name(), pal.accent.name(),
+              .arg(pal.text.name(), pal.textMuted.name(), pal.border.name(), pal.accentText.name(),
                    ThemeManager::monoCss());
 
   if (isLetter_) {

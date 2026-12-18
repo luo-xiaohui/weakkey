@@ -29,7 +29,7 @@ export class CustomTextDialog {
     this.el.appendChild(desc);
 
     const textarea = document.createElement('textarea');
-    textarea.className = 'custom-ta';
+    textarea.className = 'custom-textarea';
     textarea.rows = 6;
     textarea.placeholder = t('custom.placeholder');
     textarea.value = this.draftText;

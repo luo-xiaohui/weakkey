@@ -5,17 +5,26 @@
 #include "ui/theme_manager.hpp"
 
 #include <QCheckBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScreen>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace weakkey::ui {
 
 CustomTextDialog::CustomTextDialog(const core::CustomTextRequest& initial, QWidget* parent) : QDialog(parent) {
-  setMinimumSize(560, 520);
-  resize(640, 600);
+  // Fit short laptop screens (e.g. 1366×768 @125% ≈ 574 px usable height) without clipping.
+  QScreen* scr = parent ? parent->screen() : nullptr;
+  if (scr == nullptr) scr = QGuiApplication::primaryScreen();
+  const int availH = scr ? scr->availableGeometry().height() : 800;
+  const int maxH = std::max(360, availH - 48);
+  setMinimumSize(560, std::min(460, maxH));
+  resize(640, std::min(600, maxH));
   auto* root = new QVBoxLayout(this);
   root->setContentsMargins(22, 20, 22, 18);
   root->setSpacing(10);

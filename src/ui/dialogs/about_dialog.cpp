@@ -88,7 +88,7 @@ AboutDialog::AboutDialog(const QString& dataLocation, QWidget* parent)
 
   iconLabel_ = new QLabel(this);
   iconLabel_->setAlignment(Qt::AlignCenter);
-  iconLabel_->setPixmap(appIconPixmap(128, devicePixelRatioF()));
+  iconLabel_->setPixmap(appIconPixmap(96, devicePixelRatioF()));
   root->addWidget(iconLabel_);
 
   nameLabel_ = new QLabel(QStringLiteral("WeakKey"), this);

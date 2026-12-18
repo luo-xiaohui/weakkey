@@ -10,6 +10,7 @@ export class DetailDialog {
     this.getManualList = getManualList;
     this.onTogglePin = onTogglePin;
     this.stack = [];
+    this.snapshot = null;
 
     this.el.addEventListener('keydown', (ev) => {
       if ((ev.key === 'Backspace' || (ev.altKey && ev.key === 'ArrowLeft')) && this.stack.length > 1) {
@@ -19,10 +20,12 @@ export class DetailDialog {
     });
     this.el.addEventListener('close', () => {
       this.stack = [];
+      this.snapshot = null;
     });
   }
 
-  open(isLetter, key) {
+  open(isLetter, key, snapshot = null) {
+    this.snapshot = snapshot;
     this.stack = [{ isLetter, key }];
     this._render();
     if (!this.el.open) this.el.showModal();
@@ -46,8 +49,8 @@ export class DetailDialog {
     const current = this.stack[this.stack.length - 1];
     if (!current) return;
     const { isLetter, key } = current;
-    const sessions = this.getSessions();
-    const impact = this.getImpact();
+    const sessions = (this.snapshot && this.snapshot.sessions) || this.getSessions();
+    const impact = (this.snapshot && this.snapshot.impact) || this.getImpact();
     const detail = buildItemDetail(sessions, isLetter, key);
     const impItem = isLetter ? impact.letters[key] : impact.bigrams[key];
     const manualList = this.getManualList(isLetter ? 'letter' : 'bigram');

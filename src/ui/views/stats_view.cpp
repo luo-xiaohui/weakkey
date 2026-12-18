@@ -12,33 +12,45 @@
 #include "ui/widgets/trend_chart.hpp"
 
 #include <QAbstractItemView>
+#include <QBoxLayout>
 #include <QComboBox>
 #include <QContextMenuEvent>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QEvent>
-#include <QKeyEvent>
-#include <QMenu>
+#include <QFontMetrics>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QSpinBox>
-#include <QSplitter>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QStyledItemDelegate>
-#include <QTabWidget>
 #include <QTableWidget>
-#include <QTextBrowser>
 #include <QTime>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QWheelEvent>
+#include <QtGlobal>
+
+// Shared Track 1 header: its QHoverEvent call uses a constructor deprecated in Qt 6.x.
+QT_WARNING_PUSH
+QT_WARNING_DISABLE_DEPRECATED
+#include "ui/control_metrics.hpp"
+QT_WARNING_POP
 
 #include <algorithm>
 #include <cmath>
@@ -58,19 +70,109 @@ constexpr int kMatrixBgRole = Qt::UserRole + 20;
 constexpr int kRecordIdRole = Qt::UserRole + 21;
 constexpr int kRecordHasDrillRole = Qt::UserRole + 22;
 const char* const kTrendMetricKey = "stats/trendMetric";
+const char* const kWheelTargetProp = "wkWheelTarget";
+constexpr int kFilterBarH = 32;
+constexpr int kNavItemH = 32;
+constexpr int kErrorsSideBySideMinW = 860;
 
-void bindSplitterState(QSplitter* split, const QString& key) {
-  const QByteArray saved = QSettings().value(key).toByteArray();
-  if (!saved.isEmpty()) {
-    split->restoreState(saved);
-  }
-  QObject::connect(split, &QSplitter::splitterMoved, split,
-                   [split, key]() {
-                     if (I18n::instance().isPersistEnabled()) {
-                       QSettings().setValue(key, split->saveState());
-                     }
-                   });
+// --pill token (not part of ThemePalette): selected nav item background.
+QColor pillColor(const ThemePalette& pal) {
+  return pal.dark ? QColor("#2f3034") : QColor("#ebebe8");
 }
+
+QFrame* makeCard(QWidget* parent, QVBoxLayout** layoutOut) {
+  auto* card = new QFrame(parent);
+  card->setProperty("card", true);
+  auto* lay = new QVBoxLayout(card);
+  lay->setContentsMargins(14, 12, 14, 12);
+  lay->setSpacing(8);
+  if (layoutOut) *layoutOut = lay;
+  return card;
+}
+
+QLabel* makeCardTitle(QWidget* parent) {
+  auto* title = new QLabel(parent);
+  title->setStyleSheet(QStringLiteral("font-size: 14px; font-weight: 600; background: transparent;"));
+  title->setMinimumWidth(40);
+  title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  return title;
+}
+
+QLabel* makeRichLabel(QWidget* parent) {
+  auto* label = new QLabel(parent);
+  label->setTextFormat(Qt::RichText);
+  label->setWordWrap(true);
+  label->setOpenExternalLinks(false);
+  label->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+  label->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+  label->setMinimumWidth(40);
+  return label;
+}
+
+// Natural vertical scroll page: one outer scroll area per tab, no nested scroll bars.
+QScrollArea* makeScrollPage(QWidget* parent, QWidget** contentOut, QVBoxLayout** layoutOut) {
+  auto* scroll = new QScrollArea(parent);
+  scroll->setWidgetResizable(true);
+  scroll->setFrameShape(QFrame::NoFrame);
+  scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  auto* content = new QWidget(scroll);
+  auto* lay = new QVBoxLayout(content);
+  lay->setContentsMargins(0, 0, 8, 8);
+  lay->setSpacing(12);
+  scroll->setWidget(content);
+  if (contentOut) *contentOut = content;
+  if (layoutOut) *layoutOut = lay;
+  return scroll;
+}
+
+// Thin horizontal share bar for the error-type distribution.
+class KindBar final : public QWidget {
+ public:
+  explicit KindBar(double fraction, QWidget* parent = nullptr) : QWidget(parent), fraction_(std::clamp(fraction, 0.0, 1.0)) {
+    setFixedHeight(8);
+    setMinimumWidth(60);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  }
+
+ protected:
+  void paintEvent(QPaintEvent* /*event*/) override {
+    const auto& pal = ThemeManager::instance().palette();
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    const QRectF r(0.0, 0.0, width(), height());
+    p.setBrush(pal.surfaceAlt);
+    p.drawRoundedRect(r, height() / 2.0, height() / 2.0);
+    if (fraction_ > 0.0) {
+      p.setBrush(pal.err);
+      p.drawRoundedRect(QRectF(0.0, 0.0, std::max<double>(height(), width() * fraction_), height()), height() / 2.0,
+                        height() / 2.0);
+    }
+  }
+
+ private:
+  double fraction_ = 0.0;
+};
+
+// Single-line label that elides instead of clipping (full text belongs in the tooltip).
+class ElidedLabel final : public QLabel {
+ public:
+  using QLabel::QLabel;
+  QSize minimumSizeHint() const override { return {16, QLabel::minimumSizeHint().height()}; }
+  QSize sizeHint() const override {
+    const QSize s = QLabel::sizeHint();
+    return {std::min(s.width(), 420), s.height()};
+  }
+
+ protected:
+  void paintEvent(QPaintEvent* /*event*/) override {
+    QPainter p(this);
+    const QRect r = contentsRect();
+    p.setPen(palette().color(foregroundRole()));
+    p.setFont(font());
+    p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter, fontMetrics().elidedText(text(), Qt::ElideRight, r.width()));
+  }
+};
 
 void repolishWidget(QWidget* w) {
   if (w && w->style()) {
@@ -189,7 +291,7 @@ QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal) {
   switch (st) {
     case core::FocusState::Active:
       bg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
-      fg = pal.accent;
+      fg = pal.accentText;
       break;
     case core::FocusState::Done:
       bg = ThemeManager::blendOver(pal.okSoft, pal.surface);
@@ -275,6 +377,33 @@ std::map<std::string, QString> computeTrendMap(const std::vector<core::SessionRe
   return out;
 }
 
+// Automatic focus the next round would use (empty during cold start or with no candidates).
+std::unordered_set<std::string> nextRoundAutoFocus(core::Mode mode, const std::vector<core::SessionRecord>& sessions,
+                                                   const core::ImpactModel& impact, core::HistoryCache* cache) {
+  const auto normal = std::count_if(sessions.begin(), sessions.end(),
+                                    [](const auto& s) { return core::trainingPolicy(s).contributesColdStart; });
+  if (normal < core::kColdSessions) return {};
+  const auto picked = core::AdaptiveEngine::selectAutoFocus(mode, sessions, impact, cache);
+  return {picked.begin(), picked.end()};
+}
+
+// Flags the `n` highest-impact points (impact > 0) so the plot can label them.
+void markTopImpact(std::vector<ScatterDatum>& data, std::size_t n) {
+  std::vector<std::size_t> order(data.size());
+  for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::sort(order.begin(), order.end(), [&data](std::size_t a, std::size_t b) { return data[a].impactSec > data[b].impactSec; });
+  for (std::size_t i = 0; i < std::min(n, order.size()); ++i) {
+    if (data[order[i]].impactSec > 0.0) data[order[i]].isTopImpact = true;
+  }
+}
+
+// Laid-out header height when available (minimumSizeHint() can overshoot by a line).
+int headerHeightOf(const QHeaderView* hh) {
+  if (hh == nullptr || hh->isHidden()) return 0;
+  if (hh->isVisible() && hh->height() > 0) return hh->height();
+  return std::max(hh->minimumHeight(), hh->sizeHint().height());
+}
+
 void configureDataTable(QTableWidget* tbl) {
   tbl->setEditTriggers(QAbstractItemView::NoEditTriggers);
   tbl->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -286,9 +415,18 @@ void configureDataTable(QTableWidget* tbl) {
   tbl->setShowGrid(false);
 }
 
+// Tables inside a scroll page expand to their full content height: no inner vertical scroll bar.
+void configureExpandedTable(QTableWidget* tbl) {
+  tbl->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  tbl->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+  tbl->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  tbl->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+}
+
 } // namespace
 
 StatsView::StatsView(QWidget* parent) : QWidget(parent) {
+  tabDirty_.fill(true);
   setupUi();
   // Theme switches only restyle colour-bearing rich text from cached results; charts repaint
   // themselves and keep their zoom / pinned state.
@@ -303,30 +441,41 @@ void StatsView::setDemoMode(bool demo) {
 }
 
 void StatsView::retranslateUi() {
-  rangeLabel_->setText(L("Range", "范围"));
-  modeLabel_->setText(L("Mode", "模式"));
   const core::StatsRange ranges[] = {core::StatsRange::All, core::StatsRange::Today, core::StatsRange::Last7Days,
                                      core::StatsRange::Last30Days, core::StatsRange::Last10Sessions,
                                      core::StatsRange::Last30Sessions};
   for (int i = 0; i < rangeCombo_->count() && i < 6; ++i) rangeCombo_->setItemText(i, fmt::statsRange(ranges[i]));
+  // First items explain themselves, so the bar needs no "Range / Mode" captions.
+  rangeCombo_->setItemText(0, L("All time", "全部时间"));
+  rangeCombo_->setToolTip(L("Time range", "时间范围"));
   modeCombo_->setItemText(0, L("All modes", "全部模式"));
   modeCombo_->setItemText(1, fmt::mode(core::Mode::Letter));
   modeCombo_->setItemText(2, fmt::mode(core::Mode::Bigram));
   modeCombo_->setItemText(3, fmt::mode(core::Mode::Test));
   modeCombo_->setItemText(4, fmt::mode(core::Mode::Custom));
-  resetFilterBtn_->setText(L("Reset filters", "重置筛选"));
+  modeCombo_->setToolTip(L("Practice mode", "练习模式"));
+  resetFilterBtn_->setText(L("Reset", "重置"));
+  resetFilterBtn_->setToolTip(L("Back to all time · all modes", "恢复为全部时间 · 全部模式"));
+  filterCountLabel_->setToolTip(L("Rounds matching the filters", "符合筛选条件的组数"));
+
   const char* tabKeys[] = {"stats.tab.overview", "stats.tab.trend", "stats.tab.letters",
                            "stats.tab.bigrams", "stats.tab.errors", "stats.tab.records"};
-  for (int i = 0; i < tabs_->count() && i < 6; ++i) tabs_->setTabText(i, T(tabKeys[i]));
+  for (int i = 0; i < statsNav_->count() && i < kTabCount; ++i) {
+    if (QListWidgetItem* item = statsNav_->item(i)) {
+      item->setText(T(tabKeys[i]));
+      item->setToolTip(QStringLiteral("%1  (Ctrl+Shift+%2)").arg(T(tabKeys[i])).arg(i + 1));
+    }
+  }
+  navHint_->setText(L("Esc to practice", "Esc 返回练习"));
+  syncNavFonts();
 
-  trendMetricLabel_->setText(L("Metric", "指标"));
   trendMetricCombo_->setItemText(0, QStringLiteral("WPM"));
   trendMetricCombo_->setItemText(1, L("Accuracy", "准确率"));
   trendMetricCombo_->setItemText(2, T("metric.rhythm_iqr"));
   trendMetricCombo_->setItemText(3, T("metric.word_initial"));
-  trendBasisLabel_->setText(L("Basis", "口径"));
-  trendBasisCombo_->setItemText(0, T("metric.full_session"));
-  trendBasisCombo_->setItemText(1, T("metric.probe"));
+  trendMetricCombo_->setToolTip(L("Metric", "指标"));
+  trendBasisCombo_->setItemText(0, L("Basis: %1", "口径：%1").arg(T("metric.full_session")));
+  trendBasisCombo_->setItemText(1, L("Basis: %1", "口径：%1").arg(T("metric.probe")));
   trendBasisCombo_->setToolTip(L("Full Session: every character of the round.\nProbe Only: just the random common words mixed "
                                  "into focused rounds — a fairer view of real progress (WPM / accuracy only).",
                                  "整组：整组所有字符\n探针：只算重点组里随机常用词部分，更能反映真实进步（仅影响 WPM / 准确率）"));
@@ -338,8 +487,16 @@ void StatsView::retranslateUi() {
         "<br><b>词首停顿</b>：每个词第一个字母比词内字母多停顿的时间。"));
   trendResetZoomBtn_->setText(L("Reset view", "重置视图"));
   updateTrendHint();
-  minBigramLabel_->setText(L("Min samples", "样本数下限"));
+
+  letterMapTitle_->setText(L("Letter map", "字母分布"));
+  letterTableTitle_->setText(L("All letters", "全部字母"));
+  bigramMapTitle_->setText(L("Bigram map · top 40 by impact", "组合分布 · 影响前 40 项"));
+  bigramTableTitle_->setText(L("Bigram details", "组合明细"));
+  minBigramLabel_->setText(L("Samples ≥", "样本 ≥"));
   minBigramNSpin_->setSuffix(I18n::instance().isChinese() ? QStringLiteral(" 次") : QStringLiteral("×"));
+  minBigramNSpin_->setToolTip(L("Only bigrams typed at least this many times", "只显示样本数不少于此值的组合"));
+
+  errorKindsTitle_->setText(L("Error types", "错误类型"));
   matrixTitle_->setText(L("Confusion matrix (rows = expected top 12 · columns = typed top 10 + other)",
                           "错键矩阵（行 = 应打 Top 12 · 列 = 实打 Top 10 + 其他）"));
   matrixCornerLabel_->setText(L("typed →\nexpected ↓", "实打 →\n应打 ↓"));
@@ -353,22 +510,64 @@ void StatsView::retranslateUi() {
   recordsPrevBtn_->setText(L("Previous", "上一页"));
   recordsNextBtn_->setText(L("Next", "下一页"));
 
+  progressTitle_->setText(L("Progress", "进步对比"));
+  focusTitle_->setText(L("Focus progress", "攻破进度"));
+  bnLetterTitle_->setText(L("Letters to work on", "最该练的字母"));
+  bnBigramTitle_->setText(L("Bigrams to work on", "最该练的组合"));
+  errMixTitle_->setText(L("Error mix", "最近错误分布"));
+
   firstRunStartBtn_->setText(L("Start practicing", "开始练习"));
   firstRunDemoBtn_->setText(T("demo.try_sample"));
   firstRunDemoBtn_->setToolTip(L("Loads a synthetic two-week history in memory only — nothing is written to your data.",
                                  "在内存中载入两周的合成示例记录，不会写入你的本地数据。"));
+  refitFilterControls();
+  updateNavWidth();
   // Re-render every data-driven view from the cached snapshot (no recomputation of the filter).
   repopulateViews();
 }
 
 void StatsView::setCurrentTab(int index) {
-  if (tabs_ && index >= 0 && index < tabs_->count()) {
-    tabs_->setCurrentIndex(index);
+  if (statsNav_ && index >= 0 && index < kTabCount) {
+    selectTab(index, /*silent=*/false);
   }
 }
 
 int StatsView::currentTab() const {
-  return tabs_ ? tabs_->currentIndex() : 0;
+  return statsNav_ ? std::max(0, statsNav_->currentRow()) : 0;
+}
+
+void StatsView::selectTab(int index, bool silent) {
+  index = std::clamp(index, 0, kTabCount - 1);
+  if (silent) {
+    const QSignalBlocker block(statsNav_);
+    statsNav_->setCurrentRow(index);
+    pages_->setCurrentIndex(index);
+    syncNavFonts();
+    return;
+  }
+  // Non-silent: currentRowChanged switches the page, refreshes it lazily and persists the tab.
+  if (statsNav_->currentRow() != index) {
+    statsNav_->setCurrentRow(index);
+  } else {
+    pages_->setCurrentIndex(index);
+    refreshTabIfDirty(index);
+  }
+}
+
+void StatsView::syncNavFonts() {
+  for (int i = 0; i < statsNav_->count(); ++i) {
+    if (QListWidgetItem* item = statsNav_->item(i)) {
+      QFont f = statsNav_->font();
+      f.setBold(i == statsNav_->currentRow());
+      item->setFont(f);
+    }
+  }
+}
+
+void StatsView::emitFilterChanges() {
+  emit filterSettingsChanged(settings_.statsRange, QString::fromStdString(settings_.statsMode),
+                             QString::fromStdString(settings_.statsTab), settings_.minBigramN);
+  emit settingsChanged(settings_);
 }
 
 void StatsView::setupUi() {
@@ -383,11 +582,11 @@ void StatsView::setupUi() {
   auto* pageOuter = new QHBoxLayout(pageHost);
   pageOuter->setContentsMargins(0, 0, 0, 0);
   auto* col = new QWidget(pageHost);
-  col->setMaximumWidth(1120);
+  col->setMaximumWidth(1280);
   col->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-  auto* root = new QVBoxLayout(col);
-  root->setContentsMargins(0, 0, 0, 0);
-  root->setSpacing(12);
+  auto* body = new QHBoxLayout(col);
+  body->setContentsMargins(0, 0, 0, 0);
+  body->setSpacing(16);
   pageOuter->addStretch(1);
   pageOuter->addWidget(col, 100);
   pageOuter->addStretch(1);
@@ -437,363 +636,93 @@ void StatsView::setupUi() {
     connect(firstRunDemoBtn_, &QPushButton::clicked, this, &StatsView::exploreDemoRequested);
   }
 
-  // Top filter bar
-  auto* filterRow = new QHBoxLayout();
-  filterRow->setSpacing(10);
+  // ---- Left: 6-item vertical navigation + faint Esc hint ----
+  auto* navCol = new QVBoxLayout();
+  navCol->setContentsMargins(0, 0, 0, 0);
+  navCol->setSpacing(0);
+  statsNav_ = new QListWidget(col);
+  statsNav_->setObjectName(QStringLiteral("statsNav"));
+  statsNav_->setFrameShape(QFrame::NoFrame);
+  statsNav_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  statsNav_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  statsNav_->setSelectionMode(QAbstractItemView::SingleSelection);
+  statsNav_->setUniformItemSizes(true);
+  statsNav_->setCursor(Qt::PointingHandCursor);
+  for (int i = 0; i < kTabCount; ++i) {
+    auto* item = new QListWidgetItem(statsNav_);
+    item->setSizeHint(QSize(0, kNavItemH));
+  }
+  statsNav_->setFixedHeight(kTabCount * (kNavItemH + 2) + 4);
+  navCol->addWidget(statsNav_);
+  navCol->addStretch(1);
+  navHint_ = new QLabel(col);
+  navHint_->setProperty("role", QStringLiteral("faint"));
+  navHint_->setWordWrap(true);
+  navHint_->setContentsMargins(12, 0, 0, 2);
+  repolishWidget(navHint_);
+  navCol->addWidget(navHint_);
+  body->addLayout(navCol);
 
-  rangeLabel_ = new QLabel(col);
-  filterRow->addWidget(rangeLabel_);
-  rangeCombo_ = new QComboBox(col);
+  // ---- Right: one-line filter bar + page stack ----
+  auto* right = new QVBoxLayout();
+  right->setContentsMargins(0, 0, 0, 0);
+  right->setSpacing(8);
+  body->addLayout(right, 1);
+
+  auto* filterBar = new QWidget(col);
+  filterBar->setFixedHeight(kFilterBarH);
+  auto* filterRow = new QHBoxLayout(filterBar);
+  filterRow->setContentsMargins(0, 0, 0, 0);
+  filterRow->setSpacing(8);
+  rangeCombo_ = new QComboBox(filterBar);
   for (auto r : {core::StatsRange::All, core::StatsRange::Today, core::StatsRange::Last7Days,
                  core::StatsRange::Last30Days, core::StatsRange::Last10Sessions, core::StatsRange::Last30Sessions}) {
     rangeCombo_->addItem(QString(), static_cast<int>(r));
   }
   filterRow->addWidget(rangeCombo_);
-
-  filterRow->addSpacing(8);
-  modeLabel_ = new QLabel(col);
-  filterRow->addWidget(modeLabel_);
-  modeCombo_ = new QComboBox(col);
+  modeCombo_ = new QComboBox(filterBar);
   for (const char* m : {"all", "letter", "bigram", "test", "custom"}) {
     modeCombo_->addItem(QString(), QString::fromLatin1(m));
   }
   filterRow->addWidget(modeCombo_);
-
   filterRow->addStretch(1);
-
-  filterCountLabel_ = new QLabel(col);
+  filterCountLabel_ = new QLabel(filterBar);
   filterCountLabel_->setProperty("role", QStringLiteral("muted"));
   repolishWidget(filterCountLabel_);
   filterRow->addWidget(filterCountLabel_);
-
-  resetFilterBtn_ = new QPushButton(col);
+  resetFilterBtn_ = new QPushButton(filterBar);
   resetFilterBtn_->setProperty("variant", QStringLiteral("ghost"));
   resetFilterBtn_->setCursor(Qt::PointingHandCursor);
+  resetFilterBtn_->setMaximumHeight(kFilterBarH);
   resetFilterBtn_->setVisible(false);
   repolishWidget(resetFilterBtn_);
   filterRow->addWidget(resetFilterBtn_);
+  right->addWidget(filterBar);
 
-  root->addLayout(filterRow);
+  pages_ = new QStackedWidget(col);
+  right->addWidget(pages_, 1);
+  pages_->addWidget(buildOverviewPage());
+  pages_->addWidget(buildTrendPage());
+  pages_->addWidget(buildLettersPage());
+  pages_->addWidget(buildBigramsPage());
+  pages_->addWidget(buildErrorsPage());
+  pages_->addWidget(buildRecordsPage());
+  statsNav_->setCurrentRow(0);
 
-  // 6-Tab QTabWidget
-  tabs_ = new QTabWidget(col);
-  root->addWidget(tabs_, 1);
-
-  // Tab 0: 总览
-  auto* overviewTab = new QWidget(tabs_);
-  auto* ovOuter = new QVBoxLayout(overviewTab);
-  ovOuter->setContentsMargins(12, 12, 12, 12);
-  overviewStack_ = new QStackedWidget(overviewTab);
-  ovOuter->addWidget(overviewStack_);
-
-  auto* ovPage = new QWidget(overviewStack_);
-  auto* ovLayout = new QVBoxLayout(ovPage);
-  ovLayout->setContentsMargins(0, 0, 0, 0);
-  ovLayout->setSpacing(8);
-  auto* tileRow = new QHBoxLayout();
-  tileRow->setSpacing(8);
-  for (int i = 0; i < 5; ++i) {
-    auto* tile = new MetricTile(QString(), ovPage);
-    tileRow->addWidget(tile, 1);
-    overviewTiles_.push_back(tile);
-  }
-  ovLayout->addLayout(tileRow);
-  overviewBrowser_ = new QTextBrowser(ovPage);
-  overviewBrowser_->setOpenLinks(false);
-  overviewBrowser_->setFrameShape(QFrame::NoFrame);
-  overviewBrowser_->setProperty("borderless", true);
-  repolishWidget(overviewBrowser_);
-  ovLayout->addWidget(overviewBrowser_, 1);
-  overviewStack_->addWidget(ovPage);
-
-  // First-run / empty-filter guidance
-  auto* emptyPage = new QWidget(overviewStack_);
-  auto* emptyLay = new QVBoxLayout(emptyPage);
-  emptyLay->setContentsMargins(24, 24, 24, 24);
-  emptyLay->setSpacing(10);
-  emptyLay->addStretch(1);
-  emptyTitle_ = new QLabel(emptyPage);
-  emptyTitle_->setAlignment(Qt::AlignCenter);
-  emptyTitle_->setProperty("role", QStringLiteral("title"));
-  emptyBody_ = new QLabel(emptyPage);
-  emptyBody_->setAlignment(Qt::AlignCenter);
-  emptyBody_->setWordWrap(true);
-  emptyBody_->setProperty("role", QStringLiteral("muted"));
-  emptyActionBtn_ = new QPushButton(emptyPage);
-  emptyActionBtn_->setProperty("variant", QStringLiteral("primary"));
-  emptyActionBtn_->setCursor(Qt::PointingHandCursor);
-  repolishWidget(emptyTitle_);
-  repolishWidget(emptyBody_);
-  repolishWidget(emptyActionBtn_);
-  emptyLay->addWidget(emptyTitle_);
-  emptyLay->addWidget(emptyBody_);
-  emptyLay->addWidget(emptyActionBtn_, 0, Qt::AlignHCenter);
-  emptyLay->addStretch(2);
-  overviewStack_->addWidget(emptyPage);
-  tabs_->addTab(overviewTab, QString());
-
-  // Tab 1: 趋势
-  auto* trendTab = new QWidget(tabs_);
-  auto* trLayout = new QVBoxLayout(trendTab);
-  trLayout->setContentsMargins(12, 12, 12, 12);
-  trLayout->setSpacing(10);
-
-  auto* trTop = new QHBoxLayout();
-  trTop->setSpacing(8);
-  trendMetricLabel_ = new QLabel(trendTab);
-  trTop->addWidget(trendMetricLabel_);
-  trendMetricCombo_ = new QComboBox(trendTab);
-  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::Wpm));
-  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::Accuracy));
-  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::RhythmIqr));
-  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::WordInitial));
-  trTop->addWidget(trendMetricCombo_);
-  trendHelpIcon_ = new QLabel(QStringLiteral("?"), trendTab);
-  trendHelpIcon_->setObjectName(QStringLiteral("trendHelpIcon"));
-  trendHelpIcon_->setAlignment(Qt::AlignCenter);
-  trendHelpIcon_->setFixedSize(18, 18);
-  trendHelpIcon_->setCursor(Qt::WhatsThisCursor);
-  trTop->addWidget(trendHelpIcon_);
-  trTop->addSpacing(6);
-  trendBasisLabel_ = new QLabel(trendTab);
-  trTop->addWidget(trendBasisLabel_);
-  trendBasisCombo_ = new QComboBox(trendTab);
-  trendBasisCombo_->addItem(QString(), QStringLiteral("all"));
-  trendBasisCombo_->addItem(QString(), QStringLiteral("probe"));
-  trTop->addWidget(trendBasisCombo_);
-  trTop->addSpacing(6);
-  trendHintLabel_ = new QLabel(trendTab);
-  trendHintLabel_->setProperty("role", QStringLiteral("muted"));
-  trendHintLabel_->setMinimumWidth(40);
-  trendHintLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  repolishWidget(trendHintLabel_);
-  trTop->addWidget(trendHintLabel_, 1);
-
-  trendRangeLabel_ = new QLabel(trendTab);
-  trendRangeLabel_->setProperty("role", QStringLiteral("muted"));
-  repolishWidget(trendRangeLabel_);
-  trTop->addWidget(trendRangeLabel_);
-
-  trendResetZoomBtn_ = new QPushButton(trendTab);
-  trendResetZoomBtn_->setProperty("variant", QStringLiteral("ghost"));
-  trendResetZoomBtn_->setCursor(Qt::PointingHandCursor);
-  trendResetZoomBtn_->setVisible(false);
-  trendResetZoomBtn_->setEnabled(false);
-  repolishWidget(trendResetZoomBtn_);
-  trTop->addWidget(trendResetZoomBtn_);
-
-  trLayout->addLayout(trTop);
-
-  trendChart_ = new TrendChartWidget(trendTab);
-  trendChart_->setMinimumHeight(300);
-  trLayout->addWidget(trendChart_, 1);
-  tabs_->addTab(trendTab, QString());
-
-  // Tab 2: 字母
-  auto* lettersTab = new QWidget(tabs_);
-  auto* ltLayout = new QVBoxLayout(lettersTab);
-  ltLayout->setContentsMargins(12, 12, 12, 12);
-  ltLayout->setSpacing(8);
-
-  auto* ltSplit = new QSplitter(Qt::Vertical, lettersTab);
-  lettersSplit_ = ltSplit;
-  letterScatter_ = new ScatterPlotWidget(ltSplit);
-  letterScatter_->setMinimumHeight(250);
-  letterTable_ = new QTableWidget(ltSplit);
-  configureDataTable(letterTable_);
-  letterTable_->setProperty("clickableRows", true);
-  repolishWidget(letterTable_);
-  letterTable_->viewport()->setCursor(Qt::PointingHandCursor);
-  letterTable_->setProperty("savedSortCol", 6);
-  letterTable_->setProperty("savedSortOrder", static_cast<int>(Qt::DescendingOrder));
-  connect(letterTable_->horizontalHeader(), &QHeaderView::sortIndicatorChanged, this,
-          [this](int col, Qt::SortOrder order) {
-            if (col >= 0) {
-              letterTable_->setProperty("savedSortCol", col);
-              letterTable_->setProperty("savedSortOrder", static_cast<int>(order));
-            }
-          });
-  ltSplit->addWidget(letterScatter_);
-  ltSplit->addWidget(letterTable_);
-  ltSplit->setStretchFactor(0, 5);
-  ltSplit->setStretchFactor(1, 5);
-  ltLayout->addWidget(ltSplit, 1);
-  tabs_->addTab(lettersTab, QString());
-
-  // Tab 3: 组合
-  auto* bigramsTab = new QWidget(tabs_);
-  auto* bgLayout = new QVBoxLayout(bigramsTab);
-  bgLayout->setContentsMargins(12, 12, 12, 12);
-  bgLayout->setSpacing(8);
-
-  auto* bgTop = new QHBoxLayout();
-  minBigramLabel_ = new QLabel(bigramsTab);
-  bgTop->addWidget(minBigramLabel_);
-  minBigramNSpin_ = new QSpinBox(bigramsTab);
-  minBigramNSpin_->setRange(1, 200);
-  minBigramNSpin_->setValue(10);
-  minBigramNSpin_->setMinimumWidth(92);
-  bgTop->addWidget(minBigramNSpin_);
-  bgTop->addStretch(1);
-  bgLayout->addLayout(bgTop);
-
-  auto* bgSplit = new QSplitter(Qt::Vertical, bigramsTab);
-  bigramsSplit_ = bgSplit;
-  bigramScatter_ = new ScatterPlotWidget(bgSplit);
-  bigramScatter_->setMinimumHeight(250);
-  bigramTable_ = new QTableWidget(bgSplit);
-  configureDataTable(bigramTable_);
-  bigramTable_->setProperty("clickableRows", true);
-  repolishWidget(bigramTable_);
-  bigramTable_->viewport()->setCursor(Qt::PointingHandCursor);
-  bigramTable_->setProperty("savedSortCol", 6);
-  bigramTable_->setProperty("savedSortOrder", static_cast<int>(Qt::DescendingOrder));
-  connect(bigramTable_->horizontalHeader(), &QHeaderView::sortIndicatorChanged, this,
-          [this](int col, Qt::SortOrder order) {
-            if (col >= 0) {
-              bigramTable_->setProperty("savedSortCol", col);
-              bigramTable_->setProperty("savedSortOrder", static_cast<int>(order));
-            }
-          });
-  bgSplit->addWidget(bigramScatter_);
-  bgSplit->addWidget(bigramTable_);
-  bgSplit->setStretchFactor(0, 5);
-  bgSplit->setStretchFactor(1, 5);
-  bgLayout->addWidget(bgSplit, 1);
-  tabs_->addTab(bigramsTab, QString());
-
-  // Tab 4: 错误
-  auto* errorsTab = new QWidget(tabs_);
-  auto* erLayout = new QVBoxLayout(errorsTab);
-  erLayout->setContentsMargins(12, 12, 12, 12);
-  erLayout->setSpacing(10);
-
-  auto* erTopSplit = new QSplitter(Qt::Vertical, errorsTab);
-  errorsSplit_ = erTopSplit;
-  erTopSplit->setHandleWidth(12);
-  errorsSummaryBrowser_ = new QTextBrowser(erTopSplit);
-  errorsSummaryBrowser_->setOpenLinks(false);
-  errorsSummaryBrowser_->setFrameShape(QFrame::NoFrame);
-  errorsSummaryBrowser_->setProperty("borderless", true);
-  repolishWidget(errorsSummaryBrowser_);
-  errorsSummaryBrowser_->setMinimumHeight(180);
-
-  auto* erBottomSplit = new QSplitter(Qt::Horizontal, erTopSplit);
-  errorsBottomSplit_ = erBottomSplit;
-  erBottomSplit->setHandleWidth(12);
-  auto* mxBox = new QWidget(erBottomSplit);
-  auto* mxLayout = new QVBoxLayout(mxBox);
-  mxLayout->setContentsMargins(0, 4, 0, 0);
-  mxLayout->setSpacing(6);
-  matrixTitle_ = new QLabel(mxBox);
-  matrixTitle_->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px; padding-left: 2px;"));
-  matrixTitle_->setMinimumWidth(40);
-  matrixTitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  mxLayout->addWidget(matrixTitle_);
-  confusionMatrixTable_ = new QTableWidget(mxBox);
-  configureDataTable(confusionMatrixTable_);
-  confusionMatrixTable_->setShowGrid(true);
-  confusionMatrixTable_->setItemDelegate(new MatrixCellDelegate(confusionMatrixTable_));
-  confusionMatrixTable_->verticalHeader()->setMinimumWidth(48);
-  confusionMatrixTable_->horizontalHeader()->setMinimumHeight(36);
-  confusionMatrixTable_->installEventFilter(this);
-  matrixCornerLabel_ = new QLabel(confusionMatrixTable_);
-  matrixCornerLabel_->setAlignment(Qt::AlignCenter);
-  matrixCornerLabel_->setAttribute(Qt::WA_TransparentForMouseEvents);
-  mxLayout->addWidget(confusionMatrixTable_, 1);
-
-  auto* pairBox = new QWidget(erBottomSplit);
-  auto* pairLayout = new QVBoxLayout(pairBox);
-  pairLayout->setContentsMargins(0, 4, 0, 0);
-  pairLayout->setSpacing(6);
-  pairsTitle_ = new QLabel(pairBox);
-  pairsTitle_->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px; padding-left: 2px;"));
-  pairLayout->addWidget(pairsTitle_);
-  confusionPairsTable_ = new QTableWidget(pairBox);
-  configureDataTable(confusionPairsTable_);
-  pairLayout->addWidget(confusionPairsTable_, 1);
-
-  erBottomSplit->addWidget(mxBox);
-  erBottomSplit->addWidget(pairBox);
-  erBottomSplit->setStretchFactor(0, 6);
-  erBottomSplit->setStretchFactor(1, 4);
-
-  erTopSplit->addWidget(errorsSummaryBrowser_);
-  erTopSplit->addWidget(erBottomSplit);
-  erTopSplit->setStretchFactor(0, 4);
-  erTopSplit->setStretchFactor(1, 6);
-  erLayout->addWidget(erTopSplit, 1);
-  tabs_->addTab(errorsTab, QString());
-
-  // Tab 5: 记录
-  auto* recordsTab = new QWidget(tabs_);
-  auto* recLayout = new QVBoxLayout(recordsTab);
-  recLayout->setContentsMargins(12, 12, 12, 12);
-  recLayout->setSpacing(8);
-
-  recordsTable_ = new QTableWidget(recordsTab);
-  configureDataTable(recordsTable_);
-  recordsTable_->setProperty("clickableRows", true);
-  repolishWidget(recordsTable_);
-  recordsTable_->setContextMenuPolicy(Qt::DefaultContextMenu);
-  recordsTable_->installEventFilter(this);
-  recordsTable_->viewport()->installEventFilter(this);
-  recLayout->addWidget(recordsTable_, 1);
-
-  auto* pagerRow = new QHBoxLayout();
-  pagerRow->setSpacing(6);
-  recordReplayBtn_ = new QPushButton(recordsTab);
-  recordDrillBtn_ = new QPushButton(recordsTab);
-  recordDeleteBtn_ = new QPushButton(recordsTab);
-  for (QPushButton* b : {recordReplayBtn_, recordDrillBtn_, recordDeleteBtn_}) {
-    b->setProperty("variant", QStringLiteral("ghost"));
-    b->setCursor(Qt::PointingHandCursor);
-    b->setEnabled(false);
-    repolishWidget(b);
-    pagerRow->addWidget(b);
-  }
-  recordsHint_ = new QLabel(recordsTab);
-  recordsHint_->setProperty("role", QStringLiteral("muted"));
-  repolishWidget(recordsHint_);
-  pagerRow->addSpacing(6);
-  pagerRow->addWidget(recordsHint_);
-  pagerRow->addStretch(1);
-  recordsPrevBtn_ = new QPushButton(recordsTab);
-  recordsPageLabel_ = new QLabel(recordsTab);
-  recordsNextBtn_ = new QPushButton(recordsTab);
-  pagerRow->addWidget(recordsPrevBtn_);
-  pagerRow->addWidget(recordsPageLabel_);
-  pagerRow->addWidget(recordsNextBtn_);
-  pagerRow->addStretch(1);
-  recLayout->addLayout(pagerRow);
-  tabs_->addTab(recordsTab, QString());
-
-  auto emitFilterChanges = [this]() {
-    emit filterSettingsChanged(settings_.statsRange,
-                               QString::fromStdString(settings_.statsMode),
-                               QString::fromStdString(settings_.statsTab),
-                               settings_.minBigramN);
-    emit settingsChanged(settings_);
-  };
-
-  // Signal connections
-  connect(rangeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
-          [this, emitFilterChanges](int idx) {
-            settings_.statsRange = static_cast<core::StatsRange>(rangeCombo_->itemData(idx).toInt());
-            recordsPage_ = 0;
-            emitFilterChanges();
-            rebuildFilteredViews();
-          });
-
-  connect(modeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
-          [this, emitFilterChanges](int idx) {
-            settings_.statsMode = modeCombo_->itemData(idx).toString().toStdString();
-            recordsPage_ = 0;
-            emitFilterChanges();
-            rebuildFilteredViews();
-          });
-
-  connect(resetFilterBtn_, &QPushButton::clicked, this, [this, emitFilterChanges]() {
+  // ---- Signal connections ----
+  connect(rangeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+    settings_.statsRange = static_cast<core::StatsRange>(rangeCombo_->itemData(idx).toInt());
+    recordsPage_ = 0;
+    emitFilterChanges();
+    rebuildFilteredViews();
+  });
+  connect(modeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+    settings_.statsMode = modeCombo_->itemData(idx).toString().toStdString();
+    recordsPage_ = 0;
+    emitFilterChanges();
+    rebuildFilteredViews();
+  });
+  connect(resetFilterBtn_, &QPushButton::clicked, this, [this]() {
     settings_.statsRange = core::StatsRange::All;
     settings_.statsMode = "all";
     recordsPage_ = 0;
@@ -808,23 +737,13 @@ void StatsView::setupUi() {
     emitFilterChanges();
     rebuildFilteredViews();
   });
-
-  connect(tabs_, &QTabWidget::currentChanged, this, [this, emitFilterChanges](int idx) {
+  connect(statsNav_, &QListWidget::currentRowChanged, this, [this](int idx) {
+    if (idx < 0) return;
+    pages_->setCurrentIndex(idx);
+    syncNavFonts();
+    refreshTabIfDirty(idx);
     settings_.statsTab = tabIndexToName(idx);
     emitFilterChanges();
-  });
-
-  connect(overviewBrowser_, &QTextBrowser::anchorClicked, this, [this](const QUrl& url) {
-    const QString scheme = url.scheme();
-    const QString path = url.path();
-    if (scheme == QStringLiteral("detail")) {
-      const auto parts = path.split(QLatin1Char(':'));
-      if (parts.size() == 2) {
-        emit openDetailRequested(parts[0] == QStringLiteral("letter"), parts[1], {});
-      }
-    } else if (scheme == QStringLiteral("tab")) {
-      tabs_->setCurrentIndex(tabNameToIndex(path.toStdString()));
-    }
   });
 
   {
@@ -847,11 +766,6 @@ void StatsView::setupUi() {
     emit basisChanged(basis);
   });
   updateTrendHint();
-
-  bindSplitterState(lettersSplit_, QStringLiteral("stats/split/letters"));
-  bindSplitterState(bigramsSplit_, QStringLiteral("stats/split/bigrams"));
-  bindSplitterState(errorsSplit_, QStringLiteral("stats/split/errors"));
-  bindSplitterState(errorsBottomSplit_, QStringLiteral("stats/split/errorsBottom"));
 
   connect(emptyActionBtn_, &QPushButton::clicked, this, [this]() {
     if (!allSessions_.empty()) {
@@ -907,7 +821,6 @@ void StatsView::setupUi() {
           [this](const QString& key, const QStringList& nearby) {
             emit openDetailRequested(true, key, nearby);
           });
-
   connect(letterTable_, &QTableWidget::cellClicked, this, [this](int row, int /*col*/) {
     if (auto* item = letterTable_->item(row, 0)) {
       const QString key = item->data(kKeyIdRole).toString();
@@ -917,20 +830,19 @@ void StatsView::setupUi() {
     }
   });
 
-  connect(minBigramNSpin_, qOverload<int>(&QSpinBox::valueChanged), this,
-          [this, emitFilterChanges](int val) {
-            settings_.minBigramN = val;
-            emitFilterChanges();
-            populateBigramsTab(cachedAgg_, cachedImp_);
-          });
-
+  connect(minBigramNSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
+    settings_.minBigramN = val;
+    bigramShowAll_ = false;
+    emitFilterChanges();
+    populateBigramsTab(cachedAgg_, cachedImp_);
+    tabDirty_[3] = false;
+  });
   connect(bigramScatter_, &ScatterPlotWidget::itemToggledFocus, this,
           [this](const QString& key) { emit toggleManualFocusRequested(false, key); });
   connect(bigramScatter_, &ScatterPlotWidget::itemClicked, this,
           [this](const QString& key, const QStringList& nearby) {
             emit openDetailRequested(false, key, nearby);
           });
-
   connect(bigramTable_, &QTableWidget::cellClicked, this, [this](int row, int /*col*/) {
     if (auto* item = bigramTable_->item(row, 0)) {
       const QString key = item->data(kKeyIdRole).toString();
@@ -938,6 +850,10 @@ void StatsView::setupUi() {
         emit openDetailRequested(false, key, {});
       }
     }
+  });
+  connect(bigramShowAllBtn_, &QPushButton::clicked, this, [this]() {
+    bigramShowAll_ = !bigramShowAll_;
+    applyBigramRowLimit();
   });
 
   connect(recordsPrevBtn_, &QPushButton::clicked, this, [this]() {
@@ -950,6 +866,397 @@ void StatsView::setupUi() {
     ++recordsPage_;
     populateRecordsTab(cachedFiltered_);
   });
+}
+
+// Tab 0 · Overview: one natural scroll page (tiles + native rounded cards).
+QWidget* StatsView::buildOverviewPage() {
+  overviewStack_ = new QStackedWidget(pages_);
+
+  QWidget* content = nullptr;
+  QVBoxLayout* lay = nullptr;
+  auto* scroll = makeScrollPage(overviewStack_, &content, &lay);
+
+  auto* tileRow = new QHBoxLayout();
+  tileRow->setSpacing(8);
+  for (int i = 0; i < 5; ++i) {
+    auto* tile = new MetricTile(QString(), content);
+    tileRow->addWidget(tile, 1);
+    overviewTiles_.push_back(tile);
+  }
+  lay->addLayout(tileRow);
+
+  auto onLink = [this](const QString& link) { handleOverviewLink(link); };
+
+  QVBoxLayout* cl = nullptr;
+  progressCard_ = makeCard(content, &cl);
+  progressTitle_ = makeCardTitle(progressCard_);
+  progressBody_ = makeRichLabel(progressCard_);
+  progressNote_ = new QLabel(progressCard_);
+  progressNote_->setProperty("role", QStringLiteral("muted"));
+  progressNote_->setWordWrap(true);
+  repolishWidget(progressNote_);
+  cl->addWidget(progressTitle_);
+  cl->addWidget(progressBody_);
+  cl->addWidget(progressNote_);
+  lay->addWidget(progressCard_);
+
+  auto* focusCard = makeCard(content, &cl);
+  focusTitle_ = makeCardTitle(focusCard);
+  cl->addWidget(focusTitle_);
+  auto* focusRow = new QHBoxLayout();
+  focusRow->setSpacing(20);
+  focusLetterBody_ = makeRichLabel(focusCard);
+  focusBigramBody_ = makeRichLabel(focusCard);
+  focusRow->addWidget(focusLetterBody_, 1);
+  focusRow->addWidget(focusBigramBody_, 1);
+  cl->addLayout(focusRow);
+  lay->addWidget(focusCard);
+
+  auto* bnRow = new QHBoxLayout();
+  bnRow->setSpacing(12);
+  auto makeBnCard = [&](QLabel** title, QLabel** bodyLabel, QLabel** link) {
+    QVBoxLayout* bl = nullptr;
+    auto* card = makeCard(content, &bl);
+    *title = makeCardTitle(card);
+    *bodyLabel = makeRichLabel(card);
+    *link = makeRichLabel(card);
+    bl->addWidget(*title);
+    bl->addWidget(*bodyLabel);
+    bl->addStretch(1);
+    bl->addWidget(*link);
+    bnRow->addWidget(card, 1);
+  };
+  makeBnCard(&bnLetterTitle_, &bnLetterBody_, &bnLetterLink_);
+  makeBnCard(&bnBigramTitle_, &bnBigramBody_, &bnBigramLink_);
+  makeBnCard(&errMixTitle_, &errMixBody_, &errMixLink_);
+  lay->addLayout(bnRow);
+  lay->addStretch(1);
+
+  for (QLabel* l : {progressBody_, focusLetterBody_, focusBigramBody_, bnLetterBody_, bnLetterLink_, bnBigramBody_,
+                    bnBigramLink_, errMixBody_, errMixLink_}) {
+    connect(l, &QLabel::linkActivated, this, onLink);
+  }
+  overviewStack_->addWidget(scroll);
+
+  // First-run / empty-filter guidance
+  auto* emptyPage = new QWidget(overviewStack_);
+  auto* emptyLay = new QVBoxLayout(emptyPage);
+  emptyLay->setContentsMargins(24, 24, 24, 24);
+  emptyLay->setSpacing(10);
+  emptyLay->addStretch(1);
+  emptyTitle_ = new QLabel(emptyPage);
+  emptyTitle_->setAlignment(Qt::AlignCenter);
+  emptyTitle_->setProperty("role", QStringLiteral("title"));
+  emptyBody_ = new QLabel(emptyPage);
+  emptyBody_->setAlignment(Qt::AlignCenter);
+  emptyBody_->setWordWrap(true);
+  emptyBody_->setProperty("role", QStringLiteral("muted"));
+  emptyActionBtn_ = new QPushButton(emptyPage);
+  emptyActionBtn_->setProperty("variant", QStringLiteral("primary"));
+  emptyActionBtn_->setCursor(Qt::PointingHandCursor);
+  repolishWidget(emptyTitle_);
+  repolishWidget(emptyBody_);
+  repolishWidget(emptyActionBtn_);
+  emptyLay->addWidget(emptyTitle_);
+  emptyLay->addWidget(emptyBody_);
+  emptyLay->addWidget(emptyActionBtn_, 0, Qt::AlignHCenter);
+  emptyLay->addStretch(2);
+  overviewStack_->addWidget(emptyPage);
+  return overviewStack_;
+}
+
+// Tab 1 · Trend: fills the whole viewport (no outer scroll) so wheel zoom / swipe / pan / pin
+// never fight a scroll area.
+QWidget* StatsView::buildTrendPage() {
+  auto* trendTab = new QWidget(pages_);
+  auto* trLayout = new QVBoxLayout(trendTab);
+  trLayout->setContentsMargins(0, 0, 0, 0);
+  trLayout->setSpacing(8);
+
+  auto* trTop = new QHBoxLayout();
+  trTop->setSpacing(8);
+  trendMetricCombo_ = new QComboBox(trendTab);
+  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::Wpm));
+  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::Accuracy));
+  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::RhythmIqr));
+  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::WordInitial));
+  trTop->addWidget(trendMetricCombo_);
+  trendHelpIcon_ = new QLabel(QStringLiteral("?"), trendTab);
+  trendHelpIcon_->setObjectName(QStringLiteral("trendHelpIcon"));
+  trendHelpIcon_->setAlignment(Qt::AlignCenter);
+  trendHelpIcon_->setFixedSize(18, 18);
+  trendHelpIcon_->setCursor(Qt::WhatsThisCursor);
+  trTop->addWidget(trendHelpIcon_);
+  trendBasisCombo_ = new QComboBox(trendTab);
+  trendBasisCombo_->addItem(QString(), QStringLiteral("all"));
+  trendBasisCombo_->addItem(QString(), QStringLiteral("probe"));
+  trTop->addWidget(trendBasisCombo_);
+  trTop->addSpacing(4);
+  trendHintLabel_ = new QLabel(trendTab);
+  trendHintLabel_->setProperty("role", QStringLiteral("muted"));
+  trendHintLabel_->setMinimumWidth(40);
+  trendHintLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  repolishWidget(trendHintLabel_);
+  trTop->addWidget(trendHintLabel_, 1);
+  trendRangeLabel_ = new QLabel(trendTab);
+  trendRangeLabel_->setProperty("role", QStringLiteral("muted"));
+  repolishWidget(trendRangeLabel_);
+  trTop->addWidget(trendRangeLabel_);
+  trendResetZoomBtn_ = new QPushButton(trendTab);
+  trendResetZoomBtn_->setProperty("variant", QStringLiteral("ghost"));
+  trendResetZoomBtn_->setCursor(Qt::PointingHandCursor);
+  trendResetZoomBtn_->setMaximumHeight(kFilterBarH);
+  trendResetZoomBtn_->setVisible(false);
+  trendResetZoomBtn_->setEnabled(false);
+  repolishWidget(trendResetZoomBtn_);
+  trTop->addWidget(trendResetZoomBtn_);
+  trLayout->addLayout(trTop);
+
+  trendChart_ = new TrendChartWidget(trendTab);
+  trendChart_->setMinimumHeight(260);
+  trLayout->addWidget(trendChart_, 1);
+  return trendTab;
+}
+
+// Tab 2 · Letters: scatter card (comfortable height) + fully expanded 26-letter table card.
+QWidget* StatsView::buildLettersPage() {
+  QWidget* content = nullptr;
+  QVBoxLayout* lay = nullptr;
+  lettersScroll_ = makeScrollPage(pages_, &content, &lay);
+  lettersScroll_->viewport()->installEventFilter(this);
+
+  QVBoxLayout* cl = nullptr;
+  auto* mapCard = makeCard(content, &cl);
+  auto* head = new QHBoxLayout();
+  head->setSpacing(8);
+  letterMapTitle_ = makeCardTitle(mapCard);
+  head->addWidget(letterMapTitle_, 1);
+  letterChips_ = new QWidget(mapCard);
+  auto* chipLay = new QHBoxLayout(letterChips_);
+  chipLay->setContentsMargins(0, 0, 0, 0);
+  chipLay->setSpacing(6);
+  letterChips_->hide();
+  head->addWidget(letterChips_);
+  cl->addLayout(head);
+  letterScatter_ = new ScatterPlotWidget(mapCard);
+  letterScatter_->setFixedHeight(360);
+  cl->addWidget(letterScatter_);
+  lay->addWidget(mapCard);
+
+  auto* tableCard = makeCard(content, &cl);
+  letterTableTitle_ = makeCardTitle(tableCard);
+  cl->addWidget(letterTableTitle_);
+  letterTable_ = new QTableWidget(tableCard);
+  configureDataTable(letterTable_);
+  configureExpandedTable(letterTable_);
+  letterTable_->setProperty("clickableRows", true);
+  repolishWidget(letterTable_);
+  letterTable_->viewport()->setCursor(Qt::PointingHandCursor);
+  letterTable_->setProperty("savedSortCol", 6);
+  letterTable_->setProperty("savedSortOrder", static_cast<int>(Qt::DescendingOrder));
+  connect(letterTable_->horizontalHeader(), &QHeaderView::sortIndicatorChanged, this,
+          [this](int col, Qt::SortOrder order) {
+            if (col >= 0) {
+              letterTable_->setProperty("savedSortCol", col);
+              letterTable_->setProperty("savedSortOrder", static_cast<int>(order));
+            }
+          });
+  forwardWheelToOuterScroll(letterTable_, lettersScroll_);
+  cl->addWidget(letterTable_);
+  lay->addWidget(tableCard);
+  lay->addStretch(1);
+  return lettersScroll_;
+}
+
+// Tab 3 · Bigrams: "Samples ≥ N" lives in the scatter card header (no extra row); the table is
+// sorted on the full data but shows the first 60 rows until "Show all".
+QWidget* StatsView::buildBigramsPage() {
+  QWidget* content = nullptr;
+  QVBoxLayout* lay = nullptr;
+  bigramsScroll_ = makeScrollPage(pages_, &content, &lay);
+  bigramsScroll_->viewport()->installEventFilter(this);
+
+  QVBoxLayout* cl = nullptr;
+  auto* mapCard = makeCard(content, &cl);
+  auto* head = new QHBoxLayout();
+  head->setSpacing(8);
+  bigramMapTitle_ = makeCardTitle(mapCard);
+  head->addWidget(bigramMapTitle_, 1);
+  minBigramLabel_ = new QLabel(mapCard);
+  minBigramLabel_->setProperty("role", QStringLiteral("muted"));
+  repolishWidget(minBigramLabel_);
+  head->addWidget(minBigramLabel_);
+  minBigramNSpin_ = new QSpinBox(mapCard);
+  minBigramNSpin_->setRange(1, 200);
+  minBigramNSpin_->setValue(10);
+  head->addWidget(minBigramNSpin_);
+  bigramChips_ = new QWidget(mapCard);
+  auto* chipLay = new QHBoxLayout(bigramChips_);
+  chipLay->setContentsMargins(6, 0, 0, 0);
+  chipLay->setSpacing(6);
+  bigramChips_->hide();
+  head->addWidget(bigramChips_);
+  cl->addLayout(head);
+  bigramScatter_ = new ScatterPlotWidget(mapCard);
+  bigramScatter_->setFixedHeight(360);
+  cl->addWidget(bigramScatter_);
+  lay->addWidget(mapCard);
+
+  auto* tableCard = makeCard(content, &cl);
+  bigramTableTitle_ = makeCardTitle(tableCard);
+  cl->addWidget(bigramTableTitle_);
+  bigramTable_ = new QTableWidget(tableCard);
+  configureDataTable(bigramTable_);
+  configureExpandedTable(bigramTable_);
+  bigramTable_->setProperty("clickableRows", true);
+  repolishWidget(bigramTable_);
+  bigramTable_->viewport()->setCursor(Qt::PointingHandCursor);
+  bigramTable_->setProperty("savedSortCol", 6);
+  bigramTable_->setProperty("savedSortOrder", static_cast<int>(Qt::DescendingOrder));
+  connect(bigramTable_->horizontalHeader(), &QHeaderView::sortIndicatorChanged, this,
+          [this](int col, Qt::SortOrder order) {
+            if (col >= 0) {
+              bigramTable_->setProperty("savedSortCol", col);
+              bigramTable_->setProperty("savedSortOrder", static_cast<int>(order));
+            }
+          });
+  // Header sorting reorders the full row set; re-apply the 60-row window afterwards.
+  connect(bigramTable_->model(), &QAbstractItemModel::layoutChanged, this, [this]() { applyBigramRowLimit(); });
+  forwardWheelToOuterScroll(bigramTable_, bigramsScroll_);
+  cl->addWidget(bigramTable_);
+  bigramShowAllBtn_ = new QPushButton(tableCard);
+  bigramShowAllBtn_->setProperty("variant", QStringLiteral("ghost"));
+  bigramShowAllBtn_->setCursor(Qt::PointingHandCursor);
+  bigramShowAllBtn_->hide();
+  repolishWidget(bigramShowAllBtn_);
+  cl->addWidget(bigramShowAllBtn_, 0, Qt::AlignHCenter);
+  lay->addWidget(tableCard);
+  lay->addStretch(1);
+  return bigramsScroll_;
+}
+
+// Tab 4 · Errors: compact type-distribution bars, then matrix + common pairs side by side on
+// wide windows (6:4) and stacked on narrow ones — no splitters.
+QWidget* StatsView::buildErrorsPage() {
+  QWidget* content = nullptr;
+  QVBoxLayout* lay = nullptr;
+  errorsScroll_ = makeScrollPage(pages_, &content, &lay);
+  errorsScroll_->viewport()->installEventFilter(this);
+
+  QVBoxLayout* cl = nullptr;
+  auto* kindsCard = makeCard(content, &cl);
+  auto* head = new QHBoxLayout();
+  head->setSpacing(10);
+  errorKindsTitle_ = makeCardTitle(kindsCard);
+  errorKindsTitle_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+  head->addWidget(errorKindsTitle_);
+  errorKindsNote_ = new ElidedLabel(kindsCard);
+  errorKindsNote_->setProperty("role", QStringLiteral("muted"));
+  errorKindsNote_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  repolishWidget(errorKindsNote_);
+  head->addWidget(errorKindsNote_, 1);
+  cl->addLayout(head);
+  auto* kindsHost = new QWidget(kindsCard);
+  errorKindsGrid_ = new QGridLayout(kindsHost);
+  errorKindsGrid_->setContentsMargins(0, 0, 0, 0);
+  errorKindsGrid_->setHorizontalSpacing(12);
+  errorKindsGrid_->setVerticalSpacing(6);
+  cl->addWidget(kindsHost);
+  lay->addWidget(kindsCard);
+
+  auto* pairCard = makeCard(content, &cl);
+  auto* pairHost = new QWidget(pairCard);
+  errorsPairLayout_ = new QBoxLayout(QBoxLayout::LeftToRight, pairHost);
+  errorsPairLayout_->setContentsMargins(0, 0, 0, 0);
+  errorsPairLayout_->setSpacing(16);
+
+  auto* mxBox = new QWidget(pairHost);
+  auto* mxLayout = new QVBoxLayout(mxBox);
+  mxLayout->setContentsMargins(0, 0, 0, 0);
+  mxLayout->setSpacing(6);
+  matrixTitle_ = makeCardTitle(mxBox);
+  matrixTitle_->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px; background: transparent;"));
+  mxLayout->addWidget(matrixTitle_);
+  confusionMatrixTable_ = new QTableWidget(mxBox);
+  configureDataTable(confusionMatrixTable_);
+  configureExpandedTable(confusionMatrixTable_);
+  confusionMatrixTable_->setShowGrid(true);
+  confusionMatrixTable_->setItemDelegate(new MatrixCellDelegate(confusionMatrixTable_));
+  confusionMatrixTable_->verticalHeader()->setMinimumWidth(48);
+  confusionMatrixTable_->horizontalHeader()->setMinimumHeight(36);
+  confusionMatrixTable_->installEventFilter(this);
+  matrixCornerLabel_ = new QLabel(confusionMatrixTable_);
+  matrixCornerLabel_->setAlignment(Qt::AlignCenter);
+  matrixCornerLabel_->setAttribute(Qt::WA_TransparentForMouseEvents);
+  forwardWheelToOuterScroll(confusionMatrixTable_, errorsScroll_);
+  mxLayout->addWidget(confusionMatrixTable_);
+  mxLayout->addStretch(1);
+
+  auto* pairBox = new QWidget(pairHost);
+  auto* pairLayout = new QVBoxLayout(pairBox);
+  pairLayout->setContentsMargins(0, 0, 0, 0);
+  pairLayout->setSpacing(6);
+  pairsTitle_ = makeCardTitle(pairBox);
+  pairsTitle_->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px; background: transparent;"));
+  pairLayout->addWidget(pairsTitle_);
+  confusionPairsTable_ = new QTableWidget(pairBox);
+  configureDataTable(confusionPairsTable_);
+  configureExpandedTable(confusionPairsTable_);
+  confusionPairsTable_->installEventFilter(this);
+  forwardWheelToOuterScroll(confusionPairsTable_, errorsScroll_);
+  pairLayout->addWidget(confusionPairsTable_);
+  pairLayout->addStretch(1);
+
+  errorsPairLayout_->addWidget(mxBox, 6);
+  errorsPairLayout_->addWidget(pairBox, 4);
+  cl->addWidget(pairHost);
+  lay->addWidget(pairCard);
+  lay->addStretch(1);
+  return errorsScroll_;
+}
+
+// Tab 5 · Records: full-height table (no outer scroll) + one compact action / pager row.
+QWidget* StatsView::buildRecordsPage() {
+  auto* recordsTab = new QWidget(pages_);
+  auto* recLayout = new QVBoxLayout(recordsTab);
+  recLayout->setContentsMargins(0, 0, 0, 0);
+  recLayout->setSpacing(8);
+
+  recordsTable_ = new QTableWidget(recordsTab);
+  configureDataTable(recordsTable_);
+  recordsTable_->setProperty("clickableRows", true);
+  repolishWidget(recordsTable_);
+  recordsTable_->setContextMenuPolicy(Qt::DefaultContextMenu);
+  recordsTable_->installEventFilter(this);
+  recordsTable_->viewport()->installEventFilter(this);
+  recLayout->addWidget(recordsTable_, 1);
+
+  auto* pagerRow = new QHBoxLayout();
+  pagerRow->setSpacing(6);
+  recordReplayBtn_ = new QPushButton(recordsTab);
+  recordDrillBtn_ = new QPushButton(recordsTab);
+  recordDeleteBtn_ = new QPushButton(recordsTab);
+  for (QPushButton* b : {recordReplayBtn_, recordDrillBtn_, recordDeleteBtn_}) {
+    b->setProperty("variant", QStringLiteral("ghost"));
+    b->setCursor(Qt::PointingHandCursor);
+    b->setEnabled(false);
+    repolishWidget(b);
+    pagerRow->addWidget(b);
+  }
+  recordsHint_ = new QLabel(recordsTab);
+  recordsHint_->setProperty("role", QStringLiteral("muted"));
+  repolishWidget(recordsHint_);
+  pagerRow->addSpacing(6);
+  pagerRow->addWidget(recordsHint_);
+  pagerRow->addStretch(1);
+  recordsPrevBtn_ = new QPushButton(recordsTab);
+  recordsPageLabel_ = new QLabel(recordsTab);
+  recordsNextBtn_ = new QPushButton(recordsTab);
+  pagerRow->addWidget(recordsPrevBtn_);
+  pagerRow->addWidget(recordsPageLabel_);
+  pagerRow->addWidget(recordsNextBtn_);
+  recLayout->addLayout(pagerRow);
+  return recordsTab;
 }
 
 void StatsView::refreshData(
@@ -976,8 +1283,7 @@ void StatsView::refreshData(
     const QSignalBlocker b3(minBigramNSpin_);
     minBigramNSpin_->setValue(std::clamp(settings_.minBigramN, 1, 200));
 
-    const QSignalBlocker b4(tabs_);
-    tabs_->setCurrentIndex(tabNameToIndex(settings_.statsTab));
+    selectTab(tabNameToIndex(settings_.statsTab), /*silent=*/true);
 
     const QSignalBlocker b5(trendBasisCombo_);
     const int bIdx = trendBasisCombo_->findData(QString::fromStdString(settings_.basis));
@@ -1000,8 +1306,9 @@ void StatsView::jumpToRecord(const QString& sessionId) {
       break;
     }
   }
-  tabs_->setCurrentIndex(5);
+  selectTab(5, /*silent=*/false);
   populateRecordsTab(filtered);
+  tabDirty_[5] = false;
 }
 
 std::vector<core::SessionRecord> StatsView::activeFilteredSessions() const {
@@ -1045,6 +1352,7 @@ void StatsView::rebuildFilteredViews() {
   cachedAgg_ = isUnfiltered ? globalAgg_ : core::MetricsEngine::aggregate(filtered);
   cachedImp_ = isUnfiltered ? globalImpact_ : core::MetricsEngine::computeImpact(filtered);
   cachedFiltered_ = filtered;
+  bigramShowAll_ = false;
   repopulateViews();
 }
 
@@ -1079,30 +1387,65 @@ void StatsView::repopulateViews() {
   if (resetFilterBtn_) {
     resetFilterBtn_->setVisible(settings_.statsRange != core::StatsRange::All || settings_.statsMode != "all");
   }
-  populateOverviewTab(cachedFiltered_, cachedAgg_, cachedImp_);
-  populateTrendTab(cachedFiltered_);
-  populateLettersTab(cachedAgg_, cachedImp_);
-  populateBigramsTab(cachedAgg_, cachedImp_);
-  populateErrorsTab(cachedAgg_);
-  populateRecordsTab(cachedFiltered_);
+  // Only the visible page is rebuilt now; the others refresh when they are first shown.
+  markAllTabsDirty();
+  refreshTabIfDirty(currentTab());
+}
+
+void StatsView::markAllTabsDirty() {
+  tabDirty_.fill(true);
+}
+
+void StatsView::refreshTabIfDirty(int index) {
+  if (index < 0 || index >= kTabCount || !tabDirty_[static_cast<size_t>(index)]) {
+    return;
+  }
+  if (allSessions_.empty()) {
+    return;  // first-run page is showing; nothing to populate yet
+  }
+  tabDirty_[static_cast<size_t>(index)] = false;
+  populateTab(index);
+}
+
+void StatsView::populateTab(int index) {
+  switch (index) {
+    case 0: populateOverviewTab(cachedFiltered_, cachedAgg_, cachedImp_); break;
+    case 1: populateTrendTab(cachedFiltered_); break;
+    case 2: populateLettersTab(cachedAgg_, cachedImp_); break;
+    case 3: populateBigramsTab(cachedAgg_, cachedImp_); break;
+    case 4: populateErrorsTab(cachedAgg_); break;
+    case 5: populateRecordsTab(cachedFiltered_); break;
+    default: break;
+  }
 }
 
 void StatsView::restyleForTheme() {
+  const auto& pal = ThemeManager::instance().palette();
   if (trendHelpIcon_) {
-    const auto& pal = ThemeManager::instance().palette();
     trendHelpIcon_->setStyleSheet(QStringLiteral("QLabel#trendHelpIcon { border: 1px solid %1; border-radius: 9px; color: %2;"
                                                  " font-size: 11px; font-weight: 700; background: transparent; }")
                                       .arg(pal.borderStrong.name(), pal.textMuted.name()));
   }
+  if (statsNav_) {
+    statsNav_->setStyleSheet(
+        QStringLiteral("QListWidget#statsNav { background: transparent; border: none; padding: 0px; }"
+                       "QListWidget#statsNav::item { height: %1px; padding: 0px 12px; margin: 0px 0px 2px 0px;"
+                       "  border: none; border-radius: 8px; color: %2; background: transparent; }"
+                       "QListWidget#statsNav::item:hover { background: %3; color: %4; }"
+                       "QListWidget#statsNav::item:selected { background: %5; color: %4; }")
+            .arg(kNavItemH)
+            .arg(pal.textMuted.name(), pal.surfaceAlt.name(), pal.text.name(), pillColor(pal).name()));
+  }
+  refitFilterControls();
   if (allSessions_.empty()) {
     repopulateViews();
     return;
   }
-  // Only views that bake palette colours into rich text / item brushes are re-rendered,
-  // from the cached filtered snapshot. No aggregation or impact model is recomputed.
-  populateOverviewTab(cachedFiltered_, cachedAgg_, cachedImp_);
-  populateErrorsTab(cachedAgg_);
-  populateRecordsTab(cachedFiltered_);
+  // Only views that bake palette colours into rich text / item brushes need a re-render; they are
+  // rebuilt from the cached filtered snapshot (no aggregation or impact recomputation), the
+  // visible one now and the others on first show.
+  for (int idx : {0, 2, 3, 4, 5}) tabDirty_[static_cast<size_t>(idx)] = true;
+  refreshTabIfDirty(currentTab());
   positionMatrixCorner();
 }
 
@@ -1143,6 +1486,29 @@ void StatsView::positionMatrixCorner() {
 }
 
 bool StatsView::eventFilter(QObject* watched, QEvent* event) {
+  // Expanded tables inside a scroll page: vertical wheel scrolls the page, not the table.
+  if (event->type() == QEvent::Wheel) {
+    if (QVariant target = watched->property(kWheelTargetProp); target.isValid()) {
+      auto* we = static_cast<QWheelEvent*>(event);
+      const QPoint d = we->angleDelta();
+      if (std::abs(d.y()) >= std::abs(d.x())) {
+        if (auto* bar = qobject_cast<QScrollBar*>(target.value<QObject*>())) {
+          QCoreApplication::sendEvent(bar, event);
+          return true;
+        }
+      }
+    }
+  }
+  if (event->type() == QEvent::Resize) {
+    if ((lettersScroll_ && watched == lettersScroll_->viewport()) ||
+        (bigramsScroll_ && watched == bigramsScroll_->viewport())) {
+      updateScatterHeights();
+    } else if (errorsScroll_ && watched == errorsScroll_->viewport()) {
+      updateErrorsLayoutDirection();
+    } else if (auto* tbl = qobject_cast<QTableWidget*>(watched); tbl && tbl->property("wkExpanded").toBool()) {
+      fitTableHeight(tbl);
+    }
+  }
   if (watched == confusionMatrixTable_ &&
       (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest || event->type() == QEvent::Show)) {
     QTimer::singleShot(0, this, &StatsView::positionMatrixCorner);
@@ -1325,20 +1691,20 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
         if (info.status != st) continue;
         const QString kq = QString::fromStdString(k);
         const QString exTxt = info.startExcess
-                                  ? QStringLiteral("%1→%2 ms")
+                                  ? QStringLiteral("%1→%2&nbsp;ms")
                                         .arg(std::round(*info.startExcess), 0, 'f', 0)
                                         .arg(std::round(info.excess), 0, 'f', 0)
-                                  : QStringLiteral("%1 ms").arg(std::round(info.excess), 0, 'f', 0);
+                                  : QStringLiteral("%1&nbsp;ms").arg(std::round(info.excess), 0, 'f', 0);
         chips.push_back(
-            QStringLiteral("<a href='detail:%1:%2' style='text-decoration:none;color:%3;'>"
+            QStringLiteral("<span style='white-space:nowrap;'><a href='detail:%1:%2' style='text-decoration:none;color:%3;'>"
                            "<span style=\"font-family:%7;font-weight:700;background:%4;padding:1px 6px;border-radius:6px;\">%2</span>"
-                           " <span style='font-size:11px;color:%5;'>%6</span></a>")
+                           "&nbsp;<span style='font-size:11px;color:%5;'>%6</span></a></span>")
                 .arg(typeStr, htmlEsc(kq), pal.text.name(), pal.surfaceAlt.name(), pal.textMuted.name(), exTxt,
                      ThemeManager::monoCss()));
       }
       if (!chips.isEmpty()) {
         rows.push_back(QStringLiteral("<tr><td width='86' valign='top'>%1</td><td>%2</td></tr>")
-                           .arg(focusStatePillHtml(st, pal), chips.join(QStringLiteral("&nbsp;&nbsp;"))));
+                           .arg(focusStatePillHtml(st, pal), chips.join(QStringLiteral(" &nbsp;"))));
       }
     }
     if (rows.isEmpty()) {
@@ -1369,7 +1735,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       html += QStringLiteral(
                   "<tr><td><a href='detail:%1:%2' style=\"font-family:%6;font-weight:700;color:%3;text-decoration:none;\">%2</a>%4</td>"
                   "<td align='right'>%5</td></tr>")
-                  .arg(typeStr, htmlEsc(kq), pal.accent.name(), pill,
+                  .arg(typeStr, htmlEsc(kq), pal.accentText.name(), pill,
                        L("+%1 ms · %2", "综合多 %1 ms · %2").arg(std::round(it.excess), 0, 'f', 0)
                            .arg(fmt::secondsPerThousand(it.impact / 1000.0)),
                        ThemeManager::monoCss());
@@ -1398,7 +1764,6 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   }
 
   // Progress card: earliest vs latest probe rounds (random common words only = fair comparison).
-  QString progressHtml;
   if (probes.size() >= 4) {
     const std::size_t k = std::min<std::size_t>(5, probes.size() / 2);
     double w0 = 0, a0 = 0, w1 = 0, a1 = 0;
@@ -1418,20 +1783,21 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     };
     const double dw = w1 - w0;
     const double da = (a1 - a0) * 100.0;
-    progressHtml = QStringLiteral(
-                       "<table width='100%' cellspacing='8' cellpadding='0'><tr><td class='card'><h3>%1</h3>"
-                       "<table width='100%' cellspacing='0' cellpadding='2'><tr>"
-                       "<td width='50%'><span style='font-size:20px;font-weight:700;'>%2 → %3</span> WPM &nbsp;%4</td>"
-                       "<td width='50%'><span style='font-size:20px;font-weight:700;'>%5 → %6</span> &nbsp;%7</td>"
-                       "</tr></table><div class='muted' style='margin-top:4px;'>%8</div></td></tr></table>")
-                       .arg(L("Progress", "进步对比"))
-                       .arg(std::round(w0), 0, 'f', 0)
-                       .arg(std::round(w1), 0, 'f', 0)
-                       .arg(delta(dw, QStringLiteral("%1%2").arg(dw >= 0 ? QStringLiteral("+") : QString()).arg(dw, 0, 'f', 1)))
-                       .arg(fmtPct(a0), fmtPct(a1),
-                            delta(da, L("%1%2 pts", "%1%2 个百分点").arg(da >= 0 ? QStringLiteral("+") : QString()).arg(da, 0, 'f', 1)),
-                            L("First %1 vs latest %1 probe rounds (random common words only)",
-                              "最早 %1 组 vs 最近 %1 组探针（只算随机常用词部分）").arg(k));
+    progressBody_->setText(
+        QStringLiteral("<table width='100%' cellspacing='0' cellpadding='2'><tr>"
+                       "<td width='50%'><span style='font-size:20px;font-weight:700;'>%1 → %2</span> WPM &nbsp;%3</td>"
+                       "<td width='50%'><span style='font-size:20px;font-weight:700;'>%4 → %5</span> &nbsp;%6</td>"
+                       "</tr></table>")
+            .arg(std::round(w0), 0, 'f', 0)
+            .arg(std::round(w1), 0, 'f', 0)
+            .arg(delta(dw, QStringLiteral("%1%2").arg(dw >= 0 ? QStringLiteral("+") : QString()).arg(dw, 0, 'f', 1)))
+            .arg(fmtPct(a0), fmtPct(a1),
+                 delta(da, L("%1%2 pts", "%1%2 个百分点").arg(da >= 0 ? QStringLiteral("+") : QString()).arg(da, 0, 'f', 1))));
+    progressNote_->setText(L("First %1 vs latest %1 probe rounds (random common words only)",
+                             "最早 %1 组 vs 最近 %1 组探针（只算随机常用词部分）").arg(k));
+    progressCard_->show();
+  } else {
+    progressCard_->hide();
   }
 
   overviewTiles_[0]->setValue(QString::number(avgWpm, 'f', 1));
@@ -1447,37 +1813,40 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
                                                 : QStringLiteral("—"));
   overviewTiles_[4]->setSubtitle(L("word start %1", "词首多停 %1").arg(startGapStr));
 
-  const QString html = QStringLiteral(
-      "<style>"
-      "body { color:%1; font-size:13px; margin:0; }"
-      "h3 { margin:0 0 6px 0; font-size:14px; color:%1; }"
-      ".card { background:%2; border:1px solid %3; padding:12px 14px; }"
-      ".muted { color:%4; font-size:12px; }"
-      "table.mini { width:100%; border-collapse:collapse; margin-top:4px; }"
-      "table.mini td { padding:5px 2px; border-top:1px solid %3; font-size:12px; }"
-      "a.lnk { color:%5; text-decoration:none; font-size:12px; }"
-      "</style>"
-      "%11"
-      "<table width='100%' cellspacing='8' cellpadding='0'><tr>"
-      "<td class='card'><h3>%12</h3>"
-      "<table width='100%' cellspacing='10' cellpadding='0'><tr>"
-      "<td width='50%' valign='top'>%6</td><td width='50%' valign='top'>%7</td>"
-      "</tr></table></td></tr></table>"
-      "<table width='100%' cellspacing='8' cellpadding='0'><tr>"
-      "<td width='34%' valign='top' class='card'><h3>%13</h3>%8<div style='margin-top:8px;'><a class='lnk' href='tab:letters'>%14</a></div></td>"
-      "<td width='34%' valign='top' class='card'><h3>%15</h3>%9<div style='margin-top:8px;'><a class='lnk' href='tab:bigrams'>%16</a></div></td>"
-      "<td width='32%' valign='top' class='card'><h3>%17</h3>%10<div style='margin-top:8px;'><a class='lnk' href='tab:errors'>%18</a></div></td>"
-      "</tr></table>")
-      .arg(pal.text.name(), pal.surface.name(), pal.border.name(), pal.textMuted.name(), pal.accent.name())
-      .arg(renderFocusGroup(fmt::mode(core::Mode::Letter), QStringLiteral("letter"), fsl))
-      .arg(renderFocusGroup(fmt::mode(core::Mode::Bigram), QStringLiteral("bigram"), fsb))
-      .arg(renderBottlenecks(QStringLiteral("letter"), topLetters, fsl))
-      .arg(renderBottlenecks(QStringLiteral("bigram"), topBigrams, fsb))
-      .arg(errHtml, progressHtml, L("Focus progress", "攻破进度"), L("Letters to work on", "最该练的字母"),
-           L("All letters →", "看全部字母 →"), L("Bigrams to work on", "最该练的组合"), L("All bigrams →", "看全部组合 →"),
-           L("Error mix", "最近错误分布"), L("Error types →", "看错误类型 →"));
+  // Native rounded cards; rich text only inside them (no nested text browsers / scroll bars).
+  const QString css = QStringLiteral(
+                          "<style>"
+                          ".muted { color:%1; font-size:12px; }"
+                          "table.mini { width:100%; border-collapse:collapse; margin-top:2px; }"
+                          "table.mini td { padding:4px 2px; border-top:1px solid %2; font-size:12px; }"
+                          "</style>")
+                          .arg(pal.textMuted.name(), pal.border.name());
+  const auto linkHtml = [&pal](const QString& href, const QString& text) {
+    return QStringLiteral("<a href='%1' style='color:%2;text-decoration:none;font-size:12px;'>%3</a>")
+        .arg(href, pal.accentText.name(), text);
+  };
+  focusLetterBody_->setText(css + renderFocusGroup(fmt::mode(core::Mode::Letter), QStringLiteral("letter"), fsl));
+  focusBigramBody_->setText(css + renderFocusGroup(fmt::mode(core::Mode::Bigram), QStringLiteral("bigram"), fsb));
+  bnLetterBody_->setText(css + renderBottlenecks(QStringLiteral("letter"), topLetters, fsl));
+  bnBigramBody_->setText(css + renderBottlenecks(QStringLiteral("bigram"), topBigrams, fsb));
+  errMixBody_->setText(css + errHtml);
+  bnLetterLink_->setText(linkHtml(QStringLiteral("tab:letters"), L("All letters →", "看全部字母 →")));
+  bnBigramLink_->setText(linkHtml(QStringLiteral("tab:bigrams"), L("All bigrams →", "看全部组合 →")));
+  errMixLink_->setText(linkHtml(QStringLiteral("tab:errors"), L("Error types →", "看错误类型 →")));
+}
 
-  overviewBrowser_->setHtml(html);
+void StatsView::handleOverviewLink(const QString& link) {
+  const QUrl url(link);
+  const QString scheme = url.scheme();
+  const QString path = url.path();
+  if (scheme == QStringLiteral("detail")) {
+    const auto parts = path.split(QLatin1Char(':'));
+    if (parts.size() == 2) {
+      emit openDetailRequested(parts[0] == QStringLiteral("letter"), parts[1], {});
+    }
+  } else if (scheme == QStringLiteral("tab")) {
+    selectTab(tabNameToIndex(path.toStdString()), /*silent=*/false);
+  }
 }
 
 void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtered) {
@@ -1530,12 +1899,11 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
 void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::ImpactModel& imp) {
   const auto& filtered = cachedFiltered_;
   const auto trends = computeTrendMap(filtered, true);
-  const auto autoFocus = core::AdaptiveEngine::selectAutoFocus(core::Mode::Letter, filtered, imp);
-  std::unordered_set<std::string> hotSet(autoFocus.begin(), autoFocus.end());
+  // What the next Letter round will actually practise: pinned items if any, else the automatic
+  // recommendation computed on the full history (exactly as the session generator does).
+  const auto autoSet = nextRoundAutoFocus(core::Mode::Letter, allSessions_, globalImpact_, historyCache_);
   const std::unordered_set<std::string> manualSet(settings_.manualLetter.begin(), settings_.manualLetter.end());
-  for (const auto& mk : manualSet) {
-    hotSet.insert(mk);
-  }
+  const std::unordered_set<std::string>& focusSet = manualSet.empty() ? autoSet : manualSet;
 
   std::vector<ScatterDatum> scatterData;
   struct RowData {
@@ -1580,19 +1948,20 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
       sd.yErrPct = rd.err * 100.0;
       sd.impactSec = rd.impSec;
       sd.sampleN = rd.n;
-      sd.isFocus = hotSet.count(ks) > 0;
+      sd.isAutoRecommended = autoSet.count(ks) > 0;
       sd.isManual = rd.manual;
+      sd.isFocus = focusSet.count(ks) > 0;
+      sd.errPenaltyMs = exErr;
       sd.categoryLabel = fmt::fingerForKey(static_cast<unsigned char>(ch), settings_.layout);
-      sd.detailHint = L("%1 · %2 errors%3 · %4", "%1 · 出错 %2%3 · %4")
-                          .arg(timesText(rd.n), fmtPct(rd.err),
-                               exErr >= 2.0 ? QStringLiteral(" (+%1ms)").arg(std::round(exErr), 0, 'f', 0) : QString(),
-                               fmt::secondsPerThousand(rd.impSec));
+      // Samples / error rate / impact are already in the plot's own tooltip; only add the trend.
+      sd.detailHint = rd.trend;
       scatterData.push_back(std::move(sd));
     }
   }
+  markTopImpact(scatterData, 3);
 
-  letterScatter_->setData(scatterData, L("Letters: slower than similar keys (ms, smoothed) × error rate",
-                                         "字母：比同类慢多少 (ms，平滑) × 出错率"));
+  letterScatter_->setData(scatterData, L("Time vs. similar keys × error rate", "相对同类耗时 × 出错率"));
+  rebuildFocusChips(true);
 
   const int sortCol = letterTable_->property("savedSortCol").isValid()
                           ? letterTable_->property("savedSortCol").toInt()
@@ -1644,18 +2013,17 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
     letterTable_->sortByColumn(sortCol, sortOrd);
   }
   letterTable_->resizeColumnsToContents();
+  fitTableHeight(letterTable_);
+  updateScatterHeights();
 }
 
 void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::ImpactModel& imp) {
   const int minN = minBigramNSpin_->value();
   const auto& filtered = cachedFiltered_;
   const auto trends = computeTrendMap(filtered, false);
-  const auto autoFocus = core::AdaptiveEngine::selectAutoFocus(core::Mode::Bigram, filtered, imp);
-  std::unordered_set<std::string> hotSet(autoFocus.begin(), autoFocus.end());
+  const auto autoSet = nextRoundAutoFocus(core::Mode::Bigram, allSessions_, globalImpact_, historyCache_);
   const std::unordered_set<std::string> manualSet(settings_.manualBigram.begin(), settings_.manualBigram.end());
-  for (const auto& mk : manualSet) {
-    hotSet.insert(mk);
-  }
+  const std::unordered_set<std::string>& focusSet = manualSet.empty() ? autoSet : manualSet;
 
   struct RowData {
     std::string key;
@@ -1715,17 +2083,18 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
     sd.yErrPct = rd.err * 100.0;
     sd.impactSec = rd.impSec;
     sd.sampleN = rd.n;
-    sd.isFocus = hotSet.count(rd.key) > 0;
+    sd.isAutoRecommended = autoSet.count(rd.key) > 0;
     sd.isManual = rd.manual;
+    sd.isFocus = focusSet.count(rd.key) > 0;
+    sd.errPenaltyMs = rd.exErr;
     sd.categoryLabel = fmt::category(rd.cat);
-    sd.detailHint = L("%1 · %2 errors%3 · %4", "%1 · 出错 %2%3 · %4")
-                        .arg(timesText(rd.n), fmtPct(rd.err),
-                             rd.exErr >= 2.0 ? QStringLiteral(" (+%1ms)").arg(std::round(rd.exErr), 0, 'f', 0) : QString(),
-                             fmt::secondsPerThousand(rd.impSec));
+    sd.detailHint = rd.trend;
     scatterData.push_back(std::move(sd));
   }
+  markTopImpact(scatterData, 4);
 
-  bigramScatter_->setData(scatterData, L("Bigrams: top 40 by impact (≥ %1 samples)", "组合：影响前 40 项（样本 ≥ %1 次）").arg(minN));
+  bigramScatter_->setData(scatterData, L("Time vs. similar keys × error rate", "相对同类耗时 × 出错率"));
+  rebuildFocusChips(false);
 
   const int sortCol = bigramTable_->property("savedSortCol").isValid()
                           ? bigramTable_->property("savedSortCol").toInt()
@@ -1773,6 +2142,8 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
     bigramTable_->sortByColumn(sortCol, sortOrd);
   }
   bigramTable_->resizeColumnsToContents();
+  applyBigramRowLimit();
+  updateScatterHeights();
 }
 
 void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
@@ -1785,42 +2156,58 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
   int totalErr = 0;
   for (const auto& [k, c] : kinds) totalErr += c;
 
-  QString summaryHtml = QStringLiteral(
-                            "<style>body{color:%1;font-size:13px;margin:0;}"
-                            "table{width:100%;border-collapse:collapse;}"
-                            "td{padding:7px 10px;border-top:1px solid %2;vertical-align:top;}"
-                            ".cnt{white-space:nowrap;text-align:right;padding-right:16px;}"
-                            ".muted{color:%3;font-size:12px;line-height:1.45;}"
-                            ".ex{color:%3;font-size:11px;margin-top:3px;font-family:%5;}</style>"
-                            "<div class='muted' style='margin-bottom:6px;'>%4</div>")
-                            .arg(pal.text.name(), pal.border.name(), pal.textMuted.name(),
-                                 L("%1 first-try misses, classified by how the wrong key relates to its neighbours",
-                                   "共 %1 次首次出错，按打错键与前后字母关系自动分类").arg(totalErr))
-                            .arg(ThemeManager::monoCss());
-
+  // Compact distribution: one row per kind = name · share bar · count · tip (full tip + examples
+  // in the tooltip).
+  errorKindsNote_->setText(L("%1 first-try misses, classified by how the wrong key relates to its neighbours",
+                             "共 %1 次首次出错，按打错键与前后字母关系自动分类").arg(totalErr));
+  errorKindsNote_->setToolTip(errorKindsNote_->text());
+  while (QLayoutItem* item = errorKindsGrid_->takeAt(0)) {
+    if (QWidget* w = item->widget()) {
+      w->hide();
+      w->deleteLater();
+    }
+    delete item;
+  }
+  QWidget* gridHost = errorKindsGrid_->parentWidget();
   if (kinds.empty() || totalErr == 0) {
-    summaryHtml += QStringLiteral("<div class='muted'>%1</div>").arg(L("No misses in the current range.", "当前筛选范围内没有错误记录。"));
+    auto* none = new QLabel(L("No misses in the current range.", "当前筛选范围内没有错误记录。"), gridHost);
+    none->setProperty("role", QStringLiteral("muted"));
+    repolishWidget(none);
+    errorKindsGrid_->addWidget(none, 0, 0, 1, 4);
   } else {
-    summaryHtml += QStringLiteral("<table>");
+    const int maxCnt = kinds.front().second;
+    int row = 0;
     for (const auto& [kind, cnt] : kinds) {
       QStringList exList;
       if (auto it = agg.errorExamples.find(kind); it != agg.errorExamples.end()) {
-        for (const auto& ex : it->second) exList.push_back(htmlEsc(fmt::errorExample(ex)));
+        for (const auto& ex : it->second) exList.push_back(fmt::errorExample(ex));
       }
-      const QString exDiv = exList.isEmpty() ? QString()
-                                             : QStringLiteral("<div class='ex'>%1 %2</div>")
-                                                   .arg(L("e.g.", "例："), exList.join(L(", ", "，")));
-      summaryHtml += QStringLiteral(
-                         "<tr><td width='170'><b>%1</b></td>"
-                         "<td width='120' class='cnt'>%2 · %3%</td>"
-                         "<td class='muted'>%4%5</td></tr>")
-                         .arg(htmlEsc(fmt::errorKind(kind)), timesText(cnt))
-                         .arg(std::round(100.0 * cnt / totalErr), 0, 'f', 0)
-                         .arg(htmlEsc(fmt::errorKindTip(kind)), exDiv);
+      const QString tip = fmt::errorKindTip(kind);
+      const QString fullTip = exList.isEmpty() ? tip
+                                               : QStringLiteral("%1\n%2 %3").arg(tip, L("e.g.", "例："), exList.join(L(", ", "，")));
+      auto* name = new QLabel(fmt::errorKind(kind), gridHost);
+      name->setStyleSheet(QStringLiteral("font-weight: 600; background: transparent;"));
+      name->setToolTip(fullTip);
+      auto* bar = new KindBar(maxCnt > 0 ? static_cast<double>(cnt) / maxCnt : 0.0, gridHost);
+      bar->setFixedWidth(160);
+      bar->setToolTip(fullTip);
+      auto* count = new QLabel(QStringLiteral("%1 · %2%").arg(timesText(cnt)).arg(std::round(100.0 * cnt / totalErr), 0, 'f', 0),
+                               gridHost);
+      count->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+      enableTabularDigits(count);
+      auto* note = new ElidedLabel(tip, gridHost);
+      note->setProperty("role", QStringLiteral("muted"));
+      note->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+      note->setToolTip(fullTip);
+      repolishWidget(note);
+      errorKindsGrid_->addWidget(name, row, 0);
+      errorKindsGrid_->addWidget(bar, row, 1, Qt::AlignVCenter);
+      errorKindsGrid_->addWidget(count, row, 2);
+      errorKindsGrid_->addWidget(note, row, 3);
+      ++row;
     }
-    summaryHtml += QStringLiteral("</table>");
+    errorKindsGrid_->setColumnStretch(3, 1);
   }
-  errorsSummaryBrowser_->setHtml(summaryHtml);
 
   // 2. Confusion matrix (Top 12 targets x Top 10 typed + "other")
   struct ConfEntry {
@@ -1935,6 +2322,7 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
     }
   }
   confusionMatrixTable_->resizeColumnsToContents();
+  fitTableHeight(confusionMatrixTable_);
   positionMatrixCorner();
 
   // 3. Top confusion pairs table
@@ -1956,6 +2344,8 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
     confusionPairsTable_->setItem(i, 2, new QTableWidgetItem(fmt::relationForPair(target32, ce.typed, layoutId, ce.meta)));
   }
   confusionPairsTable_->resizeColumnsToContents();
+  fitTableHeight(confusionPairsTable_);
+  updateErrorsLayoutDirection();
 }
 
 void StatsView::populateRecordsTab(const std::vector<core::SessionRecord>& filtered) {
@@ -2056,6 +2446,169 @@ void StatsView::populateRecordsTab(const std::vector<core::SessionRecord>& filte
   recordsPrevBtn_->setEnabled(recordsPage_ > 0);
   recordsNextBtn_->setEnabled(recordsPage_ + 1 < totalPages);
   updateRecordActions();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Layout helpers
+// ---------------------------------------------------------------------------------------------
+
+// Filter / trend combos are sized to their longest item and re-fitted on language / theme change.
+void StatsView::refitFilterControls() {
+  fitComboBoxWidth(rangeCombo_, kFilterBarH);
+  fitComboBoxWidth(modeCombo_, kFilterBarH);
+  fitComboBoxWidth(trendMetricCombo_, kFilterBarH);
+  fitComboBoxWidth(trendBasisCombo_, kFilterBarH);
+  fitSpinBoxWidth(minBigramNSpin_, QStringLiteral("200"), 28);
+}
+
+// Nav width follows the bold labels: clamp(widest + 32, 108, 140).
+void StatsView::updateNavWidth() {
+  if (!statsNav_) return;
+  QFont bold = statsNav_->font();
+  bold.setBold(true);
+  const QFontMetrics fm(bold);
+  int maxW = 0;
+  for (int i = 0; i < statsNav_->count(); ++i) {
+    if (const QListWidgetItem* item = statsNav_->item(i)) maxW = std::max(maxW, fm.horizontalAdvance(item->text()));
+  }
+  const int w = std::clamp(maxW + 32, 108, 140);
+  statsNav_->setFixedWidth(w);
+  navHint_->setFixedWidth(w);
+}
+
+// Scatter cards get a comfortable height from the page viewport: clamp(viewport − 140, 300, 440).
+void StatsView::updateScatterHeights() {
+  const auto fit = [](QScrollArea* scroll, ScatterPlotWidget* plot) {
+    if (!scroll || !plot) return;
+    const int h = std::clamp(scroll->viewport()->height() - 140, 300, 440);
+    if (plot->height() != h || plot->minimumHeight() != h) plot->setFixedHeight(h);
+  };
+  fit(lettersScroll_, letterScatter_);
+  fit(bigramsScroll_, bigramScatter_);
+}
+
+// Expanded tables report their whole content height (header + visible rows [+ h-scrollbar]).
+void StatsView::fitTableHeight(QTableWidget* table) {
+  if (!table) return;
+  QHeaderView* hh = table->horizontalHeader();
+  QHeaderView* vh = table->verticalHeader();
+  int h = 2 * table->frameWidth() + headerHeightOf(hh) + vh->length();
+  // Room for the horizontal scroll bar only while columns really overflow (range > 0);
+  // rangeChanged re-runs this fit.
+  if (table->horizontalScrollBar()->maximum() > 0) {
+    h += table->horizontalScrollBar()->sizeHint().height();
+  }
+  if (table->rowCount() == 0) {
+    h += vh->defaultSectionSize();  // keep a one-row placeholder instead of collapsing to the header
+  }
+  if (table->minimumHeight() != h || table->maximumHeight() != h) {
+    table->setFixedHeight(h);
+  }
+  if (!table->property("wkFitQueued").toBool()) {
+    table->setProperty("wkFitQueued", true);
+    QTimer::singleShot(0, table, [table]() {
+      table->setProperty("wkFitQueued", false);
+      QHeaderView* header = table->horizontalHeader();
+      // Re-apply the stretch after content-sized columns / sorting so the last column fills the row.
+      if (header->stretchLastSection()) {
+        header->setStretchLastSection(false);
+        header->setStretchLastSection(true);
+      }
+      QHeaderView* hh2 = table->horizontalHeader();
+      QHeaderView* vh2 = table->verticalHeader();
+      int h2 = 2 * table->frameWidth() + vh2->length() + headerHeightOf(hh2);
+      if (table->horizontalScrollBar()->maximum() > 0) h2 += table->horizontalScrollBar()->sizeHint().height();
+      if (table->rowCount() == 0) h2 += vh2->defaultSectionSize();
+      if (table->minimumHeight() != h2 || table->maximumHeight() != h2) table->setFixedHeight(h2);
+    });
+  }
+}
+
+// Bigram details: full data stays in the table (so header sorting is global) but only the first
+// kBigramRowLimit rows are shown until "Show all".
+void StatsView::applyBigramRowLimit() {
+  if (!bigramTable_) return;
+  const int rows = bigramTable_->rowCount();
+  for (int r = 0; r < rows; ++r) {
+    bigramTable_->setRowHidden(r, !bigramShowAll_ && r >= kBigramRowLimit);
+  }
+  if (bigramShowAllBtn_) {
+    bigramShowAllBtn_->setVisible(rows > kBigramRowLimit);
+    bigramShowAllBtn_->setText(bigramShowAll_ ? L("Show top %1 only", "只看前 %1 项").arg(kBigramRowLimit)
+                                              : L("Show all %1", "显示全部 %1 项").arg(rows));
+  }
+  fitTableHeight(bigramTable_);
+}
+
+// Matrix + pairs sit side by side (6:4) when the content area is at least 860 px wide.
+void StatsView::updateErrorsLayoutDirection() {
+  if (!errorsPairLayout_ || !errorsScroll_) return;
+  const bool wide = errorsScroll_->viewport()->width() >= kErrorsSideBySideMinW;
+  const auto dir = wide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom;
+  if (errorsPairLayout_->direction() != dir) {
+    errorsPairLayout_->setDirection(dir);
+    errorsPairLayout_->setStretch(0, wide ? 6 : 0);
+    errorsPairLayout_->setStretch(1, wide ? 4 : 0);
+    errorsPairLayout_->setSpacing(wide ? 16 : 12);
+  }
+}
+
+// Compact pinned-focus chips in the scatter card header: "Pinned N/4 [e ×] [Clear]".
+void StatsView::rebuildFocusChips(bool isLetter) {
+  QWidget* host = isLetter ? letterChips_ : bigramChips_;
+  if (!host) return;
+  auto* lay = qobject_cast<QHBoxLayout*>(host->layout());
+  if (!lay) return;
+  while (QLayoutItem* item = lay->takeAt(0)) {
+    if (QWidget* w = item->widget()) {
+      w->hide();
+      w->deleteLater();
+    }
+    delete item;
+  }
+  const auto& manual = isLetter ? settings_.manualLetter : settings_.manualBigram;
+  host->setVisible(!manual.empty());
+  if (manual.empty()) return;
+
+  constexpr int kCapacity = 4;
+  auto* count = new QLabel(L("Pinned %1/%2", "专练 %1/%2").arg(manual.size()).arg(kCapacity), host);
+  count->setProperty("role", QStringLiteral("muted"));
+  repolishWidget(count);
+  lay->addWidget(count);
+  for (const auto& k : manual) {
+    const QString key = QString::fromStdString(k);
+    auto* chip = new QPushButton(QStringLiteral("%1 ×").arg(key), host);
+    chip->setProperty("variant", QStringLiteral("chip"));
+    chip->setFont(ThemeManager::monoFont(12, QFont::DemiBold));
+    chip->setCursor(Qt::PointingHandCursor);
+    chip->setFocusPolicy(Qt::NoFocus);
+    chip->setMaximumHeight(24);
+    chip->setToolTip(L("Unpin %1", "取消专练 %1").arg(key));
+    repolishWidget(chip);
+    connect(chip, &QPushButton::clicked, this, [this, isLetter, key]() { emit toggleManualFocusRequested(isLetter, key); });
+    lay->addWidget(chip);
+  }
+  auto* clear = new QPushButton(L("Clear", "清空"), host);
+  clear->setProperty("variant", QStringLiteral("ghost"));
+  clear->setCursor(Qt::PointingHandCursor);
+  clear->setFocusPolicy(Qt::NoFocus);
+  clear->setMaximumHeight(24);
+  clear->setToolTip(L("Unpin all and let WeakKey pick again", "清除全部手动专练，改回自动选择重点"));
+  repolishWidget(clear);
+  connect(clear, &QPushButton::clicked, this, [this, isLetter]() {
+    const auto keys = isLetter ? settings_.manualLetter : settings_.manualBigram;  // copy: each toggle refreshes us
+    for (const auto& k : keys) emit toggleManualFocusRequested(isLetter, QString::fromStdString(k));
+  });
+  lay->addWidget(clear);
+}
+
+void StatsView::forwardWheelToOuterScroll(QTableWidget* table, QScrollArea* outer) {
+  if (!table || !outer) return;
+  table->setProperty("wkExpanded", true);
+  table->installEventFilter(this);
+  connect(table->horizontalScrollBar(), &QScrollBar::rangeChanged, this, [this, table]() { fitTableHeight(table); });
+  table->viewport()->setProperty(kWheelTargetProp, QVariant::fromValue<QObject*>(outer->verticalScrollBar()));
+  table->viewport()->installEventFilter(this);
 }
 
 } // namespace weakkey::ui

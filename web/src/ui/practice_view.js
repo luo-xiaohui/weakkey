@@ -1,6 +1,7 @@
-import { COLD_SESSIONS } from '../core/constants.js';
-import { extractDrillWords, computeSummary } from '../core/metrics_engine.js';
-import { t } from '../i18n/index.js';
+import { COLD_SESSIONS, isAccOk } from '../core/constants.js';
+import { visibleChar } from '../core/keyboard_layout.js';
+import { aggregate, computeSummary, extractDrillWords } from '../core/metrics_engine.js';
+import { getLang, t } from '../i18n/index.js';
 
 const REPLAY_SPEEDS = [0.5, 1, 2, 4];
 
@@ -38,6 +39,7 @@ export class PracticeView {
       onRestart,
       onNext,
       onDismissColdReveal,
+      onToggleSessionHeatmap,
       showTip,
       hideTip,
     }
@@ -54,6 +56,7 @@ export class PracticeView {
     this.onRestart = onRestart;
     this.onNext = onNext;
     this.onDismissColdReveal = onDismissColdReveal;
+    this.onToggleSessionHeatmap = onToggleSessionHeatmap || (() => {});
     this.showTip = showTip;
     this.hideTip = hideTip;
 
@@ -63,6 +66,7 @@ export class PracticeView {
     this.lastSummary = null;
     this.hasPendingChanges = false;
     this.coldRevealData = null;
+    this.sessionHeatmapOpen = false;
 
     // Replay state
     this.replay = {
@@ -74,6 +78,35 @@ export class PracticeView {
       timerId: null,
       record: null,
     };
+
+    // Adaptive keyboard collapse on done state via ResizeObserver
+    this._kbdResizeObserver = null;
+    if (typeof ResizeObserver !== 'undefined' && this.dom.practiceView) {
+      this._kbdResizeObserver = new ResizeObserver(() => {
+        if (this.engine.state === 'done') {
+          this._syncDoneKeyboardVisibility();
+        }
+      });
+      this._kbdResizeObserver.observe(this.dom.practiceView);
+    }
+  }
+
+  _setKeyboardCollapsed(collapsed) {
+    const kbdFoot = this.dom.kbdWrap && this.dom.kbdWrap.nextElementSibling;
+    if (this.dom.kbdWrap) this.dom.kbdWrap.classList.toggle('collapsed', collapsed);
+    if (kbdFoot && kbdFoot.classList.contains('kbdfoot')) {
+      kbdFoot.classList.toggle('collapsed', collapsed);
+    }
+  }
+
+  _syncDoneKeyboardVisibility() {
+    if (this.sessionHeatmapOpen) {
+      this._setKeyboardCollapsed(false);
+      return;
+    }
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
+    const compact = vh < 880;
+    this._setKeyboardCollapsed(compact);
   }
 
   stopReplay() {
@@ -179,8 +212,13 @@ export class PracticeView {
   renderSession() {
     this.stopReplay();
     this.lastSummary = null;
+    this.sessionHeatmapOpen = false;
+    this.onToggleSessionHeatmap(null);
+    this._setKeyboardCollapsed(false);
+    this.dom.textCanvas.hidden = false;
     this.dom.resultPanel.hidden = true;
     this.dom.resultPanel.replaceChildren();
+    if (this.dom.progBar?.parentElement) this.dom.progBar.parentElement.hidden = false;
     this._renderPendingBar();
     this._renderColdReveal();
     this.renderStatusHeader();
@@ -343,8 +381,15 @@ export class PracticeView {
 
     for (let i = 0; i < this.charEls.length; i++) {
       const el = this.charEls[i];
-      el.classList.toggle('cur', i === pos && this.engine.state !== 'done');
-      el.classList.toggle('wrong', i === pos && this.engine.lastKeyWrong && this.engine.state !== 'done');
+      const isCur = i === pos && this.engine.state !== 'done';
+      const isWrong = isCur && this.engine.lastKeyWrong;
+      el.classList.toggle('cur', isCur);
+      el.classList.toggle('wrong', isWrong);
+      if (isWrong && this.engine.lastWrongChar) {
+        el.dataset.typed = this.engine.lastWrongChar === ' ' ? '␣' : this.engine.lastWrongChar;
+      } else {
+        delete el.dataset.typed;
+      }
       el.classList.toggle('pace', i === pacePos && pacePos !== pos);
       el.classList.toggle('next-word', i >= nextStart && i < nextEnd);
       if (i < pos) {
@@ -384,7 +429,12 @@ export class PracticeView {
         : m.totalChars > 0
           ? Math.max(0, Math.min(100, (m.completedChars / m.totalChars) * 100))
           : 0;
-    this.dom.progBar.style.width = `${pct.toFixed(1)}%`;
+    this.dom.progBar.style.transform = `scaleX(${(pct / 100).toFixed(4)})`;
+    if (this.engine.state === 'running') {
+      this.dom.practiceHint.textContent = t('practice.typing_hint');
+    } else if (this.engine.state === 'ready') {
+      this.dom.practiceHint.textContent = t('practice.start_hint');
+    }
 
     const host = this.dom.liveMetrics;
     host.replaceChildren();
@@ -420,8 +470,28 @@ export class PracticeView {
   renderResult(record, summary) {
     this.lastSummary = summary || computeSummary(record);
     this.updateLive();
+    this.dom.progBar.style.transform = 'scaleX(0)';
+    if (this.dom.progBar?.parentElement) this.dom.progBar.parentElement.hidden = true;
+    this.dom.textCanvas.hidden = true;
     this.dom.practiceHint.textContent = t('practice.done_hint');
     this._renderResultPanel(record, this.lastSummary);
+    this._syncDoneKeyboardVisibility();
+  }
+
+  _buildSessionWeakItems(record) {
+    const agg = aggregate([record]);
+    const isBigram = record.mode === 'bigram';
+    const src = isBigram ? agg.bigrams : agg.letters;
+    return Object.entries(src || {})
+      .map(([key, item]) => {
+        const lat = item.latN > 0 ? item.latSum / item.latN : null;
+        const errRate = item.n > 0 ? (item.err / item.n) * 100 : 0;
+        const score = (lat || 0) + errRate * 12;
+        return { key, n: item.n, lat, errRate, score, isLetter: !isBigram };
+      })
+      .filter((x) => x.n > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 5);
   }
 
   _renderResultPanel(record, summary) {
@@ -431,28 +501,46 @@ export class PracticeView {
 
     const settings = this.getSettings();
     const accPct = summary.acc * 100;
-    const accPass = accPct >= settings.targetAcc;
+    const accPass = isAccOk(summary.acc, settings.targetAcc);
+    const avgLatMs =
+      summary.inLat != null && Number.isFinite(summary.inLat)
+        ? summary.inLat
+        : Number.isFinite(summary.meanLat)
+          ? summary.meanLat
+          : 0;
+    const startDelta =
+      summary.startLat != null && summary.inLat != null
+        ? Math.max(0, Math.round(summary.startLat - summary.inLat))
+        : 0;
 
+    // Scrollable body area (row 1 of .result CSS grid)
+    const body = document.createElement('div');
+    body.className = 'res-body';
+
+    // 1. 4 core KPI cards (value + target-met pill on same line)
     const kpis = document.createElement('div');
-    kpis.className = 'res-grid';
+    kpis.className = 'res-kpi-grid';
 
-    const addKpi = (label, val, sub = '', cls = '') => {
+    const addKpi = (label, val, pillText = '', pillCls = '') => {
       const card = document.createElement('div');
       card.className = 'res-kpi';
       const l = document.createElement('div');
       l.className = 'sub';
       l.textContent = label;
+      const head = document.createElement('div');
+      head.className = 'res-kpi-head';
       const v = document.createElement('div');
-      v.className = `res-val ${cls}`.trim();
+      v.className = `res-val ${pillCls === 'ok' ? 'good' : pillCls === 'no' ? 'bad' : ''}`.trim();
       v.textContent = val;
-      card.appendChild(l);
-      card.appendChild(v);
-      if (sub) {
-        const s = document.createElement('div');
-        s.className = `sub ${cls}`.trim();
-        s.textContent = sub;
-        card.appendChild(s);
+      head.appendChild(v);
+      if (pillText) {
+        const pill = document.createElement('span');
+        pill.className = `pill ${pillCls}`;
+        pill.textContent = pillText;
+        head.appendChild(pill);
       }
+      card.appendChild(l);
+      card.appendChild(head);
       kpis.appendChild(card);
     };
 
@@ -461,23 +549,141 @@ export class PracticeView {
       t('metric.acc'),
       `${accPct.toFixed(1)}%`,
       accPass ? t('result.acc_pass') : t('result.acc_miss', { t: settings.targetAcc }),
-      accPass ? 'good' : 'bad'
+      accPass ? 'ok' : 'no'
     );
-    const avgLatMs =
-      summary.inLat != null && Number.isFinite(summary.inLat)
-        ? summary.inLat
-        : Number.isFinite(summary.meanLat)
-          ? summary.meanLat
-          : 0;
     addKpi(t('metric.avg_lat'), `${Math.round(avgLatMs)}ms`);
-    addKpi(t('metric.streak'), String(summary.maxStreak));
     addKpi(t('metric.hesitations'), String(summary.hesitations));
-    addKpi(t('metric.backspaces'), String(summary.backspaces));
-    if (summary.rhythmIqr > 0) {
-      addKpi(t('metric.rhythm_iqr'), summary.rhythmIqr.toFixed(2));
-    }
-    panel.appendChild(kpis);
+    body.appendChild(kpis);
 
+    // 2. Single-line secondary metrics note
+    const note = document.createElement('div');
+    note.className = 'res-note';
+    note.textContent = t('result.note_line', {
+      awpm: (summary.activeWpm || summary.wpm).toFixed(1),
+      chars: summary.chars,
+      err: summary.errors,
+      bs: summary.backspaces,
+      streak: summary.maxStreak,
+      iqr: Math.round(summary.rhythmIqr || 0),
+    });
+    body.appendChild(note);
+
+    // 3. 3 concise advice cards
+    const weakItems = this._buildSessionWeakItems(record);
+    const topWeak = weakItems[0] || null;
+    const adviceGrid = document.createElement('div');
+    adviceGrid.className = 'res-advice-grid';
+
+    const addAdvice = (titleText, bodyText) => {
+      const c = document.createElement('div');
+      c.className = 'res-advice-card';
+      const ttl = document.createElement('div');
+      ttl.className = 'res-advice-title';
+      ttl.textContent = titleText;
+      const bdy = document.createElement('div');
+      bdy.className = 'res-advice-body';
+      bdy.textContent = bodyText;
+      c.appendChild(ttl);
+      c.appendChild(bdy);
+      adviceGrid.appendChild(c);
+    };
+
+    if (!accPass) {
+      addAdvice(
+        t('result.advice_acc_title'),
+        t('result.advice_acc_body', { t: settings.targetAcc })
+      );
+    } else {
+      addAdvice(
+        t('result.advice_acc_ok_title'),
+        t('result.advice_acc_ok_body', {
+          t: settings.targetAcc,
+          err: summary.errors,
+          bs: summary.backspaces,
+        })
+      );
+    }
+
+    if (topWeak) {
+      addAdvice(
+        t('result.advice_bottleneck_title', { k: visibleChar(topWeak.key, getLang()) }),
+        t('result.advice_bottleneck_body', {
+          lat: topWeak.lat != null ? Math.round(topWeak.lat) : '—',
+          err: topWeak.errRate.toFixed(1),
+        })
+      );
+    } else {
+      addAdvice(t('result.advice_clean_title'), t('result.advice_clean_body'));
+    }
+
+    addAdvice(
+      t('result.advice_rhythm_title'),
+      t('result.advice_rhythm_body', {
+        hes: summary.hesitations,
+        iqr: Math.round(summary.rhythmIqr || 0),
+        start: startDelta,
+      })
+    );
+    body.appendChild(adviceGrid);
+
+    // 4. 4-column compact 5-row detail table
+    if (weakItems.length > 0) {
+      const tblWrap = document.createElement('div');
+      tblWrap.className = 'res-table-wrap';
+      const tbl = document.createElement('table');
+      tbl.className = 'tbl';
+      const thead = document.createElement('thead');
+      const htr = document.createElement('tr');
+      for (const h of [
+        t('result.col_item'),
+        t('result.col_samples'),
+        t('result.col_lat'),
+        t('result.col_err'),
+      ]) {
+        const th = document.createElement('th');
+        th.textContent = h;
+        htr.appendChild(th);
+      }
+      thead.appendChild(htr);
+      tbl.appendChild(thead);
+
+      const tbody = document.createElement('tbody');
+      for (const item of weakItems) {
+        const tr = document.createElement('tr');
+        tr.className = 'click';
+        tr.addEventListener('click', () => this.onOpenDetail(item.isLetter, item.key));
+
+        const tdKey = document.createElement('td');
+        const chip = document.createElement('span');
+        chip.className = 'focus-chip';
+        chip.textContent = item.key;
+        tdKey.appendChild(chip);
+
+        const tdN = document.createElement('td');
+        tdN.textContent = String(item.n);
+
+        const tdLat = document.createElement('td');
+        tdLat.textContent = item.lat != null ? `${Math.round(item.lat)}ms` : '—';
+
+        const tdErr = document.createElement('td');
+        tdErr.textContent = `${item.errRate.toFixed(1)}%`;
+
+        tr.appendChild(tdKey);
+        tr.appendChild(tdN);
+        tr.appendChild(tdLat);
+        tr.appendChild(tdErr);
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      tblWrap.appendChild(tbl);
+      body.appendChild(tblWrap);
+    }
+
+    const replayHost = document.createElement('div');
+    body.appendChild(replayHost);
+    panel.appendChild(body);
+
+    // 5. Fixed bottom action bar (row 2 of .result CSS grid)
     const actions = document.createElement('div');
     actions.className = 'res-actions';
 
@@ -498,6 +704,27 @@ export class PracticeView {
       actions.appendChild(drillBtn);
     }
 
+    const heatBtn = document.createElement('button');
+    heatBtn.type = 'button';
+    heatBtn.className = `btn${this.sessionHeatmapOpen ? ' on' : ''}`;
+    heatBtn.textContent = this.sessionHeatmapOpen
+      ? t('result.heatmap_hide')
+      : t('result.heatmap_toggle');
+    heatBtn.addEventListener('click', () => {
+      this.sessionHeatmapOpen = !this.sessionHeatmapOpen;
+      heatBtn.classList.toggle('on', this.sessionHeatmapOpen);
+      heatBtn.textContent = this.sessionHeatmapOpen
+        ? t('result.heatmap_hide')
+        : t('result.heatmap_toggle');
+      this.onToggleSessionHeatmap(this.sessionHeatmapOpen ? record : null);
+      this._syncDoneKeyboardVisibility();
+    });
+    actions.appendChild(heatBtn);
+
+    const spacer = document.createElement('div');
+    spacer.className = 'spacer';
+    actions.appendChild(spacer);
+
     const restartBtn = document.createElement('button');
     restartBtn.type = 'button';
     restartBtn.className = 'btn';
@@ -513,18 +740,19 @@ export class PracticeView {
     actions.appendChild(nextBtn);
 
     panel.appendChild(actions);
-
-    const replayHost = document.createElement('div');
-    panel.appendChild(replayHost);
   }
 
   _toggleReplay(record, host) {
     if (this.replay.active) {
       this.stopReplay();
       host.replaceChildren();
+      if (this.engine.state === 'done') {
+        this.dom.textCanvas.hidden = true;
+      }
       this._syncCursorAndLookahead();
       return;
     }
+    this.dom.textCanvas.hidden = false;
     this.replay.active = true;
     this.replay.playing = false;
     this.replay.index = 0;
@@ -603,6 +831,9 @@ export class PracticeView {
 
     const prog = document.createElement('div');
     prog.className = 'replay-prog';
+    prog.style.flex = '1';
+    prog.style.minWidth = '120px';
+    prog.style.marginTop = '0';
     const fill = document.createElement('i');
     const total = Math.max(1, rec.events.length);
     fill.style.width = `${((this.replay.index / total) * 100).toFixed(1)}%`;
@@ -623,6 +854,9 @@ export class PracticeView {
     closeBtn.addEventListener('click', () => {
       this.stopReplay();
       host.replaceChildren();
+      if (this.engine.state === 'done') {
+        this.dom.textCanvas.hidden = true;
+      }
       this._syncCursorAndLookahead();
     });
     bar.appendChild(closeBtn);
@@ -684,6 +918,7 @@ export class PracticeView {
     const firstTry = new Array(rec.text.length).fill(null);
     let pos = 0;
     let lastWrong = false;
+    let lastWrongChar = '';
     for (let i = 0; i < eventCount && i < rec.events.length; i++) {
       const ev = rec.events[i];
       if (ev.bs) continue;
@@ -693,15 +928,24 @@ export class PracticeView {
       if (ev.ok) {
         pos = Math.max(pos, ev.p + 1);
         lastWrong = false;
+        lastWrongChar = '';
       } else {
         lastWrong = true;
+        lastWrongChar = ev.k || '';
       }
     }
 
     for (let i = 0; i < this.charEls.length; i++) {
       const el = this.charEls[i];
-      el.classList.toggle('cur', i === pos && pos < rec.text.length);
-      el.classList.toggle('wrong', i === pos && lastWrong);
+      const isCur = i === pos && pos < rec.text.length;
+      const isWrong = isCur && lastWrong;
+      el.classList.toggle('cur', isCur);
+      el.classList.toggle('wrong', isWrong);
+      if (isWrong && lastWrongChar) {
+        el.dataset.typed = lastWrongChar === ' ' ? '␣' : lastWrongChar;
+      } else {
+        delete el.dataset.typed;
+      }
       el.classList.remove('pace', 'next-word');
       if (i < pos) {
         el.classList.toggle('ok', firstTry[i] === true);

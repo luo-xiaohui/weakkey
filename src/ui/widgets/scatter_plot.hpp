@@ -20,6 +20,9 @@ struct ScatterDatum {
   int sampleN = 0;
   bool isFocus = false;
   bool isManual = false;
+  bool isTopImpact = false;
+  bool isAutoRecommended = false;
+  double errPenaltyMs = 0.0;
   QString categoryLabel;
   QString detailHint;
 };
@@ -49,6 +52,8 @@ class ScatterPlotWidget : public QWidget {
   void leaveEvent(QEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
   void contextMenuEvent(QContextMenuEvent* event) override;
+  void hideEvent(QHideEvent* event) override;
+  void focusInEvent(QFocusEvent* event) override;
   void focusOutEvent(QFocusEvent* event) override;
 
  private:
@@ -62,6 +67,8 @@ class ScatterPlotWidget : public QWidget {
   };
 
   void computeProjection();
+  void setHovered(int index);
+  void selectByImpact(int step);
   void cancelHold();
   void onHoldTick();
   std::vector<int> findNearbyIndices(const QPointF& pos, double pixelRadius = 18.0) const;
@@ -76,6 +83,8 @@ class ScatterPlotWidget : public QWidget {
   QRectF plotArea_;
   double xMin_ = -60.0;
   double xMax_ = 120.0;
+  double medianError_ = 0.0;
+  double yMin_ = 0.0;
   double yMax_ = 12.0;
 
   int hoveredIdx_ = -1;
@@ -91,6 +100,9 @@ class ScatterPlotWidget : public QWidget {
 
   // Keyboard / context-menu fallback: last clicked dot (by key so it survives setData()).
   QString selectedKey_;
+  std::vector<int> impactOrder_;
+  bool keyboardFocusVisible_ = false;
+  bool hasManual_ = false;
 
   // 2.5 s undo toast after a click toggles manual focus.
   QString toastText_;      // non-empty while the toast is visible (text resolved at paint time)

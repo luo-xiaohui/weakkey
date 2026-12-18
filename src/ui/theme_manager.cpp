@@ -156,6 +156,9 @@ ThemePalette lightPalette() {
   p.textMuted = QColor("#6e6e73");     // --muted (~5:1 on white)
   p.textFaint = QColor("#b4b4b9");     // --done
   p.accent = QColor("#e8892f");        // --accent
+  p.accentInk = QColor("#1d1d1f");     // --accent-ink (6.45:1 on #e8892f)
+  p.accentText = QColor("#a44e09");    // --accent-text (5.72:1 on white)
+  p.accentPressed = QColor("#ce7225");
   p.accentSoft = rgba(232, 137, 47, 0.14);
   p.focus = QColor("#d9772a");         // --series
   p.focusSoft = QColor("#fff0d9");     // --focus-soft
@@ -185,6 +188,9 @@ ThemePalette darkPalette() {
   p.textMuted = QColor("#9a9aa0");
   p.textFaint = QColor("#5b5c61");
   p.accent = QColor("#f0953a");
+  p.accentInk = QColor("#1a1a1a");     // --accent-ink (7.51:1 on #f0953a)
+  p.accentText = QColor("#f0953a");    // --accent-text (6.96:1 on #202124)
+  p.accentPressed = p.accent.darker(112);
   p.accentSoft = rgba(240, 149, 58, 0.18);
   p.focus = QColor("#f0953a");
   p.focusSoft = rgba(240, 149, 58, 0.15);
@@ -375,12 +381,12 @@ void pushThemeToApplication(QApplication* app, const ThemeManager& tm) {
   pal.setColor(QPalette::ButtonText, t.text);
   pal.setColor(QPalette::BrightText, t.err);
   pal.setColor(QPalette::Highlight, t.accent);
-  pal.setColor(QPalette::HighlightedText, t.dark ? QColor("#1a1a1a") : QColor("#ffffff"));  // --accent-ink
+  pal.setColor(QPalette::HighlightedText, t.accentInk);
   pal.setColor(QPalette::ToolTipBase, t.tooltipBg);
   pal.setColor(QPalette::ToolTipText, t.tooltipText);
   pal.setColor(QPalette::PlaceholderText, t.textFaint);
-  pal.setColor(QPalette::Link, t.accent);
-  pal.setColor(QPalette::LinkVisited, t.accent);
+  pal.setColor(QPalette::Link, t.accentText);
+  pal.setColor(QPalette::LinkVisited, t.accentText);
   pal.setColor(QPalette::Light, t.surface);
   pal.setColor(QPalette::Midlight, t.surfaceAlt);
   pal.setColor(QPalette::Mid, t.border);
@@ -443,10 +449,8 @@ void ThemeManager::syncPlatformColorScheme() {
 QString ThemeManager::buildStyleSheet() const {
   const ThemePalette& p = palette_;
   // Extra design tokens that are not part of ThemePalette.
-  const QColor accentInk = p.dark ? QColor("#1a1a1a") : QColor("#ffffff");  // --accent-ink
   const QColor primaryFill = p.accent;
   const QColor accentHover = p.dark ? p.accent.lighter(108) : QColor("#d9772a");
-  const QColor accentPressed = p.dark ? p.accent.darker(112) : QColor("#c96b22");
   const QColor pill = p.dark ? QColor("#2f3034") : QColor("#ebebe8");        // --pill
   const QColor hair = p.dark ? QColor("#2a2b2f") : QColor("#ededf0");        // --hair
   const QColor toolbar = p.dark ? QColor("#1c1d20") : QColor("#ffffff");     // --toolbar
@@ -500,9 +504,9 @@ QPushButton, QToolButton {
   border: 1px solid @{border}; border-radius: 8px;
   padding: 5px 12px; min-height: 18px;
 }
-QPushButton:hover, QToolButton:hover { border-color: @{textMuted}; }
+QPushButton:hover, QToolButton:hover { border-color: @{borderStrong}; }
 QPushButton:pressed, QToolButton:pressed { background: @{pill}; }
-QPushButton:checked, QToolButton:checked { background: @{pill}; color: @{text}; font-weight: 600; }
+QPushButton:checked, QToolButton:checked { background: @{pill}; color: @{text}; }
 QPushButton:disabled, QToolButton:disabled { color: @{textFaint}; background: @{surfaceAlt}; border-color: @{hair}; }
 QPushButton:default { border-color: @{accent}; }
 QPushButton::menu-indicator { image: @{chevDown}; subcontrol-position: right center; subcontrol-origin: padding; right: 6px; }
@@ -526,21 +530,21 @@ QPushButton[variant="chip"] {
   padding: 1px 6px; min-height: 16px; font-size: 13px; color: @{text};
 }
 QPushButton[variant="chip"]:hover { border-color: @{accentSoft}; }
-QPushButton[variant="chip"]:checked { background: @{focusSoft}; border-color: @{accent}; color: @{text}; font-weight: 600; }
+QPushButton[variant="chip"]:checked { background: @{focusSoft}; border-color: @{accent}; color: @{text}; }
 
 QPushButton[variant="danger"] { background: @{surface}; border: 1px solid @{dangerBorder}; color: @{err}; }
 QPushButton[variant="danger"]:hover { background: @{dangerHover}; border-color: @{err}; }
 QPushButton[variant="danger"]:pressed { background: @{errSoft}; }
 
 QPushButton[variant="link"] {
-  background: transparent; border: none; color: @{accent}; padding: 0px; text-decoration: underline;
+  background: transparent; border: none; color: @{accentText}; padding: 0px; text-decoration: underline;
 }
 
 /* Segmented group: put buttons in a QWidget[segmented="true"] */
 QWidget[segmented="true"] { background: @{surface}; border: 1px solid @{border}; border-radius: 8px; }
 QWidget[segmented="true"] QPushButton { border: none; border-radius: 6px; background: transparent; margin: 2px; padding: 3px 10px; }
 QWidget[segmented="true"] QPushButton:hover { background: @{surfaceAlt}; }
-QWidget[segmented="true"] QPushButton:checked { background: @{pill}; color: @{text}; font-weight: 600; }
+QWidget[segmented="true"] QPushButton:checked { background: @{pill}; color: @{text}; }
 
 /* ---------- Inputs ---------- */
 QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit, QDateEdit {
@@ -554,10 +558,10 @@ QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QLineEdit:focus { border-
 QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QLineEdit:disabled { color: @{textFaint}; background: @{surfaceAlt}; }
 /* Fusion's menu mode paints a square PE_PanelMenu and uses QComboMenuDelegate.
    List mode uses the item-view rules below and keeps Qt's popup handling. */
-QComboBox { padding-right: 26px; combobox-popup: 0; }
+QComboBox { padding: 4px 6px 4px 10px; combobox-popup: 0; }
 QComboBox::drop-down {
-  subcontrol-origin: padding; subcontrol-position: center right;
-  width: 22px; border: none; background: transparent;
+  subcontrol-origin: border; subcontrol-position: center right;
+  width: 22px; right: 2px; border: none; background: transparent;
 }
 QComboBox::down-arrow { image: @{chevDown}; width: 10px; height: 10px; }
 QComboBox::down-arrow:disabled { image: @{chevDownDis}; }
@@ -723,10 +727,11 @@ QFrame[shadowLine="true"] { background: @{shadowLine}; max-height: 1px; border: 
       {QStringLiteral("textFaint"), css(p.textFaint)},
       {QStringLiteral("text"), css(p.text)},
       {QStringLiteral("accentSoft"), css(p.accentSoft)},
-      {QStringLiteral("accentInk"), css(accentInk)},
+      {QStringLiteral("accentInk"), css(p.accentInk)},
+      {QStringLiteral("accentText"), css(p.accentText)},
       {QStringLiteral("primaryFill"), css(primaryFill)},
       {QStringLiteral("accentHover"), css(accentHover)},
-      {QStringLiteral("accentPressed"), css(accentPressed)},
+      {QStringLiteral("accentPressed"), css(p.accentPressed)},
       {QStringLiteral("accent"), css(p.accent)},
       {QStringLiteral("focusSoft"), css(p.focusSoft)},
       {QStringLiteral("errSoft"), css(p.errSoft)},

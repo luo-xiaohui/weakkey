@@ -6,6 +6,8 @@ import {
 } from '../storage/backup_codec.js';
 import { t } from '../i18n/index.js';
 
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
 function triggerDownload(filename, content, mime) {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -28,6 +30,7 @@ export class DataDialog {
       getAggregate,
       getImpact,
       getAppVersion,
+      getPendingCount,
       onImportAtomic,
       onBackupCompleted,
       onClearAll,
@@ -41,6 +44,7 @@ export class DataDialog {
     this.getAggregate = getAggregate;
     this.getImpact = getImpact;
     this.getAppVersion = getAppVersion;
+    this.getPendingCount = getPendingCount || (() => 0);
     this.onImportAtomic = onImportAtomic;
     this.onBackupCompleted = onBackupCompleted;
     this.onClearAll = onClearAll;
@@ -59,11 +63,17 @@ export class DataDialog {
   }
 
   _needsBackup() {
+    if (this.getPendingCount() > 0) return true;
     const sessions = this.getSessions();
     const settings = this.getSettings();
     if (!sessions.length) return false;
+    const now = Date.now();
     const latest = sessions[sessions.length - 1].startedAt || 0;
-    return !settings.backupTs || latest > settings.backupTs;
+    if (settings.backupTs) {
+      return latest > settings.backupTs && now - settings.backupTs >= SEVEN_DAYS_MS;
+    }
+    const earliest = sessions[0].startedAt || latest;
+    return now - earliest >= SEVEN_DAYS_MS;
   }
 
   async _handleFile(file) {
@@ -132,10 +142,13 @@ export class DataDialog {
       : t('data.never_backed_up');
     this.el.appendChild(statusLine);
 
-    // Export actions
-    const expRow = document.createElement('div');
-    expRow.className = 'row2';
-    expRow.style.marginTop = '12px';
+    // 1. Backup & Restore (first)
+    const hBackup = document.createElement('h4');
+    hBackup.textContent = t('data.section_backup');
+    this.el.appendChild(hBackup);
+
+    const backupRow = document.createElement('div');
+    backupRow.className = 'row2';
 
     const btnBackup = document.createElement('button');
     btnBackup.type = 'button';
@@ -147,42 +160,12 @@ export class DataDialog {
       const dateStr = new Date().toISOString().slice(0, 10);
       triggerDownload(`weakkey-backup-${dateStr}.json`, json, 'application/json');
       if (!demo) this.onBackupCompleted(Date.now());
+      this.reportError = false;
+      this.reportText = t('data.backup_started');
       this._render();
     });
-
-    const btnCsv = document.createElement('button');
-    btnCsv.type = 'button';
-    btnCsv.className = 'btn';
-    btnCsv.textContent = t('data.export_csv');
-    btnCsv.disabled = !sessions.length;
-    btnCsv.addEventListener('click', () => {
-      const csv = exportKeystrokesCsv(sessions);
-      const dateStr = new Date().toISOString().slice(0, 10);
-      triggerDownload(`weakkey-keystrokes-${dateStr}.csv`, csv, 'text/csv;charset=utf-8');
-    });
-
-    const btnSummary = document.createElement('button');
-    btnSummary.type = 'button';
-    btnSummary.className = 'btn';
-    btnSummary.textContent = t('data.export_summary');
-    btnSummary.disabled = !sessions.length;
-    btnSummary.addEventListener('click', () => {
-      const json = exportSummaryJson(
-        settings,
-        sessions,
-        this.getSummaries(),
-        this.getAggregate(),
-        this.getImpact(),
-        this.getAppVersion()
-      );
-      const dateStr = new Date().toISOString().slice(0, 10);
-      triggerDownload(`weakkey-summary-${dateStr}.json`, json, 'application/json');
-    });
-
-    expRow.appendChild(btnBackup);
-    expRow.appendChild(btnCsv);
-    expRow.appendChild(btnSummary);
-    this.el.appendChild(expRow);
+    backupRow.appendChild(btnBackup);
+    this.el.appendChild(backupRow);
 
     // Drag & drop import zone
     const fileInput = document.createElement('input');
@@ -219,7 +202,48 @@ export class DataDialog {
       this.el.appendChild(rep);
     }
 
-    // Clear all local data (two-step arming)
+    // 2. Analysis Exports (second)
+    const hExports = document.createElement('h4');
+    hExports.textContent = t('data.section_exports');
+    this.el.appendChild(hExports);
+
+    const expRow = document.createElement('div');
+    expRow.className = 'row2';
+
+    const btnCsv = document.createElement('button');
+    btnCsv.type = 'button';
+    btnCsv.className = 'btn';
+    btnCsv.textContent = t('data.export_csv');
+    btnCsv.disabled = !sessions.length;
+    btnCsv.addEventListener('click', () => {
+      const csv = exportKeystrokesCsv(sessions);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      triggerDownload(`weakkey-keystrokes-${dateStr}.csv`, csv, 'text/csv;charset=utf-8');
+    });
+
+    const btnSummary = document.createElement('button');
+    btnSummary.type = 'button';
+    btnSummary.className = 'btn';
+    btnSummary.textContent = t('data.export_summary');
+    btnSummary.disabled = !sessions.length;
+    btnSummary.addEventListener('click', () => {
+      const json = exportSummaryJson(
+        settings,
+        sessions,
+        this.getSummaries(),
+        this.getAggregate(),
+        this.getImpact(),
+        this.getAppVersion()
+      );
+      const dateStr = new Date().toISOString().slice(0, 10);
+      triggerDownload(`weakkey-summary-${dateStr}.json`, json, 'application/json');
+    });
+
+    expRow.appendChild(btnCsv);
+    expRow.appendChild(btnSummary);
+    this.el.appendChild(expRow);
+
+    // 3. Clear all local data (two-step arming)
     if (!demo && sessions.length) {
       const clearRow = document.createElement('div');
       clearRow.className = 'row2';

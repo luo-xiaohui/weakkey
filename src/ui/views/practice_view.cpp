@@ -13,6 +13,13 @@
 #include "ui/widgets/metric_tile.hpp"
 #include "ui/widgets/typing_canvas.hpp"
 
+#include <QtGlobal>
+// Shared Track 1 header: its QHoverEvent call uses a constructor deprecated in Qt 6.x.
+QT_WARNING_PUSH
+QT_WARNING_DISABLE_DEPRECATED
+#include "ui/control_metrics.hpp"
+QT_WARNING_POP
+
 #include <QAbstractTextDocumentLayout>
 #include <QDateTime>
 #include <QEvent>
@@ -28,6 +35,7 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -41,6 +49,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <random>
 #include <string>
@@ -64,6 +73,11 @@ namespace {
 constexpr double kReplaySpeeds[] = {0.5, 1.0, 2.0, 4.0};
 constexpr double kRealtimeMaxGapMs = 2500.0;  // longer recorded pauses are compressed
 constexpr int kKeyboardMinPx = 150;
+constexpr int kKeyboardMaxPx = 296;
+// Result page: the per-round heatmap keyboard only appears when at least this much height is left
+// below the summary card (fixed action bar included).
+constexpr int kResultKeyboardRoomPx = 160;
+constexpr int kKeyboardFitHysteresisPx = 12;
 const char* const kReplaySpeedKey = "practice/replaySpeed";
 const char* const kReplayRealtimeKey = "practice/replayRealtime";
 
@@ -122,7 +136,7 @@ QString focusStatePill(core::FocusState st, const ThemePalette& pal, const QColo
       break;
     case core::FocusState::Active:
       bg = ThemeManager::blendOver(pal.accentSoft, bgBase);
-      fg = pal.accent;
+      fg = pal.accentText;
       break;
     case core::FocusState::Past:
       return {};
@@ -232,6 +246,46 @@ class ThinProgressBar final : public QWidget {
   double fraction_ = 0.0;
 };
 
+// Result scroll area that, while the result page is current, reports the real content height as
+// its size hint (instead of QScrollArea's 24-line cap) so the practice card grows to fit the
+// summary and only scrolls when the window is genuinely too short. On the typing page it keeps
+// the stock QScrollArea hint so the original typing layout is untouched.
+class ResultScrollArea final : public QScrollArea {
+ public:
+  using QScrollArea::QScrollArea;
+
+  void setNaturalHeightMode(bool on) {
+    if (on == natural_) return;
+    natural_ = on;
+    updateGeometry();
+  }
+  void setContentChangedCallback(std::function<void()> cb) { onContentChanged_ = std::move(cb); }
+
+  QSize sizeHint() const override {
+    QSize s = QScrollArea::sizeHint();
+    if (!natural_) return s;
+    if (QWidget* w = widget()) {
+      const int vw = std::max(240, viewport()->width());
+      const int h = w->hasHeightForWidth() ? w->heightForWidth(vw) : w->sizeHint().height();
+      s.setHeight(std::max(0, h) + 2 * frameWidth());
+    }
+    return s;
+  }
+
+ protected:
+  bool eventFilter(QObject* watched, QEvent* event) override {
+    if (watched == widget() && event->type() == QEvent::LayoutRequest) {
+      if (natural_) updateGeometry();
+      if (onContentChanged_) onContentChanged_();
+    }
+    return QScrollArea::eventFilter(watched, event);
+  }
+
+ private:
+  bool natural_ = false;
+  std::function<void()> onContentChanged_;
+};
+
 PracticeView::PracticeView(QWidget* parent) : QWidget(parent) {
   setFocusPolicy(Qt::StrongFocus);
   setAttribute(Qt::WA_InputMethodEnabled, true);
@@ -320,13 +374,32 @@ void PracticeView::retranslateUi() {
   updateTypingHint();
   renderStatusBanner();
   updateLiveBar();
+  if (kbToggleBtn_) {
+    kbToggleBtn_->setText(L("Round heatmap", "本组热力图"));
+    kbToggleBtn_->setToolTip(L("Show / hide the keyboard heatmap for this round (key colour = this round's error rate)",
+                               "展开 / 收起本组热力图键盘（按键颜色 = 本组各键出错率）"));
+  }
+  updateResultActionLabels();
   if (stageStack_ && stageStack_->currentIndex() == 1 && lastCompletedRecord_ && lastCompletedSummary_) {
     renderResultPanel(*lastCompletedRecord_, *lastCompletedSummary_, /*preserveReplay=*/true);
-  } else if (retryBtn_ && nextBtn_) {
-    retryBtn_->setText(L("Retry round", "再来同组"));
-    nextBtn_->setText(L("Next round", "下一组"));
   }
   updateGeometry();
+}
+
+// Shortcut hints live on the buttons (the old footer line is gone).
+void PracticeView::updateResultActionLabels() {
+  if (!retryBtn_ || !nextBtn_) return;
+  if (historyReplay_) {
+    retryBtn_->setText(L("Back to practice  Esc", "返回练习  Esc"));
+    retryBtn_->setToolTip(L("Leave this past round and return to practice (Esc)", "离开历史记录，返回练习（Esc）"));
+    nextBtn_->setText(L("Start a new round  ↵", "开始新一组  ↵"));
+    nextBtn_->setToolTip(L("Start a new round (Space / Enter)", "开始新一组（空格 / Enter）"));
+  } else {
+    retryBtn_->setText(L("Retry round  Esc", "再来同组  Esc"));
+    retryBtn_->setToolTip(L("Type this round again (Esc)", "重打本组（Esc）"));
+    nextBtn_->setText(L("Next round  ↵", "下一组  ↵"));
+    nextBtn_->setToolTip(L("Go to the next round (Space / Enter)", "进入下一组（空格 / Enter）"));
+  }
 }
 
 void PracticeView::setupUi() {
@@ -454,16 +527,25 @@ void PracticeView::setupUi() {
 
   stageStack_->addWidget(typingPage);
 
-  // Page 1: Result scroll area
-  resultScroll_ = new QScrollArea(stageStack_);
+  // Page 1: result page = scrollable summary (stretch 1) + fixed bottom action bar that never
+  // scrolls away.
+  auto* resultPage = new QWidget(stageStack_);
+  resultPage->setObjectName(QStringLiteral("resultPage"));
+  auto* resultPageLay = new QVBoxLayout(resultPage);
+  resultPageLay->setContentsMargins(0, 0, 0, 0);
+  resultPageLay->setSpacing(0);
+
+  auto* scroll = new ResultScrollArea(resultPage);
+  resultScroll_ = scroll;
   resultScroll_->setWidgetResizable(true);
   resultScroll_->setFrameShape(QFrame::NoFrame);
   resultScroll_->setFocusPolicy(Qt::NoFocus);
+  resultScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
   resultContainer_ = new QWidget(resultScroll_);
   auto* resLayout = new QVBoxLayout(resultContainer_);
-  resLayout->setContentsMargins(4, 4, 4, 8);
-  resLayout->setSpacing(10);
+  resLayout->setContentsMargins(2, 2, 2, 6);
+  resLayout->setSpacing(8);
 
   // Reveal card: shown once, right after the third calibration round.
   revealCard_ = new QFrame(resultContainer_);
@@ -506,7 +588,7 @@ void PracticeView::setupUi() {
   });
   connect(revealWhyBtn_, &QPushButton::clicked, this, [this]() { emit openStatsTabRequested(2); });
 
-  // Rounded native metric tiles
+  // Compact KPI tiles (~74 px): value (+ inline status capsule) / title / one comparison line.
   auto* tileRow = new QHBoxLayout();
   tileRow->setSpacing(8);
   wpmTile_ = new MetricTile(QStringLiteral("WPM"), resultContainer_);
@@ -514,14 +596,19 @@ void PracticeView::setupUi() {
   hesTile_ = new MetricTile(QString(), resultContainer_);
   errTile_ = new MetricTile(QString(), resultContainer_);
   for (MetricTile* t : {wpmTile_, accTile_, hesTile_, errTile_}) {
-    t->setValuePixelSize(26);
+    t->setCompact(true);
     tileRow->addWidget(t, 1);
   }
   resLayout->addLayout(tileRow);
 
+  // One-line footnote; elided with the full text in the tooltip.
   resultSubLabel_ = new QLabel(resultContainer_);
   resultSubLabel_->setObjectName(QStringLiteral("resultSubLabel"));
-  resultSubLabel_->setWordWrap(true);
+  resultSubLabel_->setTextFormat(Qt::PlainText);
+  resultSubLabel_->setWordWrap(false);
+  resultSubLabel_->setMinimumWidth(1);
+  resultSubLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  resultSubLabel_->installEventFilter(this);
   resLayout->addWidget(resultSubLabel_);
 
   adviceRow_ = new QWidget(resultContainer_);
@@ -530,8 +617,9 @@ void PracticeView::setupUi() {
   adviceLay->setSpacing(8);
   for (int i = 0; i < 3; ++i) {
     auto* t = new MetricTile(QString(), adviceRow_);
-    t->setCaptionAbove(true);
-    t->setValuePixelSize(15);
+    t->setCompact(true);
+    t->setCaptionInline(true);
+    t->setValuePixelSize(14);
     adviceLay->addWidget(t, 1);
     adviceTiles_.push_back(t);
   }
@@ -547,34 +635,9 @@ void PracticeView::setupUi() {
   summaryBrowser->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   summaryBrowser->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   summaryBrowser->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  summaryBrowser->setFixedHeight(140);  // replaced by the document height in fitSummaryBrowser()
+  summaryBrowser->document()->setDocumentMargin(0);
+  summaryBrowser->setFixedHeight(128);  // replaced by the document height in fitSummaryBrowser()
   resLayout->addWidget(summaryBrowser);
-
-  // Result action buttons
-  auto* actRow = new QHBoxLayout();
-  actRow->setSpacing(10);
-
-  replayToggleBtn_ = new QPushButton(resultContainer_);
-  replayToggleBtn_->setFocusPolicy(Qt::NoFocus);
-  drillBtn_ = new QPushButton(resultContainer_);
-  drillBtn_->setFocusPolicy(Qt::NoFocus);
-  saveCustomBtn_ = new QPushButton(resultContainer_);
-  saveCustomBtn_->setFocusPolicy(Qt::NoFocus);
-  saveCustomBtn_->hide();
-  retryBtn_ = new QPushButton(resultContainer_);
-  retryBtn_->setFocusPolicy(Qt::NoFocus);
-  nextBtn_ = new QPushButton(resultContainer_);
-  nextBtn_->setFocusPolicy(Qt::NoFocus);
-  nextBtn_->setProperty("variant", QStringLiteral("primary"));
-  repolishWidget(nextBtn_);
-
-  actRow->addWidget(replayToggleBtn_);
-  actRow->addWidget(drillBtn_);
-  actRow->addWidget(saveCustomBtn_);
-  actRow->addStretch(1);
-  actRow->addWidget(retryBtn_);
-  actRow->addWidget(nextBtn_);
-  resLayout->addLayout(actRow);
 
   // Compact horizontal inline replay controls (shown/hidden together with replayBrowser_)
   replayControlBar_ = new QWidget(resultContainer_);
@@ -618,16 +681,52 @@ void PracticeView::setupUi() {
   replayBrowser_->setMaximumHeight(220);
   replayBrowser_->hide();
   resLayout->addWidget(replayBrowser_);
-
-  auto* resFoot = new QLabel(resultContainer_);
-  resFoot->setObjectName(QStringLiteral("resultFootLabel"));
-  resFoot->setAlignment(Qt::AlignCenter);
-  resFoot->setWordWrap(true);
-  resLayout->addWidget(resFoot);
   resLayout->addStretch(1);
 
   resultScroll_->setWidget(resultContainer_);
-  stageStack_->addWidget(resultScroll_);
+  resultPageLay->addWidget(resultScroll_, 1);
+
+  // Fixed bottom action bar (~40 px, 1 px top divider); shortcuts live on the buttons themselves.
+  resultActionBar_ = new QFrame(resultPage);
+  resultActionBar_->setObjectName(QStringLiteral("resultActionBar"));
+  resultActionBar_->setFixedHeight(40);
+  auto* actRow = new QHBoxLayout(resultActionBar_);
+  actRow->setContentsMargins(0, 8, 0, 0);
+  actRow->setSpacing(8);
+
+  auto makeBarBtn = [](QWidget* parent) {
+    auto* b = new QPushButton(parent);
+    b->setFocusPolicy(Qt::NoFocus);
+    b->setCursor(Qt::PointingHandCursor);
+    b->setMaximumHeight(30);
+    return b;
+  };
+  replayToggleBtn_ = makeBarBtn(resultActionBar_);
+  drillBtn_ = makeBarBtn(resultActionBar_);
+  saveCustomBtn_ = makeBarBtn(resultActionBar_);
+  saveCustomBtn_->hide();
+  kbToggleBtn_ = makeBarBtn(resultActionBar_);
+  kbToggleBtn_->setCheckable(true);
+  kbToggleBtn_->setProperty("variant", QStringLiteral("ghost"));
+  kbToggleBtn_->hide();
+  repolishWidget(kbToggleBtn_);
+  retryBtn_ = makeBarBtn(resultActionBar_);
+  nextBtn_ = makeBarBtn(resultActionBar_);
+  nextBtn_->setProperty("variant", QStringLiteral("primary"));
+  repolishWidget(nextBtn_);
+
+  actRow->addWidget(replayToggleBtn_);
+  actRow->addWidget(drillBtn_);
+  actRow->addWidget(saveCustomBtn_);
+  actRow->addWidget(kbToggleBtn_);
+  actRow->addStretch(1);
+  actRow->addWidget(retryBtn_);
+  actRow->addWidget(nextBtn_);
+  resultPageLay->addWidget(resultActionBar_);
+
+  stageStack_->addWidget(resultPage);
+  scroll->setContentChangedCallback([this]() { scheduleKeyboardFit(); });
+  connect(stageStack_, &QStackedWidget::currentChanged, this, &PracticeView::onStageChanged);
 
   cardLayout->addWidget(stageStack_, 1);
   root->addWidget(card);
@@ -642,9 +741,15 @@ void PracticeView::setupUi() {
   // Full-width keyboard below the hint bar; compresses smoothly and folds away on short windows
   keyboard_ = new KeyboardHeatmapWidget(col);
   keyboard_->setMinimumHeight(kKeyboardMinPx);
-  keyboard_->setMaximumHeight(296);
+  keyboard_->setMaximumHeight(kKeyboardMaxPx);
   root->addWidget(keyboard_);
   root->addStretch(1);
+
+  connect(kbToggleBtn_, &QPushButton::toggled, this, [this](bool on) {
+    resultKbManual_ = on;
+    updateKeyboardVisibility();
+  });
+  onStageChanged(stageStack_->currentIndex());
 
   // Timers
   tickTimer_ = new QTimer(this);
@@ -808,16 +913,20 @@ void PracticeView::applyThemeStyles() {
                  pal.accent.name(), pal.textMuted.name()));
   }
   updateTypingHint();
-  if (auto* foot = findChild<QLabel*>(QStringLiteral("resultFootLabel"))) {
-    foot->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(pal.textMuted.name()));
+  if (resultActionBar_) {
+    resultActionBar_->setStyleSheet(
+        QStringLiteral("QFrame#resultActionBar { background: transparent; border: none; border-top: 1px solid %1; }")
+            .arg(pal.border.name()));
   }
   if (resultSubLabel_) {
     resultSubLabel_->setStyleSheet(
         QStringLiteral("color: %1; font-size: 12px; padding: 0px 2px;").arg(pal.textMuted.name()));
+    elideResultSubLabel();
   }
   if (liveStatsLabel_) {
     liveStatsLabel_->setStyleSheet(
         QStringLiteral("color: %1; font-size: 13px; font-weight: 500;").arg(pal.textMuted.name()));
+    enableTabularDigits(liveStatsLabel_);
   }
   if (replayBrowser_) {
     replayBrowser_->setStyleSheet(
@@ -837,6 +946,7 @@ void PracticeView::applyThemeStyles() {
   }
   if (progressBar_) progressBar_->update();
   repolishWidget(nextBtn_);
+  repolishWidget(kbToggleBtn_);
 }
 
 void PracticeView::updateTypingHint() {
@@ -887,12 +997,31 @@ void PracticeView::updateKeyboardVisibility() {
     return;
   }
   const bool onResultPage = stageStack_ && stageStack_->currentIndex() == 1;
-  const bool wanted = settings_.kbMode != core::KeyboardDisplayMode::Hide || onResultPage;
-  keyboard_->setVisible(wanted && !kbCollapsedForSpace_);
+  // The "hide keyboard" preference is honoured everywhere, the result page included.
+  const bool userWants = settings_.kbMode != core::KeyboardDisplayMode::Hide;
+  bool show = false;
+  if (onResultPage) {
+    show = userWants && resultKbManual_.value_or(!kbResultCollapsed_);
+  } else {
+    show = userWants && !kbCollapsedForSpace_;
+  }
+  keyboard_->setVisible(show);
+  if (kbToggleBtn_) {
+    // Only offered when the keyboard had to fold away for space (or the user already opened it).
+    const bool offer = onResultPage && userWants && kbResultCollapsed_;
+    {
+      const QSignalBlocker block(kbToggleBtn_);
+      kbToggleBtn_->setChecked(show);
+    }
+    kbToggleBtn_->setVisible(offer);
+  }
 }
 
-// Folds the on-screen keyboard away when the window is too short to give it at least
-// kKeyboardMinPx without squeezing the typing card (e.g. 1366×768 @125% laptops).
+// Typing page: folds the on-screen keyboard away when the window is too short to give it at
+// least kKeyboardMinPx without squeezing the typing card (e.g. 1366×768 @125% laptops).
+// Result page: measures the natural summary height (tiles, footnote, advice, 5-row details) plus
+// the fixed action bar and card chrome; the per-round heatmap keyboard shows only if at least
+// kResultKeyboardRoomPx is left, otherwise it folds and the action bar offers a toggle.
 void PracticeView::updateKeyboardFit() {
   auto* card = findChild<QFrame*>(QStringLiteral("practiceCard"));
   auto* hint = findChild<QLabel*>(QStringLiteral("typingHintLabel"));
@@ -900,11 +1029,31 @@ void PracticeView::updateKeyboardFit() {
     return;
   }
   const QMargins m = layout() ? layout()->contentsMargins() : QMargins();
+  const bool onResultPage = stageStack_ && stageStack_->currentIndex() == 1;
+  if (onResultPage && resultScroll_) {
+    // Card chrome (progress line, header, margins) from the live geometry: cached layout size
+    // hints can lag one event-loop turn behind a content change.
+    const int chrome = card->height() - resultScroll_->height();
+    const int cardNeed = chrome + resultSummaryNaturalHeight() + 2 * resultScroll_->frameWidth();
+    const int room = height() - m.top() - m.bottom() - cardNeed - 12;
+    const bool collapse = (kbResultCollapsed_ && !kbFitFresh_) ? room < kResultKeyboardRoomPx + kKeyboardFitHysteresisPx
+                                                               : room < kResultKeyboardRoomPx;
+    if (collapse != kbResultCollapsed_) {
+      kbResultCollapsed_ = collapse;
+    }
+    // The heatmap only takes what is left, so it never squeezes the summary into scrolling.
+    keyboard_->setMaximumHeight(std::clamp(room, kKeyboardMinPx, kKeyboardMaxPx));
+    updateKeyboardVisibility();
+    return;
+  }
+  if (keyboard_) {
+    keyboard_->setMaximumHeight(kKeyboardMaxPx);
+  }
   const int reserved = m.top() + m.bottom() + card->minimumSizeHint().height() + 12 +
                        hint->sizeHint().height() + 12;
   const int room = height() - reserved;
   // Hysteresis avoids flicker while resizing around the threshold.
-  const bool collapse = kbCollapsedForSpace_ ? room < kKeyboardMinPx + 12 : room < kKeyboardMinPx;
+  const bool collapse = kbCollapsedForSpace_ ? room < kKeyboardMinPx + kKeyboardFitHysteresisPx : room < kKeyboardMinPx;
   if (collapse != kbCollapsedForSpace_) {
     kbCollapsedForSpace_ = collapse;
     updateKeyboardVisibility();
@@ -912,12 +1061,95 @@ void PracticeView::updateKeyboardFit() {
   }
 }
 
+void PracticeView::scheduleKeyboardFit() {
+  if (kbFitPending_) {
+    return;
+  }
+  kbFitPending_ = true;
+  QTimer::singleShot(0, this, [this]() {
+    kbFitPending_ = false;
+    updateKeyboardFit();
+    kbFitFresh_ = false;  // later resizes use the hysteresis again
+  });
+}
+
+// Height of the always-present summary (KPI tiles, footnote, advice, detail table) at the current
+// viewport width. The reveal card and the inline replay are excluded: when they open, the content
+// area scrolls instead of evicting the keyboard.
+int PracticeView::resultSummaryNaturalHeight() const {
+  QLayout* lay = resultContainer_ ? resultContainer_->layout() : nullptr;
+  if (lay == nullptr || resultScroll_ == nullptr) {
+    return 0;
+  }
+  const QMargins lm = lay->contentsMargins();
+  const int innerW = std::max(200, resultScroll_->viewport()->width()) - lm.left() - lm.right();
+  int h = lm.top() + lm.bottom();
+  int items = 0;
+  for (int i = 0; i < lay->count(); ++i) {
+    QLayoutItem* item = lay->itemAt(i);
+    if (item == nullptr || item->spacerItem() != nullptr || item->isEmpty()) {
+      continue;
+    }
+    if (QWidget* w = item->widget(); w == revealCard_ || w == replayControlBar_ || w == replayBrowser_) {
+      continue;
+    }
+    h += item->hasHeightForWidth() ? item->heightForWidth(innerW) : item->sizeHint().height();
+    ++items;
+  }
+  return h + std::max(0, items - 1) * lay->spacing();
+}
+
+void PracticeView::onStageChanged(int index) {
+  const bool result = index == 1;
+  if (stageStack_) {
+    // Only the current page drives the stack's height: the result page reports its real content
+    // height, the hidden typing canvas no longer props it up (and vice versa on the typing page).
+    if (QWidget* typingPage = stageStack_->widget(0)) {
+      typingPage->setSizePolicy(QSizePolicy::Preferred, result ? QSizePolicy::Ignored : QSizePolicy::Preferred);
+    }
+  }
+  if (auto* scroll = dynamic_cast<ResultScrollArea*>(resultScroll_)) {
+    scroll->setNaturalHeightMode(result);
+  }
+  if (auto* hint = findChild<QLabel*>(QStringLiteral("typingHintLabel"))) {
+    hint->setVisible(!result);  // the action bar carries the shortcuts on the result page
+  }
+  kbFitFresh_ = result;
+  if (!result) {
+    resultKbManual_.reset();
+    if (resultScroll_) {
+      resultScroll_->verticalScrollBar()->setValue(0);
+    }
+  } else {
+    for (QWidget* w : {static_cast<QWidget*>(replayToggleBtn_), static_cast<QWidget*>(drillBtn_),
+                       static_cast<QWidget*>(saveCustomBtn_), static_cast<QWidget*>(kbToggleBtn_),
+                       static_cast<QWidget*>(retryBtn_), static_cast<QWidget*>(nextBtn_)}) {
+      resyncWidgetHover(w);
+    }
+  }
+  updateKeyboardFit();
+  updateKeyboardVisibility();
+  scheduleKeyboardFit();  // again once the new page has been laid out
+}
+
+void PracticeView::elideResultSubLabel() {
+  if (!resultSubLabel_) {
+    return;
+  }
+  resultSubLabel_->ensurePolished();
+  const int avail = std::max(1, resultSubLabel_->contentsRect().width() - 4);
+  const QString shown = QFontMetrics(resultSubLabel_->font()).elidedText(resultSubFull_, Qt::ElideRight, avail);
+  resultSubLabel_->setText(shown);
+  resultSubLabel_->setToolTip(shown != resultSubFull_ ? resultSubFull_ : QString());
+  resultSubLabel_->setVisible(!resultSubFull_.isEmpty());
+}
+
 void PracticeView::resizeEvent(QResizeEvent* event) {
   QWidget::resizeEvent(event);
-  updateKeyboardFit();
   if (stageStack_ && stageStack_->currentIndex() == 1) {
     fitSummaryBrowser();
   }
+  updateKeyboardFit();
 }
 
 void PracticeView::focusInEvent(QFocusEvent* event) {
@@ -947,7 +1179,7 @@ void PracticeView::fitSummaryBrowser() {
   }
   const int w = std::max(200, browser->viewport()->width());
   browser->document()->setTextWidth(w);
-  const int h = static_cast<int>(std::ceil(browser->document()->size().height())) + 6;
+  const int h = static_cast<int>(std::ceil(browser->document()->size().height())) + 2;
   browser->setFixedHeight(std::clamp(h, 60, 600));
 }
 
@@ -1246,6 +1478,9 @@ bool PracticeView::eventFilter(QObject* watched, QEvent* event) {
   if (watched == canvas_ && event->type() == QEvent::MouseButtonPress) {
     focusTypingArea();
     return true;
+  }
+  if (watched == resultSubLabel_ && event->type() == QEvent::Resize) {
+    elideResultSubLabel();
   }
   return QWidget::eventFilter(watched, event);
 }
@@ -1641,7 +1876,7 @@ void PracticeView::renderStatusBanner() {
         QStringLiteral("<b>%1</b> · %2%3")
             .arg(modeName, L("focus", "本组重点"),
                  gen.manual ? QStringLiteral(" <span style='color:%1;font-size:11px;'>(%2)</span>")
-                                  .arg(pal.accent.name(), T("focus.manual"))
+                                  .arg(pal.accentText.name(), T("focus.manual"))
                             : QString()));
     auto* layout = qobject_cast<QHBoxLayout*>(focusChipBar_->layout());
     const bool isLetter = (gen.mode == core::Mode::Letter);
@@ -1710,7 +1945,7 @@ void PracticeView::renderRevealCard(const core::SessionRecord& rec) {
     const auto key = QString::fromStdString(ranked[i].key);
     rows << QStringLiteral("<a href='detail:letter:%1' style=\"text-decoration:none;color:%2;font-family:%3;"
                            "font-weight:700;font-size:16px;\">%1</a>&nbsp;<span style='color:%4;'>%5</span>")
-                .arg(key.toHtmlEscaped(), pal.accent.name(), ThemeManager::monoCss(), pal.textMuted.name(),
+                .arg(key.toHtmlEscaped(), pal.accentText.name(), ThemeManager::monoCss(), pal.textMuted.name(),
                      fmt::secondsPerThousand(ranked[i].impact / 1000.0));
   }
   if (rows.isEmpty()) {
@@ -1782,7 +2017,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                                               .arg(std::round(*bestTestWpm), 0, 'f', 0)
                                               .arg(signedDelta(sum.wpm - *bestTestWpm)));
     }
-    deltaWpmHtml = deltaWpmHtml.isEmpty() ? pb : deltaWpmHtml + QStringLiteral("<br>") + pb;
+    deltaWpmHtml = deltaWpmHtml.isEmpty() ? pb : deltaWpmHtml + QStringLiteral(" · ") + pb;
   }
 
   const auto pill = [&pal](const QColor& soft, const QColor& fg, const QString& text) {
@@ -1793,39 +2028,44 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                           : accHigh ? pill(pal.okSoft, pal.ok, L("On target", "达标"))
                                     : pill(pal.focusSoft, pal.focus, L("Just on target", "刚好达标"));
 
-  // Advice cards
+  // Advice cards (plain text, at most 2 lines; the accuracy figure already sits on its own tile).
   struct AdviceCard {
     QString title;
     QString headline;
     QString desc;
   };
   std::vector<AdviceCard> advice;
-  const QString accDesc = L("%1 accuracy %2, target %3%", "%1 准确率 %2，目标 %3%")
-                              .arg(accPill, pctStr(sum.acc))
-                              .arg(settings_.targetAcc);
   const QString nextTitle = L("Next round", "下一组");
   if (rec.pace && settings_.paceOn && !rec.drill) {
     const int nextP = settings_.paceLock
                           ? *settings_.paceLock
                           : core::AdaptiveEngine::computeAutoPace(rec.mode, settings_, sessions_, summaries_);
-    QString keepStr;
+    QString paceDesc;
     if (rec.paceKeep) {
-      keepStr = L("<br>%1% of characters kept up with the pacer", "<br>有 %1% 的字是跟上领跑时打完的")
-                    .arg(std::round(*rec.paceKeep * 100.0), 0, 'f', 0);
+      paceDesc = L("%1% of characters kept up with the pacer", "有 %1% 的字是跟上领跑时打完的")
+                     .arg(std::round(*rec.paceKeep * 100.0), 0, 'f', 0);
+    } else {
+      paceDesc = settings_.paceLock ? L("Locked in settings", "已在设置中锁定")
+                                    : L("Follows your recent speed", "按最近几组的速度自动调整");
+    }
+    if (!accOk) {
+      paceDesc += L(" · get every key right first", " · 先保证每个键都打对");
     }
     advice.push_back({nextTitle,
                       settings_.paceLock ? L("Pacer locked at %1 WPM", "领跑锁定 %1 WPM").arg(nextP)
                                          : L("Pacer %1 → %2 WPM", "领跑 %1 → %2 WPM")
                                                .arg(std::round(*rec.pace), 0, 'f', 0)
                                                .arg(nextP),
-                      accDesc + keepStr});
+                      paceDesc});
   } else if (!accOk) {
     advice.push_back({nextTitle, L("Slow down a little", "放慢一点"),
-                      accDesc + L(". Get every key right first", "。先保证每个键都打对")});
+                      L("Get every key right first, then speed up", "先保证每个键都打对，再提速")});
   } else if (accHigh) {
-    advice.push_back({nextTitle, L("Push the speed a bit", "稍微提速"), accDesc});
+    advice.push_back({nextTitle, L("Push the speed a bit", "稍微提速"),
+                      L("Accuracy has room to spare — try a slightly faster rhythm", "准确率有余量，可以把节奏稍微加快")});
   } else {
-    advice.push_back({nextTitle, L("Hold this pace", "保持速度"), accDesc});
+    advice.push_back({nextTitle, L("Hold this pace", "保持速度"),
+                      L("Right on target — keep this rhythm steady", "刚好达标，先把这个节奏稳住")});
   }
 
   // Primary error kind
@@ -1838,7 +2078,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
     const QString share = (kinds[0].second == totalFirstErr)
                               ? L("All %1 misses were this kind. ", "%1 处出错全是这一类。").arg(totalFirstErr)
                               : L("%2 of %1 misses. ", "%1 处出错里占 %2 处。").arg(totalFirstErr).arg(kinds[0].second);
-    advice.push_back({mainErrTitle, fmt::errorKind(kinds[0].first), share + htmlEsc(fmt::errorKindTip(kinds[0].first))});
+    advice.push_back({mainErrTitle, fmt::errorKind(kinds[0].first), share + fmt::errorKindTip(kinds[0].first)});
   } else {
     advice.push_back({mainErrTitle,
                       totalFirstErr > 0 ? L("Barely any", "几乎没错") : L("No misses", "没有出错"),
@@ -1893,7 +2133,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       }
       rows += QStringLiteral("<tr><td><a href='detail:%1:%2' style=\"font-family:%5;font-weight:700;color:%3;text-decoration:none;\">%2</a></td>"
                              "<td align='right'>%4</td></tr>")
-                  .arg(linkType, htmlEsc(fkQ), pal.accent.name(), val, ThemeManager::monoCss());
+                  .arg(linkType, htmlEsc(fkQ), pal.accentText.name(), val, ThemeManager::monoCss());
     }
     focusSection = QStringLiteral("<td valign='top' width='25%'><h4>%2</h4><table class='mini-tbl'>%1</table></td>")
                        .arg(rows, L("Focus progress", "本组重点进度"));
@@ -1912,10 +2152,12 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       std::optional<core::ConfusionMeta> meta;
       if (auto it = one.confMeta.find(ck); it != one.confMeta.end()) meta = it->second;
       const QString rel = fmt::relationForPair(static_cast<unsigned char>(ck.target), ck.typed, layoutId, meta);
-      const QString relPart = rel.isEmpty() ? QString() : QStringLiteral(" · %1").arg(htmlEsc(rel));
-      confRows += QStringLiteral("<tr><td class='mono'>%1 → %2</td><td align='right'>%3%4</td></tr>")
+      // Relation ("left/right hand mix-up · mostly rushed") goes to the tooltip so rows never wrap.
+      const QString tip = rel.isEmpty() ? QString() : QStringLiteral(" title='%1'").arg(htmlEsc(rel));
+      confRows += QStringLiteral("<tr><td class='mono'><span%4>%1 → %2</span></td>"
+                                 "<td align='right'><span%4>%3</span></td></tr>")
                       .arg(htmlEsc(fmt::visibleChar(static_cast<unsigned char>(ck.target))), htmlEsc(fmt::visibleChar(ck.typed)),
-                           timesText(cnt), relPart);
+                           timesText(cnt), tip);
     }
   }
 
@@ -1965,8 +2207,9 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   wpmTile_->setTitle(rec.mode == core::Mode::Test ? L("WPM (60s net)", "WPM（60s 净速）") : QStringLiteral("WPM"));
   wpmTile_->setSubtitle(deltaWpmHtml);
   accTile_->setValue(pctStr(sum.acc), accOk ? MetricTile::Tone::Ok : MetricTile::Tone::Err);
-  accTile_->setTitle(L("Accuracy", "准确率"));
-  accTile_->setSubtitle(accPill + (deltaAccHtml.isEmpty() ? QString() : QStringLiteral("<br>") + deltaAccHtml));
+  accTile_->setInlineBadgeHtml(accPill);
+  accTile_->setTitle(L("Accuracy · target %1%", "准确率 · 目标 %1%").arg(settings_.targetAcc));
+  accTile_->setSubtitle(deltaAccHtml);
   hesTile_->setValue(QString::number(sum.hesitations));
   hesTile_->setTitle(T("metric.hesitations"), L("Pauses inside words longer than your usual rhythm",
                                                 "词内明显长于平时节奏的停顿"));
@@ -1976,13 +2219,14 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                                                  "错误击键数（含同一位置连错）"));
   errTile_->setSubtitle(QString());
 
-  resultSubLabel_->setText(subs.join(QStringLiteral(" · ")));
+  resultSubFull_ = subs.join(QStringLiteral(" · "));
+  elideResultSubLabel();
   for (size_t i = 0; i < adviceTiles_.size(); ++i) {
     MetricTile* t = adviceTiles_[i];
     if (i < advice.size()) {
       t->setTitle(advice[i].title);
       t->setValue(advice[i].headline);
-      t->setSubtitle(advice[i].desc);
+      t->setSubtitleText(advice[i].desc, 2);
       t->show();
     } else {
       t->hide();
@@ -1994,22 +2238,22 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   const QString html = QStringLiteral(
       "<style>"
       "body { color:%1; font-size:13px; margin:0; }"
-      "h4 { margin:4px 0 6px 0; font-size:12px; color:%2; }"
+      "h4 { margin:0px 0 3px 0; font-size:12px; color:%2; }"
       "table.mini-tbl { width:100%; border-collapse:collapse; }"
-      "table.mini-tbl td { padding:4px 2px; border-top:1px solid %3; font-size:12px; }"
+      "table.mini-tbl td { padding:2px 2px; border-top:1px solid %3; font-size:12px; white-space:nowrap; }"
       ".mono { font-family:%7; font-weight:600; }"
       ".muted { color:%2; font-size:12px; }"
       "</style>"
-      "<table width='100%' cellspacing='6' cellpadding='0'><tr>"
-      "<td valign='top' width='%8'><h4>%9</h4><table class='mini-tbl'>%4</table></td>"
-      "<td valign='top' width='%8'><h4>%10</h4><table class='mini-tbl'>%5</table></td>"
-      "<td valign='top' width='%8'><h4>%11</h4><table class='mini-tbl'>%12</table></td>"
+      "<table width='100%' cellspacing='0' cellpadding='0'><tr>"
+      "<td valign='top' width='%8' style='padding-right:12px;'><h4>%9</h4><table class='mini-tbl'>%4</table></td>"
+      "<td valign='top' width='%8' style='padding-right:12px;'><h4>%10</h4><table class='mini-tbl'>%5</table></td>"
+      "<td valign='top' width='%8'%13><h4>%11</h4><table class='mini-tbl'>%12</table></td>"
       "%6"
       "</tr></table>")
       .arg(pal.text.name(), pal.textMuted.name(), pal.border.name())
       .arg(slowRows, confRows, focusSection, ThemeManager::monoCss(), colW, L("Slowest bigrams", "最慢的组合"))
-      .arg(L("Wrong keys (expected → typed)", "常见错键（应打 → 实际）"), L("Most error-prone bigrams", "最易错组合"),
-           errBgRows);
+      .arg(L("Wrong keys", "常见错键"), L("Error-prone pairs", "最易错组合"),
+           errBgRows, focusSection.isEmpty() ? QString() : QStringLiteral(" style='padding-right:12px;'"));
 
   if (auto* summaryBrowser = findChild<QTextBrowser*>(QStringLiteral("resultSummaryBrowser"))) {
     summaryBrowser->setHtml(html);
@@ -2029,15 +2273,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   renderRevealCard(rec);
 
   // History replay re-labels the actions; a fresh result keeps the usual ones.
-  retryBtn_->setText(historyReplay_ ? L("Back to practice", "返回练习") : L("Retry round", "再来同组"));
-  nextBtn_->setText(historyReplay_ ? L("Start a new round", "开始新一组") : L("Next round", "下一组"));
-  if (auto* foot = findChild<QLabel*>(QStringLiteral("resultFootLabel"))) {
-    foot->setText(historyReplay_
-                      ? L("Viewing a past round · Esc back to practice · Space / Enter starts a new round · keyboard colours = that round's error rate per key",
-                          "正在查看历史记录 · Esc 返回练习 · 空格 / Enter 开始新一组 · 下方键盘颜色 = 该组各键出错率")
-                      : L("Space or Enter for the next round · Esc retries this one · keyboard colours = this round's error rate per key",
-                          "按 空格 或 Enter 进入下一组 · Esc 重打本组 · 下方键盘颜色 = 本组各键出错率"));
-  }
+  updateResultActionLabels();
 
   // Inline replay state: preserve across theme/target refresh, reset on new session completion
   const int total = static_cast<int>(rec.events.size());
@@ -2065,6 +2301,12 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       replaySlider_->setRange(0, total);
       replaySlider_->setValue(0);
     }
+    // A new result starts at the top, with the automatic keyboard decision.
+    resultKbManual_.reset();
+    kbFitFresh_ = true;
+    if (resultScroll_) {
+      resultScroll_->verticalScrollBar()->setValue(0);
+    }
   }
 
   // Switch stage to result view
@@ -2073,7 +2315,11 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   renderStatusBanner();
   updateProgressBar();
   fitSummaryBrowser();
-  QTimer::singleShot(0, this, [this]() { fitSummaryBrowser(); });  // after the first layout pass
+  QTimer::singleShot(0, this, [this]() {  // after the first layout pass
+    fitSummaryBrowser();
+    if (resultScroll_) resultScroll_->updateGeometry();
+    updateKeyboardFit();
+  });
 
   // Show single-session error heatmap on keyboard (bound to the session's own layout).
   // Custom sessions are excluded from global adaptive aggregate(), so compute standalone
@@ -2103,7 +2349,8 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       keyboard_->setSessionLetterStats(&one.letters);
     }
   }
-  updateKeyboardVisibility();
+  if (resultScroll_) resultScroll_->updateGeometry();
+  updateKeyboardFit();
 }
 
 void PracticeView::onTick() {

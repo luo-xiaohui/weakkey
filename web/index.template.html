@@ -36,10 +36,10 @@ try {
 </div>
 
 <header class="toolbar" id="toolbar">
-  <div class="brand" id="brandHome" role="button" tabindex="0">
+  <button type="button" class="brand" id="brandHome">
     <img class="brand-icon" id="brandIcon" alt="WeakKey" src="/*__APP_ICON_DATA_URI__*/">
     <span class="brand-name">WeakKey</span>
-  </div>
+  </button>
 
   <div class="ctl" data-prac>
     <select id="selMode" aria-label="Mode"></select>
@@ -65,15 +65,12 @@ try {
       <button type="button" class="btn" id="bNext"></button>
     </div>
   </div>
-  <div class="ctl" data-prac>
+  <div class="ctl">
     <button type="button" class="btn" id="bDisp" aria-controls="dispMenu" aria-expanded="false"></button>
   </div>
 
   <div class="spacer"></div>
 
-  <div class="ctl">
-    <button type="button" class="btn" id="bLangToggle" title="EN / 中文">EN·中</button>
-  </div>
   <div class="ctl">
     <div class="btns nav-seg" role="tablist" aria-label="View">
       <button type="button" class="btn" id="bNavPractice"></button>
@@ -85,6 +82,7 @@ try {
   </div>
 </header>
 
+<div id="storageBanner" class="banner global-banner" hidden></div>
 <div id="dispMenu" class="menu" hidden></div>
 
 <main id="practiceView" class="practice-wrap">
@@ -95,7 +93,6 @@ try {
       <div class="live-metrics" id="liveMetrics"></div>
     </div>
     <div id="pendingHintBar" class="pending-bar" hidden></div>
-    <div id="storageBanner" class="banner" hidden></div>
     <div id="imeBanner" class="banner" hidden></div>
     <div id="coldRevealCard" class="cold-reveal" hidden></div>
     <div id="textCanvas" class="text" tabindex="0"></div>

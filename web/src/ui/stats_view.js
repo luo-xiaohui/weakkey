@@ -6,7 +6,7 @@ import {
   filterSessions,
 } from '../core/metrics_engine.js';
 import { visibleChar } from '../core/keyboard_layout.js';
-import { t } from '../i18n/index.js';
+import { getLang, t } from '../i18n/index.js';
 import { renderTrendView } from './trend_chart.js';
 import { renderScatterSection } from './scatter_plot.js';
 
@@ -14,6 +14,11 @@ const TABS = ['overview', 'trend', 'letters', 'bigrams', 'errors', 'records'];
 const MODE_FILTERS = ['all', 'letter', 'bigram', 'test', 'custom'];
 const ERROR_KINDS = ['ahead', 'repeat', 'samefinger', 'adjacent', 'samehand', 'crosshand', 'other'];
 const REPLAY_SPEEDS = [0.5, 1, 2, 4];
+const BIGRAM_MIN_N_OPTS = [3, 5, 10, 20];
+const LETTER_MIN_N = 10;
+const TABLE_COLLAPSE_LIMIT = 60;
+const BIGRAM_SCATTER_TOP = 40;
+const RECORDS_PER_PAGE = 15;
 
 function formatDateTime(ms) {
   if (!ms) return '—';
@@ -29,12 +34,14 @@ export class StatsView {
       getSessions,
       getSummaries,
       getSettings,
+      getActiveFocus,
       isDemoMode,
       onUpdateSettings,
       onTogglePin,
       onClearPins,
       onOpenDetail,
       onStartDrill,
+      onDeleteSession,
       onEnterDemo,
       onBackToPractice,
       showTip,
@@ -45,18 +52,30 @@ export class StatsView {
     this.getSessions = getSessions;
     this.getSummaries = getSummaries;
     this.getSettings = getSettings;
+    this.getActiveFocus = getActiveFocus || (() => []);
     this.isDemoMode = isDemoMode;
     this.onUpdateSettings = onUpdateSettings;
     this.onTogglePin = onTogglePin;
     this.onClearPins = onClearPins;
     this.onOpenDetail = onOpenDetail;
     this.onStartDrill = onStartDrill;
+    this.onDeleteSession = onDeleteSession;
     this.onEnterDemo = onEnterDemo;
     this.onBackToPractice = onBackToPractice;
     this.showTip = showTip;
     this.hideTip = hideTip;
 
     this.activeReplayTimer = null;
+    this.trendState = {
+      activeMetric: 'wpm',
+      zoomStart: null,
+      zoomEnd: null,
+      pinnedIdx: null,
+    };
+    this.recordsPage = 0;
+    this.pendingDeleteId = null;
+    this.showAllLetters = false;
+    this.showAllBigrams = false;
   }
 
   _stopRecordReplay() {
@@ -75,24 +94,12 @@ export class StatsView {
 
     this.root.replaceChildren();
 
-    // Top control bar
-    const topBar = document.createElement('div');
-    topBar.className = 'stats-head';
-
-    const leftGrp = document.createElement('div');
-    leftGrp.className = 'row2';
-
-    const backBtn = document.createElement('button');
-    backBtn.type = 'button';
-    backBtn.className = 'btn';
-    backBtn.textContent = `← ${t('nav.back_practice')}`;
-    backBtn.addEventListener('click', () => {
-      this._stopRecordReplay();
-      this.onBackToPractice();
-    });
-    leftGrp.appendChild(backBtn);
+    // Compact 32px filter bar (no redundant "← 返回练习" button)
+    const filterBar = document.createElement('div');
+    filterBar.className = 'sfilter';
 
     const rangeSel = document.createElement('select');
+    rangeSel.className = 'sel-sm';
     rangeSel.setAttribute('aria-label', t('filter.range_label'));
     for (const r of STATS_RANGES) {
       const opt = document.createElement('option');
@@ -102,28 +109,60 @@ export class StatsView {
       rangeSel.appendChild(opt);
     }
     rangeSel.addEventListener('change', () => {
+      this.recordsPage = 0;
+      this.pendingDeleteId = null;
+      this.trendState.zoomStart = null;
+      this.trendState.zoomEnd = null;
+      this.trendState.pinnedIdx = null;
       this.onUpdateSettings({ statsRange: rangeSel.value });
       this.render();
     });
-    leftGrp.appendChild(rangeSel);
+    filterBar.appendChild(rangeSel);
 
     const modeSel = document.createElement('select');
+    modeSel.className = 'sel-sm';
     modeSel.setAttribute('aria-label', t('filter.mode_label'));
     for (const m of MODE_FILTERS) {
       const opt = document.createElement('option');
       opt.value = m;
       opt.textContent = t(`mode.${m}`);
-      modeSel.appendChild(opt);
       opt.selected = settings.statsMode === m;
+      modeSel.appendChild(opt);
     }
     modeSel.addEventListener('change', () => {
+      this.recordsPage = 0;
+      this.pendingDeleteId = null;
+      this.trendState.zoomStart = null;
+      this.trendState.zoomEnd = null;
+      this.trendState.pinnedIdx = null;
       this.onUpdateSettings({ statsMode: modeSel.value });
       this.render();
     });
-    leftGrp.appendChild(modeSel);
+    filterBar.appendChild(modeSel);
 
-    topBar.appendChild(leftGrp);
-    this.root.appendChild(topBar);
+    const countEl = document.createElement('span');
+    countEl.className = 'sub tnum sfilter-count';
+    countEl.textContent = t('stats.filter_matched', { n: filtered.length, total: allSessions.length });
+    filterBar.appendChild(countEl);
+
+    if (settings.statsRange !== 'all' || settings.statsMode !== 'all') {
+      const resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'btn btn-sm';
+      resetBtn.textContent = t('stats.filter_reset');
+      resetBtn.addEventListener('click', () => {
+        this.recordsPage = 0;
+        this.pendingDeleteId = null;
+        this.trendState.zoomStart = null;
+        this.trendState.zoomEnd = null;
+        this.trendState.pinnedIdx = null;
+        this.onUpdateSettings({ statsRange: 'all', statsMode: 'all' });
+        this.render();
+      });
+      filterBar.appendChild(resetBtn);
+    }
+
+    this.root.appendChild(filterBar);
 
     // Empty state
     if (!filtered.length) {
@@ -149,36 +188,46 @@ export class StatsView {
       return;
     }
 
-    // Tab bar
-    const tabBar = document.createElement('div');
-    tabBar.className = 'tabs';
+    // Two-column layout: left sticky vertical nav + right natural scroll panel
+    const layout = document.createElement('div');
+    layout.className = 'slayout';
+
+    const snav = document.createElement('nav');
+    snav.className = 'snav';
+    snav.setAttribute('aria-label', t('nav.stats'));
     for (const tab of TABS) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = `tab${settings.statsTab === tab ? ' on' : ''}`;
+      b.className = `snav-btn${settings.statsTab === tab ? ' on' : ''}`;
+      if (settings.statsTab === tab) b.setAttribute('aria-current', 'page');
       b.textContent = t(`stats.tab.${tab}`);
       b.addEventListener('click', () => {
+        if (settings.statsTab === tab) return;
+        this.pendingDeleteId = null;
         this.onUpdateSettings({ statsTab: tab });
         this.render();
       });
-      tabBar.appendChild(b);
+      snav.appendChild(b);
     }
-    this.root.appendChild(tabBar);
+    layout.appendChild(snav);
 
-    const body = document.createElement('div');
-    body.className = 'stats-body';
-    this.root.appendChild(body);
+    const panel = document.createElement('div');
+    panel.className = 'spanel';
+    layout.appendChild(panel);
+    this.root.appendChild(layout);
 
     const agg = aggregate(filtered);
     const imp = computeImpact(filtered);
+    const detailSnapshot = { sessions: filtered, impact: imp };
 
     if (settings.statsTab === 'overview') {
-      this._renderOverview(body, filtered, summaries, agg, imp);
+      this._renderOverview(panel, filtered, summaries, agg, imp, detailSnapshot);
     } else if (settings.statsTab === 'trend') {
-      renderTrendView(body, {
+      renderTrendView(panel, {
         sessions: filtered,
         summaries,
         basis: settings.basis,
+        state: this.trendState,
         onBasisChange: (nextBasis) => {
           this.onUpdateSettings({ basis: nextBasis });
           this.render();
@@ -187,46 +236,72 @@ export class StatsView {
         hideTip: this.hideTip,
       });
     } else if (settings.statsTab === 'letters') {
-      this._renderScatterAndTable(body, true, agg, imp, settings.manualLetter);
+      this._renderScatterAndTable(panel, true, agg, imp, settings.manualLetter || [], LETTER_MIN_N, detailSnapshot);
     } else if (settings.statsTab === 'bigrams') {
-      this._renderScatterAndTable(body, false, agg, imp, settings.manualBigram, settings.minBigramN);
+      this._renderScatterAndTable(
+        panel,
+        false,
+        agg,
+        imp,
+        settings.manualBigram || [],
+        settings.minBigramN || 3,
+        detailSnapshot
+      );
     } else if (settings.statsTab === 'errors') {
-      this._renderErrors(body, agg);
+      this._renderErrors(panel, agg, detailSnapshot);
     } else if (settings.statsTab === 'records') {
-      this._renderRecords(body, filtered, summaries);
+      this._renderRecords(panel, filtered, summaries);
     }
   }
 
-  _renderOverview(container, sessions, summaries, agg, imp) {
-    // Summary KPIs
+  _renderOverview(container, sessions, summaries, agg, imp, detailSnapshot) {
     const getSumLat = (sum) => {
       if (!sum) return 0;
       if (sum.inLat != null && Number.isFinite(sum.inLat)) return sum.inLat;
       if (sum.meanLat != null && Number.isFinite(sum.meanLat)) return sum.meanLat;
       return 0;
     };
+
     let wpmSum = 0;
-    let accSum = 0;
+    let wpmCount = 0;
+    let totalKeystrokes = 0;
+    let totalFirstTryOk = 0;
     let latSum = 0;
     let latCount = 0;
+
     for (const s of sessions) {
       const sum = summaries.get(s.id);
       if (!sum) continue;
-      wpmSum += Number.isFinite(sum.wpm) ? sum.wpm : 0;
-      accSum += Number.isFinite(sum.acc) ? sum.acc : 0;
+      if (Number.isFinite(sum.wpm)) {
+        wpmSum += sum.wpm;
+        wpmCount++;
+      }
+      const nKeys = Number.isFinite(sum.totalChars)
+        ? sum.totalChars
+        : Array.isArray(s.events)
+          ? s.events.filter((e) => e && e.ft && !e.bs).length
+          : 0;
+      if (nKeys > 0) {
+        totalKeystrokes += nKeys;
+        if (Number.isFinite(sum.acc)) {
+          totalFirstTryOk += sum.acc * nKeys;
+        }
+      }
       const latVal = getSumLat(sum);
       if (latVal > 0) {
         latSum += latVal;
         latCount++;
       }
     }
+
     const n = sessions.length;
-    const avgWpm = n ? wpmSum / n : 0;
-    const avgAcc = n ? (accSum / n) * 100 : 0;
+    const avgWpm = wpmCount ? wpmSum / wpmCount : 0;
+    const avgAcc = totalKeystrokes > 0 ? (totalFirstTryOk / totalKeystrokes) * 100 : 0;
     const avgLat = latCount ? latSum / latCount : 0;
 
+    // 5 KPI cards (matching desktop Overview parity)
     const kpiRow = document.createElement('div');
-    kpiRow.className = 'kpi-grid';
+    kpiRow.className = 'kpi-grid kpi-grid-5';
     const addKpi = (lbl, val) => {
       const box = document.createElement('div');
       box.className = 'box kpi-card';
@@ -234,13 +309,14 @@ export class StatsView {
       l.className = 'sub';
       l.textContent = lbl;
       const v = document.createElement('div');
-      v.className = 'kpi-val';
+      v.className = 'kpi-val tnum';
       v.textContent = val;
       box.appendChild(l);
       box.appendChild(v);
       kpiRow.appendChild(box);
     };
     addKpi(t('overview.sessions'), String(n));
+    addKpi(t('overview.total_keys'), totalKeystrokes.toLocaleString());
     addKpi(t('overview.avg_wpm'), avgWpm.toFixed(1));
     addKpi(t('overview.avg_acc'), `${avgAcc.toFixed(1)}%`);
     addKpi(t('metric.avg_lat'), `${Math.round(avgLat)}ms`);
@@ -265,8 +341,26 @@ export class StatsView {
         }
         return c ? s / c : 0;
       };
+      const weightedAccOf = (list) => {
+        let ok = 0;
+        let tot = 0;
+        for (const item of list) {
+          const sum = summaries.get(item.id);
+          if (!sum || !Number.isFinite(sum.acc)) continue;
+          const k = Number.isFinite(sum.totalChars)
+            ? sum.totalChars
+            : Array.isArray(item.events)
+              ? item.events.filter((e) => e && e.ft && !e.bs).length
+              : 0;
+          if (k > 0) {
+            ok += sum.acc * k;
+            tot += k;
+          }
+        }
+        return tot > 0 ? ok / tot : 0;
+      };
       const wpmDelta = avgOf(recent, (s) => s.wpm) - avgOf(earlier, (s) => s.wpm);
-      const accDelta = (avgOf(recent, (s) => s.acc) - avgOf(earlier, (s) => s.acc)) * 100;
+      const accDelta = (weightedAccOf(recent) - weightedAccOf(earlier)) * 100;
       const latDelta = avgOf(recent, getSumLat) - avgOf(earlier, getSumLat);
 
       const progBox = document.createElement('div');
@@ -284,7 +378,7 @@ export class StatsView {
         const sign = val > 0 ? '+' : '';
         const isGood = goodIfPositive ? val >= 0 : val <= 0;
         const b = document.createElement('strong');
-        b.className = isGood ? 'good' : 'bad';
+        b.className = `tnum ${isGood ? 'good' : 'bad'}`;
         b.textContent = `${sign}${val.toFixed(1)}${unit}`;
         const s = document.createElement('span');
         s.className = 'sub';
@@ -331,7 +425,7 @@ export class StatsView {
       for (const item of ranked) {
         const tr = document.createElement('tr');
         tr.style.cursor = 'pointer';
-        tr.addEventListener('click', () => this.onOpenDetail(isLetter, item.key));
+        tr.addEventListener('click', () => this.onOpenDetail(isLetter, item.key, detailSnapshot));
 
         const tdKey = document.createElement('td');
         const chip = document.createElement('span');
@@ -346,17 +440,24 @@ export class StatsView {
             : item.n > 0 && Number.isFinite(item.err)
               ? item.err / item.n
               : 0;
-        const safeExcess = Number.isFinite(item.excess) ? item.excess : 0;
+        const signedLat =
+          item.exLatSigned != null && Number.isFinite(item.exLatSigned)
+            ? item.exLatSigned
+            : Number.isFinite(item.excess)
+              ? item.excess
+              : 0;
         const safeImpact = Number.isFinite(item.impact) ? item.impact : 0;
 
         const tdLat = document.createElement('td');
-        tdLat.textContent = `+${Math.round(safeExcess)}ms`;
+        tdLat.className = 'tnum';
+        tdLat.textContent = `${signedLat >= 0 ? '+' : ''}${Math.round(signedLat)}ms`;
 
         const tdErr = document.createElement('td');
+        tdErr.className = 'tnum';
         tdErr.textContent = `${(errRate * 100).toFixed(1)}%`;
 
         const tdImp = document.createElement('td');
-        tdImp.className = 'sub';
+        tdImp.className = 'sub tnum';
         tdImp.textContent = `${(safeImpact / 1000).toFixed(2)} ${t('metric.saved_per_1k')}`;
 
         tr.appendChild(tdKey);
@@ -374,36 +475,79 @@ export class StatsView {
     container.appendChild(grid);
   }
 
-  _renderScatterAndTable(container, isLetter, agg, imp, manualList, minN = 3) {
+  _renderScatterAndTable(container, isLetter, agg, imp, manualList, minN, detailSnapshot) {
     const mode = isLetter ? 'letter' : 'bigram';
     const impMap = isLetter ? imp.letters : imp.bigrams;
     const aggMap = isLetter ? agg.letters : agg.bigrams;
+    const activeFocusList = this.getActiveFocus(mode) || [];
 
-    const items = Object.entries(impMap || {})
+    const allItems = Object.entries(impMap || {})
       .map(([key, item]) => {
         const raw = aggMap[key];
         const n = raw ? raw.n : Math.round(item.n || 0);
+        const latN = raw ? raw.latN || 0 : item.lat != null ? n : 0;
         const errRate =
           raw && raw.n > 0
             ? raw.err / raw.n
             : item.n > 0 && Number.isFinite(item.err)
               ? item.err / item.n
               : 0;
+        const hasSignedLat = latN > 0 && item.exLatSigned != null && Number.isFinite(item.exLatSigned);
         return {
           key,
-          x: Number.isFinite(item.excess) ? item.excess : 0,
+          x: hasSignedLat ? item.exLatSigned : null,
           y: Number.isFinite(errRate) ? errRate * 100 : 0,
           impact: Number.isFinite(item.impact) ? item.impact : 0,
           n,
+          latN,
           lat: item.lat != null && Number.isFinite(item.lat) ? item.lat : null,
         };
       })
-      .filter((x) => x.n >= (isLetter ? 3 : minN))
+      .filter((x) => x.n >= minN)
       .sort((a, b) => b.impact - a.impact);
 
+    // Scatter points strictly require valid latency samples (exLatSigned != null)
+    let scatterItems = allItems.filter((x) => x.x != null);
+    if (!isLetter && scatterItems.length > BIGRAM_SCATTER_TOP) {
+      const manualSet = new Set(manualList);
+      const topSet = new Set(scatterItems.slice(0, BIGRAM_SCATTER_TOP).map((x) => x.key));
+      scatterItems = scatterItems.filter((x) => topSet.has(x.key) || manualSet.has(x.key));
+    }
+
+    // Optional min-sample selector placed in Bigram scatter card header
+    let headerExtraEl = null;
+    if (!isLetter) {
+      const wrap = document.createElement('label');
+      wrap.className = 'row2';
+      wrap.style.gap = '6px';
+      const lbl = document.createElement('span');
+      lbl.className = 'sub';
+      lbl.textContent = t('stats.min_samples');
+      const sel = document.createElement('select');
+      sel.className = 'sel-sm';
+      for (const optN of BIGRAM_MIN_N_OPTS) {
+        const opt = document.createElement('option');
+        opt.value = String(optN);
+        opt.textContent = `≥ ${optN}`;
+        opt.selected = minN === optN;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener('change', () => {
+        const nextMin = Number(sel.value) || 3;
+        this.onUpdateSettings({ minBigramN: nextMin });
+        this.render();
+      });
+      wrap.appendChild(lbl);
+      wrap.appendChild(sel);
+      headerExtraEl = wrap;
+    }
+
     renderScatterSection(container, {
-      items,
+      title: isLetter ? t('stats.tab.letters') : t('stats.tab.bigrams'),
+      items: scatterItems,
       manualList,
+      activeFocusList,
+      headerExtraEl,
       onTogglePin: (key) => {
         this.onTogglePin(mode, key);
         this.render();
@@ -412,12 +556,12 @@ export class StatsView {
         this.onClearPins(mode);
         this.render();
       },
-      onOpenDetail: (key) => this.onOpenDetail(isLetter, key),
+      onOpenDetail: (key) => this.onOpenDetail(isLetter, key, detailSnapshot),
       showTip: this.showTip,
       hideTip: this.hideTip,
     });
 
-    if (!items.length) return;
+    if (!allItems.length) return;
 
     const tblBox = document.createElement('div');
     tblBox.className = 'box';
@@ -441,17 +585,20 @@ export class StatsView {
     thead.appendChild(htr);
     tbl.appendChild(thead);
 
+    const expanded = isLetter ? this.showAllLetters : this.showAllBigrams;
+    const visibleItems = expanded ? allItems : allItems.slice(0, TABLE_COLLAPSE_LIMIT);
+
     const tbody = document.createElement('tbody');
-    for (const item of items.slice(0, 60)) {
+    for (const item of visibleItems) {
       const tr = document.createElement('tr');
       tr.style.cursor = 'pointer';
-      tr.addEventListener('click', () => this.onOpenDetail(isLetter, item.key));
+      tr.addEventListener('click', () => this.onOpenDetail(isLetter, item.key, detailSnapshot));
 
       const cells = [
         item.key,
         String(item.n),
         item.lat != null && Number.isFinite(item.lat) ? `${Math.round(item.lat)}ms` : '—',
-        `${item.x >= 0 ? '+' : ''}${Math.round(item.x)}ms`,
+        item.x != null ? `${item.x >= 0 ? '+' : ''}${Math.round(item.x)}ms` : '—',
         `${item.y.toFixed(1)}%`,
         `${(item.impact / 1000).toFixed(2)} ${t('metric.saved_per_1k')}`,
       ];
@@ -463,6 +610,7 @@ export class StatsView {
           b.textContent = txt;
           td.appendChild(b);
         } else {
+          td.className = 'tnum';
           td.textContent = txt;
         }
         tr.appendChild(td);
@@ -471,10 +619,29 @@ export class StatsView {
     }
     tbl.appendChild(tbody);
     tblBox.appendChild(tbl);
+
+    if (allItems.length > TABLE_COLLAPSE_LIMIT) {
+      const moreBar = document.createElement('div');
+      moreBar.className = 'table-more-bar';
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'btn btn-sm';
+      moreBtn.textContent = expanded
+        ? t('stats.show_less')
+        : t('stats.show_all', { n: allItems.length });
+      moreBtn.addEventListener('click', () => {
+        if (isLetter) this.showAllLetters = !this.showAllLetters;
+        else this.showAllBigrams = !this.showAllBigrams;
+        this.render();
+      });
+      moreBar.appendChild(moreBtn);
+      tblBox.appendChild(moreBar);
+    }
+
     container.appendChild(tblBox);
   }
 
-  _renderErrors(container, agg) {
+  _renderErrors(container, agg, detailSnapshot) {
     const kinds = agg.errorKinds || {};
     const totalErrs = Object.values(kinds).reduce((a, b) => a + b, 0);
 
@@ -512,7 +679,7 @@ export class StatsView {
       const name = document.createElement('strong');
       name.textContent = t(`err.${item.kind}`);
       const cnt = document.createElement('span');
-      cnt.className = 'sub';
+      cnt.className = 'sub tnum';
       cnt.textContent = `${item.count} (${pct.toFixed(1)}%)`;
       top.appendChild(name);
       top.appendChild(cnt);
@@ -535,15 +702,111 @@ export class StatsView {
     container.appendChild(kindBox);
 
     // Top confusion pairs
-    const confs = Object.entries(agg.confusions || {})
+    const allConfs = Object.entries(agg.confusions || {})
       .map(([pair, count]) => {
-        const [expected, typed] = pair.split('>');
+        const sepIdx = pair.indexOf('>');
+        const expected = sepIdx >= 0 ? pair.slice(0, sepIdx) : pair;
+        const typed = sepIdx >= 0 ? pair.slice(sepIdx + 1) : '';
         return { pair, expected, typed, count };
       })
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 20);
+      .filter((x) => x.count > 0)
+      .sort((a, b) => b.count - a.count);
 
-    if (confs.length) {
+    if (allConfs.length) {
+      const lang = getLang();
+      const lowerGrid = document.createElement('div');
+      lowerGrid.className = 'two-col';
+
+      // Key Confusion Matrix (top expected keys x top mistyped keys)
+      const rowTotals = new Map();
+      const colTotals = new Map();
+      const cellMap = new Map();
+      let maxCell = 1;
+      for (const c of allConfs) {
+        rowTotals.set(c.expected, (rowTotals.get(c.expected) || 0) + c.count);
+        colTotals.set(c.typed, (colTotals.get(c.typed) || 0) + c.count);
+        cellMap.set(`${c.expected}\u0000${c.typed}`, c.count);
+        if (c.count > maxCell) maxCell = c.count;
+      }
+      const topRows = [...rowTotals.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 10)
+        .map(([k]) => k);
+      const topCols = [...colTotals.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 10)
+        .map(([k]) => k);
+
+      if (topRows.length && topCols.length) {
+        const mBox = document.createElement('div');
+        mBox.className = 'box';
+        const mh = document.createElement('h4');
+        mh.textContent = t('errors.confusion_matrix');
+        mBox.appendChild(mh);
+
+        const mDesc = document.createElement('div');
+        mDesc.className = 'sub';
+        mDesc.style.marginBottom = '8px';
+        mDesc.textContent = t('errors.confusion_matrix_hint');
+        mBox.appendChild(mDesc);
+
+        const scrollWrap = document.createElement('div');
+        scrollWrap.style.overflowX = 'auto';
+
+        const tbl = document.createElement('table');
+        tbl.className = 'conf-matrix';
+        const thead = document.createElement('thead');
+        const htr = document.createElement('tr');
+        const corner = document.createElement('th');
+        corner.textContent = t('errors.matrix_axis');
+        htr.appendChild(corner);
+        for (const col of topCols) {
+          const th = document.createElement('th');
+          th.textContent = visibleChar(col, lang);
+          htr.appendChild(th);
+        }
+        thead.appendChild(htr);
+        tbl.appendChild(thead);
+
+        const tbody = document.createElement('tbody');
+        for (const rk of topRows) {
+          const tr = document.createElement('tr');
+          const rth = document.createElement('th');
+          if (rk && rk.length === 1 && /^[a-z]$/.test(rk)) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'lnk';
+            btn.textContent = visibleChar(rk, lang);
+            btn.addEventListener('click', () => this.onOpenDetail(true, rk, detailSnapshot));
+            rth.appendChild(btn);
+          } else {
+            rth.textContent = visibleChar(rk, lang);
+          }
+          tr.appendChild(rth);
+
+          for (const ck of topCols) {
+            const td = document.createElement('td');
+            td.className = 'tnum';
+            const cnt = cellMap.get(`${rk}\u0000${ck}`) || 0;
+            if (cnt > 0) {
+              const alpha = Math.min(0.65, 0.14 + (cnt / maxCell) * 0.51);
+              td.style.background = `rgba(217, 79, 61, ${alpha.toFixed(2)})`;
+              td.classList.add('has-val');
+              td.textContent = String(cnt);
+            } else {
+              td.textContent = '·';
+              td.classList.add('empty-cell');
+            }
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+        }
+        tbl.appendChild(tbody);
+        scrollWrap.appendChild(tbl);
+        mBox.appendChild(scrollWrap);
+        lowerGrid.appendChild(mBox);
+      }
+
       const cBox = document.createElement('div');
       cBox.className = 'box';
       const ch = document.createElement('h4');
@@ -553,27 +816,35 @@ export class StatsView {
       const wrap = document.createElement('div');
       wrap.className = 'row2';
       wrap.style.flexWrap = 'wrap';
-      for (const c of confs) {
+      for (const c of allConfs.slice(0, 20)) {
         const chip = document.createElement('button');
         chip.type = 'button';
-        chip.className = 'focus-chip';
-        chip.textContent = `${visibleChar(c.expected)} → ${visibleChar(c.typed)} (${c.count})`;
+        chip.className = 'focus-chip tnum';
+        chip.textContent = `${visibleChar(c.expected, lang)} → ${visibleChar(c.typed, lang)} (${c.count})`;
         if (c.expected && c.expected.length === 1 && /^[a-z]$/.test(c.expected)) {
-          chip.addEventListener('click', () => this.onOpenDetail(true, c.expected));
+          chip.addEventListener('click', () => this.onOpenDetail(true, c.expected, detailSnapshot));
         }
         wrap.appendChild(chip);
       }
       cBox.appendChild(wrap);
-      container.appendChild(cBox);
+      lowerGrid.appendChild(cBox);
+      container.appendChild(lowerGrid);
     }
   }
 
   _renderRecords(container, sessions, summaries) {
     const list = sessions.slice().reverse();
+    const totalPages = Math.max(1, Math.ceil(list.length / RECORDS_PER_PAGE));
+    if (this.recordsPage >= totalPages) this.recordsPage = totalPages - 1;
+    if (this.recordsPage < 0) this.recordsPage = 0;
+
+    const start = this.recordsPage * RECORDS_PER_PAGE;
+    const pageItems = list.slice(start, start + RECORDS_PER_PAGE);
+
     const box = document.createElement('div');
     box.className = 'box';
 
-    for (const s of list) {
+    for (const s of pageItems) {
       const sum = summaries.get(s.id);
       if (!sum) continue;
 
@@ -586,7 +857,7 @@ export class StatsView {
       const left = document.createElement('div');
       left.className = 'row2';
       const dt = document.createElement('span');
-      dt.className = 'sub';
+      dt.className = 'sub tnum';
       dt.textContent = formatDateTime(s.startedAt);
       const modeTag = document.createElement('span');
       modeTag.className = 'tag';
@@ -599,14 +870,14 @@ export class StatsView {
       left.appendChild(layTag);
 
       const metrics = document.createElement('div');
-      metrics.className = 'row2';
+      metrics.className = 'row2 tnum';
       const wpm = document.createElement('strong');
       wpm.textContent = `${sum.wpm.toFixed(1)} WPM`;
       const acc = document.createElement('span');
       acc.textContent = `${(sum.acc * 100).toFixed(1)}%`;
       const lat = document.createElement('span');
       lat.className = 'sub';
-      const latMs = sum.inLat != null && Number.isFinite(sum.inLat) ? sum.inLat : (sum.meanLat || 0);
+      const latMs = sum.inLat != null && Number.isFinite(sum.inLat) ? sum.inLat : sum.meanLat || 0;
       lat.textContent = `${Math.round(latMs)}ms`;
       metrics.appendChild(wpm);
       metrics.appendChild(acc);
@@ -643,12 +914,91 @@ export class StatsView {
         actions.appendChild(drillBtn);
       }
 
+      // Two-step delete (non-demo only)
+      if (!this.isDemoMode() && this.onDeleteSession) {
+        if (this.pendingDeleteId === s.id) {
+          const confirmBtn = document.createElement('button');
+          confirmBtn.type = 'button';
+          confirmBtn.className = 'btn btn-sm danger';
+          confirmBtn.textContent = t('rec.delete_confirm');
+          confirmBtn.addEventListener('click', async () => {
+            this.pendingDeleteId = null;
+            await this.onDeleteSession(s.id);
+          });
+
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'btn btn-sm';
+          cancelBtn.textContent = t('rec.delete_cancel');
+          cancelBtn.addEventListener('click', () => {
+            this.pendingDeleteId = null;
+            this.render();
+          });
+          actions.appendChild(confirmBtn);
+          actions.appendChild(cancelBtn);
+        } else {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-sm';
+          delBtn.textContent = t('rec.delete');
+          delBtn.addEventListener('click', () => {
+            this.pendingDeleteId = s.id;
+            this.render();
+          });
+          actions.appendChild(delBtn);
+        }
+      }
+
       main.appendChild(left);
       main.appendChild(metrics);
       main.appendChild(actions);
       row.appendChild(main);
       row.appendChild(replayHost);
       box.appendChild(row);
+    }
+
+    if (totalPages > 1) {
+      const pager = document.createElement('div');
+      pager.className = 'rec-pager';
+
+      const prevBtn = document.createElement('button');
+      prevBtn.type = 'button';
+      prevBtn.className = 'btn btn-sm';
+      prevBtn.textContent = t('stats.page_prev');
+      prevBtn.disabled = this.recordsPage === 0;
+      prevBtn.addEventListener('click', () => {
+        if (this.recordsPage > 0) {
+          this.recordsPage--;
+          this.pendingDeleteId = null;
+          this.render();
+        }
+      });
+
+      const info = document.createElement('span');
+      info.className = 'sub tnum';
+      info.textContent = t('stats.page_info', {
+        page: this.recordsPage + 1,
+        total: totalPages,
+        count: list.length,
+      });
+
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'btn btn-sm';
+      nextBtn.textContent = t('stats.page_next');
+      nextBtn.disabled = this.recordsPage >= totalPages - 1;
+      nextBtn.addEventListener('click', () => {
+        if (this.recordsPage < totalPages - 1) {
+          this.recordsPage++;
+          this.pendingDeleteId = null;
+          this.render();
+        }
+      });
+
+      pager.appendChild(prevBtn);
+      pager.appendChild(info);
+      pager.appendChild(nextBtn);
+      box.appendChild(pager);
     }
 
     container.appendChild(box);

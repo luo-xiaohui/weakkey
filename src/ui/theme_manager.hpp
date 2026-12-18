@@ -22,7 +22,10 @@ struct ThemePalette {
   QColor text;
   QColor textMuted;
   QColor textFaint;
-  QColor accent;       // Primary brand blue
+  QColor accent;       // Primary brand orange
+  QColor accentInk;    // High-contrast ink over accent fills
+  QColor accentText;   // High-contrast accent text over light/dark surfaces
+  QColor accentPressed;
   QColor accentSoft;
   QColor focus;        // Focus highlight amber/gold
   QColor focusSoft;

@@ -380,7 +380,7 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
     }
 
     // Label
-    const QColor nextInk = pal.dark ? QColor("#1a1a1a") : QColor("#ffffff");
+    const QColor nextInk = pal.accentInk;
     const QString& label = dk.label;
     const QColor inkNow = dimmed_ && !isNext ? mix(pal.surface, keyInk, 0.45) : keyInk;
     if (hasCode && code != ' ') {

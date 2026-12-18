@@ -4,18 +4,22 @@
 
 #include <QStringList>
 #include <QWidget>
+#include <array>
 #include <unordered_map>
 #include <vector>
 
+class QBoxLayout;
 class QComboBox;
+class QFrame;
+class QGridLayout;
+class QHBoxLayout;
 class QLabel;
+class QListWidget;
 class QPushButton;
+class QScrollArea;
 class QSpinBox;
-class QSplitter;
 class QStackedWidget;
-class QTabWidget;
 class QTableWidget;
-class QTextBrowser;
 
 namespace weakkey::core {
 class HistoryCache;
@@ -64,9 +68,26 @@ class StatsView : public QWidget {
   void startPracticeRequested();
 
  private:
+  static constexpr int kTabCount = 6;
+
   void setupUi();
+  QWidget* buildOverviewPage();
+  QWidget* buildTrendPage();
+  QWidget* buildLettersPage();
+  QWidget* buildBigramsPage();
+  QWidget* buildErrorsPage();
+  QWidget* buildRecordsPage();
+
   void rebuildFilteredViews();
   void repopulateViews();
+  // Per-tab dirty flags: only the visible page is rebuilt eagerly; the rest on first show.
+  void markAllTabsDirty();
+  void refreshTabIfDirty(int index);
+  void populateTab(int index);
+  void selectTab(int index, bool silent);
+  void syncNavFonts();
+  void emitFilterChanges();
+
   void populateOverviewTab(const std::vector<core::SessionRecord>& filtered,
                            const core::AggregateStats& agg,
                            const core::ImpactModel& imp);
@@ -81,6 +102,17 @@ class StatsView : public QWidget {
   void updateRecordActions();
   QString selectedRecordId() const;
   void confirmDeleteRecord(const QString& sessionId);
+  void handleOverviewLink(const QString& link);
+
+  // Layout helpers
+  void refitFilterControls();
+  void updateNavWidth();
+  void updateScatterHeights();
+  void fitTableHeight(QTableWidget* table);
+  void applyBigramRowLimit();
+  void updateErrorsLayoutDirection();
+  void rebuildFocusChips(bool isLetter);
+  void forwardWheelToOuterScroll(QTableWidget* table, QScrollArea* outer);
 
   std::vector<core::SessionRecord> filterSessions() const;
 
@@ -96,9 +128,12 @@ class StatsView : public QWidget {
   std::vector<core::SessionRecord> cachedFiltered_;
   core::AggregateStats cachedAgg_;
   core::ImpactModel cachedImp_;
+  std::array<bool, kTabCount> tabDirty_{};
 
   int recordsPage_ = 0;
   static constexpr int kRecordsPerPage = 15;
+  static constexpr int kBigramRowLimit = 60;
+  bool bigramShowAll_ = false;
   QString highlightedSessionId_;
 
   QStackedWidget* rootStack_ = nullptr;
@@ -107,20 +142,15 @@ class StatsView : public QWidget {
   QLabel* firstRunProgress_ = nullptr;
   QPushButton* firstRunStartBtn_ = nullptr;
   QPushButton* firstRunDemoBtn_ = nullptr;
-  QLabel* rangeLabel_ = nullptr;
-  QLabel* modeLabel_ = nullptr;
-  QLabel* trendMetricLabel_ = nullptr;
-  QLabel* trendBasisLabel_ = nullptr;
-  QLabel* trendHelpIcon_ = nullptr;
-  QLabel* minBigramLabel_ = nullptr;
-  QLabel* matrixTitle_ = nullptr;
-  QLabel* pairsTitle_ = nullptr;
-  QLabel* recordsHint_ = nullptr;
+
+  // Filter bar + left navigation
   QComboBox* rangeCombo_ = nullptr;
   QComboBox* modeCombo_ = nullptr;
   QLabel* filterCountLabel_ = nullptr;
   QPushButton* resetFilterBtn_ = nullptr;
-  QTabWidget* tabs_ = nullptr;
+  QListWidget* statsNav_ = nullptr;
+  QLabel* navHint_ = nullptr;
+  QStackedWidget* pages_ = nullptr;
 
   // Overview tab
   QStackedWidget* overviewStack_ = nullptr;
@@ -128,40 +158,69 @@ class StatsView : public QWidget {
   QLabel* emptyBody_ = nullptr;
   QPushButton* emptyActionBtn_ = nullptr;
   std::vector<MetricTile*> overviewTiles_;
-  QTextBrowser* overviewBrowser_ = nullptr;
+  QFrame* progressCard_ = nullptr;
+  QLabel* progressTitle_ = nullptr;
+  QLabel* progressBody_ = nullptr;
+  QLabel* progressNote_ = nullptr;
+  QLabel* focusTitle_ = nullptr;
+  QLabel* focusLetterBody_ = nullptr;
+  QLabel* focusBigramBody_ = nullptr;
+  QLabel* bnLetterTitle_ = nullptr;
+  QLabel* bnLetterBody_ = nullptr;
+  QLabel* bnLetterLink_ = nullptr;
+  QLabel* bnBigramTitle_ = nullptr;
+  QLabel* bnBigramBody_ = nullptr;
+  QLabel* bnBigramLink_ = nullptr;
+  QLabel* errMixTitle_ = nullptr;
+  QLabel* errMixBody_ = nullptr;
+  QLabel* errMixLink_ = nullptr;
 
   // Trend tab
   QComboBox* trendMetricCombo_ = nullptr;
   QComboBox* trendBasisCombo_ = nullptr;
+  QLabel* trendHelpIcon_ = nullptr;
   QLabel* trendHintLabel_ = nullptr;
   QLabel* trendRangeLabel_ = nullptr;
   QPushButton* trendResetZoomBtn_ = nullptr;
   TrendChartWidget* trendChart_ = nullptr;
 
   // Letters tab
+  QScrollArea* lettersScroll_ = nullptr;
+  QLabel* letterMapTitle_ = nullptr;
+  QLabel* letterTableTitle_ = nullptr;
+  QWidget* letterChips_ = nullptr;
   ScatterPlotWidget* letterScatter_ = nullptr;
   QTableWidget* letterTable_ = nullptr;
 
   // Bigrams tab
+  QScrollArea* bigramsScroll_ = nullptr;
+  QLabel* bigramMapTitle_ = nullptr;
+  QLabel* bigramTableTitle_ = nullptr;
+  QLabel* minBigramLabel_ = nullptr;
   QSpinBox* minBigramNSpin_ = nullptr;
+  QWidget* bigramChips_ = nullptr;
   ScatterPlotWidget* bigramScatter_ = nullptr;
   QTableWidget* bigramTable_ = nullptr;
+  QPushButton* bigramShowAllBtn_ = nullptr;
 
   // Errors tab
-  QTextBrowser* errorsSummaryBrowser_ = nullptr;
+  QScrollArea* errorsScroll_ = nullptr;
+  QLabel* errorKindsTitle_ = nullptr;
+  QLabel* errorKindsNote_ = nullptr;
+  QGridLayout* errorKindsGrid_ = nullptr;
+  QBoxLayout* errorsPairLayout_ = nullptr;
+  QLabel* matrixTitle_ = nullptr;
+  QLabel* pairsTitle_ = nullptr;
   QTableWidget* confusionMatrixTable_ = nullptr;
   QLabel* matrixCornerLabel_ = nullptr;
   QTableWidget* confusionPairsTable_ = nullptr;
 
   // Records tab
   QTableWidget* recordsTable_ = nullptr;
+  QLabel* recordsHint_ = nullptr;
   QPushButton* recordReplayBtn_ = nullptr;
   QPushButton* recordDrillBtn_ = nullptr;
   QPushButton* recordDeleteBtn_ = nullptr;
-  QSplitter* lettersSplit_ = nullptr;
-  QSplitter* bigramsSplit_ = nullptr;
-  QSplitter* errorsSplit_ = nullptr;
-  QSplitter* errorsBottomSplit_ = nullptr;
   QLabel* recordsPageLabel_ = nullptr;
   QPushButton* recordsPrevBtn_ = nullptr;
   QPushButton* recordsNextBtn_ = nullptr;

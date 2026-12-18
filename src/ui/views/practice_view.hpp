@@ -101,6 +101,11 @@ class PracticeView : public QWidget {
   void exitHistoryReplay(bool startNext);
   void updateKeyboardVisibility();
   void updateKeyboardFit();
+  void scheduleKeyboardFit();
+  void onStageChanged(int index);
+  int resultSummaryNaturalHeight() const;
+  void elideResultSubLabel();
+  void updateResultActionLabels();
   void updateTypingHint();
   void showPendingSettingsHint(std::function<QString()> message);
   void hidePendingSettingsHint();
@@ -136,6 +141,14 @@ class PracticeView : public QWidget {
   bool historyContextReady_ = false;
   bool imeComposing_ = false;
   bool kbCollapsedForSpace_ = false;
+  // Result page: keyboard folded because summary + action bar leave < 160 px (with hysteresis).
+  bool kbResultCollapsed_ = false;
+  // Result page: the user toggled the "this round's heatmap" button (reset per result).
+  std::optional<bool> resultKbManual_;
+  bool kbFitPending_ = false;
+  // Set when the result page (re)appears: the next settled fit decides without hysteresis.
+  bool kbFitFresh_ = false;
+  QString resultSubFull_;
 
   ThinProgressBar* progressBar_ = nullptr;
   QPushButton* backToAutoBtn_ = nullptr;
@@ -164,6 +177,8 @@ class PracticeView : public QWidget {
   TypingCanvasWidget* canvas_ = nullptr;
   QScrollArea* resultScroll_ = nullptr;
   QWidget* resultContainer_ = nullptr;
+  QFrame* resultActionBar_ = nullptr;
+  QPushButton* kbToggleBtn_ = nullptr;
   QWidget* replayControlBar_ = nullptr;
   QPushButton* replayPlayPauseBtn_ = nullptr;
   QPushButton* replayRestartBtn_ = nullptr;

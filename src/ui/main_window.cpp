@@ -5,6 +5,7 @@
 #include "core/metrics_engine.hpp"
 #include "storage/backup_codec.hpp"
 #include "storage/import_service.hpp"
+#include "ui/control_metrics.hpp"
 #include "ui/demo_data.hpp"
 #include "ui/dialogs/about_dialog.hpp"
 #include "ui/dialogs/custom_text_dialog.hpp"
@@ -29,12 +30,13 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QFontMetrics>
+#include <QFontMetricsF>
 #include <QFrame>
 #include <QGraphicsDropShadowEffect>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
 #include <QMenu>
@@ -42,7 +44,6 @@
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPainter>
-#include <QPainterPath>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScreen>
@@ -57,8 +58,10 @@
 #include <QUrl>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
+#include <QWindow>
 
 #include <algorithm>
+#include <cmath>
 #include <exception>
 #include <functional>
 #include <limits>
@@ -112,32 +115,6 @@ void repolish(QWidget* w) {
   w->style()->polish(w);
   w->update();
 }
-
-// Toolbar button with an optional small status dot in its top-right corner (backup reminder).
-class DotButton final : public QPushButton {
- public:
-  using QPushButton::QPushButton;
-  void setDot(bool on, const QColor& color) {
-    dot_ = on;
-    color_ = color;
-    update();
-  }
-
- protected:
-  void paintEvent(QPaintEvent* event) override {
-    QPushButton::paintEvent(event);
-    if (!dot_) return;
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(ThemeManager::instance().palette().surface, 1.5));
-    p.setBrush(color_);
-    p.drawEllipse(QPointF(width() - 7.0, 6.0), 3.6, 3.6);
-  }
-
- private:
-  bool dot_ = false;
-  QColor color_;
-};
 
 // Compact iOS/macOS-style slider switch. Plain QAbstractButton subclass (no Q_OBJECT needed).
 class SwitchButton : public QAbstractButton {
@@ -305,7 +282,7 @@ void MainWindow::setupUi() {
   pracLayout->setSpacing(8);
 
   modeCombo_ = new QComboBox(practiceToolbarGroup_);
-  modeCombo_->setFocusPolicy(Qt::ClickFocus);
+  modeCombo_->setFocusPolicy(Qt::NoFocus);
   modeCombo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
   for (core::Mode m : {core::Mode::Letter, core::Mode::Bigram, core::Mode::Test, core::Mode::Custom}) {
     modeCombo_->addItem(QString(), static_cast<int>(m));
@@ -317,11 +294,12 @@ void MainWindow::setupUi() {
   lenSpin_->setValue(40);
   lenSpin_->setKeyboardTracking(false);
   lenSpin_->setFocusPolicy(Qt::ClickFocus);
+  lenSpin_->installEventFilter(this);
 
   targetAccCombo_ = new QComboBox(practiceToolbarGroup_);
-  targetAccCombo_->setFocusPolicy(Qt::ClickFocus);
+  targetAccCombo_->setFocusPolicy(Qt::NoFocus);
   targetAccCombo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-  for (int pct : {94, 95, 96, 97, 98}) {
+  for (int pct = 90; pct <= 99; ++pct) {
     targetAccCombo_->addItem(QStringLiteral("%1%").arg(pct), pct);
   }
 
@@ -376,7 +354,7 @@ void MainWindow::setupUi() {
   displayBtn_->setFocusPolicy(Qt::NoFocus);
   topOuter->addWidget(displayBtn_);
 
-  dataBtn_ = new DotButton(topBar);
+  dataBtn_ = new QPushButton(topBar);
   dataBtn_->setObjectName(QStringLiteral("dataBtn"));
   dataBtn_->setCursor(Qt::PointingHandCursor);
   dataBtn_->setFocusPolicy(Qt::NoFocus);
@@ -495,6 +473,9 @@ void MainWindow::setupUi() {
             "QPushButton#tbSegLeft:hover, QPushButton#tbSegRight:hover { background: %5; }"
             "QPushButton#tbSegLeft:pressed, QPushButton#tbSegRight:pressed { background: %7; }"
             "QPushButton#displayBtn, QPushButton#dataBtn { padding: 0px 12px; min-height: 30px; max-height: 30px; }"
+            "QPushButton#displayBtn:hover, QPushButton#dataBtn:hover { background: %5; border-color: %2; }"
+            "QPushButton#displayBtn:pressed, QPushButton#dataBtn:pressed,"
+            "QPushButton#displayBtn[popupOpen='true'] { background: %7; border-color: %2; }"
             "QFrame#topToolbar QComboBox, QFrame#topToolbar QSpinBox { min-height: 22px; max-height: 22px; }"
             "QFrame#navSeg { background: %7; border: 1px solid %2; border-radius: 8px; min-height: 30px; max-height: 30px; }"
             "QPushButton[navSegBtn='true'] { border: none; border-radius: 6px; background: transparent;"
@@ -525,7 +506,7 @@ void MainWindow::setupUi() {
     noticeLabel_->setStyleSheet(
         QStringLiteral("QLabel#noticeBanner { background: %1; color: %2; font-size: 12px; }")
             .arg(ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.text.name()));
-    displayBtn_->update();
+    fitToolbarControls();
     updateBackupIndicator();
   };
   applyChromeStyles();
@@ -537,6 +518,7 @@ void MainWindow::setupUi() {
     QAction* back = menu.addAction(L("Back to practice", "返回打字练习"));
     QAction* about = menu.addAction(L("About WeakKey…", "关于 WeakKey…"));
     QAction* chosen = menu.exec(brandBtn_->mapToGlobal(pos));
+    QTimer::singleShot(0, this, [this] { resyncWidgetHover(brandBtn_); });
     if (chosen == back) {
       switchToPracticeView();
     } else if (chosen == about) {
@@ -570,7 +552,9 @@ void MainWindow::setupUi() {
     saveSettingsOrWarn();
     practiceView_->refreshSettings(settings_);
   });
-  connect(lenSpin_, &QSpinBox::editingFinished, this, [this]() { practiceView_->focusTypingArea(); });
+  connect(lenSpin_, &QSpinBox::editingFinished, this, [this] {
+    if (practiceView_->isVisible()) practiceView_->focusTypingArea();
+  });
 
   connect(targetAccCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
     settings_.targetAcc = targetAccCombo_->itemData(idx).toInt();
@@ -786,57 +770,15 @@ void MainWindow::retranslateUi() {
     modeCombo_->setItemText(i, modeText(static_cast<core::Mode>(modeCombo_->itemData(i).toInt())));
   }
   modeCombo_->setToolTip(L("Practice mode", "练习模式"));
-  {
-    const QFontMetrics fm(modeCombo_->font());
-    int maxModeW = 0;
-    for (int i = 0; i < modeCombo_->count(); ++i) {
-      maxModeW = std::max(maxModeW, fm.horizontalAdvance(modeCombo_->itemText(i)));
-    }
-    modeCombo_->setFixedWidth(maxModeW + 56);
-    modeCombo_->setFixedHeight(32);
-  }
   lenSpin_->setSuffix(I18n::instance().isChinese() ? QStringLiteral(" 词") : QStringLiteral(" words"));
   lenSpin_->setToolTip(L("Words per round", "每组词数"));
-  {
-    const QFontMetrics fm(lenSpin_->font());
-    lenSpin_->setFixedWidth(fm.horizontalAdvance(QStringLiteral("200") + lenSpin_->suffix()) + 38);
-    lenSpin_->setFixedHeight(32);
-  }
   targetAccCombo_->setToolTip(L("Target accuracy — the pacer and advice adapt to it", "目标准确率：领跑和建议会据此调整"));
-  {
-    const QFontMetrics fm(targetAccCombo_->font());
-    targetAccCombo_->setFixedWidth(fm.horizontalAdvance(QStringLiteral("98%")) + 58);
-    targetAccCombo_->setFixedHeight(32);
-  }
   retryTbBtn_->setToolTip(L("Restart this round (Esc)", "重来本组（Esc）"));
   nextTbBtn_->setToolTip(L("Skip to a new round (Tab)", "换一组（Tab）"));
-  {
-    const QFontMetrics fm(retryTbBtn_->font());
-    const int segW = std::max(fm.horizontalAdvance(retryTbBtn_->text()), fm.horizontalAdvance(nextTbBtn_->text())) + 22;
-    retryTbBtn_->setFixedWidth(segW);
-    nextTbBtn_->setFixedWidth(segW);
-  }
   practiceNavBtn_->setText(T("nav.practice"));
   statsNavBtn_->setText(T("nav.stats"));
-  // Equal-width segments matching macOS NSSegmentedControl, sized to bold width.
-  {
-    QFont bold = practiceNavBtn_->font();
-    bold.setWeight(QFont::DemiBold);
-    const QFontMetrics bfm(bold);
-    const int navW = std::max(bfm.horizontalAdvance(practiceNavBtn_->text()),
-                              bfm.horizontalAdvance(statsNavBtn_->text())) + 26;
-    practiceNavBtn_->setFixedWidth(navW);
-    statsNavBtn_->setFixedWidth(navW);
-  }
   displayBtn_->setText(T("nav.display"));
   dataBtn_->setText(T("nav.data"));
-  {
-    const QFontMetrics fm(displayBtn_->font());
-    const int actW = std::max({68, fm.horizontalAdvance(displayBtn_->text()) + 28,
-                               fm.horizontalAdvance(dataBtn_->text()) + 28});
-    displayBtn_->setFixedSize(actW, 32);
-    dataBtn_->setFixedSize(actW, 32);
-  }
   demoLabel_->setText(T("demo.banner"));
   demoExitBtn_->setText(T("demo.exit"));
   unsavedRetryBtn_->setText(L("Retry save", "重试保存"));
@@ -900,7 +842,77 @@ void MainWindow::retranslateUi() {
   if (noticeText_ && noticeLabel_->isVisible()) noticeLabel_->setText(noticeText_());
   updateUnsavedBanner();
   updateBackupIndicator();
+  fitToolbarControls();
   updateCompactToolbar();
+}
+
+void MainWindow::fitToolbarControls() {
+  if (!dataBtn_) return;
+  constexpr int height = 32;
+  fitComboBoxWidth(modeCombo_, height);
+  fitComboBoxWidth(targetAccCombo_, height);
+  fitSpinBoxWidth(lenSpin_, QString::number(lenSpin_->maximum()), height);
+
+  const auto buttonWidth = [](QPushButton* button) {
+    button->ensurePolished();
+    QStyleOptionButton opt;
+    opt.initFrom(button);
+    opt.text = button->text();
+    QFont font = button->font();
+    // Reserve the checked border and weight on both navigation segments.
+    if (button->isCheckable()) {
+      font.setWeight(QFont::DemiBold);
+      opt.state |= QStyle::State_On;
+    }
+    const QFontMetricsF fm(font, button);
+    const QSize textSize(static_cast<int>(std::ceil(detail::measureTextExtent(fm, opt.text))),
+                         static_cast<int>(std::ceil(fm.height())));
+    return button->style()->sizeFromContents(QStyle::CT_PushButton, &opt, textSize, button).width();
+  };
+  const auto fitPair = [&](QPushButton* left, QPushButton* right, int minWidth = 0) {
+    const int width = std::max({minWidth, buttonWidth(left), buttonWidth(right)});
+    left->setFixedWidth(width);
+    right->setFixedWidth(width);
+  };
+  fitPair(retryTbBtn_, nextTbBtn_);
+  fitPair(practiceNavBtn_, statsNavBtn_);
+  fitPair(displayBtn_, dataBtn_, 68);
+  displayBtn_->setFixedHeight(height);
+  dataBtn_->setFixedHeight(height);
+}
+
+void MainWindow::showEvent(QShowEvent* event) {
+  QMainWindow::showEvent(event);
+  if (auto* handle = windowHandle()) {
+    connect(handle, &QWindow::screenChanged, this, &MainWindow::fitToolbarControls, Qt::UniqueConnection);
+  }
+  fitToolbarControls();
+}
+
+void MainWindow::changeEvent(QEvent* event) {
+  QMainWindow::changeEvent(event);
+  if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) {
+    // Let the new font/style propagate to child widgets before measuring.
+    QTimer::singleShot(0, this, &MainWindow::fitToolbarControls);
+  }
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+  if (watched == lenSpin_ && event->type() == QEvent::KeyPress &&
+      static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+    lenSpin_->setValue(lenSpin_->value());  // discard uncommitted input
+    practiceView_->focusTypingArea();
+    return true;
+  }
+  if (watched == displayPopup_) {
+    if (event->type() == QEvent::MouseButtonPress) {
+      // Qt clears this attribute at the start of each popup mouse press.
+      displayPopup_->setAttribute(Qt::WA_NoMouseReplay);
+    } else if (event->type() == QEvent::Hide) {
+      resetDisplayButton();
+    }
+  }
+  return QMainWindow::eventFilter(watched, event);
 }
 
 void MainWindow::resizeEvent(QResizeEvent* event) {
@@ -912,8 +924,16 @@ void MainWindow::resizeEvent(QResizeEvent* event) {
 // never clips or squeezes its controls.
 void MainWindow::updateCompactToolbar() {
   if (!brandBtn_) return;
-  const bool compact = width() < 1080;
-  brandBtn_->setText(compact ? QString() : QStringLiteral(" WeakKey"));
+  // Screens narrower than the usual 900px minimum need tighter gaps too.
+  const bool narrow = width() < 900;
+  auto* row = brandBtn_->parentWidget()->layout();
+  const int margin = narrow ? 6 : 14;
+  row->setContentsMargins(margin, 8, margin, 8);
+  row->setSpacing(narrow ? 4 : 8);
+  practiceToolbarGroup_->layout()->setSpacing(narrow ? 4 : 8);
+  const bool compact = width() < 1080 && mainStack_->currentIndex() == 0;
+  const QString compactText = brandBtn_->icon().isNull() ? QStringLiteral("W") : QString();
+  brandBtn_->setText(compact ? compactText : QStringLiteral(" WeakKey"));
 }
 
 // Initial size fits the available screen area (e.g. 1366×768 @125% laptops), then any saved
@@ -937,7 +957,28 @@ void MainWindow::saveWindowState() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
-  while (!pendingUnsaved_.empty()) {
+  while (!pendingUnsaved_.empty() || !realPendingUnsaved_.empty()) {
+    if (!realPendingUnsaved_.empty()) {
+      // Retry/export must operate on the real history, never on the demo repository.
+      event->ignore();
+      QMessageBox box(QMessageBox::Warning, L("Unsaved practice rounds", "有练习记录尚未保存"),
+                      L("Your practice history outside the demo has %1 saved only in memory.",
+                        "你的真实练习记录中还有 %1 尚未保存。")
+                          .arg(sessionsText(static_cast<long long>(realPendingUnsaved_.size()))),
+                      QMessageBox::NoButton, this);
+      box.setInformativeText(L("Exit the demo to save your rounds or export a full backup before quitting.",
+                               "请先退出演示，保存真实练习记录或导出完整备份后再退出应用。"));
+      auto* leave = box.addButton(T("demo.exit"), QMessageBox::AcceptRole);
+      auto* backup = box.addButton(L("Exit demo and export…", "退出演示并导出备份…"), QMessageBox::ActionRole);
+      box.setDefaultButton(leave);
+      box.setEscapeButton(box.addButton(L("Cancel", "取消"), QMessageBox::RejectRole));
+      box.exec();
+      if (box.clickedButton() == leave || box.clickedButton() == backup) {
+        exitDemoMode();
+        if (!demoMode_ && box.clickedButton() == backup) openDataDialog();
+      }
+      return;
+    }
     const auto unbacked = static_cast<long long>(unbackedPendingIds().size());
     if (unbacked == 0) break;
     QMessageBox box(this);
@@ -1036,8 +1077,15 @@ void MainWindow::syncToolbarControls() {
   }
   {
     const QSignalBlocker b3(targetAccCombo_);
-    const int aIdx = targetAccCombo_->findData(settings_.targetAcc);
-    if (aIdx >= 0) targetAccCombo_->setCurrentIndex(aIdx);
+    const int target = settings_.targetAcc;
+    int aIdx = targetAccCombo_->findData(target);
+    if (aIdx < 0) {
+      aIdx = 0;
+      while (aIdx < targetAccCombo_->count() && targetAccCombo_->itemData(aIdx).toInt() < target) ++aIdx;
+      targetAccCombo_->insertItem(aIdx, QStringLiteral("%1%").arg(target), target);
+      fitComboBoxWidth(targetAccCombo_, 32);
+    }
+    targetAccCombo_->setCurrentIndex(aIdx);
   }
   for (QAction* a : modeActs_) a->setChecked(a->data().toInt() == static_cast<int>(settings_.mode));
   if (customEditAct_) customEditAct_->setEnabled(settings_.mode == core::Mode::Custom);
@@ -1088,18 +1136,14 @@ void MainWindow::updatePracticeControlsVisibility() {
   const QSignalBlocker bs(statsNavBtn_);
   practiceNavBtn_->setChecked(inPractice);
   statsNavBtn_->setChecked(!inPractice);
+  updateCompactToolbar();
 }
 
-// Backup anxiety, reduced: a small orange dot on Data (with a tooltip) only when unsaved rounds
-// exist, the database is failing, or rounds have gone more than 7 days without a backup.
 void MainWindow::updateBackupIndicator() {
   if (!dataBtn_) return;
-  auto* button = static_cast<DotButton*>(dataBtn_);
-  const auto& pal = ThemeManager::instance().palette();
   QString tip = L("Export backups and analysis files, or import a backup (%1)", "导出备份、摘要或导入备份（%1）")
                     .arg(dataAct_ ? nativeShortcut(dataAct_->shortcut()) : QString());
   if (demoMode_) {
-    button->setDot(false, pal.focus);
     dataBtn_->setToolTip(tip);
     return;
   }
@@ -1121,7 +1165,6 @@ void MainWindow::updateBackupIndicator() {
   } else if (stale) {
     tip += QStringLiteral("\n") + L("%1 not backed up for more than 7 days.", "%1超过 7 天未备份。").arg(sessionsText(unbacked));
   }
-  button->setDot(writeFailing || stale, writeFailing ? pal.err : QColor("#e8892f"));
   dataBtn_->setToolTip(tip);
 }
 
@@ -1293,7 +1336,20 @@ void MainWindow::setLanguage(int languageValue) {
   for (QAction* a : langActs_) a->setChecked(a->data().toInt() == languageValue);
 }
 
+void MainWindow::resetDisplayButton() {
+  displayPopup_.clear();
+  displayBtn_->setProperty("popupOpen", false);
+  repolish(displayBtn_);
+  QTimer::singleShot(0, this, [this] {
+    if (!displayPopup_) resyncWidgetHover(displayBtn_);
+  });
+}
+
 void MainWindow::openDisplayMenu() {
+  if (displayPopup_ && displayPopup_->isVisible()) {
+    displayPopup_->close();
+    return;
+  }
   // Frameless popover card. macOS: translucent window + soft painted shadow so the rounded card
   // has truly transparent corners. Windows: opaque popup (layered translucent windows show black
   // fringes there); DWM supplies the shadow and, on Windows 11, rounded corners.
@@ -1308,6 +1364,15 @@ void MainWindow::openDisplayMenu() {
   const QMargins outerMargins(12, shadowTop, 12, 16);  // room for soft drop shadow
 #endif
   popup->setAttribute(Qt::WA_DeleteOnClose);
+  popup->setAttribute(Qt::WA_NoMouseReplay);
+  displayPopup_ = popup;
+  popup->installEventFilter(this);
+  connect(popup, &QObject::destroyed, displayBtn_, [this] {
+    // A deferred deletion may arrive after a new popover has opened.
+    if (!displayPopup_ && displayBtn_->property("popupOpen").toBool()) resetDisplayButton();
+  });
+  displayBtn_->setProperty("popupOpen", true);
+  repolish(displayBtn_);
 
   auto* outer = new QVBoxLayout(popup);
   outer->setContentsMargins(outerMargins);
@@ -1636,6 +1701,7 @@ void MainWindow::openDataDialog() {
           });
 
   dlg.exec();
+  QTimer::singleShot(0, this, [this] { resyncWidgetHover(dataBtn_); });
 }
 
 void MainWindow::refreshDataDialog() {
