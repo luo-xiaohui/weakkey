@@ -65,7 +65,11 @@ void bindSplitterState(QSplitter* split, const QString& key) {
     split->restoreState(saved);
   }
   QObject::connect(split, &QSplitter::splitterMoved, split,
-                   [split, key]() { QSettings().setValue(key, split->saveState()); });
+                   [split, key]() {
+                     if (I18n::instance().isPersistEnabled()) {
+                       QSettings().setValue(key, split->saveState());
+                     }
+                   });
 }
 
 void repolishWidget(QWidget* w) {
@@ -831,7 +835,9 @@ void StatsView::setupUi() {
     }
   }
   connect(trendMetricCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this]() {
-    QSettings().setValue(QString::fromLatin1(kTrendMetricKey), trendMetricCombo_->currentData().toInt());
+    if (I18n::instance().isPersistEnabled()) {
+      QSettings().setValue(QString::fromLatin1(kTrendMetricKey), trendMetricCombo_->currentData().toInt());
+    }
     populateTrendTab(cachedFiltered_);
   });
   connect(trendBasisCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
@@ -1102,9 +1108,10 @@ void StatsView::restyleForTheme() {
 
 void StatsView::updateTrendHint() {
   if (trendHintLabel_) {
-    const QString hint = TrendChartWidget::interactionHint();
-    trendHintLabel_->setText(hint);
-    trendHintLabel_->setToolTip(hint);
+    const QString fullHint = TrendChartWidget::interactionHint();
+    const QString shortHint = L("Scroll to zoom · Drag to pan · Click to pin", "滚轮缩放 · 拖拽平移 · 点击固定");
+    trendHintLabel_->setText(shortHint);
+    trendHintLabel_->setToolTip(fullHint);
   }
 }
 

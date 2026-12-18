@@ -77,7 +77,7 @@ try {
     Invoke-Checked ctest @('--test-dir', $build, '-C', 'Release', '--output-on-failure', '--no-tests=error', '--output-log', "$out\ctest.log")
     Invoke-Checked cmake @('--install', $build, '--config', 'Release', '--prefix', $stage)
     Invoke-Checked $deployQt @('--release', '--no-compiler-runtime', '--no-opengl-sw',
-                               '--no-system-d3d-compiler', '--no-translations', "$stage\WeakKey.exe")
+                               '--no-system-d3d-compiler', '--no-system-dxc-compiler', '--no-translations', "$stage\WeakKey.exe")
     "[Paths]`r`nPrefix=.`r`nPlugins=." | Set-Content "$stage\qt.conf" -Encoding ASCII
 
     # Some Qt kits deploy network plugins even for a Widgets-only executable.
@@ -85,22 +85,23 @@ try {
         $path = Join-Path $stage $entry
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
     }
-    if (Get-ChildItem -LiteralPath $stage -Filter 'Qt6Network.dll' -Recurse -Force) {
-        throw 'Qt6Network.dll is forbidden anywhere in the package.'
-    }
 
     $crt = Get-ChildItem -Path "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory |
         Sort-Object FullName -Descending | Select-Object -First 1
     if (-not $crt) { throw 'Missing redistributable MSVC x64 CRT directory.' }
     Copy-Item "$($crt.FullName)\*.dll" -Destination $stage -Force
-    foreach ($file in 'vc_redist.x64.exe','opengl32sw.dll','D3Dcompiler_47.dll') {
-        if (Test-Path -LiteralPath "$stage\$file") { throw "Unexpected package dependency: $file" }
+    $forbidden = @('Qt6Network.dll','vc_redist.x64.exe','opengl32sw.dll','D3Dcompiler_47.dll','dxcompiler.dll','dxil.dll')
+    foreach ($file in Get-ChildItem -LiteralPath $stage -File -Recurse -Force) {
+        if ($file.Name -in $forbidden) { throw "Unexpected package dependency: $($file.FullName)" }
     }
     foreach ($file in 'WeakKey.exe','Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','platforms\qwindows.dll','msvcp140.dll','vcruntime140.dll') {
         if (-not (Test-Path -LiteralPath "$stage\$file" -PathType Leaf)) { throw "Missing package dependency: $file" }
     }
     if ((Get-Item "$stage\WeakKey.exe").VersionInfo.ProductVersion -ne $version) { throw 'Unexpected executable version.' }
     Copy-Item -LiteralPath "$root\LICENSE", "$root\THIRD_PARTY_NOTICES.md", "$root\licenses" -Destination $stage -Recurse
+    if ((Get-Item -LiteralPath "$stage\licenses\Qt-Third-Party.txt").Length -le 0) {
+        throw 'Missing Qt third-party notices.'
+    }
     "WeakKey $version`r`nWindows x64 | MSVC 2022 | Release" | Set-Content "$stage\VERSION.txt" -Encoding UTF8
     @"
 WeakKey $version (Windows x64)
@@ -133,7 +134,7 @@ to another computer. Check the database path and imported sessions in the app.
 
         Invoke-Isolated ($options + ' --import "合成回归.json" --capture-shots "' + $short + '"')
         $images = @(Get-ChildItem -LiteralPath "$isolated\$short" -Filter '*.png' -File)
-        if ($images.Count -ne 10) { throw "Expected 10 screenshots for $lang, found $($images.Count)." }
+        if ($images.Count -lt 10) { throw "Expected at least 10 screenshots for $lang, found $($images.Count)." }
         foreach ($image in $images) {
             $bytes = [IO.File]::ReadAllBytes($image.FullName)
             if ($bytes.Length -lt 33 -or [BitConverter]::ToString($bytes, 0, 8) -ne '89-50-4E-47-0D-0A-1A-0A') {

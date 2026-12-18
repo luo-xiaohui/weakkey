@@ -126,7 +126,39 @@ main.practice-wrap {
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+.live-metrics .lm {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.live-metrics .lm + .lm::before {
+  content: "\00b7";
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.live-metrics .lm b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.live-metrics .lm small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.live-metrics .lm.good b,
+.good {
+  color: var(--good);
+}
+
+.live-metrics .lm.bad b,
+.bad {
+  color: var(--err);
 }
 
 .pd {
@@ -776,12 +808,209 @@ main.practice-wrap {
   word-break: break-word;
 }
 
+/* Stats View Polish & Grid Layout */
+.stats-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-bottom: 14px;
+}
+
+.stats-head select {
+  height: 32px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 0 10px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 0.12s;
+}
+
+.stats-head select:hover {
+  border-color: var(--muted);
+}
+
+.tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.tab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text2);
+  padding: 6px 12px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.tab:hover {
+  background: var(--card);
+  color: var(--text);
+}
+
+.tab.on {
+  background: var(--card);
+  color: var(--text);
+  border-color: var(--border);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.kpi-card {
+  margin-bottom: 0;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kpi-val {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.box h4 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.err-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--hair);
+}
+
+.err-row:last-child {
+  border-bottom: 0;
+}
+
+.bar-track {
+  height: 8px;
+  background: var(--bar-track);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.bar-track .bar {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 4px;
+}
+
+.rec-row {
+  padding: 12px 16px;
+}
+
+.rec-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rec-replay-text {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--soft);
+  font: 15px/1.8 "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  word-break: break-word;
+}
+
+.replay-prog {
+  height: 6px;
+  background: var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-top: 8px;
+}
+
+.replay-prog > i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  transition: width 0.06s linear;
+}
+
+.res-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin: 8px 0 12px;
+}
+
+.res-kpi {
+  background: var(--soft);
+  border: 1px solid var(--hair);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.res-val {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.res-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 12px;
+}
+
 @media (max-width: 720px) {
   .text {
     font-size: 20px;
   }
   .big .v {
     font-size: 24px;
+  }
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .two-col {
+    grid-template-columns: 1fr;
   }
   .slayout {
     grid-template-columns: 1fr;

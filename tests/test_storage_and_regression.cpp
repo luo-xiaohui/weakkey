@@ -293,6 +293,26 @@ void testStorage() {
         "failed batch leaves sessions and keystrokes at their pre-transaction counts");
   check(reopened.saveSessions({sample("first in batch", 2)}) == 1, "failed batch can be retried");
 
+  const auto history = recordPayload(reopened.loadAllSessions());
+  const auto checkDamagedSettings = [&](const char* value, const AppSettings& expected) {
+    SqliteStmt update(inspection, "UPDATE settings SET value=? WHERE key='app'");
+    update.bind(1, value);
+    update.step();
+    SqliteSessionRepository startup(path);
+    checkSettings(startup.loadSettings(), expected);
+    check(recordPayload(startup.loadAllSessions()) == history, "bad settings preserve every session and keystroke");
+  };
+  AppSettings expected;
+  expected.len = 60;
+  expected.layout = KeyboardLayoutId::Dvorak;
+  checkDamagedSettings(R"({"mode":"unknown","layout":"dvorak","len":60})", expected);
+  expected.layout = AppSettings{}.layout;
+  expected.mode = Mode::Bigram;
+  checkDamagedSettings(R"({"mode":"bigram","layout":"unknown","len":60})", expected);
+  checkDamagedSettings(R"({"mode":"?","layout":"?"})", {});
+  checkDamagedSettings(R"({"mode":42,"layout":[]})", {});
+  checkDamagedSettings("[", {});
+
   inspection.exec("UPDATE sessions SET focus='{' WHERE id='late'; "
                   "UPDATE settings SET value='[' WHERE key='app'");
   const auto afterCorruption = reopened.loadAllSessions();
@@ -365,6 +385,7 @@ void testFutureSchema() {
                 "INSERT INTO marker VALUES(42); PRAGMA user_version=3");
   }
   checkThrows([&] { SqliteSessionRepository unsupported(path); }, "future schema rejected");
+  checkThrows([&] { backupSqliteFile(path, path + ".staging"); }, "future schema rejected before publication");
   SqliteDb inspection(path);
   SqliteStmt journal(inspection, "PRAGMA journal_mode");
   check(scalar(inspection, "PRAGMA user_version") == 3 && scalar(inspection, "SELECT value FROM marker") == 42 &&

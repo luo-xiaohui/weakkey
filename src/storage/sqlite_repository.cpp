@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <exception>
+#include <filesystem>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -67,11 +69,8 @@ AppSettings readSettings(const Value& value) {
     const auto* entry = value.find(key);
     return entry && entry->boolean() ? *entry->boolean() : fallback;
   };
-  const auto mode = tryParseMode(text("mode", modeToString(settings.mode)));
-  const auto layout = tryParseLayout(text("layout", "qwerty"));
-  if (!mode || !layout) throw std::invalid_argument("Invalid settings mode or layout");
-  settings.mode = *mode;
-  settings.layout = *layout;
+  settings.mode = tryParseMode(text("mode", "")).value_or(settings.mode);
+  settings.layout = tryParseLayout(text("layout", "")).value_or(settings.layout);
   settings.len = readInt(value.find("len"), settings.len);
   settings.targetAcc = readInt(value.find("target"), settings.targetAcc);
   settings.highlightFocus = flag("hl", settings.highlightFocus);
@@ -298,21 +297,123 @@ void validateSchema(const SqliteDb& db) {
   SessionWriter append(db, false);
 }
 
-void snapshotV1(const SqliteDb& source) {
-  const auto* filename = sqlite3_db_filename(source.handle(), "main");
-  if (!filename || !*filename) return;
-  SqliteDb target(std::string(filename) + ".v1-backup");
+void copyDatabase(const SqliteDb& source, const SqliteDb& target) {
   auto* backup = sqlite3_backup_init(target.handle(), "main", source.handle(), "main");
   if (!backup) throw std::runtime_error("Cannot start SQLite backup: " + std::string(sqlite3_errmsg(target.handle())));
   const int step = sqlite3_backup_step(backup, -1);
   const int finish = sqlite3_backup_finish(backup);
   target.check(finish, "Finish SQLite backup");
-  if (step != SQLITE_DONE || scalar(target, "PRAGMA user_version") != 1) {
+  if (step != SQLITE_DONE) throw std::runtime_error("Incomplete SQLite backup: " + std::string(sqlite3_errstr(step)));
+}
+
+void snapshotV1(const SqliteDb& source) {
+  const auto* filename = sqlite3_db_filename(source.handle(), "main");
+  if (!filename || !*filename) return;
+  SqliteDb target(std::string(filename) + ".v1-backup");
+  copyDatabase(source, target);
+  if (scalar(target, "PRAGMA user_version") != 1) {
     throw std::runtime_error("Incomplete SQLite v1 backup");
   }
 }
 
+int schemaVersion(const SqliteDb& db) {
+  const auto current = scalar(db, "PRAGMA user_version");
+  if (current < 0 || current > 2) {
+    throw std::runtime_error("Unsupported SQLite schema version: " + std::to_string(current));
+  }
+  return static_cast<int>(current);
+}
+
+void upgradeSchema(const SqliteDb& db, int current) {
+  const auto existing = scalar(db, "SELECT count(*) FROM sqlite_master WHERE type='table' "
+                                   "AND name IN ('sessions','keystrokes')");
+  if (current == 1 && existing != 2) throw std::runtime_error("Incomplete SQLite v1 schema");
+  db.exec(R"sql(
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY NOT NULL,
+      mode TEXT NOT NULL,
+      started_at_ms INTEGER NOT NULL,
+      text TEXT NOT NULL,
+      parts TEXT NOT NULL,
+      focus TEXT NOT NULL,
+      cold INTEGER NOT NULL,
+      manual INTEGER NOT NULL,
+      drill INTEGER NOT NULL,
+      pace REAL,
+      pace_keep REAL,
+      pos INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS sessions_by_started_at ON sessions(started_at_ms);
+    CREATE TABLE IF NOT EXISTS keystrokes (
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      seq INTEGER NOT NULL,
+      pos INTEGER NOT NULL,
+      target INTEGER NOT NULL,
+      typed INTEGER NOT NULL,
+      ok INTEGER NOT NULL,
+      first_try INTEGER NOT NULL,
+      is_backspace INTEGER NOT NULL,
+      dt_ms REAL NOT NULL,
+      lat_ms REAL,
+      ts_ms REAL NOT NULL,
+      PRIMARY KEY(session_id, seq)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY NOT NULL,
+      value TEXT NOT NULL
+    ) WITHOUT ROWID;
+  )sql");
+  const auto counts = [&] {
+    return std::pair{scalar(db, "SELECT count(*) FROM sessions"),
+                     scalar(db, "SELECT count(*) FROM keystrokes")};
+  };
+  const auto before = counts();
+  if (current == 1 || !scalar(db, "SELECT count(*) FROM pragma_table_info('sessions') WHERE name='layout'")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN layout TEXT NOT NULL DEFAULT 'qwerty'");
+  }
+  validateSchema(db);
+  if (existing == 1) throw std::runtime_error("Incomplete SQLite v0 sessions/keystrokes schema");
+  SqliteStmt orphan(db, "PRAGMA foreign_key_check(keystrokes)");
+  if (orphan.step()) throw std::runtime_error("Orphaned SQLite keystrokes");
+  if (counts() != before) throw std::runtime_error("SQLite migration changed record counts");
+  db.exec("PRAGMA user_version = 2");
+}
+
 } // namespace
+
+void backupSqliteFile(const std::string& sourcePath, const std::string& stagingPath) {
+  if (stagingPath.empty() || std::filesystem::exists(std::u8string(stagingPath.begin(), stagingPath.end()))) {
+    throw std::runtime_error("SQLite staging path must be new");
+  }
+  const SqliteDb source(sourcePath, SqliteDb::Access::ReadOnly);
+  const SqliteDb target(stagingPath);
+  copyDatabase(source, target);
+  // Only the main file will be published. Keep all changes in that file.
+  const int version = schemaVersion(target);
+  {
+    SqliteStmt journal(target, "PRAGMA journal_mode = DELETE");
+    if (!journal.step() || journal.columnText(0) != "delete") {
+      throw std::runtime_error("Cannot create a standalone SQLite snapshot");
+    }
+  }
+  SqliteStmt integrity(target, "PRAGMA integrity_check");
+  if (!integrity.step() || integrity.columnText(0) != "ok" || integrity.step() ||
+      scalar(target, "SELECT count(*) FROM sqlite_master WHERE type='table' "
+                     "AND name IN ('sessions','keystrokes')") != 2) {
+    throw std::runtime_error("Invalid WeakKey database snapshot");
+  }
+  // Exercise the real upgrade before publication, then roll it back so that
+  // first open can still retain the original v1 backup next to the new file.
+  if (version < 2) {
+    target.exec("BEGIN IMMEDIATE");
+    upgradeSchema(target, version);
+    target.exec("ROLLBACK");
+  } else {
+    validateSchema(target);
+    SqliteStmt orphan(target, "PRAGMA foreign_key_check");
+    if (orphan.step()) throw std::runtime_error("Invalid snapshot foreign keys");
+  }
+}
 
 json::Value settingsToJson(const AppSettings& settings) {
   return Value::Object{
@@ -383,16 +484,8 @@ SqliteSessionRepository::SqliteSessionRepository(const std::string& dbPath)
 SqliteSessionRepository::~SqliteSessionRepository() = default;
 
 void SqliteSessionRepository::initializeSchema() {
-  const auto schemaVersion = [this] {
-    SqliteStmt version(*db_, "PRAGMA user_version");
-    if (!version.step()) throw std::runtime_error("Cannot read SQLite user_version");
-    const int current = version.columnInt(0);
-    if (current < 0 || current > 2) {
-      throw std::runtime_error("Unsupported SQLite schema version: " + std::to_string(current));
-    }
-    return current;
-  };
-  const int current = schemaVersion();
+  // Changing journal mode persists on disk, even if we later refuse the file.
+  const int current = schemaVersion(*db_);
   {
     SqliteStmt journal(*db_, "PRAGMA journal_mode = WAL");
     if (!journal.step()) throw std::runtime_error("Cannot read SQLite journal_mode");
@@ -408,61 +501,10 @@ void SqliteSessionRepository::initializeSchema() {
   const auto revision = scalar(*db_, "PRAGMA data_version");
   if (current == 1) snapshotV1(*db_);
   SqliteTransaction transaction(*db_);
-  if (schemaVersion() != current || revision != scalar(*db_, "PRAGMA data_version")) {
+  if (schemaVersion(*db_) != current || revision != scalar(*db_, "PRAGMA data_version")) {
     throw std::runtime_error("Database changed during schema migration");
   }
-  const auto existing = scalar(*db_, "SELECT count(*) FROM sqlite_master WHERE type='table' "
-                                     "AND name IN ('sessions','keystrokes')");
-  if (current == 1 && existing != 2) throw std::runtime_error("Incomplete SQLite v1 schema");
-  db_->exec(R"sql(
-    CREATE TABLE IF NOT EXISTS sessions (
-      id TEXT PRIMARY KEY NOT NULL,
-      mode TEXT NOT NULL,
-      started_at_ms INTEGER NOT NULL,
-      text TEXT NOT NULL,
-      parts TEXT NOT NULL,
-      focus TEXT NOT NULL,
-      cold INTEGER NOT NULL,
-      manual INTEGER NOT NULL,
-      drill INTEGER NOT NULL,
-      pace REAL,
-      pace_keep REAL,
-      pos INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS sessions_by_started_at ON sessions(started_at_ms);
-    CREATE TABLE IF NOT EXISTS keystrokes (
-      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-      seq INTEGER NOT NULL,
-      pos INTEGER NOT NULL,
-      target INTEGER NOT NULL,
-      typed INTEGER NOT NULL,
-      ok INTEGER NOT NULL,
-      first_try INTEGER NOT NULL,
-      is_backspace INTEGER NOT NULL,
-      dt_ms REAL NOT NULL,
-      lat_ms REAL,
-      ts_ms REAL NOT NULL,
-      PRIMARY KEY(session_id, seq)
-    ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS settings (
-      key TEXT PRIMARY KEY NOT NULL,
-      value TEXT NOT NULL
-    ) WITHOUT ROWID;
-  )sql");
-  const auto counts = [&] {
-    return std::pair{scalar(*db_, "SELECT count(*) FROM sessions"),
-                     scalar(*db_, "SELECT count(*) FROM keystrokes")};
-  };
-  const auto before = counts();
-  if (current == 1 || !scalar(*db_, "SELECT count(*) FROM pragma_table_info('sessions') WHERE name='layout'")) {
-    db_->exec("ALTER TABLE sessions ADD COLUMN layout TEXT NOT NULL DEFAULT 'qwerty'");
-  }
-  validateSchema(*db_);
-  if (existing == 1) throw std::runtime_error("Incomplete SQLite v0 sessions/keystrokes schema");
-  SqliteStmt orphan(*db_, "PRAGMA foreign_key_check(keystrokes)");
-  if (orphan.step()) throw std::runtime_error("Orphaned SQLite keystrokes");
-  if (counts() != before) throw std::runtime_error("SQLite migration changed record counts");
-  db_->exec("PRAGMA user_version = 2");
+  upgradeSchema(*db_, current);
   transaction.commit();
 }
 
@@ -516,7 +558,7 @@ AppSettings SqliteSessionRepository::loadSettings() {
   if (stmt.step()) {
     try {
       return readSettings(json::parse(stmt.columnText(0)));
-    } catch (const std::runtime_error&) {
+    } catch (const std::exception&) {
       // An unreadable settings value falls back to the application defaults.
     }
   }

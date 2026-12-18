@@ -20,10 +20,17 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QString>
-#include <QStringList>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QWidget>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#elif defined(Q_OS_MACOS)
+#include <stdio.h>
+#else
+#include <unistd.h>
+#endif
 
 #include <exception>
 #include <iostream>
@@ -107,71 +114,61 @@ QString defaultDatabasePath() {
 #endif
 }
 
-// Database locations used by WeakKey Native 1.x (organization "WeakKeyNative").
-QStringList legacyDatabaseCandidates() {
+// Match WeakKey Native 1.1, including its Windows Local / Roaming selection.
+QString legacyDatabasePath() {
   const QString org = QCoreApplication::organizationName();
   const QString domain = QCoreApplication::organizationDomain();
   QCoreApplication::setOrganizationName(QStringLiteral("WeakKeyNative"));
   QCoreApplication::setOrganizationDomain(QString());
-  QStringList candidates{databaseIn(QStandardPaths::AppDataLocation)};
+  const QString previous = databaseIn(QStandardPaths::AppDataLocation);
 #ifdef Q_OS_WIN
-  candidates << databaseIn(QStandardPaths::AppLocalDataLocation);
+  const QString local = databaseIn(QStandardPaths::AppLocalDataLocation);
 #endif
   QCoreApplication::setOrganizationName(org);
   QCoreApplication::setOrganizationDomain(domain);
-  candidates.removeAll(QString());
-  candidates.removeDuplicates();
-  return candidates;
+#ifdef Q_OS_WIN
+  const QFileInfo localFile(local);
+  if (QFileInfo(previous).isFile() && (!localFile.exists() || (localFile.isFile() && localFile.size() == 0))) {
+    return previous;
+  }
+  return local;
+#else
+  return previous;
+#endif
 }
 
-// Copies the 1.x database (and its -wal / -shm companions) into the new location without
-// touching the originals. The main file is written last under a temporary name and renamed, so an
-// interrupted copy never leaves a half-migrated weakkey.sqlite3 behind (the next launch retries).
-// Returns the path to open: the new path on success or when there is nothing to migrate, and the
-// legacy path in place when copying failed, so history never disappears.
-QString migrateLegacyDatabase(const QString& target) {
-  if (target.isEmpty() || QFileInfo::exists(target)) return target;
-  QString legacy;
-  for (const auto& candidate : legacyDatabaseCandidates()) {
-    const QFileInfo info(candidate);
-    if (info.isFile() && info.size() > 0 && info.absoluteFilePath() != QFileInfo(target).absoluteFilePath()) {
-      legacy = candidate;
-      break;
-    }
+// QFile::rename may fall back to copying. Publish atomically without replacing
+// a database created by a concurrent first launch.
+bool publishDatabase(const QString& staging, const QString& target) {
+#ifdef Q_OS_WIN
+  return MoveFileW(staging.toStdWString().c_str(), target.toStdWString().c_str()) != 0;
+#elif defined(Q_OS_MACOS)
+  return renamex_np(QFile::encodeName(staging).constData(), QFile::encodeName(target).constData(), RENAME_EXCL) == 0;
+#else
+  // The temporary directory removes the extra link after publication.
+  return ::link(QFile::encodeName(staging).constData(), QFile::encodeName(target).constData()) == 0;
+#endif
+}
+
+void migrateLegacyDatabase(const QString& legacy, const QString& target) {
+  if (QFileInfo::exists(target)) return;
+  const QFileInfo info(legacy);
+  if (!info.isFile() || info.size() == 0) return;
+
+  const QDir parent = QFileInfo(target).absoluteDir();
+  QTemporaryDir staging(parent.filePath(QStringLiteral(".weakkey-migration-XXXXXX")));
+  if (!staging.isValid()) throw std::runtime_error("Cannot stage 1.x database: " + staging.errorString().toStdString());
+  const QString snapshot = staging.filePath(QStringLiteral("weakkey.sqlite3"));
+  weakkey::storage::backupSqliteFile(legacy.toStdString(), snapshot.toStdString());
+  if (!QFile::setPermissions(snapshot, QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
+    throw std::runtime_error("Cannot secure migrated database");
   }
-  if (legacy.isEmpty()) return target;
-  if (!QDir().mkpath(QFileInfo(target).absolutePath())) {
-    std::cerr << "[WeakKey] Migration skipped (cannot create data directory); using the 1.x database in place.\n";
-    return legacy;
+  // Leftovers from interrupted older migrations must never be replayed on the snapshot.
+  for (const auto& suffix : {QStringLiteral("-wal"), QStringLiteral("-shm"), QStringLiteral("-journal")}) {
+    if (QFileInfo::exists(target + suffix)) throw std::runtime_error("Unexpected journal at migration destination");
   }
-  QStringList copied;
-  const auto rollback = [&copied] {
-    for (const auto& file : copied) QFile::remove(file);
-  };
-  for (const QString& suffix : {QStringLiteral("-wal"), QStringLiteral("-shm")}) {
-    if (!QFileInfo::exists(legacy + suffix)) continue;
-    QFile::remove(target + suffix);
-    if (!QFile::copy(legacy + suffix, target + suffix)) {
-      rollback();
-      std::cerr << "[WeakKey] Migration failed; using the 1.x database in place.\n";
-      return legacy;
-    }
-    copied << target + suffix;
-  }
-  const QString staging = target + QStringLiteral(".migrating");
-  QFile::remove(staging);
-  if (!QFile::copy(legacy, staging) || !QFile::rename(staging, target)) {
-    QFile::remove(staging);
-    rollback();
-    std::cerr << "[WeakKey] Migration failed; using the 1.x database in place.\n";
-    return legacy;
-  }
-  copied << target;
-  for (const auto& file : copied) {
-    QFile(file).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-  }
+  if (!publishDatabase(snapshot, target)) throw std::runtime_error("Cannot publish migrated database");
   std::cerr << "[WeakKey] Migrated practice history from " << legacy.toStdString() << '\n';
-  return target;
 }
 
 // Copies 1.x QSettings (window geometry, replay speed, splitter state, ...) exactly once.
@@ -257,7 +254,7 @@ int main(int argc, char* argv[]) try {
 
   QString dbPath = parser.value(dbOpt);
   if (!parser.isSet(dbOpt)) {
-    dbPath = exerciseViews ? QStringLiteral(":memory:") : migrateLegacyDatabase(defaultDatabasePath());
+    dbPath = exerciseViews ? QStringLiteral(":memory:") : defaultDatabasePath();
   }
   const bool memoryDb = dbPath == QStringLiteral(":memory:");
   std::unique_ptr<weakkey::storage::ISessionRepository> repo;
@@ -269,6 +266,7 @@ int main(int argc, char* argv[]) try {
       if (!QDir().mkpath(directory)) {
         throw std::runtime_error("cannot create database directory: " + directory.toStdString());
       }
+      if (!parser.isSet(dbOpt) && !QFileInfo::exists(dbPath)) migrateLegacyDatabase(legacyDatabasePath(), dbPath);
     }
     repo = std::make_unique<weakkey::storage::SqliteSessionRepository>(dbPath.toStdString());
   } catch (const std::exception& ex) {

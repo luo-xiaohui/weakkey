@@ -55,7 +55,12 @@ export class IdbRepo {
       req.onsuccess = () => resolve(req.result || []);
       req.onerror = () => reject(req.error || new Error('IndexedDB read failed'));
     });
-    list.sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
+    list.sort((a, b) => {
+      const ta = a.startedAt || 0;
+      const tb = b.startedAt || 0;
+      if (ta !== tb) return ta - tb;
+      return String(a.id || '') < String(b.id || '') ? -1 : String(a.id || '') > String(b.id || '') ? 1 : 0;
+    });
     return list;
   }
 
@@ -107,12 +112,13 @@ export class IdbRepo {
 
   /**
    * Atomically imports new sessions into IndexedDB.
-   * Deduplicates against existingIds AND within the batch itself.
+   * Deduplicates against existingIds, within the batch itself, AND against
+   * IndexedDB inside the same readwrite transaction (never overwrites existing records).
    * Resolves ONLY after tx.oncomplete.
    */
   async importSessionsAtomic(records, existingIds = new Set()) {
     const seen = new Set(existingIds);
-    const toInsert = [];
+    const candidates = [];
     let skippedDuplicate = 0;
 
     for (const rec of records) {
@@ -122,10 +128,10 @@ export class IdbRepo {
         continue;
       }
       seen.add(rec.id);
-      toInsert.push(rec);
+      candidates.push(rec);
     }
 
-    if (!toInsert.length) {
+    if (!candidates.length) {
       return { inserted: [], skippedDuplicate };
     }
 
@@ -134,18 +140,27 @@ export class IdbRepo {
       throw new Error('IndexedDB unavailable');
     }
 
+    const inserted = [];
     await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      for (const rec of toInsert) {
-        store.put(rec);
+      for (const rec of candidates) {
+        const checkReq = store.get(rec.id);
+        checkReq.onsuccess = () => {
+          if (checkReq.result === undefined) {
+            store.add(rec);
+            inserted.push(rec);
+          } else {
+            skippedDuplicate++;
+          }
+        };
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Atomic import failed'));
       tx.onabort = () => reject(tx.error || new Error('Atomic import aborted'));
     });
 
-    return { inserted: toInsert, skippedDuplicate };
+    return { inserted, skippedDuplicate };
   }
 
   async deleteSession(id) {

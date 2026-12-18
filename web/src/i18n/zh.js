@@ -5,6 +5,7 @@ export const ZH = {
   'nav.data': '数据',
   'nav.display': '显示',
   'nav.back_practice': '返回练习',
+  'practice.test_too_short': '输入少于 10 个字符，60 秒测试已重置且未保存。',
   'toolbar.mode': '模式',
   'toolbar.words': '词数',
   'toolbar.target_acc': '目标准确率',

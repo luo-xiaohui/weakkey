@@ -65,15 +65,27 @@ export function renderScatterSection(
     return;
   }
 
+  const cleanItems = items.map((d) => ({
+    ...d,
+    x: Number.isFinite(d.x) ? d.x : 0,
+    y: Number.isFinite(d.y) ? d.y : 0,
+    impact: Number.isFinite(d.impact) ? Math.max(0, d.impact) : 0,
+  }));
+
   // Compute robust axis bounds (p95 outlier boundary pinning)
-  const xs = items.map((d) => d.x).sort((a, b) => a - b);
-  const ys = items.map((d) => d.y).sort((a, b) => a - b);
-  const q = (arr, p) => arr[Math.min(arr.length - 1, Math.floor(arr.length * p))];
+  const xs = cleanItems.map((d) => d.x).sort((a, b) => a - b);
+  const ys = cleanItems.map((d) => d.y).sort((a, b) => a - b);
+  const q = (arr, p) => {
+    if (!arr.length) return 0;
+    const v = arr[Math.min(arr.length - 1, Math.floor(arr.length * p))];
+    return Number.isFinite(v) ? v : 0;
+  };
 
   const minX = Math.min(-20, q(xs, 0.05));
   const maxX = Math.max(40, q(xs, 0.95) * 1.15);
   const minY = 0;
-  const maxY = Math.max(6, q(ys, 0.95) * 1.15);
+  const qY95 = q(ys, 0.95);
+  const maxY = qY95 > 0 ? Math.max(6, qY95 * 1.15) : 6;
 
   const W = 820;
   const H = 260;
@@ -84,10 +96,11 @@ export function renderScatterSection(
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
 
-  const clampX = (v) => Math.max(minX, Math.min(maxX, v));
-  const clampY = (v) => Math.max(minY, Math.min(maxY, v));
-  const xOf = (v) => padL + ((clampX(v) - minX) / Math.max(1e-6, maxX - minX)) * innerW;
-  const yOf = (v) => padT + innerH - ((clampY(v) - minY) / Math.max(1e-6, maxY - minY)) * innerH;
+  const finiteOr = (v, fallback) => (Number.isFinite(v) ? v : fallback);
+  const clampX = (v) => Math.max(minX, Math.min(maxX, finiteOr(v, 0)));
+  const clampY = (v) => Math.max(minY, Math.min(maxY, finiteOr(v, 0)));
+  const xOf = (v) => finiteOr(padL + ((clampX(v) - minX) / Math.max(1e-6, maxX - minX)) * innerW, padL);
+  const yOf = (v) => finiteOr(padT + innerH - ((clampY(v) - minY) / Math.max(1e-6, maxY - minY)) * innerH, padT + innerH);
 
   const chartHost = document.createElement('div');
   chartHost.className = 'chart';
@@ -130,14 +143,14 @@ export function renderScatterSection(
   }
 
   const manualSet = new Set(manualList);
-  const maxImp = Math.max(1, ...items.map((d) => d.impact));
+  const maxImp = Math.max(1, ...cleanItems.map((d) => d.impact));
 
-  for (const item of items) {
+  for (const item of cleanItems) {
     const cx = xOf(item.x);
     const cy = yOf(item.y);
     const isOutlier = item.x < minX || item.x > maxX || item.y > maxY;
     const isPinned = manualSet.has(item.key);
-    const r = 6 + Math.min(8, (item.impact / maxImp) * 8);
+    const r = finiteOr(6 + Math.min(8, (item.impact / maxImp) * 8), 6);
 
     const g = svgEl('g', { class: 'pt', tabindex: '0', role: 'button' });
 

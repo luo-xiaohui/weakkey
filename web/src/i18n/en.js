@@ -5,6 +5,7 @@ export const EN = {
   'nav.data': 'Data',
   'nav.display': 'Display',
   'nav.back_practice': 'Back to Practice',
+  'practice.test_too_short': 'Fewer than 10 characters typed — 60s test reset and not saved.',
   'toolbar.mode': 'Mode',
   'toolbar.words': 'Words',
   'toolbar.target_acc': 'Target Acc',

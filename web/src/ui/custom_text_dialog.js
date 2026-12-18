@@ -101,19 +101,9 @@ export class CustomTextDialog {
       startBtn.disabled = chars < 5;
     };
 
-    const onOptChange = () => {
-      this.onUpdateSettings({
-        customKeepCase: cCase.inp.checked,
-        customKeepPunct: cPunct.inp.checked,
-        customSaveHistory: cSave.inp.checked,
-      });
-      updatePreview();
-    };
-
     textarea.addEventListener('input', updatePreview);
-    cCase.inp.addEventListener('change', onOptChange);
-    cPunct.inp.addEventListener('change', onOptChange);
-    cSave.inp.addEventListener('change', onOptChange);
+    cCase.inp.addEventListener('change', updatePreview);
+    cPunct.inp.addEventListener('change', updatePreview);
 
     startBtn.addEventListener('click', () => {
       const normalized = normalizeCustomText(this.draftText, {

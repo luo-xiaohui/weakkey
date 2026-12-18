@@ -463,12 +463,18 @@ export class PracticeView {
       accPass ? t('result.acc_pass') : t('result.acc_miss', { t: settings.targetAcc }),
       accPass ? 'good' : 'bad'
     );
-    addKpi(t('metric.avg_lat'), `${Math.round(summary.avgLat)}ms`);
+    const avgLatMs =
+      summary.inLat != null && Number.isFinite(summary.inLat)
+        ? summary.inLat
+        : Number.isFinite(summary.meanLat)
+          ? summary.meanLat
+          : 0;
+    addKpi(t('metric.avg_lat'), `${Math.round(avgLatMs)}ms`);
     addKpi(t('metric.streak'), String(summary.maxStreak));
     addKpi(t('metric.hesitations'), String(summary.hesitations));
     addKpi(t('metric.backspaces'), String(summary.backspaces));
     if (summary.rhythmIqr > 0) {
-      addKpi(t('metric.rhythm_iqr'), `${Math.round(summary.rhythmIqr)}ms`);
+      addKpi(t('metric.rhythm_iqr'), summary.rhythmIqr.toFixed(2));
     }
     panel.appendChild(kpis);
 

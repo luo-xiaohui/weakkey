@@ -25,7 +25,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   focusFade: true,
   customKeepCase: true,
   customKeepPunct: true,
-  customSaveHistory: true,
+  customSaveHistory: false,
   backupTs: 0,
   coldRevealShown: false,
 });

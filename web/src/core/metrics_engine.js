@@ -10,7 +10,7 @@ import {
   isLowerLetter,
   normalizeLayout,
 } from './constants.js';
-import { bigramCategory, classifyError, visibleChar, wordAt } from './keyboard_layout.js';
+import { bigramCategory, classifyError, relationKind, visibleChar, wordAt } from './keyboard_layout.js';
 import { bigramFrequency } from './word_bank.js';
 
 function charAt(text, pos) {
@@ -107,6 +107,7 @@ export function aggregate(sessions) {
   let startSum = 0;
 
   for (const session of sessions) {
+    if (!isAdaptiveSession(session)) continue;
     const layout = normalizeLayout(session.layout);
     const positions = new FirstTryPositions(session);
     for (const ev of session.events) {
@@ -119,9 +120,13 @@ export function aggregate(sessions) {
       if (!ev.ok) {
         const cKey = `${target}>${ev.k}`;
         result.confusions[cKey] = (result.confusions[cKey] || 0) + 1;
-        if (!result.confMeta[cKey]) result.confMeta[cKey] = { n: 0, ahead: 0 };
+        if (!result.confMeta[cKey]) {
+          result.confMeta[cKey] = { n: 0, ahead: 0, relations: Object.create(null) };
+        }
         result.confMeta[cKey].n++;
         if (kind === 'ahead') result.confMeta[cKey].ahead++;
+        const rel = relationKind(target, ev.k, null, layout).primary || 'unknown';
+        result.confMeta[cKey].relations[rel] = (result.confMeta[cKey].relations[rel] || 0) + 1;
       }
 
       if (!ev.ft) continue;
@@ -242,7 +247,7 @@ export function computeSummary(session) {
       result.backspaces++;
       continue;
     }
-    const probe = charAt(session.parts, ev.p) === 'p';
+    const probe = isAdaptiveSession(session) && charAt(session.parts, ev.p) === 'p';
     if (probe) probeKeys++;
     result.keys++;
     if (!ev.ok) {
@@ -390,6 +395,7 @@ export function computeImpact(sessions) {
     alt: { latency: [], n: 0, errors: 0 },
   };
   const bigramOrder = [];
+  const latencyWeights = Object.create(null);
   let inSum = 0;
   let inWeight = 0;
   let errorSum = 0;
@@ -407,6 +413,7 @@ export function computeImpact(sessions) {
         latSum: 0,
         latN: 0,
         cat: bigramCategory(a, b, layout),
+        categoryWeights: Object.create(null),
         exp: 0,
         catErr: 0,
         lat: null,
@@ -420,8 +427,6 @@ export function computeImpact(sessions) {
         impact: 0,
       };
       result.bigrams[key] = item;
-    } else {
-      item.cat = bigramCategory(a, b, layout);
     }
     return item;
   };
@@ -447,17 +452,21 @@ export function computeImpact(sessions) {
       if (ev.ft) {
         const bigram = getBigram(prev, target, layout);
         bigram.n += weight;
+        bigram.categoryWeights[category] = (bigram.categoryWeights[category] || 0) + weight;
         samples.n += weight;
         if (!ev.ok) {
           const next = charAt(session.text, ev.p + 1);
           const kind = classifyError(session.text, ev.p, ev.k, layout);
           if (matchesSwap(ev, next, kind)) {
+            const outgoingCategory = bigramCategory(target, next, layout);
             const outgoing = getBigram(target, next, layout);
-            const swappedSamples = categorySamples[outgoing.cat];
+            const swappedSamples = categorySamples[outgoingCategory];
             outgoing.err += weight;
             swappedSamples.errors += weight;
             if (positions.registerSwap(ev.p)) {
               outgoing.n += weight;
+              outgoing.categoryWeights[outgoingCategory] =
+                (outgoing.categoryWeights[outgoingCategory] || 0) + weight;
               swappedSamples.n += weight;
             }
           } else if (!positions.incomingAlreadyCharged(ev.p)) {
@@ -477,6 +486,8 @@ export function computeImpact(sessions) {
       const bigram = getBigram(prev, target, layout);
       bigram.latSum += weight * ev.lat;
       bigram.latN += weight;
+      if (!latencyWeights[bigram.key]) latencyWeights[bigram.key] = Object.create(null);
+      latencyWeights[bigram.key][category] = (latencyWeights[bigram.key][category] || 0) + weight;
       samples.latency.push([ev.lat, weight]);
       inSum += weight * ev.lat;
       inWeight += weight;
@@ -511,9 +522,41 @@ export function computeImpact(sessions) {
 
   for (const key of bigramOrder) {
     const b = result.bigrams[key];
-    const baseline = result.categories[b.cat];
-    b.exp = baseline.expectedLatMs;
-    b.catErr = baseline.errorRate;
+    const catKeys = Object.keys(b.categoryWeights);
+    const latMap = latencyWeights[key] || Object.create(null);
+    const latKeys = Object.keys(latMap);
+
+    if (catKeys.length > 1 || latKeys.length > 1) {
+      let dominantWeight = -1;
+      let blendedErr = 0;
+      for (const cat of BIGRAM_CATEGORIES) {
+        const w = b.categoryWeights[cat] || 0;
+        if (w <= 0) continue;
+        if (w > dominantWeight) {
+          dominantWeight = w;
+          b.cat = cat;
+        }
+        if (b.n > 0) blendedErr += result.categories[cat].errorRate * (w / b.n);
+      }
+      b.catErr = blendedErr;
+
+      const useLatWeights = b.latN > 0;
+      const expWeights = useLatWeights ? latMap : b.categoryWeights;
+      const expTotal = useLatWeights ? b.latN : b.n;
+      let blendedExp = 0;
+      if (expTotal > 0) {
+        for (const cat of BIGRAM_CATEGORIES) {
+          const w = expWeights[cat] || 0;
+          if (w > 0) blendedExp += result.categories[cat].expectedLatMs * (w / expTotal);
+        }
+      }
+      b.exp = blendedExp;
+    } else {
+      if (catKeys.length === 1) b.cat = catKeys[0];
+      const baseline = result.categories[b.cat];
+      b.exp = baseline.expectedLatMs;
+      b.catErr = baseline.errorRate;
+    }
     if (b.latN > 0) b.lat = b.latSum / b.latN;
     b.latS = (b.latSum + SMOOTHING_K * b.exp) / (b.latN + SMOOTHING_K);
     b.errS = (b.err + SMOOTHING_K * b.catErr) / (b.n + SMOOTHING_K);
@@ -632,6 +675,7 @@ export function buildItemDetail(sessions, isLetter, key) {
   const entryIndices = new Map();
 
   for (const session of sessions) {
+    if (!isAdaptiveSession(session)) continue;
     const layout = normalizeLayout(session.layout);
     const item = makeRawStat();
     const positions = isLetter ? null : new FirstTryPositions(session);

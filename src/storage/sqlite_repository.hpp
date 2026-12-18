@@ -9,6 +9,9 @@ namespace weakkey::storage {
 
 class SqliteDb;
 
+// The caller owns a fresh, private staging directory and removes it on failure.
+void backupSqliteFile(const std::string& sourcePath, const std::string& stagingPath);
+
 class SqliteSessionRepository final : public ISessionRepository {
  public:
   explicit SqliteSessionRepository(const std::string& dbPath);

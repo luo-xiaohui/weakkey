@@ -1,9 +1,14 @@
 name: Pages
 on:
-  release:
-    types: [published]
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'scripts/build-web.mjs'
+      - 'VERSION'
+      - 'resources/AppIcon.png'
+      - 'tests/fixtures/synthetic_regression.json'
   workflow_dispatch:
-  workflow_call:
 
 permissions:
   contents: read

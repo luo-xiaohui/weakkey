@@ -115,12 +115,12 @@ void DetailDialog::retranslateUi() {
 }
 
 void DetailDialog::setupUi() {
-  resize(680, 580);
-  setMinimumSize(560, 480);
+  resize(680, 640);
+  setMinimumSize(560, 520);
 
   auto* root = new QVBoxLayout(this);
-  root->setContentsMargins(20, 18, 20, 18);
-  root->setSpacing(12);
+  root->setContentsMargins(20, 16, 20, 16);
+  root->setSpacing(10);
 
   // Header row
   auto* headerRow = new QHBoxLayout();

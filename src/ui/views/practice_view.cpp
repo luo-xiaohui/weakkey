@@ -700,7 +700,9 @@ void PracticeView::setupUi() {
       }
     }
     replaySpeed_ = kReplaySpeeds[next];
-    QSettings().setValue(QString::fromLatin1(kReplaySpeedKey), replaySpeed_);
+    if (I18n::instance().isPersistEnabled()) {
+      QSettings().setValue(QString::fromLatin1(kReplaySpeedKey), replaySpeed_);
+    }
     syncReplaySpeed();
     if (replayRealtime_ && replayTimer_->isActive()) {
       scheduleNextRealtimeStep();
@@ -708,7 +710,9 @@ void PracticeView::setupUi() {
   });
   connect(replayModeBtn_, &QPushButton::clicked, this, [this]() {
     replayRealtime_ = !replayRealtime_;
-    QSettings().setValue(QString::fromLatin1(kReplayRealtimeKey), replayRealtime_);
+    if (I18n::instance().isPersistEnabled()) {
+      QSettings().setValue(QString::fromLatin1(kReplayRealtimeKey), replayRealtime_);
+    }
     const bool playing = replayTimer_->isActive();
     syncReplaySpeed();
     if (playing) {
@@ -971,7 +975,9 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
   }
   if (keyboard_) {
     keyboard_->setHeatmapMode(settings_.heatMode);
-    keyboard_->setLayoutId(settings_.layout);
+    if (controller_.state() != core::SessionState::Running && !historyReplay_) {
+      keyboard_->setLayoutId(settings_.layout);
+    }
     keyboard_->setDimmed(kbDimmed_);
   }
   updateKeyboardVisibility();
@@ -1164,6 +1170,7 @@ void PracticeView::startDrillForRecord(const core::SessionRecord& record,
   if (keyboard_) {
     keyboard_->setSessionLetterStats(nullptr);
     keyboard_->setHeatmapMode(settings_.heatMode);
+    keyboard_->setLayoutId(gen.layout);
     keyboard_->setAggregateStats(agg_);
     keyboard_->setFocusKeys(gen.focus, gen.mode);
   }
@@ -2068,10 +2075,33 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   fitSummaryBrowser();
   QTimer::singleShot(0, this, [this]() { fitSummaryBrowser(); });  // after the first layout pass
 
-  // Show single-session error heatmap on keyboard
+  // Show single-session error heatmap on keyboard (bound to the session's own layout).
+  // Custom sessions are excluded from global adaptive aggregate(), so compute standalone
+  // per-letter display stats directly from the session's events without touching adaptive models.
   if (keyboard_) {
+    keyboard_->setLayoutId(rec.layout);
     keyboard_->setNextExpectedKey(std::nullopt);
-    keyboard_->setSessionLetterStats(&one.letters);
+    if (rec.mode == core::Mode::Custom) {
+      std::map<char, core::RawKeyStat> customLetters;
+      for (const auto& ev : rec.events) {
+        if (ev.isBackspace) continue;
+        const unsigned char uc = static_cast<unsigned char>(ev.target);
+        const char low = static_cast<char>(std::tolower(uc));
+        if (!core::isLowerLetter(low)) continue;
+        auto& st = customLetters[low];
+        if (ev.firstTry) {
+          ++st.n;
+          if (!ev.ok) ++st.err;
+        }
+        if (ev.ok && ev.latMs.has_value() && *ev.latMs < core::kLatencyCapMs) {
+          st.latSum += *ev.latMs;
+          ++st.latN;
+        }
+      }
+      keyboard_->setSessionLetterStats(&customLetters);
+    } else {
+      keyboard_->setSessionLetterStats(&one.letters);
+    }
   }
   updateKeyboardVisibility();
 }

@@ -31,7 +31,7 @@ constexpr Term kGlossary[] = {
     {"nav.display", "Display", "显示"},
     {"mode.letter", "Letters", "字母练习"},
     {"mode.bigram", "Bigrams", "组合练习"},
-    {"mode.test", "60s Test", "标准测试 (60s)"},
+    {"mode.test", "60s Test", "60s 测试"},
     {"mode.custom", "Custom Text", "自定义文本"},
     {"mode.drill", "Drill misses (20)", "错词短训 (20词)"},
     {"stats.tab.overview", "Overview", "总览"},
@@ -150,10 +150,10 @@ void I18n::loadFromSettings() {
 }
 
 void I18n::setLanguage(Language language, bool persist) {
-  if (persist) {
+  if (persist && persistEnabled_) {
     QSettings().setValue(QString::fromLatin1(kLanguageKey), languageToString(language));
     sessionOverride_ = false;
-  } else {
+  } else if (!persist) {
     sessionOverride_ = true;
   }
   language_ = language;

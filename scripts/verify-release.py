@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LEGAL = (
     "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/SQLite-Public-Domain.txt",
     "licenses/LGPL-3.0-NOTICE.txt", "licenses/LGPL-3.0.txt", "licenses/GPL-3.0.txt",
-    "licenses/MSVC-Runtime-Notices.txt",
+    "licenses/MSVC-Runtime-Notices.txt", "licenses/Qt-Third-Party.txt",
 )
 PRIVATE = {
     "email": re.compile(r"[\w.+%-]{1,64}@[a-z0-9.-]+\.[a-z]{2,}\b", re.I | re.ASCII),
@@ -99,9 +99,11 @@ def check_windows(path, version):
     with zipfile.ZipFile(path) as archive:
         entries = {n.replace("\\", "/"): n for n in archive.namelist()}
         require(len(entries) == len(archive.infolist()), "duplicate ZIP paths")
+        forbidden = {"qt6network.dll", "tls", "networkinformation", "generic", "vc_redist.x64.exe",
+                     "opengl32sw.dll", "d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll"}
         for name in entries:
             check_text("ZIP path", name)
-            require(not set(name.lower().split("/")) & {"qt6network.dll", "tls", "networkinformation", "generic"},
+            require(not set(name.lower().split("/")) & forbidden,
                     f"unexpected Windows dependency {name}")
         for name in ("WeakKey.exe", "platforms/qwindows.dll", "Qt6Widgets.dll", "Qt6Core.dll",
                      "Qt6Gui.dll", "README-Windows.txt", "VERSION.txt", *LEGAL):

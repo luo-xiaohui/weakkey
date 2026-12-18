@@ -199,6 +199,12 @@ export class StatsView {
 
   _renderOverview(container, sessions, summaries, agg, imp) {
     // Summary KPIs
+    const getSumLat = (sum) => {
+      if (!sum) return 0;
+      if (sum.inLat != null && Number.isFinite(sum.inLat)) return sum.inLat;
+      if (sum.meanLat != null && Number.isFinite(sum.meanLat)) return sum.meanLat;
+      return 0;
+    };
     let wpmSum = 0;
     let accSum = 0;
     let latSum = 0;
@@ -206,10 +212,11 @@ export class StatsView {
     for (const s of sessions) {
       const sum = summaries.get(s.id);
       if (!sum) continue;
-      wpmSum += sum.wpm;
-      accSum += sum.acc;
-      if (sum.avgLat > 0) {
-        latSum += sum.avgLat;
+      wpmSum += Number.isFinite(sum.wpm) ? sum.wpm : 0;
+      accSum += Number.isFinite(sum.acc) ? sum.acc : 0;
+      const latVal = getSumLat(sum);
+      if (latVal > 0) {
+        latSum += latVal;
         latCount++;
       }
     }
@@ -260,7 +267,7 @@ export class StatsView {
       };
       const wpmDelta = avgOf(recent, (s) => s.wpm) - avgOf(earlier, (s) => s.wpm);
       const accDelta = (avgOf(recent, (s) => s.acc) - avgOf(earlier, (s) => s.acc)) * 100;
-      const latDelta = avgOf(recent, (s) => s.avgLat) - avgOf(earlier, (s) => s.avgLat);
+      const latDelta = avgOf(recent, getSumLat) - avgOf(earlier, getSumLat);
 
       const progBox = document.createElement('div');
       progBox.className = 'box';
@@ -298,7 +305,7 @@ export class StatsView {
     const grid = document.createElement('div');
     grid.className = 'two-col';
 
-    const buildTopBox = (titleKey, isLetter, map) => {
+    const buildTopBox = (titleKey, isLetter, map, rawMap) => {
       const box = document.createElement('div');
       box.className = 'box';
       const h = document.createElement('h4');
@@ -332,15 +339,25 @@ export class StatsView {
         chip.textContent = item.key;
         tdKey.appendChild(chip);
 
+        const raw = rawMap && rawMap[item.key];
+        const errRate =
+          raw && raw.n > 0
+            ? raw.err / raw.n
+            : item.n > 0 && Number.isFinite(item.err)
+              ? item.err / item.n
+              : 0;
+        const safeExcess = Number.isFinite(item.excess) ? item.excess : 0;
+        const safeImpact = Number.isFinite(item.impact) ? item.impact : 0;
+
         const tdLat = document.createElement('td');
-        tdLat.textContent = `+${Math.round(item.excess)}ms`;
+        tdLat.textContent = `+${Math.round(safeExcess)}ms`;
 
         const tdErr = document.createElement('td');
-        tdErr.textContent = `${(item.errRate * 100).toFixed(1)}%`;
+        tdErr.textContent = `${(errRate * 100).toFixed(1)}%`;
 
         const tdImp = document.createElement('td');
         tdImp.className = 'sub';
-        tdImp.textContent = `${(item.impact / 1000).toFixed(2)} ${t('metric.saved_per_1k')}`;
+        tdImp.textContent = `${(safeImpact / 1000).toFixed(2)} ${t('metric.saved_per_1k')}`;
 
         tr.appendChild(tdKey);
         tr.appendChild(tdLat);
@@ -352,8 +369,8 @@ export class StatsView {
       return box;
     };
 
-    grid.appendChild(buildTopBox('overview.weakest_letters', true, imp.letters));
-    grid.appendChild(buildTopBox('overview.weakest_bigrams', false, imp.bigrams));
+    grid.appendChild(buildTopBox('overview.weakest_letters', true, imp.letters, agg.letters));
+    grid.appendChild(buildTopBox('overview.weakest_bigrams', false, imp.bigrams, agg.bigrams));
     container.appendChild(grid);
   }
 
@@ -365,14 +382,20 @@ export class StatsView {
     const items = Object.entries(impMap || {})
       .map(([key, item]) => {
         const raw = aggMap[key];
-        const n = raw ? raw.n : Math.round(item.n);
+        const n = raw ? raw.n : Math.round(item.n || 0);
+        const errRate =
+          raw && raw.n > 0
+            ? raw.err / raw.n
+            : item.n > 0 && Number.isFinite(item.err)
+              ? item.err / item.n
+              : 0;
         return {
           key,
-          x: item.excess,
-          y: item.errRate * 100,
-          impact: item.impact,
+          x: Number.isFinite(item.excess) ? item.excess : 0,
+          y: Number.isFinite(errRate) ? errRate * 100 : 0,
+          impact: Number.isFinite(item.impact) ? item.impact : 0,
           n,
-          lat: item.lat,
+          lat: item.lat != null && Number.isFinite(item.lat) ? item.lat : null,
         };
       })
       .filter((x) => x.n >= (isLetter ? 3 : minN))
@@ -427,7 +450,7 @@ export class StatsView {
       const cells = [
         item.key,
         String(item.n),
-        `${Math.round(item.lat)}ms`,
+        item.lat != null && Number.isFinite(item.lat) ? `${Math.round(item.lat)}ms` : '—',
         `${item.x >= 0 ? '+' : ''}${Math.round(item.x)}ms`,
         `${item.y.toFixed(1)}%`,
         `${(item.impact / 1000).toFixed(2)} ${t('metric.saved_per_1k')}`,
@@ -452,7 +475,8 @@ export class StatsView {
   }
 
   _renderErrors(container, agg) {
-    const totalErrs = Object.values(agg.errKinds || {}).reduce((a, b) => a + b, 0);
+    const kinds = agg.errorKinds || {};
+    const totalErrs = Object.values(kinds).reduce((a, b) => a + b, 0);
 
     const kindBox = document.createElement('div');
     kindBox.className = 'box';
@@ -471,7 +495,7 @@ export class StatsView {
 
     const sortedKinds = ERROR_KINDS.map((k) => ({
       kind: k,
-      count: (agg.errKinds && agg.errKinds[k]) || 0,
+      count: kinds[k] || 0,
     }))
       .filter((x) => x.count > 0)
       .sort((a, b) => b.count - a.count);
@@ -582,7 +606,8 @@ export class StatsView {
       acc.textContent = `${(sum.acc * 100).toFixed(1)}%`;
       const lat = document.createElement('span');
       lat.className = 'sub';
-      lat.textContent = `${Math.round(sum.avgLat)}ms`;
+      const latMs = sum.inLat != null && Number.isFinite(sum.inLat) ? sum.inLat : (sum.meanLat || 0);
+      lat.textContent = `${Math.round(latMs)}ms`;
       metrics.appendChild(wpm);
       metrics.appendChild(acc);
       metrics.appendChild(lat);

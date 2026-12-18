@@ -49,12 +49,3 @@ jobs:
             "WeakKey-$version-macos-arm64.dmg" \
             "WeakKey-$version-windows-x64.zip" \
             "WeakKey-$version-web-offline.html" SHA256SUMS.txt
-
-  # Releases created with GITHUB_TOKEN do not emit a subsequent workflow run.
-  pages:
-    needs: release
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    uses: ./.github/workflows/pages.yml

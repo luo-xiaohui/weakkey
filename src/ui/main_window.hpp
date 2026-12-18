@@ -124,9 +124,15 @@ class MainWindow : public QMainWindow {
 
   // Demo mode
   bool demoMode_ = false;
+  bool demoKeyboardDim_ = false;
   std::unique_ptr<storage::ISessionRepository> demoRepo_;
   std::vector<core::SessionRecord> realSessions_;
   core::AppSettings realSettings_;
+  std::vector<core::SessionRecord> realPendingUnsaved_;
+  std::unordered_set<std::string> realExportedPendingIds_;
+  QString realLastSaveError_;
+  core::CustomTextRequest realCustomRequest_;
+  int realLanguage_ = 0;
 
   std::function<QString()> storageWarningText_;
   std::function<QString()> noticeText_;

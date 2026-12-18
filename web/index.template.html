@@ -11,9 +11,14 @@
 <meta property="og:image" content="./assets/og-cover.svg">
 <title>WeakKey</title>
 <link rel="icon" type="image/png" href="/*__APP_ICON_DATA_URI__*/">
-<link rel="manifest" href="./manifest.webmanifest">
 <script>
 try {
+  if (location.protocol === 'http:' || location.protocol === 'https:') {
+    var _ml = document.createElement('link');
+    _ml.rel = 'manifest';
+    _ml.href = './manifest.webmanifest';
+    document.head.appendChild(_ml);
+  }
   var _s = JSON.parse(localStorage.getItem('tt.settings.v1') || '{}');
   if (_s.theme === 'light' || _s.theme === 'dark') {
     document.documentElement.setAttribute('data-theme', _s.theme);
@@ -70,7 +75,10 @@ try {
     <button type="button" class="btn" id="bLangToggle" title="EN / 中文">EN·中</button>
   </div>
   <div class="ctl">
-    <button type="button" class="btn" id="bStats"></button>
+    <div class="btns nav-seg" role="tablist" aria-label="View">
+      <button type="button" class="btn" id="bNavPractice"></button>
+      <button type="button" class="btn" id="bNavStats"></button>
+    </div>
   </div>
   <div class="ctl">
     <button type="button" class="btn" id="bData"></button>

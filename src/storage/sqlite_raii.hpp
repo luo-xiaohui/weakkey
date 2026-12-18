@@ -14,10 +14,12 @@ namespace weakkey::storage {
 
 class SqliteDb {
  public:
-  explicit SqliteDb(const std::string& path) {
+  enum class Access { ReadWriteCreate, ReadOnly };
+
+  explicit SqliteDb(const std::string& path, Access access = Access::ReadWriteCreate) {
     sqlite3* raw = nullptr;
-    const int status = sqlite3_open_v2(path.c_str(), &raw,
-        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr);
+    const int flags = access == Access::ReadOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
+    const int status = sqlite3_open_v2(path.c_str(), &raw, flags | SQLITE_OPEN_FULLMUTEX, nullptr);
     handle_ = std::shared_ptr<sqlite3>(raw, sqlite3_close_v2);
     if (status != SQLITE_OK) {
       throw std::runtime_error("Open SQLite database: " +

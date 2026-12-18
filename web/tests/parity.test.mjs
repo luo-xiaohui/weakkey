@@ -28,6 +28,7 @@ import {
 } from '../src/core/keyboard_layout.js';
 import {
   aggregate,
+  buildItemDetail,
   computeImpact,
   computeSummary,
 } from '../src/core/metrics_engine.js';
@@ -41,8 +42,10 @@ import {
   generateDrill,
   generatePractice,
   generateStandardTest,
+  normalizeCustomText,
 } from '../src/core/session_gen.js';
 import { TypingEngine } from '../src/core/typing_engine.js';
+import { DEFAULT_SETTINGS } from '../src/storage/settings.js';
 import {
   exportBackupJson,
   exportKeystrokesCsv,
@@ -396,6 +399,200 @@ test('6c. Built web/dist artifacts are self-contained, valid JS, zero external C
   const mainBundle = scriptMatches[scriptMatches.length - 1][1];
   assert.equal(/^\s*(import|export)\s+/m.test(mainBundle), false, 'Bundle must have no import/export');
   new vm.Script(mainBundle, { filename: 'dist-index-bundle.js' });
+
+  // No static <link rel="manifest"> in built offline HTML (must be dynamically injected only on http/https)
+  assert.equal(/<link[^>]+rel=["']manifest["']/i.test(offlineHtml), false, 'Offline HTML must not contain static manifest link');
+  assert.ok(offlineHtml.includes("location.protocol === 'http:' || location.protocol === 'https:'"));
+});
+
+// 7. Convergence Track 3: Golden v2, Cross-layout dual-weight, Custom isolation, Short 60s timeout, CSV injection, Colemak-DH
+test('7a. golden_v2.json full parse, (startedAt, id) sort, c->🚀 lossless, cross-layout dual-weight baseline', () => {
+  const goldenPath = path.join(ROOT, 'tests', 'fixtures', 'golden_v2.json');
+  const goldenRaw = fs.readFileSync(goldenPath, 'utf8');
+  const parsed = parseBackupJson(goldenRaw);
+  assert.equal(parsed.ok, true, `golden_v2.json parse failed: ${parsed.errorMessage}`);
+  assert.equal(parsed.invalidSkipped, 0);
+
+  // Verify (startedAt, id) ascending sort: colemak & qwerty both have startedAt === 100
+  const idsAt100 = parsed.sessions.filter((s) => s.startedAt === 100).map((s) => s.id);
+  assert.deepEqual(idsAt100, ['colemak', 'qwerty']);
+
+  // Verify non-BMP Unicode c -> 🚀 and CJK t -> 中 lossless roundtrip in backup & summary
+  const agg = aggregate(parsed.sessions);
+  assert.equal(agg.confusions['c>🚀'], 1);
+  assert.equal(agg.confusions['t>中'], 1);
+  const imp = computeImpact(parsed.sessions);
+  const summaries = new Map(parsed.sessions.map((s) => [s.id, computeSummary(s)]));
+  const summaryObj = JSON.parse(exportSummaryJson({}, parsed.sessions, summaries, agg, imp, VERSION));
+  const rocketConf = summaryObj.confusions.find((c) => c.target === 'c' && c.typed === '🚀');
+  assert.ok(rocketConf, 'Summary confusions must preserve non-BMP c -> 🚀');
+  assert.equal(rocketConf.count, 1);
+
+  // Cross-layout dual-weight baseline parity check for bigram "ed"
+  // In Colemak, e->d is alt; in QWERTY, e->d is finger.
+  // Test clean-latency-weighted exp vs attempt-weighted catErr when one layout has error (no clean latency)
+  const makeSession = (id, layout, startedAt, latOk) => ({
+    id,
+    mode: 'letter',
+    layout,
+    startedAt,
+    text: 'ed',
+    parts: 'pp',
+    focus: [],
+    cold: false,
+    manual: false,
+    drill: false,
+    pace: null,
+    paceKeep: null,
+    pos: 2,
+    events: latOk
+      ? [
+          { p: 0, t: 'e', k: 'e', ok: 1, ft: 1, bs: 0, dt: null, lat: null, ts: 0 },
+          { p: 1, t: 'd', k: 'd', ok: 1, ft: 1, bs: 0, dt: 180, lat: 180, ts: 180 },
+        ]
+      : [
+          { p: 0, t: 'e', k: 'e', ok: 1, ft: 1, bs: 0, dt: null, lat: null, ts: 0 },
+          { p: 1, t: 'd', k: 'x', ok: 0, ft: 1, bs: 0, dt: 120, lat: null, ts: 120 },
+          { p: 1, t: 'd', k: 'd', ok: 1, ft: 0, bs: 0, dt: 150, lat: 270, ts: 270 },
+        ],
+  });
+  const dualSessions = [
+    makeSession('s1', 'colemak', 1000, true), // alt, has clean latency
+    makeSession('s2', 'qwerty', 2000, false), // finger, error -> no clean latency
+  ];
+  const dualImp = computeImpact(dualSessions);
+  const dualEd = dualImp.bigrams.ed;
+  // Latency baseline must come 100% from alt (only clean latency), while error baseline blends alt + finger
+  assert.ok(Math.abs(dualEd.exp - dualImp.categories.alt.expectedLatMs) <= 1e-6);
+  const wAlt = dualEd.categoryWeights.alt;
+  const wFinger = dualEd.categoryWeights.finger;
+  const dualExpectedErr =
+    dualImp.categories.alt.errorRate * (wAlt / dualEd.n) +
+    dualImp.categories.finger.errorRate * (wFinger / dualEd.n);
+  assert.ok(Math.abs(dualEd.catErr - dualExpectedErr) <= 1e-6);
+});
+
+test('7b. Custom Text zero-pollution on aggregate, detail, probe word selection & 10,000 char cap', () => {
+  assert.equal(DEFAULT_SETTINGS.customSaveHistory, false, 'Default customSaveHistory must be false');
+  const longText = 'a'.repeat(12000);
+  assert.equal(normalizeCustomText(longText).length, 10000);
+
+  const customSession = {
+    id: 'custom-pollute-1',
+    mode: 'custom',
+    layout: 'qwerty',
+    startedAt: 1700005000000,
+    text: 'the quick brown fox',
+    parts: 'c'.repeat(19),
+    focus: [],
+    cold: false,
+    manual: false,
+    drill: false,
+    pace: null,
+    paceKeep: null,
+    pos: 19,
+    events: [
+      { p: 0, t: 't', k: 't', ok: 1, ft: 1, bs: 0, dt: null, lat: null, ts: 0 },
+      { p: 1, t: 'h', k: 'x', ok: 0, ft: 1, bs: 0, dt: 200, lat: null, ts: 200 },
+      { p: 1, t: 'h', k: 'h', ok: 1, ft: 0, bs: 0, dt: 200, lat: 400, ts: 400 },
+      { p: 2, t: 'e', k: 'e', ok: 1, ft: 1, bs: 0, dt: 350, lat: 350, ts: 750 },
+    ],
+  };
+
+  const withCustom = [...fixtureSessions, customSession];
+  const aggClean = aggregate(fixtureSessions);
+  const aggWithCustom = aggregate(withCustom);
+  assert.deepEqual(aggWithCustom, aggClean, 'Custom Text must not pollute aggregate()');
+
+  const detailClean = buildItemDetail(fixtureSessions, true, 'h');
+  const detailWithCustom = buildItemDetail(withCustom, true, 'h');
+  assert.deepEqual(detailWithCustom, detailClean, 'Custom Text must not pollute buildItemDetail()');
+
+  const genClean = generatePractice('letter', {
+    sessions: fixtureSessions,
+    settings: { len: 30 },
+    aggregate: aggClean,
+    impact: fixtureImpact,
+    rng: makeSeededRng(42),
+  });
+  const genWithCustom = generatePractice('letter', {
+    sessions: withCustom,
+    settings: { len: 30 },
+    aggregate: aggWithCustom,
+    impact: computeImpact(withCustom),
+    rng: makeSeededRng(42),
+  });
+  assert.equal(genWithCustom.text, genClean.text, 'Custom Text must not alter probe word selection');
+  assert.equal(genWithCustom.parts, genClean.parts);
+});
+
+test('7c. Short (<10 chars) 60s test timeout fully resets engine so typing can resume cleanly', () => {
+  let fakeNow = 1000;
+  const eng = new TypingEngine(() => fakeNow);
+  const testGen = generateStandardTest({ rng: makeSeededRng(17) });
+  eng.startNewSession(testGen, null, 'qwerty');
+
+  // Type only 4 chars (< 10)
+  for (let i = 0; i < 4; i++) {
+    fakeNow = 1000 + i * 100;
+    eng.handlePrintableKey(testGen.text[i]);
+  }
+  assert.equal(eng.state, 'running');
+  assert.equal(eng.pos, 4);
+
+  // Timer expires at 61500ms
+  fakeNow = 61500;
+  const expired = eng.checkTestTimeout();
+  assert.equal(expired, true);
+  assert.equal(eng.state, 'ready', 'Short 60s test must reset to ready, not done');
+  assert.equal(eng.hasStart, false, 'hasStart must be reset to false');
+  assert.equal(eng.pos, 0, 'pos must be reset to 0');
+
+  // Subsequent typing must work cleanly without getting stuck
+  fakeNow = 62000;
+  const nextOut = eng.handlePrintableKey(testGen.text[0]);
+  assert.equal(nextOut.accepted, true);
+  assert.equal(nextOut.correct, true);
+  assert.equal(eng.state, 'running');
+  assert.equal(eng.pos, 1);
+});
+
+test('7d. CSV formula injection escaping and Colemak-DH ANSI Angle Mod finger parity', () => {
+  const formulaSession = {
+    id: '=CMD("calc")',
+    mode: 'letter',
+    layout: 'qwerty',
+    startedAt: 1700000000000,
+    text: '+@ -a',
+    parts: 'ppppp',
+    focus: [],
+    cold: false,
+    manual: false,
+    drill: false,
+    pace: null,
+    paceKeep: null,
+    pos: 5,
+    events: [
+      { p: 0, t: '+', k: '+', ok: 1, ft: 1, bs: 0, dt: null, lat: null, ts: 0 },
+      { p: 1, t: '@', k: '@', ok: 1, ft: 1, bs: 0, dt: 100, lat: 100, ts: 100 },
+      { p: 3, t: '-', k: '=', ok: 0, ft: 1, bs: 0, dt: 100, lat: null, ts: 200 },
+    ],
+  };
+  const csv = exportKeystrokesCsv([formulaSession]);
+  const lines = csv.split('\n');
+  assert.ok(lines[1].startsWith('"\'=CMD(""calc"")",'), `Expected escaped session id, got: ${lines[1]}`);
+  assert.ok(lines[1].includes(",'+,'+,"), `Expected escaped + cells, got: ${lines[1]}`);
+  assert.ok(lines[2].includes(",'@,'@,"), `Expected escaped @ cells, got: ${lines[2]}`);
+  assert.ok(lines[3].includes(",'-,'=,"), `Expected escaped - and = cells, got: ${lines[3]}`);
+
+  // Colemak-DH ANSI Angle Mod row 3: xcdvzkh,./ -> fingers 1233344567
+  assert.equal(fingerInfoOf('x', 'colemak-dh').finger, 'l_ring');
+  assert.equal(fingerInfoOf('c', 'colemak-dh').finger, 'l_middle');
+  assert.equal(fingerInfoOf('d', 'colemak-dh').finger, 'l_index');
+  assert.equal(fingerInfoOf('v', 'colemak-dh').finger, 'l_index');
+  assert.equal(fingerInfoOf('z', 'colemak-dh').finger, 'l_index');
+  assert.equal(fingerInfoOf('k', 'colemak-dh').finger, 'r_index');
+  assert.equal(fingerInfoOf('h', 'colemak-dh').finger, 'r_index');
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

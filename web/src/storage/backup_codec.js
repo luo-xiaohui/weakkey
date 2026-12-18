@@ -12,6 +12,39 @@ import { computeSummary, isInWordTransition } from '../core/metrics_engine.js';
 
 const MAX_DATE_MS = 8640000000000000;
 const MAX_INT32 = 2147483647;
+const MAX_CUSTOM_CHARS = 10000;
+const VALID_MODES = new Set(['letter', 'bigram', 'test', 'custom']);
+const VALID_LAYOUTS = new Set(['qwerty', 'colemak', 'colemak-dh', 'dvorak']);
+
+function tryParseMode(raw) {
+  return typeof raw === 'string' && VALID_MODES.has(raw) ? raw : null;
+}
+
+function tryParseLayout(raw) {
+  return typeof raw === 'string' && VALID_LAYOUTS.has(raw) ? raw : null;
+}
+
+function isPrintableAscii(str) {
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
+function readEventFlag(val, legacy) {
+  if (legacy && typeof val === 'boolean') return val;
+  if (typeof val === 'number' && (val === 0 || val === 1)) return val === 1;
+  return null;
+}
+
+function readBoolField(raw, name, legacy, fallback = false) {
+  if (raw[name] === undefined) return { ok: true, value: fallback };
+  const v = raw[name];
+  if (typeof v === 'boolean') return { ok: true, value: v };
+  if (legacy && typeof v === 'number' && Number.isFinite(v)) return { ok: true, value: v !== 0 };
+  return { ok: false, value: fallback };
+}
 
 function roundFixed(num, digits) {
   if (!Number.isFinite(num)) return 0;
@@ -32,20 +65,19 @@ function singleUnicodeScalar(str) {
   return cps[0];
 }
 
-function flagValue(val) {
-  if (typeof val === 'boolean') return val;
-  if (typeof val === 'number') return val !== 0;
-  return false;
-}
-
-function readEvent(raw, textLen) {
+function readEvent(raw, text, legacy) {
   if (!raw || typeof raw !== 'object') return null;
   const p = raw.p;
-  if (typeof p !== 'number' || !Number.isInteger(p) || p < 0 || p >= textLen) return null;
-  const t = typeof raw.t === 'string' && raw.t.length === 1 ? raw.t : null;
+  if (typeof p !== 'number' || !Number.isInteger(p) || p < 0 || p >= text.length) return null;
+  const t = typeof raw.t === 'string' && raw.t.length === 1 && raw.t === text[p] ? raw.t : null;
   const k = singleUnicodeScalar(raw.k);
   const ts = typeof raw.ts === 'number' && Number.isFinite(raw.ts) ? raw.ts : null;
-  if (!t || !k || ts === null || ts < 0 || ts > MAX_INT32 - 0.5) return null;
+  const ok = readEventFlag(raw.ok, legacy);
+  const ft = readEventFlag(raw.ft, legacy);
+  const bs = readEventFlag(raw.bs, legacy);
+  if (!t || !k || ok === null || ft === null || bs === null || ts === null || ts < 0 || ts > MAX_INT32 - 0.5) {
+    return null;
+  }
 
   let dt = null;
   if (raw.dt !== null && raw.dt !== undefined) {
@@ -62,62 +94,97 @@ function readEvent(raw, textLen) {
     p,
     t,
     k,
-    ok: flagValue(raw.ok) ? 1 : 0,
-    ft: flagValue(raw.ft) ? 1 : 0,
-    bs: flagValue(raw.bs) ? 1 : 0,
+    ok: ok ? 1 : 0,
+    ft: ft ? 1 : 0,
+    bs: bs ? 1 : 0,
     dt,
     lat,
     ts,
   };
 }
 
-function readSession(raw, forceCustom = false) {
+function readSession(raw, legacy, forceCustom = false) {
   if (!raw || typeof raw !== 'object') return null;
   const id = typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : null;
   const text = typeof raw.text === 'string' && raw.text.length > 0 ? raw.text : null;
   const parts = typeof raw.parts === 'string' ? raw.parts : null;
   const startedAt =
-    typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) ? raw.startedAt : null;
+    typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) && Number.isInteger(raw.startedAt)
+      ? raw.startedAt
+      : null;
+  const mode = tryParseMode(raw.mode);
 
   if (
+    !mode ||
+    (mode === 'custom') !== forceCustom ||
     !id ||
     !text ||
     parts === null ||
-    (parts.length > 0 && parts.length !== text.length) ||
+    (!(legacy && parts.length === 0) && parts.length !== text.length) ||
     !Array.isArray(raw.events) ||
     startedAt === null ||
+    (!legacy && startedAt < 0) ||
     Math.abs(startedAt) > MAX_DATE_MS
   ) {
     return null;
   }
 
-  const mode = forceCustom ? 'custom' : normalizeMode(raw.mode);
-  const layout = normalizeLayout(raw.layout);
-  const focus = Array.isArray(raw.focus)
-    ? raw.focus.filter((x) => typeof x === 'string' && x.length > 0)
-    : [];
+  if ((forceCustom && text.length > MAX_CUSTOM_CHARS) || !isPrintableAscii(text)) {
+    return null;
+  }
+  const allowedParts = forceCustom ? /^c*$/ : /^[pt]*$/;
+  if (!allowedParts.test(parts)) return null;
 
-  let pace =
-    typeof raw.pace === 'number' && Number.isFinite(raw.pace) ? raw.pace : null;
-  if (pace !== null && (pace <= 0 || pace > 1000)) pace = null;
+  let layout = 'qwerty';
+  if (raw.layout !== undefined) {
+    const parsedLayout = tryParseLayout(raw.layout);
+    if (!parsedLayout) return null;
+    layout = parsedLayout;
+  }
 
-  let paceKeep =
-    typeof raw.paceKeep === 'number' && Number.isFinite(raw.paceKeep) ? raw.paceKeep : null;
-  if (paceKeep !== null) paceKeep = Math.max(0, Math.min(1, paceKeep));
+  let focus = [];
+  if (raw.focus !== undefined) {
+    if (!Array.isArray(raw.focus) || !raw.focus.every((x) => typeof x === 'string')) return null;
+    focus = raw.focus.slice();
+  }
+
+  const coldField = readBoolField(raw, 'cold', legacy, false);
+  const manualField = readBoolField(raw, 'manual', legacy, false);
+  const drillField = readBoolField(raw, 'drill', legacy, false);
+  if (!coldField.ok || !manualField.ok || !drillField.ok) return null;
+
+  let pace = null;
+  if (raw.pace !== undefined && raw.pace !== null) {
+    if (typeof raw.pace !== 'number' || !Number.isFinite(raw.pace)) return null;
+    pace = raw.pace;
+    if (legacy && (pace <= 0 || pace > 1000)) pace = null;
+  }
+
+  let paceKeep = null;
+  if (raw.paceKeep !== undefined && raw.paceKeep !== null) {
+    if (typeof raw.paceKeep !== 'number' || !Number.isFinite(raw.paceKeep)) return null;
+    paceKeep = raw.paceKeep;
+    if (paceKeep < 0 || paceKeep > 1) {
+      if (!legacy) return null;
+      paceKeep = Math.max(0, Math.min(1, paceKeep));
+    }
+  }
 
   const events = [];
   let correct = 0;
   for (const evRaw of raw.events) {
-    const ev = readEvent(evRaw, text.length);
+    const ev = readEvent(evRaw, text, legacy);
     if (!ev) return null;
-    if (ev.ok && !ev.bs && correct < text.length) correct++;
+    if (ev.ok && !ev.bs) correct++;
     events.push(ev);
   }
 
-  const rawPos =
-    typeof raw.pos === 'number' && Number.isInteger(raw.pos) && raw.pos >= 0
-      ? raw.pos
-      : correct;
+  let rawPos = correct;
+  if (raw.pos !== undefined) {
+    if (typeof raw.pos !== 'number' || !Number.isInteger(raw.pos) || raw.pos < 0) return null;
+    if (!legacy && raw.pos > text.length) return null;
+    rawPos = raw.pos;
+  }
   const pos = Math.min(rawPos, text.length);
 
   return {
@@ -126,11 +193,11 @@ function readSession(raw, forceCustom = false) {
     layout,
     startedAt: Math.trunc(startedAt),
     text,
-    parts: parts || (mode === 'custom' ? 'c'.repeat(text.length) : ''),
+    parts: parts.length === 0 ? (forceCustom ? 'c' : 'p').repeat(text.length) : parts,
     focus,
-    cold: flagValue(raw.cold),
-    manual: flagValue(raw.manual),
-    drill: flagValue(raw.drill),
+    cold: coldField.value,
+    manual: manualField.value,
+    drill: drillField.value,
     pace,
     paceKeep,
     pos,
@@ -164,19 +231,39 @@ export function parseBackupJson(jsonText) {
     return result;
   }
 
-  if (!Array.isArray(root)) {
-    // Reject future schema version > 2
-    if (typeof root.version === 'number' && root.version > 2) {
+  const isBareArray = Array.isArray(root);
+  let legacy = isBareArray;
+
+  if (!isBareArray) {
+    // Intercept summary.json
+    if (root.type === 'summary' || root.field_docs || root.impact_model || root.overall) {
+      result.isSummaryFile = true;
+      result.errorMessage =
+        'This appears to be a summary.json export, not a full backup file.';
+      return result;
+    }
+
+    if (typeof root.version !== 'number' || !Number.isInteger(root.version)) {
+      result.errorMessage = 'Invalid or missing backup version.';
+      return result;
+    }
+    if (root.version > 2) {
       result.futureVersion = true;
       result.errorMessage = `Unsupported backup version ${root.version} (max supported: 2).`;
       return result;
     }
+    if (root.version !== 1 && root.version !== 2) {
+      result.errorMessage = `Unsupported backup version ${root.version}.`;
+      return result;
+    }
+    legacy = root.version === 1;
 
-    // Intercept summary.json
-    if (root.field_docs || root.impact_model || root.overall) {
-      result.isSummaryFile = true;
-      result.errorMessage =
-        'This appears to be a summary.json export, not a full backup file.';
+    if (
+      root.app !== undefined &&
+      (typeof root.app !== 'string' ||
+        (root.app !== 'weakkey' && root.app !== 'WeakKey Native 1.1'))
+    ) {
+      result.errorMessage = `Unsupported backup app: ${String(root.app)}.`;
       return result;
     }
 
@@ -184,24 +271,41 @@ export function parseBackupJson(jsonText) {
       result.errorMessage = 'Missing sessions array in backup file.';
       return result;
     }
+
+    if (
+      root.extensions !== undefined &&
+      (!root.extensions || typeof root.extensions !== 'object' || Array.isArray(root.extensions))
+    ) {
+      result.errorMessage = 'Invalid extensions block in backup file.';
+      return result;
+    }
+    if (
+      root.extensions &&
+      root.extensions.custom_sessions !== undefined &&
+      !Array.isArray(root.extensions.custom_sessions)
+    ) {
+      result.errorMessage = 'Invalid custom_sessions array in backup file.';
+      return result;
+    }
   }
 
-  const primaryList = Array.isArray(root) ? root : root.sessions;
+  const primaryList = isBareArray ? root : root.sessions;
   const customList =
-    !Array.isArray(root) &&
+    !isBareArray &&
     root.extensions &&
     Array.isArray(root.extensions.custom_sessions)
       ? root.extensions.custom_sessions
       : [];
 
-  if (!Array.isArray(root) && root.extensions && root.extensions.preferences) {
+  if (!isBareArray && root.extensions && root.extensions.preferences) {
     result.preferences = root.extensions.preferences;
   }
 
   const seenIds = new Set();
   const processList = (list, forceCustom) => {
     for (const entry of list) {
-      const parsed = readSession(entry, forceCustom);
+      const bareCustom = isBareArray && entry && entry.mode === 'custom';
+      const parsed = readSession(entry, legacy, forceCustom || bareCustom);
       if (!parsed) {
         result.invalidSkipped++;
         continue;
@@ -218,7 +322,10 @@ export function parseBackupJson(jsonText) {
   processList(primaryList, false);
   processList(customList, true);
 
-  result.sessions.sort((a, b) => a.startedAt - b.startedAt);
+  result.sessions.sort((a, b) => {
+    if (a.startedAt !== b.startedAt) return a.startedAt - b.startedAt;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
   result.totalParsed = result.sessions.length;
 
   if (!result.sessions.length) {
@@ -298,7 +405,14 @@ export function exportBackupJson(sessions, settings = null, appVersion = '2.0.0'
 }
 
 function escapeCsvCell(val) {
-  const str = String(val ?? '');
+  let str = String(val ?? '');
+  const trimmed = str.replace(/^[ \t\r\n]+/, '');
+  if (
+    (str.length > 0 && (str[0] === '\t' || str[0] === '\r' || str[0] === '\n')) ||
+    (trimmed.length > 0 && '=+-@'.includes(trimmed[0]))
+  ) {
+    str = `'${str}`;
+  }
   if (!/[",\r\n]/.test(str)) return str;
   return `"${str.replace(/"/g, '""')}"`;
 }
@@ -424,17 +538,37 @@ export function exportSummaryJson(
   };
 
   const confusions = Object.entries(aggregateStats.confusions || {})
-    .filter(([k]) => k.length === 3)
-    .sort((a, b) => b[1] - a[1])
     .map(([k, count]) => {
-      const rel = relationKind(k[0], k[2], aggregateStats.confMeta && aggregateStats.confMeta[k]);
+      const sep = k.indexOf('>');
+      if (sep <= 0) return null;
+      const target = k.slice(0, sep);
+      const typed = k.slice(sep + 1);
+      if ([...target].length !== 1 || [...typed].length !== 1) return null;
+      const meta = aggregateStats.confMeta && aggregateStats.confMeta[k];
+      const relations = (meta && meta.relations) || {};
+      let primary = '';
+      let most = 0;
+      for (const [relName, relCount] of Object.entries(relations)) {
+        if (relCount > most) {
+          most = relCount;
+          primary = relName;
+        }
+      }
+      if (!primary) {
+        primary = relationKind(target, typed, meta).primary;
+      }
+      const aheadHeavy = Boolean(meta && meta.n > 0 && meta.ahead / meta.n >= 0.5);
       return {
-        target: encodeChar(k[0]),
-        typed: encodeChar(k[2]),
+        target: encodeChar(target),
+        typed: encodeChar(typed),
         count,
-        relation: rel.primary + (rel.aheadHeavy ? ' (ahead)' : ''),
+        relation: primary + (aheadHeavy ? ' (ahead)' : ''),
+        relations,
+        ahead: meta ? meta.ahead || 0 : 0,
       };
-    });
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.count - a.count);
 
   const payload = {
     exported_at: new Date().toISOString(),

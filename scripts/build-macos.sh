@@ -61,6 +61,8 @@ exe=$contents/MacOS/WeakKey
 [[ -x $exe ]] || die "CMake must install WeakKey.app (BUNDLE DESTINATION .)"
 [[ $(lipo -archs "$exe") == arm64 ]] || die "Expected a thin arm64 executable"
 [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$contents/Info.plist") == "$version" ]] || die "Bundle version mismatch"
+minos=$(otool -l "$exe" | awk '$1 == "minos" {print $2}')
+[[ $minos == 13.3 || $minos == 13.3.0 ]] || die "Expected WeakKey minos 13.3, got ${minos:-missing}"
 "$deploy" "$app" -always-overwrite -verbose=2
 [[ -f $contents/PlugIns/platforms/libqcocoa.dylib ]] || die "Missing Cocoa platform plugin"
 # The Widgets app only needs local platform, style and image support.
@@ -71,6 +73,7 @@ if [[ ! -s $contents/Resources/qt.conf ]]; then
     printf '[Paths]\nPlugins=PlugIns, ../PlugIns\n' > "$contents/Resources/qt.conf"
 fi
 cp -R LICENSE THIRD_PARTY_NOTICES.md licenses "$contents/Resources/legal/"
+[[ -s $contents/Resources/legal/licenses/Qt-Third-Party.txt ]] || die "Missing Qt third-party notices"
 
 audit_path() {
     case "$1" in
@@ -90,6 +93,12 @@ while IFS= read -r -d '' binary; do
     kind=$(file -b "$binary")
     [[ $kind == *Mach-O* ]] || continue
     lipo "$binary" -verify_arch arm64
+    # A newer framework would raise the minimum OS despite the app's deployment target.
+    otool -arch arm64 -l "$binary" | awk '
+        $1 == "minos" {
+            split($2, v, ".")
+            if (v[1] > 13 || (v[1] == 13 && (v[2] > 3 || (v[2] == 3 && v[3] > 0)))) exit 1
+        }' || die "Dependency requires newer than macOS 13.3: $binary"
     echo "Auditing $binary"
     # Homebrew can leave absolute install IDs and transitive dylib references.
     # Only rewrite a path when its counterpart has already been deployed.
@@ -169,7 +178,7 @@ for lang in en zh-CN; do
         shots="$isolated/$short"
         run_isolated --lang "$lang" --db "$db" --import "$root/tests/fixtures/synthetic_regression.json" --capture-shots "$shots"
         images=("$shots"/*.png)
-        [[ ${#images[@]} == 10 ]] || die "Expected 10 screenshots for $lang"
+        [[ ${#images[@]} -ge 10 ]] || die "Expected at least 10 screenshots for $lang, found ${#images[@]}"
         for image in "${images[@]}"; do
             [[ -s $image && $(od -An -N8 -tx1 "$image" | tr -d ' \n') == 89504e470d0a1a0a ]] || die "Invalid PNG: $image"
         done

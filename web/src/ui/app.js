@@ -37,6 +37,9 @@ export class WeakKeyApp {
     this.realSessions = [];
     this.demoMode = false;
     this.demoSessions = [];
+    this.realSettingsSnapshot = null;
+    this.currentSessionOrigin = 'real';
+    this.currentCustomSaveHistory = false;
 
     this.summaries = new Map();
     this.aggCache = null;
@@ -83,7 +86,12 @@ export class WeakKeyApp {
         const res = await this.repo.importSessionsAtomic(records, existingIds);
         if (res.inserted && res.inserted.length) {
           this.realSessions.push(...res.inserted);
-          this.realSessions.sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
+          this.realSessions.sort((a, b) => {
+            const ta = a.startedAt || 0;
+            const tb = b.startedAt || 0;
+            if (ta !== tb) return ta - tb;
+            return String(a.id || '') < String(b.id || '') ? -1 : String(a.id || '') > String(b.id || '') ? 1 : 0;
+          });
           this._rebuildCaches();
           this._refreshChrome();
           if (this.view === 'stats') this.statsView.render();
@@ -166,7 +174,8 @@ export class WeakKeyApp {
       bNext: $('bNext'),
       bDisp: $('bDisp'),
       bLangToggle: $('bLangToggle'),
-      bStats: $('bStats'),
+      bNavPractice: $('bNavPractice'),
+      bNavStats: $('bNavStats'),
       bData: $('bData'),
       dispMenu: $('dispMenu'),
       practiceView: $('practiceView'),
@@ -222,7 +231,9 @@ export class WeakKeyApp {
 
   _updateSettings(patch) {
     this.settings = { ...this.settings, ...patch };
-    saveSettings(this.settings);
+    if (!this.demoMode) {
+      saveSettings(this.settings);
+    }
   }
 
   _applyTheme() {
@@ -276,8 +287,12 @@ export class WeakKeyApp {
     this.dom.bRestart.textContent = t('toolbar.restart');
     this.dom.bNext.textContent = t('toolbar.next');
     this.dom.bDisp.textContent = t('nav.display');
-    this.dom.bStats.textContent = this.view === 'stats' ? t('nav.practice') : t('nav.stats');
-    this.dom.bStats.classList.toggle('on', this.view === 'stats');
+    this.dom.bNavPractice.textContent = t('nav.practice');
+    this.dom.bNavStats.textContent = t('nav.stats');
+    this.dom.bNavPractice.classList.toggle('on', this.view === 'practice');
+    this.dom.bNavStats.classList.toggle('on', this.view === 'stats');
+    this.dom.bNavPractice.setAttribute('aria-selected', String(this.view === 'practice'));
+    this.dom.bNavStats.setAttribute('aria-selected', String(this.view === 'stats'));
 
     const count = this.activeSessions().length;
     const latest = count ? this.activeSessions()[count - 1].startedAt || 0 : 0;
@@ -486,6 +501,8 @@ export class WeakKeyApp {
         ? computeAutoPace(mode, this.settings, sessions, this.summaries)
         : null;
 
+    this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
+    this.currentCustomSaveHistory = false;
     this.engine.startNewSession(gen, paceWpm, this.settings.layout);
     this._setTypingFocusMode(false);
     this.practiceView.setPendingChanges(false);
@@ -496,6 +513,8 @@ export class WeakKeyApp {
   startCustomSession(rawText, opts) {
     const gen = generateCustomSession(rawText, opts);
     if (!gen.text) return;
+    this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
+    this.currentCustomSaveHistory = Boolean(opts && opts.saveHistory);
     this.engine.startNewSession(gen, null, this.settings.layout);
     this._setTypingFocusMode(false);
     this.practiceView.setPendingChanges(false);
@@ -511,6 +530,8 @@ export class WeakKeyApp {
       impact: this.impactCache,
       lang: getLang(),
     });
+    this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
+    this.currentCustomSaveHistory = false;
     this.engine.startNewSession(gen, null, this.settings.layout);
     this._setTypingFocusMode(false);
     this.practiceView.setPendingChanges(false);
@@ -523,6 +544,7 @@ export class WeakKeyApp {
       this.startNewSession();
       return;
     }
+    this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
     this.engine.restartSameText();
     this._setTypingFocusMode(false);
     this.practiceView.setPendingChanges(false);
@@ -531,16 +553,20 @@ export class WeakKeyApp {
 
   async _onSessionFinished() {
     this._setTypingFocusMode(false);
+    if (this.engine.state !== 'done') return;
     const rec = this.engine.finalizeRecord();
     if (!rec) return;
 
-    const shouldSave = rec.mode !== 'custom' || this.settings.customSaveHistory;
+    const origin = this.currentSessionOrigin;
+    const shouldSave = rec.mode !== 'custom' || this.currentCustomSaveHistory;
     const summary = computeSummary(rec);
 
     if (shouldSave) {
-      if (this.demoMode) {
-        this.demoSessions.push(rec);
-      } else {
+      if (origin === 'demo') {
+        if (this.demoMode) {
+          this.demoSessions.push(rec);
+        }
+      } else if (origin === 'real') {
         this.realSessions.push(rec);
         await this.repo.saveSession(rec);
       }
@@ -561,19 +587,41 @@ export class WeakKeyApp {
     this.practiceView.renderResult(rec, summary);
   }
 
+  _rebuildEngineForModeSwitch() {
+    this.engine = new TypingEngine();
+    this.practiceView.engine = this.engine;
+    this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
+    this.currentCustomSaveHistory = false;
+    if (this.settings.mode === 'custom' && this.view === 'stats') {
+      const gen = generatePractice('letter', {
+        sessions: this.activeSessions(),
+        settings: this.settings,
+        aggregate: this.aggCache,
+        impact: this.impactCache,
+        lang: getLang(),
+      });
+      this.engine.startNewSession(gen, null, this.settings.layout);
+      this.practiceView.renderSession();
+    } else {
+      this.startNewSession();
+    }
+  }
+
   enterDemoMode() {
     const fixture = window.__WEAKKEY_DEMO_FIXTURE__;
     if (!fixture) return;
     const parsed = parseBackupJson(typeof fixture === 'string' ? fixture : JSON.stringify(fixture));
     if (!parsed.ok) return;
+    if (!this.demoMode) {
+      this.realSettingsSnapshot = JSON.parse(JSON.stringify(this.settings));
+    }
     this.demoMode = true;
     this.demoSessions = parsed.sessions.slice();
     this._rebuildCaches();
     this._refreshChrome();
+    this._rebuildEngineForModeSwitch();
     if (this.view === 'stats') {
       this.statsView.render();
-    } else {
-      this.startNewSession();
     }
   }
 
@@ -581,12 +629,19 @@ export class WeakKeyApp {
     if (!this.demoMode) return;
     this.demoMode = false;
     this.demoSessions = [];
+    if (this.realSettingsSnapshot) {
+      this.settings = this.realSettingsSnapshot;
+      this.realSettingsSnapshot = null;
+      setLanguage(this.settings.lang);
+      this._applyTheme();
+      this.keyboard.renderLayout(this.settings.layout);
+      this.keyboard.setDisplayMode(this.settings.kbMode);
+    }
     this._rebuildCaches();
     this._refreshChrome();
+    this._rebuildEngineForModeSwitch();
     if (this.view === 'stats') {
       this.statsView.render();
-    } else {
-      this.startNewSession();
     }
   }
 
@@ -711,7 +766,13 @@ export class WeakKeyApp {
     this.tickTimer = setInterval(() => {
       if (this.view !== 'practice' || this.engine.state !== 'running') return;
       if (this.engine.checkTestTimeout()) {
-        this._onSessionFinished();
+        if (this.engine.state === 'done') {
+          this._onSessionFinished();
+        } else {
+          this._setTypingFocusMode(false);
+          this.practiceView.renderSession();
+          this._showToast(t('practice.test_too_short'));
+        }
         return;
       }
       this.practiceView.updateLive();
@@ -790,8 +851,12 @@ export class WeakKeyApp {
       this._onLanguageChanged();
     });
 
-    this.dom.bStats.addEventListener('click', () => {
-      this.setView(this.view === 'stats' ? 'practice' : 'stats');
+    this.dom.bNavPractice.addEventListener('click', () => {
+      this.setView('practice');
+    });
+
+    this.dom.bNavStats.addEventListener('click', () => {
+      this.setView('stats');
     });
 
     this.dom.bData.addEventListener('click', () => {
@@ -848,8 +913,13 @@ export class WeakKeyApp {
         ev.preventDefault();
         const out = this.engine.handleBackspace();
         if (out.finished) {
-          if (out.discardedTooShort) this.restartCurrentSession();
-          else this._onSessionFinished();
+          if (out.discardedTooShort) {
+            this._setTypingFocusMode(false);
+            this.practiceView.renderSession();
+            this._showToast(t('practice.test_too_short'));
+          } else {
+            this._onSessionFinished();
+          }
         } else if (out.accepted) {
           this.practiceView.updateLive();
         }
@@ -876,8 +946,13 @@ export class WeakKeyApp {
           this.practiceView.updateLive();
         }
         if (out.finished) {
-          if (out.discardedTooShort) this.restartCurrentSession();
-          else this._onSessionFinished();
+          if (out.discardedTooShort) {
+            this._setTypingFocusMode(false);
+            this.practiceView.renderSession();
+            this._showToast(t('practice.test_too_short'));
+          } else {
+            this._onSessionFinished();
+          }
         }
       }
     });

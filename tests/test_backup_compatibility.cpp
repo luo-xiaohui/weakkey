@@ -10,7 +10,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <set>
 
 using namespace weakkey::core;
@@ -54,6 +56,38 @@ void migration() {
   oldSchema(old);
   old.exec("PRAGMA user_version=1");
   {
+    const auto staged = (temp.path / "snapshot.db").string();
+    require(std::filesystem::file_size(path + "-wal") > 0, "v1 history is still in WAL");
+    old.exec("BEGIN IMMEDIATE; DELETE FROM sessions");
+    const auto readBytes = [](const std::string& file) {
+      std::ifstream input(file, std::ios::binary);
+      require(input.good(), "cannot inspect migration input");
+      return std::string{std::istreambuf_iterator<char>(input), {}};
+    };
+    const auto original = readBytes(path);
+    const auto wal = readBytes(path + "-wal");
+    backupSqliteFile(path, staged);
+    require(readBytes(path) == original && readBytes(path + "-wal") == wal &&
+            scalar(old, "PRAGMA user_version") == 1, "migration must not change source or WAL");
+    old.exec("ROLLBACK");
+    // A platform SQLite may retain an unused -shm in the staging directory.
+    // Publish only the main file and open it under a different basename.
+    const auto published = (temp.path / "published.db").string();
+    std::filesystem::rename(staged, published);
+    {
+      SqliteDb standalone(published, SqliteDb::Access::ReadOnly);
+      SqliteStmt journal(standalone, "PRAGMA journal_mode");
+      require(scalar(standalone, "PRAGMA user_version") == 1 &&
+              journal.step() && journal.columnText(0) == "delete", "standalone v1 snapshot");
+    }
+    SqliteSessionRepository restored(published);
+    const auto rows = restored.loadAllSessions();
+    require(rows.size() == 1 && rows.front().id == "old" && rows.front().events.size() == 1 &&
+            restored.loadSettings().statsRange == StatsRange::Last7Days, "snapshot includes only committed WAL data");
+    require(restored.deleteSession("old") && scalar(old, "SELECT count(*) FROM sessions") == 1,
+            "migrated repository is independent");
+  }
+  {
     SqliteSessionRepository upgraded(path);
     const auto rows = upgraded.loadAllSessions();
     require(rows.size() == 1 && rows[0].mode == Mode::Bigram && rows[0].layout == Layout::QwertyUs &&
@@ -86,6 +120,10 @@ void migration() {
     oldSchema(db);
     db.exec("ALTER TABLE keystrokes RENAME COLUMN typed TO bad; PRAGMA user_version=" + std::to_string(version));
     bool rejected = false;
+    try { backupSqliteFile(broken, broken + ".staging"); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "incompatible schema rejected before publication");
+    rejected = false;
     try { SqliteSessionRepository invalid(broken); }
     catch (const std::runtime_error&) { rejected = true; }
     require(rejected && scalar(db, "PRAGMA user_version") == version &&

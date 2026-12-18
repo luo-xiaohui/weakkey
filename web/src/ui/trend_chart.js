@@ -252,6 +252,53 @@ export function renderTrendView(container, { sessions, summaries, basis, onBasis
       coords.push({ x: xOf(i), y: yOf(allPts[i].val), pt: allPts[i], globalI: i });
     }
 
+    // X-axis date / session tick labels
+    if (coords.length) {
+      const tickCount = Math.min(6, coords.length);
+      const tickIndices = new Set();
+      if (tickCount === 1) {
+        tickIndices.add(0);
+      } else {
+        for (let k = 0; k < tickCount; k++) {
+          tickIndices.add(Math.round((k * (coords.length - 1)) / (tickCount - 1)));
+        }
+      }
+      const formatTick = (c) => {
+        const ts = c.pt && c.pt.session ? c.pt.session.startedAt : 0;
+        if (ts > 0) {
+          const d = new Date(ts);
+          if (!Number.isNaN(d.getTime())) {
+            const mm = String(d.getMonth() + 1).padStart(2, '0');
+            const dd = String(d.getDate()).padStart(2, '0');
+            return `#${c.globalI + 1} ${mm}-${dd}`;
+          }
+        }
+        return `#${c.globalI + 1}`;
+      };
+      const sortedTicks = Array.from(tickIndices).sort((a, b) => a - b);
+      for (let ti = 0; ti < sortedTicks.length; ti++) {
+        const c = coords[sortedTicks[ti]];
+        const anchor =
+          sortedTicks.length > 1 && ti === 0
+            ? 'start'
+            : sortedTicks.length > 1 && ti === sortedTicks.length - 1
+              ? 'end'
+              : 'middle';
+        const tickLine = svgEl('line', {
+          x1: c.x,
+          x2: c.x,
+          y1: H - padB,
+          y2: H - padB + 4,
+          stroke: 'var(--axis)',
+          'stroke-width': 1,
+        });
+        svg.appendChild(tickLine);
+        const tickLbl = svgEl('text', { x: c.x, y: H - 6, 'text-anchor': anchor });
+        tickLbl.textContent = formatTick(c);
+        svg.appendChild(tickLbl);
+      }
+    }
+
     const pathD = buildMonotoneSplinePath(coords);
     if (pathD) {
       svg.appendChild(

@@ -322,7 +322,7 @@ export function normalizeCustomText(rawText, options = {}) {
   } else {
     text = text.replace(/[^\x20-\x7E]/g, ' ');
   }
-  return text.replace(/\s+/g, ' ').trim();
+  return text.replace(/\s+/g, ' ').trim().slice(0, 10000).trim();
 }
 
 export function generateCustomSession(rawText, options = {}) {

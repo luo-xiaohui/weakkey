@@ -309,7 +309,11 @@ export class TypingEngine {
   _finishSession(forceTestComplete, now) {
     if (this.state !== 'running') return;
     if (forceTestComplete || this.pos === this.record.text.length) {
-      this.state = this.record.mode === 'test' && this.pos < 10 ? 'ready' : 'done';
+      if (this.record.mode === 'test' && this.pos < 10) {
+        this.restartSameText();
+        return;
+      }
+      this.state = 'done';
       this.doneAt = now;
     }
   }

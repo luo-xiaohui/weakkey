@@ -139,81 +139,6 @@ class DotButton final : public QPushButton {
   QColor color_;
 };
 
-// "Display" toolbar button: vector gear · label · chevron, laid out by hand so the glyphs are
-// crisp at any DPR and the chevron sits exactly where the combo-box arrows do.
-class DisplayButton final : public QPushButton {
- public:
-  using QPushButton::QPushButton;
-
-  QSize sizeHint() const override {
-    const QFontMetrics fm(font());
-    const int h = QPushButton::sizeHint().height();
-    return {kPadL + kGear + kGap + fm.horizontalAdvance(text()) + kChevGap + kChev + kPadR, h};
-  }
-  QSize minimumSizeHint() const override { return sizeHint(); }
-
- protected:
-  void paintEvent(QPaintEvent* /*event*/) override {
-    const ThemePalette& pal = ThemeManager::instance().palette();
-    // Frame / hover / pressed background come from the style sheet; contents are painted below.
-    {
-      QStyleOptionButton opt;
-      initStyleOption(&opt);
-      opt.text.clear();
-      opt.icon = QIcon();
-      QPainter bg(this);
-      style()->drawControl(QStyle::CE_PushButton, &opt, &bg, this);
-    }
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing);
-    const QColor ink = isDown() || underMouse() ? pal.text : pal.textMuted;
-    const double cy = height() / 2.0;
-
-    // Gear: 8 rounded teeth around a ring, hollow centre.
-    const QPointF c(kPadL + kGear / 2.0, cy);
-    QPainterPath gear;
-    gear.addEllipse(c, 5.0, 5.0);
-    for (int i = 0; i < 8; ++i) {
-      QPainterPath tooth;
-      tooth.addRoundedRect(QRectF(-1.35, -7.0, 2.7, 3.2), 0.8, 0.8);
-      QTransform t;
-      t.translate(c.x(), c.y());
-      t.rotate(45.0 * i);
-      gear = gear.united(t.map(tooth));
-    }
-    QPainterPath hole;
-    hole.addEllipse(c, 2.1, 2.1);
-    gear = gear.subtracted(hole);
-    p.setPen(Qt::NoPen);
-    p.setBrush(ink);
-    p.drawPath(gear);
-
-    // Label
-    const int textX = kPadL + kGear + kGap;
-    const QFontMetrics fm(font());
-    p.setPen(pal.text);
-    p.drawText(QRect(textX, 0, fm.horizontalAdvance(text()) + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, text());
-
-    // Chevron (same geometry as the combo-box arrows)
-    const double x0 = width() - kPadR - kChev;
-    QPainterPath chev;
-    chev.moveTo(x0 + 2.0, cy - 1.5);
-    chev.lineTo(x0 + 5.0, cy + 1.5);
-    chev.lineTo(x0 + 8.0, cy - 1.5);
-    p.setPen(QPen(pal.textMuted, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    p.setBrush(Qt::NoBrush);
-    p.drawPath(chev);
-  }
-
- private:
-  static constexpr int kPadL = 11;
-  static constexpr int kGear = 14;
-  static constexpr int kGap = 7;
-  static constexpr int kChevGap = 9;
-  static constexpr int kChev = 10;
-  static constexpr int kPadR = 10;
-};
-
 // Compact iOS/macOS-style slider switch. Plain QAbstractButton subclass (no Q_OBJECT needed).
 class SwitchButton : public QAbstractButton {
  public:
@@ -284,9 +209,6 @@ MainWindow::MainWindow(std::unique_ptr<storage::ISessionRepository> repo,
                   dbPath.isEmpty()),
       dbPath_(dbPath) {
   setWindowTitle(QStringLiteral("WeakKey"));
-  // An explicit ":memory:" SQLite database behaves like the in-memory fallback for persistence UX
-  // (no "saved" promises), but writes still succeed so nothing is reported as failed.
-  memoryOnly_ = !repo_ || dynamic_cast<const storage::InMemorySessionRepository*>(repo_.get()) != nullptr;
 
   setupUi();
   setupActionsAndMenus();
@@ -448,11 +370,10 @@ void MainWindow::setupUi() {
   topOuter->addWidget(navSeg);
 
   // Display settings stay reachable from every page (also via ⌘, / Ctrl+,).
-  displayBtn_ = new DisplayButton(topBar);
+  displayBtn_ = new QPushButton(topBar);
   displayBtn_->setObjectName(QStringLiteral("displayBtn"));
   displayBtn_->setCursor(Qt::PointingHandCursor);
   displayBtn_->setFocusPolicy(Qt::NoFocus);
-  displayBtn_->setAttribute(Qt::WA_Hover);
   topOuter->addWidget(displayBtn_);
 
   dataBtn_ = new DotButton(topBar);
@@ -567,17 +488,17 @@ void MainWindow::setupUi() {
             "QFrame#tbSegPair { background: %4; border: 1px solid %2; border-radius: 8px; }"
             "QPushButton#tbSegLeft { border: none; border-right: 1px solid %2; border-top-left-radius: 7px;"
             "  border-bottom-left-radius: 7px; border-top-right-radius: 0px; border-bottom-right-radius: 0px;"
-            "  padding: 4px 10px; min-height: 22px; background: transparent; font-size: 12px; }"
+            "  padding: 0px 10px; min-height: 30px; max-height: 30px; background: transparent; font-size: 12px; }"
             "QPushButton#tbSegRight { border: none; border-top-right-radius: 7px; border-bottom-right-radius: 7px;"
             "  border-top-left-radius: 0px; border-bottom-left-radius: 0px;"
-            "  padding: 4px 10px; min-height: 22px; background: transparent; font-size: 12px; }"
+            "  padding: 0px 10px; min-height: 30px; max-height: 30px; background: transparent; font-size: 12px; }"
             "QPushButton#tbSegLeft:hover, QPushButton#tbSegRight:hover { background: %5; }"
             "QPushButton#tbSegLeft:pressed, QPushButton#tbSegRight:pressed { background: %7; }"
-            "QPushButton#displayBtn { padding: 5px 10px 5px 10px; }"
-            "QPushButton#dataBtn { padding: 5px 14px 5px 12px; }"
-            "QFrame#navSeg { background: %7; border: 1px solid %2; border-radius: 8px; }"
+            "QPushButton#displayBtn, QPushButton#dataBtn { padding: 0px 12px; min-height: 30px; max-height: 30px; }"
+            "QFrame#topToolbar QComboBox, QFrame#topToolbar QSpinBox { min-height: 22px; max-height: 22px; }"
+            "QFrame#navSeg { background: %7; border: 1px solid %2; border-radius: 8px; min-height: 30px; max-height: 30px; }"
             "QPushButton[navSegBtn='true'] { border: none; border-radius: 6px; background: transparent;"
-            "  color: %3; padding: 3px 12px; min-height: 20px; }"
+            "  color: %3; padding: 0px 10px; min-height: 24px; max-height: 24px; }"
             "QPushButton[navSegBtn='true']:hover:!checked { color: %6; }"
             "QPushButton[navSegBtn='true']:checked { background: %8; color: %6; font-weight: 600;"
             "  border: 1px solid %2; }")
@@ -865,26 +786,57 @@ void MainWindow::retranslateUi() {
     modeCombo_->setItemText(i, modeText(static_cast<core::Mode>(modeCombo_->itemData(i).toInt())));
   }
   modeCombo_->setToolTip(L("Practice mode", "练习模式"));
+  {
+    const QFontMetrics fm(modeCombo_->font());
+    int maxModeW = 0;
+    for (int i = 0; i < modeCombo_->count(); ++i) {
+      maxModeW = std::max(maxModeW, fm.horizontalAdvance(modeCombo_->itemText(i)));
+    }
+    modeCombo_->setFixedWidth(maxModeW + 56);
+    modeCombo_->setFixedHeight(32);
+  }
   lenSpin_->setSuffix(I18n::instance().isChinese() ? QStringLiteral(" 词") : QStringLiteral(" words"));
   lenSpin_->setToolTip(L("Words per round", "每组词数"));
   {
     const QFontMetrics fm(lenSpin_->font());
-    lenSpin_->setFixedWidth(fm.horizontalAdvance(QStringLiteral("200") + lenSpin_->suffix()) + 40);
+    lenSpin_->setFixedWidth(fm.horizontalAdvance(QStringLiteral("200") + lenSpin_->suffix()) + 38);
+    lenSpin_->setFixedHeight(32);
   }
   targetAccCombo_->setToolTip(L("Target accuracy — the pacer and advice adapt to it", "目标准确率：领跑和建议会据此调整"));
+  {
+    const QFontMetrics fm(targetAccCombo_->font());
+    targetAccCombo_->setFixedWidth(fm.horizontalAdvance(QStringLiteral("98%")) + 58);
+    targetAccCombo_->setFixedHeight(32);
+  }
   retryTbBtn_->setToolTip(L("Restart this round (Esc)", "重来本组（Esc）"));
   nextTbBtn_->setToolTip(L("Skip to a new round (Tab)", "换一组（Tab）"));
+  {
+    const QFontMetrics fm(retryTbBtn_->font());
+    const int segW = std::max(fm.horizontalAdvance(retryTbBtn_->text()), fm.horizontalAdvance(nextTbBtn_->text())) + 22;
+    retryTbBtn_->setFixedWidth(segW);
+    nextTbBtn_->setFixedWidth(segW);
+  }
   practiceNavBtn_->setText(T("nav.practice"));
   statsNavBtn_->setText(T("nav.stats"));
-  // The checked segment turns semi-bold; reserve that width so the label never clips.
-  for (QPushButton* b : {practiceNavBtn_, statsNavBtn_}) {
-    QFont bold = b->font();
+  // Equal-width segments matching macOS NSSegmentedControl, sized to bold width.
+  {
+    QFont bold = practiceNavBtn_->font();
     bold.setWeight(QFont::DemiBold);
-    b->setMinimumWidth(QFontMetrics(bold).horizontalAdvance(b->text()) + 28);
+    const QFontMetrics bfm(bold);
+    const int navW = std::max(bfm.horizontalAdvance(practiceNavBtn_->text()),
+                              bfm.horizontalAdvance(statsNavBtn_->text())) + 26;
+    practiceNavBtn_->setFixedWidth(navW);
+    statsNavBtn_->setFixedWidth(navW);
   }
   displayBtn_->setText(T("nav.display"));
-  displayBtn_->updateGeometry();
   dataBtn_->setText(T("nav.data"));
+  {
+    const QFontMetrics fm(displayBtn_->font());
+    const int actW = std::max({68, fm.horizontalAdvance(displayBtn_->text()) + 28,
+                               fm.horizontalAdvance(dataBtn_->text()) + 28});
+    displayBtn_->setFixedSize(actW, 32);
+    dataBtn_->setFixedSize(actW, 32);
+  }
   demoLabel_->setText(T("demo.banner"));
   demoExitBtn_->setText(T("demo.exit"));
   unsavedRetryBtn_->setText(L("Retry save", "重试保存"));
@@ -1320,12 +1272,17 @@ void MainWindow::showAboutDialog() {
 
 int MainWindow::keyboardVisual() const {
   if (settings_.kbMode == core::KeyboardDisplayMode::Hide) return 2;
+  if (demoMode_) return demoKeyboardDim_ ? 1 : 0;
   return QSettings().value(QString::fromLatin1(kKeyboardDimKey), false).toBool() ? 1 : 0;
 }
 
 void MainWindow::setKeyboardVisual(int visual) {
   settings_.kbMode = visual == 2 ? core::KeyboardDisplayMode::Hide : core::KeyboardDisplayMode::Show;
-  QSettings().setValue(QString::fromLatin1(kKeyboardDimKey), visual == 1);
+  if (demoMode_) {
+    demoKeyboardDim_ = (visual == 1);
+  } else {
+    QSettings().setValue(QString::fromLatin1(kKeyboardDimKey), visual == 1);
+  }
   practiceView_->setKeyboardDimmed(visual == 1);
   saveSettingsOrWarn();
   practiceView_->refreshSettings(settings_);
@@ -1714,7 +1671,7 @@ void MainWindow::onSessionCompleted(const core::SessionRecord& record) {
 }
 
 bool MainWindow::retryPendingSaves() {
-  if (memoryOnly_) return false;
+  if (memoryOnly_ || demoMode_) return false;
   std::vector<core::SessionRecord> stillPending;
   for (const auto& rec : pendingUnsaved_) {
     try {
@@ -1875,6 +1832,18 @@ void MainWindow::enterDemoMode() {
   if (blockDuringTimedTest()) return;
   realSessions_ = sessions_;
   realSettings_ = settings_;
+  realPendingUnsaved_ = pendingUnsaved_;
+  realExportedPendingIds_ = exportedPendingIds_;
+  realLastSaveError_ = lastSaveError_;
+  realCustomRequest_ = customRequest_;
+  realLanguage_ = static_cast<int>(I18n::instance().language());
+  demoKeyboardDim_ = QSettings().value(QString::fromLatin1(kKeyboardDimKey), false).toBool();
+
+  I18n::instance().setPersistEnabled(false);
+  pendingUnsaved_.clear();
+  exportedPendingIds_.clear();
+  lastSaveError_.clear();
+
   auto demo = buildDemoSessions(QDateTime::currentMSecsSinceEpoch());
   sortByStart(demo);
   demoRepo_ = std::make_unique<storage::InMemorySessionRepository>();
@@ -1885,6 +1854,7 @@ void MainWindow::enterDemoMode() {
   historyCache_.clear();
   statsView_->setDemoMode(true);
   demoBanner_->show();
+  updateUnsavedBanner();
   retranslateUi();
   pushHistoryToViews();
   practiceView_->startFreshSession(false);  // next round adapts to the demo history
@@ -1898,14 +1868,24 @@ void MainWindow::exitDemoMode() {
   sessions_ = std::move(realSessions_);
   realSessions_.clear();
   settings_ = realSettings_;  // demo-time tweaks are discarded with the demo
+  pendingUnsaved_ = std::move(realPendingUnsaved_);
+  realPendingUnsaved_.clear();
+  exportedPendingIds_ = std::move(realExportedPendingIds_);
+  realExportedPendingIds_.clear();
+  lastSaveError_ = realLastSaveError_;
+  realLastSaveError_.clear();
+  customRequest_ = realCustomRequest_;
   demoRepo_.reset();
   historyCache_.clear();
   statsView_->setDemoMode(false);
   demoBanner_->hide();
+  I18n::instance().setLanguage(static_cast<Language>(realLanguage_), false);
+  I18n::instance().setPersistEnabled(true);
   ThemeManager::instance().setThemeMode(settings_.theme);
   practiceView_->setKeyboardDimmed(keyboardVisual() == 1);
   syncToolbarControls();
   retranslateUi();
+  updateUnsavedBanner();
   practiceView_->refreshSettings(settings_);
   pushHistoryToViews();
   practiceView_->startFreshSession(false);

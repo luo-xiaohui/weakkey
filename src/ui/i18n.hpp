@@ -28,6 +28,9 @@ class I18n : public QObject {
   // Persisted user preference (QSettings "ui/language"). With persist=false the choice only
   // applies to this run (used by the --lang CLI flag).
   void setLanguage(Language language, bool persist = true);
+  // Suppresses UI QSettings writes across views while Demo Mode is active.
+  void setPersistEnabled(bool enabled) { persistEnabled_ = enabled; }
+  bool isPersistEnabled() const { return persistEnabled_; }
   Language language() const { return language_; }
   // Never returns System: resolves System against the OS UI languages.
   Language effectiveLanguage() const { return effective_; }
@@ -54,6 +57,7 @@ class I18n : public QObject {
   Language language_ = Language::System;
   Language effective_ = Language::English;
   bool sessionOverride_ = false;
+  bool persistEnabled_ = true;
 };
 
 // Inline bilingual pair (UTF-8 literals).

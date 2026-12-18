@@ -11,7 +11,7 @@
       "name": "macos-release",
       "inherits": "base",
       "generator": "Unix Makefiles",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "CMAKE_OSX_DEPLOYMENT_TARGET": "13.3" }
     },
     {
       "name": "macos-arm64-release",
@@ -19,6 +19,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "13.3",
         "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}",
         "WEAKKEY_USE_BUNDLED_SQLITE": "ON",
         "WEAKKEY_BUILD_UI": "ON",
