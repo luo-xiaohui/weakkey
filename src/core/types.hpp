@@ -1,10 +1,13 @@
 #pragma once
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -25,8 +28,53 @@ constexpr int kDoneGuardMs = 500;
 enum class Mode {
   Letter,
   Bigram,
-  Test
+  Test,
+  Custom
 };
+
+enum class KeyboardLayoutId { QwertyUs, Colemak, ColemakDh, Dvorak };
+enum class Finger {
+  LeftPinky, LeftRing, LeftMiddle, LeftIndex, RightIndex, RightMiddle, RightRing, RightPinky
+};
+enum class Hand { Left, Right };
+enum class KeyRelation { Unknown, Space, SameKey, SameFinger, Adjacent, SameHand, CrossHand };
+enum class StatsRange { All, Today, Last7Days, Last30Days, Last10Sessions, Last30Sessions };
+
+constexpr std::size_t kMaxCustomChars = 10000;
+
+constexpr bool isUnicodeScalar(char32_t c) {
+  return c <= 0x10ffff && !(c >= 0xd800 && c <= 0xdfff);
+}
+
+inline std::string utf8FromCodepoint(char32_t c) {
+  if (!isUnicodeScalar(c)) throw std::invalid_argument("Invalid Unicode scalar");
+  if (c < 128) return std::string(1, static_cast<char>(c));
+  const unsigned n = c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+  std::string result(n, 0);
+  for (unsigned i = n - 1; i > 0; --i) {
+    result[i] = static_cast<char>(0x80 | (c & 63));
+    c >>= 6;
+  }
+  result[0] = static_cast<char>((n == 2 ? 0xc0U : n == 3 ? 0xe0U : 0xf0U) | c);
+  return result;
+}
+
+inline std::optional<char32_t> tryDecodeSingleUtf8(std::string_view s) {
+  if (s.empty() || s.size() > 4) return std::nullopt;
+  const auto lead = static_cast<unsigned char>(s.front());
+  if (s.size() == 1 && lead <= 127) return lead;
+  if (lead < 0xc2 || lead > 0xf4) return std::nullopt;
+  const unsigned n = lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+  if (s.size() != n) return std::nullopt;
+  char32_t c = lead & (0x7fU >> n);
+  for (unsigned i = 1; i < n; ++i) {
+    const auto b = static_cast<unsigned char>(s[i]);
+    if ((b & 0xc0) != 0x80) return std::nullopt;
+    c = (c << 6) | (b & 63U);
+  }
+  if (!isUnicodeScalar(c) || (n == 3 && c < 0x800) || (n == 4 && c < 0x10000)) return std::nullopt;
+  return c;
+}
 
 enum class ThemeMode {
   Auto,
@@ -70,26 +118,49 @@ enum class FocusState {
 };
 
 std::string modeToString(Mode mode);
-Mode modeFromString(const std::string& raw);
-std::string modeDisplayName(Mode mode);
-
+std::optional<Mode> tryParseMode(std::string_view raw);
+std::string layoutToString(KeyboardLayoutId layout);
+std::optional<KeyboardLayoutId> tryParseLayout(std::string_view raw);
+std::string statsRangeToString(StatsRange range);
+std::optional<StatsRange> tryParseStatsRange(std::string_view raw);
 std::string categoryToString(BigramCategory cat);
-std::string categoryDisplayName(BigramCategory cat);
-
 std::string errorKindToString(ErrorKind kind);
-std::string errorKindDisplayName(ErrorKind kind);
-std::string errorKindTip(ErrorKind kind);
+std::string relationToString(KeyRelation relation);
+
+struct ConfusionKey {
+  char target;
+  char32_t typed;
+  auto operator<=>(const ConfusionKey&) const = default;
+};
+
+struct ErrorExample {
+  std::string word;
+  char target;
+  char32_t typed;
+  KeyboardLayoutId layout;
+  bool operator==(const ErrorExample&) const = default;
+};
+
+struct FocusExplanation {
+  bool manual = false;
+  std::optional<double> latencyDeltaMs;
+  double errorCostMs = 0;
+  std::optional<double> secondsPerThousandWords;
+  int consecutiveSessions = 0;
+  bool operator==(const FocusExplanation&) const = default;
+};
 
 struct KeystrokeEvent {
   int pos = 0;                 // Target index in text
   char target = '\0';          // Expected character (' ' for space)
-  char typed = '\0';           // Typed character ('\b' for backspace)
+  char32_t typed = '\0';       // Typed character ('\b' for backspace)
   bool ok = false;             // Matched target
   bool firstTry = false;       // First non-backspace attempt at pos
   bool isBackspace = false;    // Backspace keystroke
-  double dtMs = 0.0;           // Delta from previous keystroke
+  double dtMs = 0.0;           // Delta from previous keystroke, zero on the first
   std::optional<double> latMs; // Delta from previous correct keystroke (null if first/err/bs)
   double tsMs = 0.0;           // Milliseconds since first keystroke of session
+  bool operator==(const KeystrokeEvent&) const = default;
 };
 
 struct SessionRecord {
@@ -97,7 +168,7 @@ struct SessionRecord {
   Mode mode = Mode::Letter;
   int64_t startedAtMs = 0; // Unix epoch milliseconds
   std::string text;
-  std::string parts; // 't' (target) or 'p' (probe), same length as text
+  std::string parts; // 't' (target), 'p' (probe), or 'c' (custom), same length as text
   std::vector<std::string> focus;
   bool cold = false;
   bool manual = false;
@@ -106,6 +177,8 @@ struct SessionRecord {
   std::optional<double> paceKeep; // Optional compatibility field from older backups
   int pos = 0;                    // Final completed character count
   std::vector<KeystrokeEvent> events;
+  KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs;
+  bool operator==(const SessionRecord&) const = default;
 };
 
 struct SessionSummary {
@@ -133,6 +206,7 @@ struct SessionSummary {
   std::optional<double> startLat;
   int startN = 0;
   std::map<ErrorKind, int> kinds;
+  bool operator==(const SessionSummary&) const = default;
 };
 
 struct RawKeyStat {
@@ -150,30 +224,35 @@ struct RawKeyStat {
   std::optional<double> wordInitialLat() const {
     return sLatN > 0 ? std::optional<double>(sLatSum / sLatN) : std::nullopt;
   }
+  bool operator==(const RawKeyStat&) const = default;
 };
 
 struct ConfusionMeta {
   int n = 0;
   int ahead = 0;
+  std::map<KeyRelation, int> relations;
+  bool operator==(const ConfusionMeta&) const = default;
 };
 
 struct AggregateStats {
   std::map<char, RawKeyStat> letters;
   std::map<std::string, RawKeyStat> bigrams;
-  std::map<std::string, int> confusions;          // "target>typed" -> count
-  std::map<std::string, ConfusionMeta> confMeta;  // "target>typed" -> {n, ahead}
+  std::map<ConfusionKey, int> confusions;
+  std::map<ConfusionKey, ConfusionMeta> confMeta;
   std::map<ErrorKind, int> errorKinds;
-  std::map<ErrorKind, std::vector<std::string>> errorExamples; // up to 6 recent
+  std::map<ErrorKind, std::vector<ErrorExample>> errorExamples; // up to 6 recent
   double errRate = 0.0;
   double meanLat = 0.0;
   double startLat = 0.0;
   int firstTryLetters = 0;
+  bool operator==(const AggregateStats&) const = default;
 };
 
 struct CategoryBaseline {
   double expectedLatMs = 190.0;
   double errorRate = 0.0;
   double weightedN = 0.0;
+  bool operator==(const CategoryBaseline&) const = default;
 };
 
 struct BigramImpact {
@@ -182,7 +261,8 @@ struct BigramImpact {
   double err = 0.0;
   double latSum = 0.0;
   double latN = 0.0;
-  BigramCategory cat = BigramCategory::Alternate;
+  BigramCategory cat = BigramCategory::Alternate; // dominant category by weighted samples
+  std::map<BigramCategory, double> categoryWeights;
   double exp = 0.0;
   double catErr = 0.0;
   std::optional<double> lat;
@@ -194,6 +274,7 @@ struct BigramImpact {
   double excess = 0.0;
   double freq = 0.05;
   double impact = 0.0; // Extra ms per 1000 words
+  bool operator==(const BigramImpact&) const = default;
 };
 
 struct LetterImpact {
@@ -212,6 +293,7 @@ struct LetterImpact {
   std::optional<double> exp;
   std::optional<double> exLatSigned;
   double exErr = 0.0;
+  bool operator==(const LetterImpact&) const = default;
 };
 
 struct ImpactModel {
@@ -221,6 +303,7 @@ struct ImpactModel {
   double errCost = 450.0;
   double meanIn = 190.0;
   double medIn = 190.0;
+  bool operator==(const ImpactModel&) const = default;
 };
 
 struct FocusItemStatus {
@@ -233,6 +316,7 @@ struct FocusItemStatus {
   std::optional<double> startExcess;
   double excess = 0.0;
   bool excluded = false;
+  bool operator==(const FocusItemStatus&) const = default;
 };
 
 struct IdleReason {
@@ -250,7 +334,8 @@ struct GeneratedSession {
   bool drill = false;
   std::optional<IdleReason> idle;
   std::vector<std::string> drillWords;
-  std::map<std::string, std::string> why; // focus item -> explanation tooltip
+  std::map<std::string, FocusExplanation> why;
+  KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs;
 };
 
 struct AppSettings {
@@ -262,7 +347,8 @@ struct AppSettings {
   HeatmapMode heatMode = HeatmapMode::Off;
   std::vector<std::string> manualLetter;
   std::vector<std::string> manualBigram;
-  std::string range = "all";       // "all", "10", "30", "7d"
+  StatsRange statsRange = StatsRange::All;
+  KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs;
   std::string statsMode = "all";   // "all", "letter", "bigram", "test"
   std::string statsTab = "overview";
   int minBigramN = 10;

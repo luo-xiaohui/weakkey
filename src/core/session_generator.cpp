@@ -1,6 +1,8 @@
 #include "core/session_generator.hpp"
 
 #include "core/adaptive_engine.hpp"
+#include "core/training_policy.hpp"
+#include "core/custom_text_generator.hpp"
 #include "core/metrics_engine.hpp"
 #include "core/word_bank.hpp"
 
@@ -141,20 +143,21 @@ GeneratedSession generatePractice(Mode mode, const GeneratorContext& ctx) {
   const auto length = static_cast<std::size_t>(std::clamp(ctx.settings.len == 0 ? 40 : ctx.settings.len, 10, 200));
   const auto& manual = mode == Mode::Letter ? ctx.settings.manualLetter : ctx.settings.manualBigram;
   const auto normalSessions = std::count_if(ctx.sessions.begin(), ctx.sessions.end(),
-                                            [](const auto& s) { return !s.drill; });
+                                            [](const auto& s) { return trainingPolicy(s).contributesColdStart; });
 
   GeneratedSession result;
+  result.layout = ctx.settings.layout;
   result.mode = mode;
   result.manual = !manual.empty();
   result.cold = !result.manual && normalSessions < kColdSessions;
   if (result.manual) result.focus = manual;
-  else if (!result.cold) result.focus = AdaptiveEngine::selectAutoFocus(mode, ctx.sessions, ctx.impact);
+  else if (!result.cold) result.focus = AdaptiveEngine::selectAutoFocus(mode, ctx.sessions, ctx.impact, ctx.cache);
 
   std::vector<int> counts(bankSize);
   if (result.focus.empty()) {
     if (!result.cold) {
       result.idle.emplace();
-      const auto status = AdaptiveEngine::computeFocusStatus(mode, ctx.sessions, ctx.impact);
+      const auto status = AdaptiveEngine::computeFocusStatus(mode, ctx.sessions, ctx.impact, ctx.cache);
       for (const auto& ranked : AdaptiveEngine::rankImpact(mode, ctx.impact)) {
         const auto it = status.find(ranked.key);
         if (ranked.excess < kMinExcessMs || it == status.end() || !it->second.excluded) continue;
@@ -192,7 +195,7 @@ GeneratedSession generatePractice(Mode mode, const GeneratorContext& ctx) {
   auto [text, parts] = ISessionGenerator::buildTextAndParts(pieces);
   result.text = std::move(text);
   result.parts = std::move(parts);
-  result.why = AdaptiveEngine::explainFocus(mode, result.focus, result.manual, ctx.sessions, ctx.impact);
+  result.why = AdaptiveEngine::explainFocus(mode, result.focus, result.manual, ctx.sessions, ctx.impact, ctx.cache);
   return result;
 }
 
@@ -240,6 +243,7 @@ GeneratedSession BigramSessionGenerator::generate(const GeneratorContext& ctx) c
 
 GeneratedSession StandardTestGenerator::generate(const GeneratorContext& ctx) const {
   GeneratedSession result;
+  result.layout = ctx.settings.layout;
   result.mode = mode();
   const auto items = probeWords(360, nullptr, 360, {}, ctx.rng);
   auto [text, parts] = buildTextAndParts(items);
@@ -251,10 +255,13 @@ GeneratedSession StandardTestGenerator::generate(const GeneratorContext& ctx) co
 DrillSessionGenerator::DrillSessionGenerator(SessionRecord sourceRecord, SessionSummary sourceSummary,
                                               Mode drillMode)
     : sourceRecord_(std::move(sourceRecord)), sourceSummary_(std::move(sourceSummary)),
-      drillMode_(drillMode == Mode::Test ? Mode::Letter : drillMode) {}
+      drillMode_(drillMode == Mode::Test ? Mode::Letter : drillMode) {
+  if (drillMode == Mode::Custom) throw std::invalid_argument("Custom text does not support drills");
+}
 
 GeneratedSession DrillSessionGenerator::generate(const GeneratorContext& ctx) const {
   GeneratedSession result;
+  result.layout = ctx.settings.layout;
   result.mode = mode();
   result.drill = true;
   result.focus = sourceRecord_.focus;
@@ -275,14 +282,15 @@ GeneratedSession DrillSessionGenerator::generate(const GeneratorContext& ctx) co
   result.text = std::move(text);
   result.parts = std::move(parts);
   result.why = AdaptiveEngine::explainFocus(mode(), result.focus, sourceRecord_.manual,
-                                           ctx.sessions, ctx.impact);
+                                           ctx.sessions, ctx.impact, ctx.cache);
   return result;
 }
 
-std::unique_ptr<ISessionGenerator> createSessionGenerator(Mode mode) {
+std::unique_ptr<ISessionGenerator> createSessionGenerator(Mode mode, CustomTextRequest request) {
   switch (mode) {
     case Mode::Letter: return std::make_unique<LetterSessionGenerator>();
     case Mode::Bigram: return std::make_unique<BigramSessionGenerator>();
+    case Mode::Custom: return std::make_unique<CustomTextGenerator>(std::move(request));
     case Mode::Test: return std::make_unique<StandardTestGenerator>();
   }
   return {};

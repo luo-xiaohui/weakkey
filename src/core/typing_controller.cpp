@@ -52,6 +52,7 @@ void TypingController::startNewSession(const GeneratedSession& gen, std::optiona
   record_ = {};
   record_.id = makeSessionId();
   record_.mode = gen.mode;
+  record_.layout = gen.layout;
   record_.text = gen.text;
   record_.parts = gen.parts;
   record_.focus = gen.focus;
@@ -81,7 +82,7 @@ void TypingController::restartSameText() {
   startNewSession(generated_, record_.pace);
 }
 
-KeyPressOutcome TypingController::handlePrintableKey(char ch) {
+KeyPressOutcome TypingController::handlePrintableKey(char32_t ch) {
   KeyPressOutcome outcome;
   outcome.typed = ch;
   outcome.pos = pos_;
@@ -94,8 +95,9 @@ KeyPressOutcome TypingController::handlePrintableKey(char ch) {
     outcome.discardedTooShort = state_ == SessionState::Ready;
     return outcome;
   }
-  if (state_ == SessionState::Done || !outcome.expected || ch < ' ' || ch == '\x7f' ||
-      (state_ == SessionState::Ready && (hasStart_ || ch == ' '))) return outcome;
+  if (state_ == SessionState::Done || !outcome.expected || ch < ' ' || (ch >= 0x7f && ch < 0xa0) ||
+      !isUnicodeScalar(ch) ||
+      (state_ == SessionState::Ready && (hasStart_ || (ch == ' ' && outcome.expected != ' ')))) return outcome;
 
   const auto elapsed = hasStart_ ? now - lastEventTime_ : Clock::duration::zero();
   if (!hasStart_) {
@@ -108,7 +110,7 @@ KeyPressOutcome TypingController::handlePrintableKey(char ch) {
   lastEventTime_ = now;
 
   outcome.accepted = true;
-  outcome.correct = ch == outcome.expected;
+  outcome.correct = ch == static_cast<unsigned char>(outcome.expected);
   const bool firstTry = !firstTry_[index].has_value();
   if (firstTry) firstTry_[index] = outcome.correct;
   std::optional<double> latency;

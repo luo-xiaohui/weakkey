@@ -1,0 +1,37 @@
+#include "core/custom_text_generator.hpp"
+
+#include <algorithm>
+
+namespace weakkey::core {
+
+std::string CustomTextGenerator::normalize(const CustomTextRequest& request) {
+  std::string text;
+  text.reserve(std::min(request.text.size(), kMaxCustomChars));
+  for (char c : request.text) {
+    if (c == ' ' || (c >= '\t' && c <= '\r')) {
+      if (text.empty() || (request.normalizeWhitespace && text.back() == ' ')) continue;
+      c = ' ';
+    } else if (c < ' ' || c > '~') {
+      continue;
+    } else if (c >= 'A' && c <= 'Z') {
+      if (!request.preserveCase) c = static_cast<char>(c + ('a' - 'A'));
+    } else if (!request.preservePunctuation && !isLowerLetter(c) && !(c >= '0' && c <= '9')) {
+      continue;
+    }
+    text += c;
+    if (text.size() == kMaxCustomChars) break;
+  }
+  while (!text.empty() && text.back() == ' ') text.pop_back();
+  return text;
+}
+
+GeneratedSession CustomTextGenerator::generate(const GeneratorContext& ctx) const {
+  GeneratedSession result;
+  result.mode = mode();
+  result.layout = ctx.settings.layout;
+  result.text = normalize(request_);
+  result.parts.assign(result.text.size(), 'c');
+  return result;
+}
+
+} // namespace weakkey::core

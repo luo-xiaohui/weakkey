@@ -3,6 +3,7 @@
 #include "core/adaptive_engine.hpp"
 #include "core/keyboard_layout.hpp"
 #include "core/metrics_engine.hpp"
+#include "core/training_policy.hpp"
 #include "storage/mini_json.hpp"
 
 #include <algorithm>
@@ -18,7 +19,8 @@
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
-#include <unordered_set>
+#include <set>
+#include <tuple>
 #include <utility>
 
 namespace weakkey::storage {
@@ -33,7 +35,8 @@ using Object = Value::Object;
 using Array = Value::Array;
 
 constexpr std::int64_t kMaxDateMs = 8640000000000000;
-constexpr auto kAppName = "WeakKey Native 1.1";
+constexpr auto kAppName = "weakkey";
+constexpr auto kLegacyApp = "WeakKey Native 1.1";
 
 std::string isoDate(std::int64_t timestampMs) {
   if (timestampMs < -kMaxDateMs || timestampMs > kMaxDateMs) {
@@ -81,11 +84,26 @@ std::optional<double> numberField(const Value& value, std::string_view key) {
   return field && field->isNumber() ? std::optional<double>(field->number()) : std::nullopt;
 }
 
-bool flag(const Value& value, std::string_view key) {
+bool validOptionalNumber(const Value& value, std::string_view key) {
   const auto* field = value.find(key);
-  if (!field) return false;
-  if (const auto* boolean = field->boolean()) return *boolean;
-  return field->isNumber() && field->number() != 0.0;
+  return !field || field->isNull() || field->isNumber();
+}
+
+std::optional<bool> eventFlag(const Value& value, std::string_view key, bool legacy) {
+  const auto* field = value.find(key);
+  if (!field) return std::nullopt;
+  if (legacy && field->boolean()) return *field->boolean();
+  if (!field->isNumber() || (field->number() != 0 && field->number() != 1)) return std::nullopt;
+  return field->number() == 1;
+}
+
+bool stringList(const Value& value, std::vector<std::string>& result) {
+  if (!value.array()) return false;
+  for (const auto& entry : *value.array()) {
+    if (!entry.string()) return false;
+    result.push_back(*entry.string());
+  }
+  return true;
 }
 
 std::optional<int> indexField(const Value& value, std::string_view key) {
@@ -95,72 +113,127 @@ std::optional<int> indexField(const Value& value, std::string_view key) {
   return static_cast<int>(*index);
 }
 
-std::optional<char> nativeTypedKey(const std::string& key) {
-  if (key.empty()) return std::nullopt;
-  if (key.size() == 1) return key.front();
-  // The JSON parser has already validated UTF-8. A second leading byte
-  // would make this multiple Unicode code points instead of a single key.
-  const auto isContinuation = [](unsigned char byte) { return (byte & 0xC0) == 0x80; };
-  if (std::all_of(key.begin() + 1, key.end(), isContinuation)) return '?';
-  return std::nullopt;
-}
-
-std::optional<KeystrokeEvent> readEvent(const Value& value, std::size_t textLength) {
+std::optional<KeystrokeEvent> readEvent(const Value& value, std::string_view text, bool legacy) {
   const auto pos = indexField(value, "p");
   const auto* target = textField(value, "t");
   const auto* key = textField(value, "k");
-  const auto typed = key ? nativeTypedKey(*key) : std::nullopt;
+  const auto typed = key ? tryDecodeSingleUtf8(*key) : std::nullopt;
   const auto ts = numberField(value, "ts");
-  if (!pos || static_cast<std::size_t>(*pos) >= textLength || !target ||
-      target->size() != 1 || !typed || !ts || *ts < 0.0 ||
-      *ts > std::numeric_limits<int>::max() - 0.5) return std::nullopt;
-
+  const auto ok = eventFlag(value, "ok", legacy);
+  const auto ft = eventFlag(value, "ft", legacy);
+  const auto bs = eventFlag(value, "bs", legacy);
+  if (!pos || static_cast<std::size_t>(*pos) >= text.size() || !target || target->size() != 1 ||
+      target->front() != text[static_cast<std::size_t>(*pos)] || !typed || !ok || !ft || !bs ||
+      !ts || *ts < 0 || *ts > std::numeric_limits<int>::max() - 0.5 ||
+      !validOptionalNumber(value, "dt") || !validOptionalNumber(value, "lat")) return std::nullopt;
   const auto dt = numberField(value, "dt").value_or(0.0);
   const auto lat = numberField(value, "lat");
-  if (dt < 0.0 || (lat && *lat < 0.0)) return std::nullopt;
-  return KeystrokeEvent{*pos, target->front(), *typed, flag(value, "ok"), flag(value, "ft"),
-                        flag(value, "bs"), dt, lat, *ts};
+  if (dt < 0 || (lat && *lat < 0)) return std::nullopt;
+  return KeystrokeEvent{*pos, target->front(), *typed, *ok, *ft, *bs, dt, lat, *ts};
 }
 
-std::optional<SessionRecord> readSession(const Value& value) {
+std::optional<SessionRecord> readSession(const Value& value, bool legacy, bool custom) {
   const auto* id = textField(value, "id");
   const auto* text = textField(value, "text");
   const auto* parts = textField(value, "parts");
   const auto* events = value.find("events");
   const auto timestamp = numberField(value, "startedAt");
-  if (!id || id->empty() || !text || !parts || (!parts->empty() && parts->size() != text->size()) ||
-      text->size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-      !events || !events->array() || !timestamp ||
-      std::abs(*timestamp) > kMaxDateMs) return std::nullopt;
+  const auto* raw = textField(value, "mode");
+  const auto mode = raw ? tryParseMode(*raw) : std::nullopt;
+  if (!mode || (*mode == Mode::Custom) != custom || !id || id->empty() || !text || text->empty() ||
+      !parts || (!(legacy && parts->empty()) && parts->size() != text->size()) ||
+      !events || !events->array() || !timestamp || *timestamp != std::trunc(*timestamp) ||
+      (!legacy && *timestamp < 0) || std::abs(*timestamp) > kMaxDateMs ||
+      !validOptionalNumber(value, "pace") || !validOptionalNumber(value, "paceKeep")) return std::nullopt;
 
+  if ((custom && text->size() > kMaxCustomChars) ||
+      !std::all_of(text->begin(), text->end(), [](char c) { return c >= ' ' && c <= '~'; }) ||
+      parts->find_first_not_of(custom ? "c" : "pt") != std::string::npos) return std::nullopt;
   SessionRecord session;
   session.id = *id;
-  if (const auto* mode = textField(value, "mode")) session.mode = modeFromString(*mode);
+  session.mode = *mode;
+  if (const auto* field = value.find("layout")) {
+    const auto layout = field->string() ? tryParseLayout(*field->string()) : std::nullopt;
+    if (!layout) return std::nullopt;
+    session.layout = *layout;
+  }
   session.startedAtMs = static_cast<std::int64_t>(*timestamp);
   session.text = *text;
-  session.parts = *parts;
-  if (const auto* focus = value.find("focus"); focus && focus->array()) {
-    for (const auto& element : *focus->array()) {
-      if (const auto* key = element.string()) session.focus.push_back(*key);
-    }
-  }
-  session.cold = flag(value, "cold");
-  session.manual = flag(value, "manual");
-  session.drill = flag(value, "drill");
+  session.parts = parts->empty() ? std::string(text->size(), 'p') : *parts;
+  if (const auto* focus = value.find("focus"); focus && !stringList(*focus, session.focus)) return std::nullopt;
+  const auto readBool = [&](std::string_view name, bool& destination) {
+    const auto* field = value.find(name);
+    if (!field) return true;
+    if (field->boolean()) destination = *field->boolean();
+    else if (legacy && field->isNumber()) destination = field->number() != 0.0;
+    else return false;
+    return true;
+  };
+  if (!readBool("cold", session.cold) || !readBool("manual", session.manual) ||
+      !readBool("drill", session.drill)) return std::nullopt;
   session.pace = numberField(value, "pace");
-  if (session.pace && (*session.pace <= 0.0 || *session.pace > 1000.0)) session.pace.reset();
   session.paceKeep = numberField(value, "paceKeep");
-  if (session.paceKeep) session.paceKeep = std::clamp(*session.paceKeep, 0.0, 1.0);
+  if (legacy && session.pace && (*session.pace <= 0 || *session.pace > 1000)) session.pace.reset();
+  if (session.paceKeep && (*session.paceKeep < 0 || *session.paceKeep > 1)) {
+    if (!legacy) return std::nullopt;
+    session.paceKeep = std::clamp(*session.paceKeep, 0.0, 1.0);
+  }
   session.events.reserve(events->array()->size());
   int correct = 0;
   for (const auto& element : *events->array()) {
-    auto event = readEvent(element, session.text.size());
+    auto event = readEvent(element, session.text, legacy);
     if (!event) return std::nullopt;
-    if (event->ok && !event->isBackspace && correct < static_cast<int>(text->size())) ++correct;
+    if (event->ok && !event->isBackspace) ++correct;
     session.events.push_back(*event);
   }
-  session.pos = std::min(indexField(value, "pos").value_or(correct), static_cast<int>(text->size()));
+  const auto pos = indexField(value, "pos");
+  if (value.find("pos") && (!pos || (!legacy && static_cast<std::size_t>(*pos) > text->size()))) return std::nullopt;
+  session.pos = std::min(pos.value_or(correct), static_cast<int>(text->size()));
   return session;
+}
+
+std::optional<BackupPreferences> readPreferences(const Value& v) {
+  if (!v.object()) return std::nullopt;
+  BackupPreferences p;
+  if (v.find("targetAcc")) {
+    p.targetAcc = indexField(v, "targetAcc");
+    if (!p.targetAcc || *p.targetAcc < 90 || *p.targetAcc > 99) return std::nullopt;
+  }
+  if (v.find("sessionLen")) {
+    p.sessionLen = indexField(v, "sessionLen");
+    if (!p.sessionLen || *p.sessionLen < 10 || *p.sessionLen > 200) return std::nullopt;
+  }
+  if (const auto* pace = v.find("paceOn")) {
+    if (!pace->boolean()) return std::nullopt;
+    p.paceOn = *pace->boolean();
+  }
+  if (const auto* layout = v.find("layout")) {
+    if (!layout->string() || !(p.layout = tryParseLayout(*layout->string()))) return std::nullopt;
+  }
+  if (const auto* range = v.find("statsRange")) {
+    if (!range->string() || !(p.statsRange = tryParseStatsRange(*range->string()))) return std::nullopt;
+  }
+  if (const auto* manual = v.find("manual")) {
+    if (!manual->object()) return std::nullopt;
+    if (const auto* letters = manual->find("letter"); letters && !stringList(*letters, p.manualLetter.emplace()))
+      return std::nullopt;
+    if (const auto* pairs = manual->find("bigram"); pairs && !stringList(*pairs, p.manualBigram.emplace()))
+      return std::nullopt;
+  }
+  return p;
+}
+
+Value preferencesJson(const BackupPreferences& p) {
+  Object obj, manual;
+  if (p.targetAcc) obj["targetAcc"] = *p.targetAcc;
+  if (p.sessionLen) obj["sessionLen"] = *p.sessionLen;
+  if (p.paceOn) obj["paceOn"] = *p.paceOn;
+  if (p.layout) obj["layout"] = layoutToString(*p.layout);
+  if (p.statsRange) obj["statsRange"] = statsRangeToString(*p.statsRange);
+  if (p.manualLetter) manual["letter"] = Array(p.manualLetter->begin(), p.manualLetter->end());
+  if (p.manualBigram) manual["bigram"] = Array(p.manualBigram->begin(), p.manualBigram->end());
+  if (!manual.empty()) obj["manual"] = std::move(manual);
+  return obj;
 }
 
 Value optionalNumber(std::optional<double> value) {
@@ -178,12 +251,12 @@ Value sessionJson(const SessionRecord& session) {
   for (std::size_t i = 0; i < session.events.size(); ++i) {
     const auto& event = session.events[i];
     events.emplace_back(Object{
-        {"p", event.pos}, {"t", std::string(1, event.target)}, {"k", std::string(1, event.typed)},
+        {"p", event.pos}, {"t", std::string(1, event.target)}, {"k", utf8FromCodepoint(event.typed)},
         {"ok", static_cast<int>(event.ok)}, {"ft", static_cast<int>(event.firstTry)},
         {"bs", static_cast<int>(event.isBackspace)}, {"dt", hasDeltaTime(i, event) ? Value(event.dtMs) : Value{}},
         {"lat", optionalNumber(event.latMs)}, {"ts", event.tsMs}});
   }
-  return Object{{"id", session.id}, {"mode", modeToString(session.mode)},
+  return Object{{"id", session.id}, {"mode", modeToString(session.mode)}, {"layout", layoutToString(session.layout)},
       {"startedAt", session.startedAtMs}, {"text", session.text}, {"parts", session.parts},
       {"focus", Array(session.focus.begin(), session.focus.end())}, {"cold", session.cold},
       {"manual", session.manual}, {"drill", session.drill}, {"pos", session.pos},
@@ -199,7 +272,7 @@ Value kindCounts(const std::map<ErrorKind, int>& counts) {
 
 Value sessionSummaryJson(const SessionRecord& session, const SessionSummary& sum) {
   return Object{
-      {"id", session.id}, {"mode", modeToString(session.mode)}, {"started_at", isoDate(session.startedAtMs)},
+      {"id", session.id}, {"mode", modeToString(session.mode)}, {"layout", layoutToString(session.layout)}, {"started_at", isoDate(session.startedAtMs)},
       {"focus", Array(session.focus.begin(), session.focus.end())}, {"manual", session.manual},
       {"cold", session.cold}, {"drill", session.drill}, {"chars_total", static_cast<std::int64_t>(session.text.size())},
       {"chars_done", session.pos}, {"pace_wpm", optionalNumber(session.pace)},
@@ -225,6 +298,7 @@ Value rounded(std::optional<double> value, int digits) {
 
 struct StatRow {
   double impact = 0.0;
+  std::string key;
   Value json;
 };
 
@@ -247,7 +321,7 @@ StatRow statRow(const std::string& key, const RawKeyStat& stats, const Impact* i
       item["english_per_1000_words"] = impact->freq;
     }
   }
-  return {score, std::move(item)};
+  return {score, key, std::move(item)};
 }
 
 char charAt(const std::string& text, int pos) {
@@ -264,27 +338,28 @@ class KeyOrder {
   const std::vector<Key>& keys() const { return order_; }
 
  private:
-  std::unordered_set<Key> seen_;
+  std::set<Key> seen_;
   std::vector<Key> order_;
 };
 
 struct ExportOrder {
   KeyOrder<char> letters;
   KeyOrder<std::string> bigrams;
-  KeyOrder<std::string> confusions;
+  KeyOrder<ConfusionKey> confusions;
 
   explicit ExportOrder(const std::vector<SessionRecord>& sessions) {
     for (const auto& s : sessions) {
+      if (!trainingPolicy(s).contributesImpact) continue;
       for (const auto& e : s.events) {
         if (e.isBackspace) continue;
-        if (!e.ok) confusions.add({e.target, '>', e.typed});
+        if (!e.ok) confusions.add({e.target, e.typed});
         if (!e.firstTry) continue;
         letters.add(e.target);
         const char prev = charAt(s.text, e.pos - 1);
         if (MetricsEngine::isInWordTransition(prev, e.target)) bigrams.add({prev, e.target});
         const char next = charAt(s.text, e.pos + 1);
         if (!e.ok && isLowerLetter(e.target) && isLowerLetter(next) &&
-            KeyboardLayout::classifyError(s.text, e.pos, e.typed) == ErrorKind::Ahead) {
+            KeyboardLayout::classifyError(s.text, e.pos, e.typed, s.layout) == ErrorKind::Ahead) {
           bigrams.add({e.target, next});
         }
       }
@@ -302,31 +377,41 @@ Value statList(KeyOrder<Key> order, const std::map<Key, RawKeyStat>& raw, int mi
     if (sample == raw.end() || sample->second.n < minimum) continue;
     const auto it = impact.find(key);
     const auto* item = it == impact.end() ? nullptr : &it->second;
-    if constexpr (std::is_same_v<Key, char>) rows.push_back(statRow(KeyboardLayout::encodeChar(key), sample->second, item));
+    if constexpr (std::is_same_v<Key, char>) rows.push_back(statRow(KeyboardLayout::encodeChar(static_cast<unsigned char>(key)), sample->second, item));
     else rows.push_back(statRow(key, sample->second, item));
   }
-  std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.impact > b.impact; });
+  std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+    return a.impact != b.impact ? a.impact > b.impact : a.key < b.key;
+  });
   Array result;
   result.reserve(rows.size());
   for (auto& row : rows) result.push_back(std::move(row.json));
   return result;
 }
 
-Value confusionJson(KeyOrder<std::string> order, const AggregateStats& aggregate) {
+Value confusionJson(KeyOrder<ConfusionKey> order, const AggregateStats& aggregate) {
   for (const auto& [key, count] : aggregate.confusions) order.add(key);
   auto keys = order.keys();
-  std::erase_if(keys, [&](const auto& key) { return key.size() != 3 || !aggregate.confusions.contains(key); });
+  std::erase_if(keys, [&](const auto& key) { return !aggregate.confusions.contains(key); });
   std::stable_sort(keys.begin(), keys.end(), [&](const auto& a, const auto& b) {
     return aggregate.confusions.at(a) > aggregate.confusions.at(b);
   });
   Array result;
   for (const auto& key : keys) {
     const auto meta = aggregate.confMeta.find(key);
-    const auto relation = KeyboardLayout::relationDescription(key[0], key[2],
-        meta == aggregate.confMeta.end() ? std::nullopt : std::optional<ConfusionMeta>(meta->second));
-    result.emplace_back(Object{{"target", KeyboardLayout::encodeChar(key[0])},
-        {"typed", KeyboardLayout::encodeChar(key[2])}, {"count", aggregate.confusions.at(key)},
-        {"relation", relation}});
+    Object relations;
+    KeyRelation dominant = KeyRelation::Unknown;
+    int most = 0;
+    if (meta != aggregate.confMeta.end()) {
+      for (const auto& [relation, count] : meta->second.relations) {
+        relations[relationToString(relation)] = count;
+        if (count > most) { most = count; dominant = relation; }
+      }
+    }
+    result.emplace_back(Object{{"target", KeyboardLayout::encodeChar(static_cast<unsigned char>(key.target))},
+        {"typed", KeyboardLayout::encodeChar(key.typed)}, {"count", aggregate.confusions.at(key)},
+        {"relation", relationToString(dominant)}, {"relations", std::move(relations)},
+        {"ahead", meta == aggregate.confMeta.end() ? 0 : meta->second.ahead}});
   }
   return result;
 }
@@ -343,36 +428,15 @@ Value focusStatusJson(Mode mode, const std::vector<SessionRecord>& sessions, con
   return result;
 }
 
-const Value& fieldDocs() {
-  static const auto value = json::parse(R"json(
-    {
-      "keystrokes.csv": {
-        "session_id": "练习组 ID",
-        "session_mode": "letter=字母练习，bigram=组合练习，test=标准测试",
-        "part": "target=针对弱点的词，probe=随机常用词（诊断用）",
-        "seq": "本组内第几次击键（含回删）",
-        "pos": "目标文本中的字符位置",
-        "target": "应打字符（space=空格）",
-        "typed": "实际按键（backspace=回删）",
-        "correct": "1=打对",
-        "first_try": "1=该位置的第一次击键（出错率按它算）",
-        "is_backspace": "1=回删键（打错会停住，回删不起作用，只记录习惯）",
-        "error_kind": "打错时的类型：ahead=抢打下一个字母，repeat=重复上一个，samefinger=同一手指按错排，adjacent=按到旁边的键，samehand=同手错指，crosshand=左右手混淆，other=其他",
-        "word_initial": "1=词首字符",
-        "dt_ms": "距上一次任何击键的毫秒数",
-        "latency_ms": "打对时，距上一个打对的键的毫秒数（>2000 视为停顿不计）",
-        "prev_char": "目标文本中的前一个字符",
-        "word": "所在单词",
-        "ts_ms": "距本组第一次击键的毫秒数",
-        "pace_wpm": "这组的领跑速度（WPM，空=没开领跑）"
-      },
-      "rules": "打错停住、打对才前进；练习模式 WPM=打对字符数/5/有效分钟（停顿>2s 按 2s 计），标准测试 60s WPM=打对字符数/5/实际总分钟（至少 1 分钟）；准确率按四舍五入到 0.1% 与目标比较；字母 mean_latency_ms 只算词内，词首单独为 word_initial_latency_ms；抢打（ahead 且下一字符为字母）记在被颠倒的那对字母上且同一发生不双倍计错；sessions.rhythmIqr=按组合类型归一化后的词内四分位波动，hesitations=词内卡顿次数（>max(450ms, 2×中位数)），cv=词内用时的标准差除以均值；sessions.drill=错慢词短练（不计入领跑与轮换基线）；领跑分模式独立记忆，起步=近 5 组整组 WPM 中位数×1.03，范围为基准的 92% 至 118%（最低 15 WPM），达标回速直接回弹至基准"
-    }
-  )json");
-  return value;
-}
-
 void appendCsvCell(std::string& out, std::string_view cell) {
+  const auto start = cell.find_first_not_of(" \t\r\n");
+  std::string escaped;
+  if ((!cell.empty() && (cell.front() == '\t' || cell.front() == '\r' || cell.front() == '\n')) ||
+      (start != cell.npos && std::string_view("=+-@").find(cell[start]) != cell.npos)) {
+    escaped = "'";
+    escaped.append(cell);
+    cell = escaped;
+  }
   if (cell.find_first_of("\",\r\n") == std::string_view::npos) {
     out.append(cell);
     return;
@@ -391,35 +455,118 @@ std::string csvNumber(std::optional<double> value) {
 
 } // namespace
 
-ImportResult BackupCodec::parseBackupJson(const std::string& jsonText) {
+BackupPreferences BackupPreferences::fromSettings(const AppSettings& settings) {
+  return {settings.targetAcc, settings.len, settings.paceOn, settings.layout, settings.statsRange,
+          settings.manualLetter, settings.manualBigram};
+}
+
+void BackupPreferences::applyTo(AppSettings& settings) const {
+  if (targetAcc) settings.targetAcc = *targetAcc;
+  if (sessionLen) settings.len = *sessionLen;
+  if (paceOn) settings.paceOn = *paceOn;
+  if (layout) settings.layout = *layout;
+  if (statsRange) settings.statsRange = *statsRange;
+  if (manualLetter) settings.manualLetter = *manualLetter;
+  if (manualBigram) settings.manualBigram = *manualBigram;
+}
+
+ImportResult BackupCodec::parseBackupJson(std::string_view jsonText) {
+  using Code = BackupErrorCode;
+  const auto fail = [](Code code, std::string param = {}) {
+    ImportResult error;
+    error.errorCode = code;
+    error.errorParam = std::move(param);
+    return error;
+  };
+  if (jsonText.size() > kMaxFileBytes) return fail(Code::FileTooLarge, std::to_string(kMaxFileBytes));
   ImportResult result;
+  std::size_t sessionCount = 0, eventCount = 0;
   try {
-    const auto root = json::parse(jsonText);
+    // Enforce limits while parsing, before allocating unbounded arrays.
+    const auto root = json::parse(jsonText, [&](std::size_t depth, std::string_view name, std::size_t index) {
+      if (depth == 0 || name == "sessions" || name == "custom_sessions") {
+        if (++sessionCount > kMaxSessions) throw Code::TooManySessions;
+      } else if (name == "events") {
+        if (index >= kMaxEventsPerSession || ++eventCount > kMaxEvents) throw Code::TooManyEvents;
+      } else if (index >= kMaxEvents) {
+        throw Code::FileTooLarge;
+      }
+    });
+    const auto* type = textField(root, "type");
+    if ((type && *type == "summary") || root.find("overall") || root.find("impact_model") || root.find("field_docs"))
+      return fail(Code::SummaryFile);
+
+    const auto* version = root.find("version");
+    if (!version && !root.array()) return fail(Code::InvalidEnvelope, "version");
+    if (version && (!version->isNumber() || (version->number() != 1 && version->number() != 2)))
+      return fail(Code::UnsupportedVersion, json::stringify(*version));
+    if (const auto* app = root.find("app"); app && (!app->string() ||
+        (*app->string() != kAppName && *app->string() != kLegacyApp)))
+      return fail(Code::UnsupportedApp, app->string() ? *app->string() : "");
+    const bool legacy = !version || version->number() == 1;
+    if (root.find("schema_revision") && indexField(root, "schema_revision").value_or(0) < 1)
+      return fail(Code::InvalidEnvelope, "schema_revision");
+    for (const auto* name : {"app_version", "exported_at"}) {
+      if (root.find(name) && !textField(root, name)) return fail(Code::InvalidEnvelope, name);
+    }
     const auto* wrapped = root.find("sessions");
     const auto* records = wrapped ? wrapped->array() : root.array();
-    if (records) {
-      for (const auto& entry : *records) {
-        if (auto session = readSession(entry)) result.sessions.push_back(std::move(*session));
-        else ++result.invalidSkipped;
-      }
+    if (!records) return fail(Code::InvalidEnvelope, "sessions");
+    const auto* ext = root.find("extensions");
+    if (ext && !ext->object()) return fail(Code::InvalidEnvelope, "extensions");
+    const auto* custom = ext ? ext->find("custom_sessions") : nullptr;
+    if (custom && !custom->array()) return fail(Code::InvalidEnvelope, "custom_sessions");
+    if (const auto* prefs = ext ? ext->find("preferences") : nullptr) {
+      result.preferences = readPreferences(*prefs);
+      if (!result.preferences) return fail(Code::InvalidPreferences);
     }
+    const auto read = [&](const Array& entries, bool isCustom) {
+      for (const auto& entry : entries) {
+        const auto* mode = textField(entry, "mode");
+        const bool bareCustom = root.array() && mode && *mode == "custom";
+        if (auto session = readSession(entry, legacy, isCustom || bareCustom)) {
+          result.sessions.push_back(std::move(*session));
+        } else {
+          ++result.invalidSkipped;
+        }
+      }
+    };
+    read(*records, false);
+    if (custom) read(*custom->array(), true);
     std::stable_sort(result.sessions.begin(), result.sessions.end(), [](const auto& a, const auto& b) {
-      return a.startedAtMs < b.startedAtMs;
+      return std::tie(a.startedAtMs, a.id) < std::tie(b.startedAtMs, b.id);
     });
     result.totalParsed = static_cast<int>(result.sessions.size());
-    if (result.sessions.empty()) result.errorMessage = "文件里没有可导入的练习记录（需要「完整备份」文件，不是 summary.json）。";
+    if (result.sessions.empty()) result.errorCode = Code::NoValidSessions;
+  } catch (Code code) {
+    const auto limit = code == Code::TooManySessions ? kMaxSessions :
+                       code == Code::FileTooLarge ? kMaxFileBytes :
+                       eventCount > kMaxEvents ? kMaxEvents : kMaxEventsPerSession;
+    return fail(code, std::to_string(limit));
   } catch (const std::runtime_error& error) {
-    result.errorMessage = "读取失败：" + std::string(error.what());
+    return fail(Code::InvalidJson, error.what());
   }
   return result;
 }
 
-std::string BackupCodec::exportBackupJson(const std::vector<SessionRecord>& sessions) {
-  Array records;
-  records.reserve(sessions.size());
-  for (const auto& session : sessions) records.push_back(sessionJson(session));
-  return json::stringify(Object{{"app", kAppName}, {"version", 2},
-                               {"exported_at", exportedAt()}, {"sessions", std::move(records)}});
+std::string BackupCodec::exportBackupJson(const std::vector<SessionRecord>& sessions,
+                                          const std::optional<BackupPreferences>& preferences) {
+  Array records, custom;
+  for (const auto& session : sessions) {
+    (session.mode == Mode::Custom ? custom : records).push_back(sessionJson(session));
+  }
+  Object extensions;
+  extensions["custom_sessions"] = std::move(custom);
+  if (preferences) extensions["preferences"] = preferencesJson(*preferences);
+  Object root;
+  root["app"] = kAppName;
+  root["version"] = 2;
+  root["schema_revision"] = 1;
+  root["app_version"] = WEAKKEY_VERSION;
+  root["exported_at"] = exportedAt();
+  root["sessions"] = std::move(records);
+  root["extensions"] = std::move(extensions);
+  return json::stringify(root);
 }
 
 std::string BackupCodec::exportSummaryJson(
@@ -445,7 +592,7 @@ std::string BackupCodec::exportSummaryJson(
   ExportOrder order(sessions);
   return json::stringify(Object{
       {"exported_at", exportedAt()}, {"app", kAppName}, {"settings", settingsToJson(settings)},
-      {"field_docs", fieldDocs()}, {"sessions", std::move(rows)},
+      {"type", "summary"}, {"sessions", std::move(rows)},
       {"overall", Object{{"letter_error_rate", roundFixed(aggregate.errRate, 4)},
                          {"in_word_latency_ms", roundFixed(aggregate.meanLat, 1)},
                          {"word_initial_latency_ms", roundFixed(aggregate.startLat, 1)},
@@ -473,14 +620,15 @@ std::string BackupCodec::exportKeystrokesCsv(const std::vector<SessionRecord>& s
       const auto& event = session.events[i];
       const char previous = charAt(session.text, event.pos - 1);
       const std::array<std::string, 19> fields{
-          session.id, mode, timestamp, charAt(session.parts, event.pos) == 't' ? "target" : "probe",
-          std::to_string(i), std::to_string(event.pos), KeyboardLayout::encodeChar(event.target),
+          session.id, mode, timestamp, session.mode == Mode::Custom ? "custom" :
+              charAt(session.parts, event.pos) == 't' ? "target" : "probe",
+          std::to_string(i), std::to_string(event.pos), KeyboardLayout::encodeChar(static_cast<unsigned char>(event.target)),
           KeyboardLayout::encodeChar(event.typed), event.ok ? "1" : "0", event.firstTry ? "1" : "0",
           event.isBackspace ? "1" : "0", event.ok || event.isBackspace ? "" :
-              errorKindToString(KeyboardLayout::classifyError(session.text, event.pos, event.typed)),
+              errorKindToString(KeyboardLayout::classifyError(session.text, event.pos, event.typed, session.layout)),
           event.pos == 0 || previous == ' ' ? "1" : "0",
           hasDeltaTime(i, event) ? csvNumber(event.dtMs) : "", csvNumber(event.latMs),
-          KeyboardLayout::encodeChar(previous), KeyboardLayout::wordAt(session.text, event.pos),
+          KeyboardLayout::encodeChar(static_cast<unsigned char>(previous)), KeyboardLayout::wordAt(session.text, event.pos),
           csvNumber(event.tsMs), pace};
       result += '\n';
       for (std::size_t j = 0; j < fields.size(); ++j) {

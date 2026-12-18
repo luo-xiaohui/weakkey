@@ -19,7 +19,8 @@ class SqliteSessionRepository final : public ISessionRepository {
 
   std::vector<core::SessionRecord> loadAllSessions() override;
   void saveSession(const core::SessionRecord& session) override;
-  int saveSessions(const std::vector<core::SessionRecord>& sessions) override;
+  std::vector<std::string> insertSessions(
+      const std::vector<core::SessionRecord>& sessions, const DuplicateHandler& onDuplicate = {}) override;
   bool deleteSession(const std::string& sessionId) override;
 
   core::AppSettings loadSettings() override;

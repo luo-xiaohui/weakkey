@@ -54,12 +54,6 @@ const json::Value& field(const json::Value& object, std::string_view key) {
   throw std::runtime_error("Missing JSON field " + std::string(key));
 }
 
-std::uint64_t byteHash(std::string_view bytes) {
-  std::uint64_t hash = 14695981039346656037ULL;
-  for (char byte : bytes) hash = (hash ^ static_cast<unsigned char>(byte)) * 1099511628211ULL;
-  return hash;
-}
-
 struct TestDirectory {
   TestDirectory() {
     std::random_device random;
@@ -190,7 +184,8 @@ AppSettings sampleSettings() {
   settings.heatMode = HeatmapMode::ErrorRate;
   settings.manualLetter = {"e", "r"};
   settings.manualBigram = {"th", "er"};
-  settings.range = "7d";
+  settings.statsRange = StatsRange::Last7Days;
+  settings.layout = KeyboardLayoutId::ColemakDh;
   settings.statsMode = "bigram";
   settings.statsTab = "errors";
   settings.minBigramN = 20;
@@ -207,7 +202,8 @@ void checkSettings(const AppSettings& actual, const AppSettings& expected) {
   check(actual.mode == expected.mode && actual.len == expected.len && actual.targetAcc == expected.targetAcc &&
         actual.highlightFocus == expected.highlightFocus && actual.kbMode == expected.kbMode &&
         actual.heatMode == expected.heatMode && actual.manualLetter == expected.manualLetter &&
-        actual.manualBigram == expected.manualBigram && actual.range == expected.range &&
+        actual.manualBigram == expected.manualBigram && actual.statsRange == expected.statsRange &&
+        actual.layout == expected.layout &&
         actual.statsMode == expected.statsMode && actual.statsTab == expected.statsTab &&
         actual.minBigramN == expected.minBigramN && actual.basis == expected.basis &&
         actual.lookahead == expected.lookahead && actual.paceOn == expected.paceOn &&
@@ -220,7 +216,7 @@ std::string recordPayload(const std::vector<SessionRecord>& records) {
 }
 
 bool sameRecord(const SessionRecord& a, const SessionRecord& b) {
-  return a.id == b.id && a.mode == b.mode && a.startedAtMs == b.startedAtMs &&
+  return a.id == b.id && a.mode == b.mode && a.layout == b.layout && a.startedAtMs == b.startedAtMs &&
       a.text == b.text && a.parts == b.parts && a.focus == b.focus &&
       a.cold == b.cold && a.manual == b.manual && a.drill == b.drill &&
       a.pace == b.pace && a.paceKeep == b.paceKeep && a.pos == b.pos &&
@@ -280,7 +276,7 @@ void testStorage() {
   {
     SqliteStmt journal(inspection, "PRAGMA journal_mode");
     check(journal.step() && journal.columnText(0) == "wal" &&
-          scalar(inspection, "PRAGMA user_version") == 1, "WAL and schema version are persistent");
+          scalar(inspection, "PRAGMA user_version") == 2, "WAL and schema version are persistent");
   }
   check(scalar(inspection, "SELECT count(*) FROM keystrokes") == 5 &&
         scalar(inspection, "SELECT count(*) FROM pragma_foreign_key_check") == 0,
@@ -337,12 +333,26 @@ void testUnversionedSchema() {
           "rejected schema remains unversioned without additional tables");
     database.exec("ALTER TABLE sessions ADD COLUMN pace_keep REAL");
   }
+  checkThrows([&] { SqliteSessionRepository partial(path); }, "missing v0 keystrokes table rejected");
+  {
+    SqliteDb database(path);
+    check(scalar(database, "PRAGMA user_version") == 0, "partial schema is still unversioned");
+    database.exec(R"sql(
+      CREATE TABLE keystrokes (
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL, pos INTEGER NOT NULL, target INTEGER NOT NULL, typed INTEGER NOT NULL,
+        ok INTEGER NOT NULL, first_try INTEGER NOT NULL, is_backspace INTEGER NOT NULL,
+        dt_ms REAL NOT NULL, lat_ms REAL, ts_ms REAL NOT NULL,
+        PRIMARY KEY(session_id, seq)
+      ) WITHOUT ROWID;
+    )sql");
+  }
   SqliteSessionRepository upgraded(path);
   const auto sessions = upgraded.loadAllSessions();
   SqliteDb inspection(path);
-  check(scalar(inspection, "PRAGMA user_version") == 1 && sessions.size() == 1 &&
+  check(scalar(inspection, "PRAGMA user_version") == 2 && sessions.size() == 1 &&
         sessions.front().id == "existing" && sessions.front().startedAtMs == 42,
-        "complete v0 schema advances to v1 and keeps existing sessions");
+        "complete v0 schema advances to v2 and keeps existing sessions");
 }
 
 void testFutureSchema() {
@@ -352,18 +362,18 @@ void testFutureSchema() {
   {
     SqliteDb future(path);
     future.exec("PRAGMA journal_mode=DELETE; CREATE TABLE marker(value INTEGER); "
-                "INSERT INTO marker VALUES(42); PRAGMA user_version=2");
+                "INSERT INTO marker VALUES(42); PRAGMA user_version=3");
   }
   checkThrows([&] { SqliteSessionRepository unsupported(path); }, "future schema rejected");
   SqliteDb inspection(path);
   SqliteStmt journal(inspection, "PRAGMA journal_mode");
-  check(scalar(inspection, "PRAGMA user_version") == 2 && scalar(inspection, "SELECT value FROM marker") == 42 &&
+  check(scalar(inspection, "PRAGMA user_version") == 3 && scalar(inspection, "SELECT value FROM marker") == 42 &&
         scalar(inspection, "SELECT COUNT(*) FROM sqlite_master WHERE type='table'") == 1 &&
         journal.step() && journal.columnText(0) == "delete", "future database and journal remain untouched");
 }
 
 void testImportExportEdges() {
-  const auto repaired = BackupCodec::parseBackupJson(R"json([{"id":"soft","startedAt":0,"text":"ab",
+  const auto repaired = BackupCodec::parseBackupJson(R"json([{"id":"soft","mode":"letter","startedAt":0,"text":"ab",
     "parts":"pp","events":[],"pos":99,"paceKeep":1.5,"pace":-2}])json");
   check(repaired.ok() && repaired.sessions.size() == 1 && repaired.sessions.front().pos == 2 &&
         repaired.sessions.front().paceKeep == 1.0 && !repaired.sessions.front().pace, "repair optional metadata");
@@ -379,20 +389,20 @@ void testImportExportEdges() {
         imported.sessions.front().focus.empty(), "array import handles practice mode, missing fields and invalid entries");
   check(!BackupCodec::parseBackupJson("{").ok() && !BackupCodec::parseBackupJson("{\"sessions\":1}").ok() &&
         !BackupCodec::parseBackupJson("{\"sessions\":[{\"id\":\"summary\"}]}").ok(), "import rejects incompatible JSON");
-  const auto unicode = BackupCodec::parseBackupJson(R"json({"sessions":[
-    {"id":"unicode","startedAt":0,"text":"ab","parts":"","events":[
+  const auto unicode = BackupCodec::parseBackupJson(R"json({"version":1,"sessions":[
+    {"id":"unicode","mode":"letter","startedAt":0,"text":"ab","parts":"","events":[
       {"p":0,"t":"a","k":"中","ok":0,"ft":1,"bs":0,"ts":0},
       {"p":1,"t":"b","k":"🚀","ok":0,"ft":1,"bs":0,"ts":1}
     ]},
     {"id":"","startedAt":0,"text":"ab","parts":"pp","events":[]},
-    {"id":"mismatched","startedAt":0,"text":"ab","parts":"p","events":[]},
-    {"id":"two keys","startedAt":0,"text":"ab","parts":"pp","events":[
+    {"id":"mismatched","mode":"letter","startedAt":0,"text":"ab","parts":"p","events":[]},
+    {"id":"two keys","mode":"letter","startedAt":0,"text":"ab","parts":"pp","events":[
       {"p":0,"t":"a","k":"中a","ok":0,"ft":1,"bs":0,"ts":0}
     ]}
   ]})json");
   check(unicode.ok() && unicode.totalParsed == 1 && unicode.invalidSkipped == 3 &&
-        unicode.sessions.front().events.size() == 2 && unicode.sessions.front().events[0].typed == '?' &&
-        unicode.sessions.front().events[1].typed == '?' &&
+        unicode.sessions.front().events.size() == 2 && unicode.sessions.front().events[0].typed == U'中' &&
+        unicode.sessions.front().events[1].typed == U'🚀' &&
         MetricsEngine::aggregate(unicode.sessions).errorKinds.at(ErrorKind::Other) == 2,
         "single Unicode keys are mapped to Other and malformed record structures are counted");
   const auto escaped = sample("含,\"\n", -1);
@@ -424,7 +434,7 @@ void testSummaryRounding() {
 ImportResult loadFixture(const std::filesystem::path& path) {
   std::ifstream input(path, std::ios::binary);
   check(input.is_open(), "regression fixture available");
-  return BackupCodec::parseBackupJson({std::istreambuf_iterator<char>(input), {}});
+  return BackupCodec::parseBackupJson(std::string{std::istreambuf_iterator<char>(input), {}});
 }
 
 void testSyntheticRegression(const std::filesystem::path& root) {
@@ -436,7 +446,7 @@ void testSyntheticRegression(const std::filesystem::path& root) {
   const auto persisted = database.loadAllSessions();
   const auto backup = BackupCodec::exportBackupJson(persisted);
   const auto roundtrip = BackupCodec::parseBackupJson(backup);
-  check(*field(json::parse(backup), "app").string() == "WeakKey Native 1.1" && roundtrip.ok() &&
+  check(*field(json::parse(backup), "app").string() == "weakkey" && roundtrip.ok() &&
         std::equal(sessions.begin(), sessions.end(), persisted.begin(), persisted.end(), sameRecord) &&
         std::equal(sessions.begin(), sessions.end(), roundtrip.sessions.begin(), roundtrip.sessions.end(), sameRecord),
         "synthetic SQLite and backup roundtrip");
@@ -444,7 +454,7 @@ void testSyntheticRegression(const std::filesystem::path& root) {
   const auto impact = MetricsEngine::computeImpact(persisted);
   check(aggregate.firstTryLetters == 144 && near(aggregate.errRate, 3.0 / 144) &&
         aggregate.bigrams.at("he").n == 18 && aggregate.bigrams.at("he").err == 1 &&
-        aggregate.bigrams.at("th").err == 0 && aggregate.confMeta.at("h>e").ahead == 1,
+        aggregate.bigrams.at("th").err == 0 && aggregate.confMeta.at({'h', 'e'}).ahead == 1,
         "synthetic swap and first attempts");
   check(near(impact.bigrams.at("he").err, std::sqrt(0.5)) && impact.categories.size() == 4,
         "synthetic historical weighting");
@@ -460,118 +470,15 @@ void testSyntheticRegression(const std::filesystem::path& root) {
   check(std::count(csv.begin(), csv.end(), '\n') == 190 && csv.find(",ahead,") != std::string::npos &&
         csv.find(",backspace,") != std::string::npos, "synthetic CSV rows and key types");
   const auto summary = json::parse(BackupCodec::exportSummaryJson({}, persisted, summaries, aggregate, impact));
-  check(*field(summary, "app").string() == "WeakKey Native 1.1" && field(summary, "sessions").array()->size() == 6 &&
+  check(*field(summary, "app").string() == "weakkey" && field(summary, "sessions").array()->size() == 6 &&
         field(field(summary, "overall"), "letter_error_rate").number() == 0.0208 &&
         !field(summary, "bigrams").array()->empty(), "synthetic summary export");
   std::cout << "Synthetic regression: 6 sessions, 190 keystrokes passed.\n";
 }
 
-void testReferenceRegression(const std::filesystem::path& path) {
-  const auto imported = loadFixture(path);
-  check(imported.ok() && imported.totalParsed == 27 && imported.invalidSkipped == 0 &&
-        imported.sessions.size() == 27, "27 reference sessions");
-  const auto& sessions = imported.sessions;
-  const auto aggregate = MetricsEngine::aggregate(sessions);
-  const auto impact = MetricsEngine::computeImpact(sessions);
-
-  std::size_t keystrokes = 0;
-  int bigramSessions = 0;
-  std::unordered_map<std::string, SessionSummary> summaries;
-  for (const auto& record : sessions) {
-    keystrokes += record.events.size();
-    if (record.mode == Mode::Bigram) ++bigramSessions;
-    auto summary = MetricsEngine::computeSummary(record);
-    check(std::isfinite(summary.wpm) && std::isfinite(summary.rhythmIqr) && summary.acc >= 0 &&
-          summary.acc <= 1.0, "valid per-session metrics");
-    const auto one = MetricsEngine::aggregate({record});
-    for (const auto& [key, stats] : one.bigrams) {
-      check(stats.errRate() <= 1.0 && stats.err <= stats.n, "no per-session bigram rate exceeds 100%");
-    }
-    summaries.emplace(record.id, std::move(summary));
-  }
-  check(keystrokes == 7351 && bigramSessions == 6, "7,351 keystrokes and six bigram sessions");
-  for (const auto& [key, stats] : aggregate.letters) {
-    check(stats.errRate() <= 1.0 && stats.err <= stats.n, "no aggregate letter rate exceeds 100%");
-  }
-  for (const auto& [key, stats] : aggregate.bigrams) {
-    check(stats.errRate() <= 1.0 && stats.err <= stats.n, "no aggregate bigram rate exceeds 100%");
-  }
-  for (const auto& [key, item] : impact.bigrams) {
-    check(std::isfinite(item.impact) && item.impact >= 0.0 && item.err <= item.n + 1e-10,
-          "finite impact and bounded weighted errors");
-  }
-
-  check(aggregate.firstTryLetters == 6063 && near(aggregate.errRate, 0.03150255649018638) &&
-        near(aggregate.meanLat, 193.769861312357), "reference global error rate and latency");
-  check(near(impact.meanIn, 194.15866040755964) && near(impact.medIn, 170.8) &&
-        near(impact.errCost, 449.538479241789), "reference impact baselines and error cost");
-  check(impact.categories.size() == 4 &&
-        near(impact.categories.at(BigramCategory::SameKey).expectedLatMs, 136.8) &&
-        near(impact.categories.at(BigramCategory::SameFinger).expectedLatMs, 219.0) &&
-        near(impact.categories.at(BigramCategory::SameHand).expectedLatMs, 183.2) &&
-        near(impact.categories.at(BigramCategory::Alternate).expectedLatMs, 148.1),
-        "reference category medians");
-  const auto& first = summaries.at(sessions.front().id);
-  check(near(first.wpm, 56.95323715610361) && near(first.rhythmIqr, 0.5225337118523776) &&
-        near(first.cv, 0.5399879011491413) && first.hesitations == 5, "reference rhythm and WPM");
-
-  const auto letter = AdaptiveEngine::selectAutoFocus(Mode::Letter, sessions, impact);
-  const auto bigram = AdaptiveEngine::selectAutoFocus(Mode::Bigram, sessions, impact);
-  const auto letterPace = AdaptiveEngine::computeAutoPace(Mode::Letter, {}, sessions, summaries);
-  const auto bigramPace = AdaptiveEngine::computeAutoPace(Mode::Bigram, {}, sessions, summaries);
-  check(letter == std::vector<std::string>{"t", "a", "c"} &&
-        bigram == std::vector<std::string>{"es", "ne", "or", "ra"} &&
-        letterPace == 52 && bigramPace == 56, "reference focus selections and mode-specific pace");
-  const auto letterStatus = AdaptiveEngine::computeFocusStatus(Mode::Letter, sessions, impact);
-  const auto bigramStatus = AdaptiveEngine::computeFocusStatus(Mode::Bigram, sessions, impact);
-  check(letterStatus.at("e").status == FocusState::Rest && letterStatus.at("e").run == 4 &&
-        bigramStatus.at("io").status == FocusState::Done && bigramStatus.at("io").excluded &&
-        near(bigramStatus.at("io").startImpact.value_or(0), 840.3587508714434), "reference focus status");
-
-  SqliteSessionRepository database(":memory:");
-  check(database.saveSessions(sessions) == 27 && database.saveSessions(sessions) == 0,
-        "real backup imports into SQLite without duplicates");
-  const auto persisted = database.loadAllSessions();
-  const auto backup = BackupCodec::exportBackupJson(persisted);
-  const auto roundtrip = BackupCodec::parseBackupJson(backup);
-  const auto backupRoot = json::parse(backup);
-  check(roundtrip.ok() && roundtrip.sessions.size() == 27 &&
-        *field(backupRoot, "app").string() == "WeakKey Native 1.1" && field(backupRoot, "version").number() == 2 &&
-        std::equal(sessions.begin(), sessions.end(), persisted.begin(), persisted.end(), sameRecord) &&
-        std::equal(sessions.begin(), sessions.end(), roundtrip.sessions.begin(), roundtrip.sessions.end(), sameRecord),
-        "lossless JSON backup and SQLite roundtrip");
-  const auto csv = BackupCodec::exportKeystrokesCsv(roundtrip.sessions);
-  check(std::count(csv.begin(), csv.end(), '\n') == 7351 && csv.size() == 761029 &&
-        byteHash(csv) == 0x555b4047f8d2960cULL, "all 7,351 CSV rows match the reference export byte-for-byte");
-
-  const auto jsonText = BackupCodec::exportSummaryJson({}, roundtrip.sessions, summaries, aggregate, impact);
-  const auto summary = json::parse(jsonText);
-  const auto& overall = field(summary, "overall");
-  const auto& categories = field(field(summary, "impact_model"), "categories");
-  const auto& bigrams = *field(summary, "bigrams").array();
-  check(*field(summary, "app").string() == "WeakKey Native 1.1" &&
-        field(summary, "sessions").array()->size() == 27 &&
-        field(overall, "letter_error_rate").number() == 0.0315 &&
-        field(overall, "in_word_latency_ms").number() == 193.8 &&
-        field(field(categories, "alt"), "weighted_n").number() == 975.9 &&
-        *field(bigrams.front(), "key").string() == "es" &&
-        field(bigrams.front(), "impact_s_per_1000_words").number() == 2.84 &&
-        field(field(summary, "auto_focus"), "bigram").array()->size() == 4, "summary JSON fields and values");
-  check(json::stringify(json::parse(json::stringify(summary))) == json::stringify(summary),
-        "summary JSON parses and roundtrips");
-
-  std::cout << std::setprecision(16)
-            << "Reference backup: sessions=" << sessions.size() << ", keystrokes=" << keystrokes
-            << ", errRate=" << aggregate.errRate << ", meanLat=" << aggregate.meanLat << " ms\n"
-            << "Letter autoFocus=[" << letter[0] << ", " << letter[1] << ", " << letter[2]
-            << "], autoPace=" << letterPace << " WPM\n"
-            << "Bigram autoFocus=[" << bigram[0] << ", " << bigram[1] << ", " << bigram[2] << ", " << bigram[3]
-            << "], autoPace=" << bigramPace << " WPM\n";
-}
-
 } // namespace
 
-int main(int argc, char** argv) {
+int main() {
   try {
     testJson();
     testTransactions();
@@ -582,10 +489,6 @@ int main(int argc, char** argv) {
     testSummaryRounding();
     const std::filesystem::path root(u8"" WEAKKEY_SOURCE_DIR);
     testSyntheticRegression(root);
-    const auto reference = root / "reference/weakkey-backup.json";
-    if (argc > 1) testReferenceRegression(argv[1]);
-    else if (std::filesystem::exists(reference)) testReferenceRegression(reference);
-    else std::cout << "Optional reference backup absent.\n";
     std::cout << "All JSON, SQLite, repository and regression checks passed.\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

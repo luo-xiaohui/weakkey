@@ -18,21 +18,29 @@ struct KeyCapSpec {
   char code = '\0';      // printable char when printable==true
 };
 
+struct KeyPosition {
+  int row;
+  int column;
+  std::optional<Finger> finger;
+  std::optional<Hand> hand;
+};
+
 class KeyboardLayout {
  public:
-  static std::string fingerName(char key);
-  static std::string handName(char key); // "左手", "右手", "拇指", or ""
-  static bool areAdjacent(char a, char b);
-  static BigramCategory bigramCategory(char a, char b);
-  static ErrorKind classifyError(const std::string& text, int pos, char typed);
-  static std::string relationDescription(char target, char typed,
-                                         const std::optional<ConfusionMeta>& meta = std::nullopt);
-  static std::string visibleChar(char c);
-  static std::string encodeChar(char c); // "space", "backspace", or single char
+  static std::optional<KeyPosition> position(char32_t key, KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs);
+  static std::optional<Finger> finger(char32_t key, KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs);
+  static std::optional<Hand> hand(char32_t key, KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs);
+  static bool areAdjacent(char32_t a, char32_t b, KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs);
+  static BigramCategory bigramCategory(char a, char b, KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs);
+  static ErrorKind classifyError(std::string_view text, int pos, char32_t typed,
+                                 KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs);
+  static KeyRelation relation(char32_t a, char32_t b, KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs);
+  static std::string encodeChar(char32_t c);
   static std::string wordAt(const std::string& text, int pos);
 
   static KeyboardPlatform defaultPlatform();
-  static const std::vector<std::vector<KeyCapSpec>>& ansiRows(KeyboardPlatform platform = defaultPlatform());
+  static const std::vector<std::vector<KeyCapSpec>>& ansiRows(
+      KeyboardPlatform platform = defaultPlatform(), KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs);
 };
 
 } // namespace weakkey::core

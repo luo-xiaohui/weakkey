@@ -10,59 +10,94 @@ namespace {
 
 using namespace std::literals;
 
-struct FingerGroup {
-  std::string_view keys;
-  std::string_view finger;
-  std::string_view hand;
-};
+constexpr std::array modes{"letter"sv, "bigram"sv, "test"sv, "custom"sv};
+constexpr std::array layouts{"qwerty"sv, "colemak"sv, "colemak-dh"sv, "dvorak"sv};
+constexpr std::array ranges{"all"sv, "today"sv, "last_7_days"sv, "last_30_days"sv,
+                            "last_10_sessions"sv, "last_30_sessions"sv};
 
-constexpr std::array kFingers{
-    FingerGroup{"`1qaz", "左手小指", "左手"}, FingerGroup{"2wsx", "左手无名指", "左手"},
-    FingerGroup{"3edc", "左手中指", "左手"}, FingerGroup{"45rtfgvb", "左手食指", "左手"},
-    FingerGroup{"67yuhjnm", "右手食指", "右手"}, FingerGroup{"8ik,", "右手中指", "右手"},
-    FingerGroup{"9ol.", "右手无名指", "右手"}, FingerGroup{"0-=p[]\\;'/", "右手小指", "右手"},
-    FingerGroup{" ", "拇指", "拇指"},
-};
-
-const FingerGroup* fingerOf(char key) {
-  for (const auto& group : kFingers) {
-    if (group.keys.find(key) != std::string_view::npos) return &group;
+template<class T, std::size_t N>
+std::optional<T> parse(const std::array<std::string_view, N>& names, std::string_view raw) {
+  for (std::size_t i = 0; i < N; ++i) {
+    if (names[i] == raw) return static_cast<T>(i);
   }
-  return nullptr;
+  return std::nullopt;
 }
 
-struct ErrorDescription {
-  std::string_view id;
-  std::string_view name;
-  std::string_view tip;
+using Rows = std::array<std::string_view, 4>;
+constexpr std::array kMaps{
+    Rows{"`1234567890-=", "qwertyuiop[]\\", "asdfghjkl;'", "zxcvbnm,./"},
+    Rows{"`1234567890-=", "qwfpgjluy;[]\\", "arstdhneio'", "zxcvbkm,./"},
+    Rows{"`1234567890-=", "qwfpbjluy;[]\\", "arstgmneio'", "xcdvzkh,./"},
+    Rows{"`1234567890[]", "',.pyfgcrl/=\\", "aoeuidhtns-", ";qjkxbmwvz"},
 };
 
-constexpr std::array kErrors{
-    ErrorDescription{"ahead", "抢打了下一个字母", "手指顺序没对齐：后一个字母先落下了。放慢、按节奏一个一个打。"},
-    ErrorDescription{"repeat", "重复了上一个字母", "上一个键又按了一次，常见于连打相同节奏时。"},
-    ErrorDescription{"samefinger", "同一手指按错排", "同一根手指负责的上下排键按错，比如 o 和 l。练这根手指的伸缩。"},
-    ErrorDescription{"adjacent", "按到旁边的键", "按到了旁边的键，键位不够准。"},
-    ErrorDescription{"samehand", "同一只手按错手指", "同一只手但用错了手指。"},
-    ErrorDescription{"crosshand", "左右手混淆", "另一只手的键先按了，常见于两手交替的组合。"},
-    ErrorDescription{"other", "其他", "不属于以上几类。"},
-};
+char unshift(char32_t key) {
+  if (key >= U'A' && key <= U'Z') return static_cast<char>(key + 32);
+  constexpr auto shifted = "~!@#$%^&*()_+{}|:\"<>?"sv;
+  constexpr auto plain = "`1234567890-=[]\\;',./"sv;
+  if (key > 127) return 0;
+  const auto index = shifted.find(static_cast<char>(key));
+  return index == shifted.npos ? static_cast<char>(key) : plain[index];
+}
+
+bool adjacent(const KeyPosition& a, const KeyPosition& b) {
+  if (a.row == 4 || b.row == 4 || std::abs(a.row - b.row) > 1) return false;
+  // ANSI row offsets measured in quarter key widths.
+  constexpr int offsets[] = {0, 6, 7, 9};
+  const auto dx = std::abs(4 * (a.column - b.column) + offsets[a.row] - offsets[b.row]);
+  return a.row == b.row ? dx == 4 : dx <= 4;
+}
+
+using KeyCaps = std::vector<std::vector<KeyCapSpec>>;
+KeyCaps makeRows(KeyboardPlatform platform, std::size_t layout) {
+  const bool windows = platform == KeyboardPlatform::Windows;
+  KeyCaps result(5);
+  const auto append = [&](std::size_t row) {
+    const auto keys = kMaps[layout][row];
+    for (std::size_t col = 0; col < keys.size(); ++col) {
+      const bool home = row == 2 && (col < 4 || (col >= 6 && col <= 9));
+      result[row].push_back({std::string(1, keys[col]), 1.0, true, home, keys[col]});
+    }
+  };
+  append(0);
+  result[0].push_back({windows ? "Backspace" : "delete", 1.5});
+  result[1].push_back({windows ? "Tab" : "tab", 1.5});
+  append(1);
+  result[2].push_back({windows ? "Caps" : "caps lock", 1.8});
+  append(2);
+  result[2].push_back({windows ? "Enter" : "return", 1.8});
+  result[3].push_back({windows ? "Shift" : "shift", 2.3});
+  append(3);
+  result[3].push_back({windows ? "Shift" : "shift", 2.3});
+  if (windows) {
+    result[4] = {{"Ctrl", 1.5}, {"Win", 1.25}, {"Alt", 1.25}, {"Space", 6.5, true, false, ' '},
+                 {"Alt", 1.25}, {"Fn", 1.25}, {"Ctrl", 1.5}};
+  } else {
+    result[4] = {{"fn"}, {"⌃"}, {"⌥"}, {"⌘", 1.25}, {" ", 5.2, true, false, ' '},
+                 {"⌘", 1.25}, {"⌥"}, {"←"}, {"↑↓"}, {"→"}};
+  }
+  return result;
+}
 
 } // namespace
 
-std::string modeToString(Mode mode) {
-  constexpr std::array names{"letter"sv, "bigram"sv, "test"sv};
-  return std::string(names.at(static_cast<std::size_t>(mode)));
+std::string modeToString(Mode mode) { return std::string(modes.at(static_cast<std::size_t>(mode))); }
+std::optional<Mode> tryParseMode(std::string_view raw) {
+  if (raw == "practice") return Mode::Bigram;
+  return parse<Mode>(modes, raw);
 }
 
-Mode modeFromString(const std::string& raw) {
-  if (raw == "test") return Mode::Test;
-  if (raw == "bigram" || raw == "practice") return Mode::Bigram;
-  return Mode::Letter;
+std::string layoutToString(KeyboardLayoutId layout) {
+  return std::string(layouts.at(static_cast<std::size_t>(layout)));
 }
-
-std::string modeDisplayName(Mode mode) {
-  constexpr std::array names{"字母练习"sv, "组合练习"sv, "标准测试"sv};
-  return std::string(names.at(static_cast<std::size_t>(mode)));
+std::optional<KeyboardLayoutId> tryParseLayout(std::string_view raw) {
+  return parse<KeyboardLayoutId>(layouts, raw);
+}
+std::string statsRangeToString(StatsRange range) {
+  return std::string(ranges.at(static_cast<std::size_t>(range)));
+}
+std::optional<StatsRange> tryParseStatsRange(std::string_view raw) {
+  return parse<StatsRange>(ranges, raw);
 }
 
 std::string categoryToString(BigramCategory cat) {
@@ -70,108 +105,95 @@ std::string categoryToString(BigramCategory cat) {
   return std::string(names.at(static_cast<std::size_t>(cat)));
 }
 
-std::string categoryDisplayName(BigramCategory cat) {
-  constexpr std::array names{"同键"sv, "同指"sv, "同手"sv, "交替"sv};
-  return std::string(names.at(static_cast<std::size_t>(cat)));
-}
-
 std::string errorKindToString(ErrorKind kind) {
-  return std::string(kErrors.at(static_cast<std::size_t>(kind)).id);
+  constexpr std::array names{"ahead", "repeat", "samefinger", "adjacent", "samehand", "crosshand", "other"};
+  return names.at(static_cast<std::size_t>(kind));
 }
 
-std::string errorKindDisplayName(ErrorKind kind) {
-  return std::string(kErrors.at(static_cast<std::size_t>(kind)).name);
+std::string relationToString(KeyRelation relation) {
+  constexpr std::array names{"unknown", "space", "samekey", "samefinger", "adjacent", "samehand", "crosshand"};
+  return names.at(static_cast<std::size_t>(relation));
 }
 
-std::string errorKindTip(ErrorKind kind) {
-  return std::string(kErrors.at(static_cast<std::size_t>(kind)).tip);
-}
-
-std::string KeyboardLayout::fingerName(char key) {
-  const auto* group = fingerOf(key);
-  return group ? std::string(group->finger) : "";
-}
-
-std::string KeyboardLayout::handName(char key) {
-  const auto* group = fingerOf(key);
-  return group ? std::string(group->hand) : "";
-}
-
-bool KeyboardLayout::areAdjacent(char a, char b) {
-  constexpr std::array rows{"qwertyuiop"sv, "asdfghjkl;"sv, "zxcvbnm,./"sv};
-  if (a == b) return false;
-  for (int row = 0; row < static_cast<int>(rows.size()); ++row) {
-    const auto col = rows[static_cast<std::size_t>(row)].find(a);
+std::optional<KeyPosition> KeyboardLayout::position(char32_t key, KeyboardLayoutId layout) {
+  if (key == ' ') return KeyPosition{4, 0, {}, {}};
+  const auto& rows = kMaps.at(static_cast<std::size_t>(layout));
+  const char code = unshift(key);
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    const auto col = rows[i].find(code);
     if (col == std::string_view::npos) continue;
-    for (int other = row - 1; other <= row + 1; ++other) {
-      if (other < 0 || other >= static_cast<int>(rows.size())) continue;
-      const auto otherCol = rows[static_cast<std::size_t>(other)].find(b);
-      if (otherCol != std::string_view::npos &&
-          std::abs(static_cast<int>(col) - static_cast<int>(otherCol)) <= 1) return true;
-    }
-    break;
+    // Finger numbers map from left pinky (0) to right pinky (7).
+    constexpr Rows fingers{"0012334456777", "0123344567777", "01233445677", "0123344567"};
+    const auto assignments = i == 3 && layout == KeyboardLayoutId::ColemakDh ?
+        "1233344567"sv : fingers[i]; // ANSI Angle Mod
+    const auto f = static_cast<Finger>(assignments[col] - '0');
+    return KeyPosition{static_cast<int>(i), static_cast<int>(col), f,
+                       f <= Finger::LeftIndex ? Hand::Left : Hand::Right};
   }
-  return false;
+  return std::nullopt;
 }
 
-BigramCategory KeyboardLayout::bigramCategory(char a, char b) {
+std::optional<Finger> KeyboardLayout::finger(char32_t key, KeyboardLayoutId layout) {
+  const auto p = position(key, layout);
+  return p ? p->finger : std::nullopt;
+}
+std::optional<Hand> KeyboardLayout::hand(char32_t key, KeyboardLayoutId layout) {
+  const auto p = position(key, layout);
+  return p ? p->hand : std::nullopt;
+}
+
+bool KeyboardLayout::areAdjacent(char32_t a, char32_t b, KeyboardLayoutId layout) {
+  const auto first = position(a, layout), second = position(b, layout);
+  return first && second && adjacent(*first, *second);
+}
+
+BigramCategory KeyboardLayout::bigramCategory(char a, char b, KeyboardLayoutId layout) {
   if (a == b) return BigramCategory::SameKey;
-  const auto* first = fingerOf(a);
-  const auto* second = fingerOf(b);
-  if (!first || !second) return BigramCategory::Alternate;
-  if (first == second) return BigramCategory::SameFinger;
+  const auto first = position(static_cast<unsigned char>(a), layout);
+  const auto second = position(static_cast<unsigned char>(b), layout);
+  if (!first || !second || !first->finger || !second->finger) return BigramCategory::Alternate;
+  if (first->row == second->row && first->column == second->column) return BigramCategory::SameKey;
+  if (first->finger == second->finger) return BigramCategory::SameFinger;
   return first->hand == second->hand ? BigramCategory::SameHand : BigramCategory::Alternate;
 }
 
-ErrorKind KeyboardLayout::classifyError(const std::string& text, int pos, char typed) {
+KeyRelation KeyboardLayout::relation(char32_t a, char32_t b, KeyboardLayoutId layout) {
+  if (a == ' ' || b == ' ') return KeyRelation::Space;
+  const auto first = position(a, layout), second = position(b, layout);
+  if (!first || !second) return KeyRelation::Unknown;
+  if (first->row == second->row && first->column == second->column) return KeyRelation::SameKey;
+  if (first->finger == second->finger) return KeyRelation::SameFinger;
+  if (adjacent(*first, *second)) return KeyRelation::Adjacent;
+  return first->hand == second->hand ? KeyRelation::SameHand : KeyRelation::CrossHand;
+}
+
+ErrorKind KeyboardLayout::classifyError(std::string_view text, int pos, char32_t typed, KeyboardLayoutId layout) {
   if (pos < 0 || static_cast<std::size_t>(pos) >= text.size()) return ErrorKind::Other;
-  const auto index = static_cast<std::size_t>(pos);
-  if (index + 1 < text.size() && typed == text[index + 1]) return ErrorKind::Ahead;
-  if (index > 0 && typed == text[index - 1]) return ErrorKind::Repeat;
-  const char target = text[index];
-  const auto* first = fingerOf(target);
-  const auto* second = fingerOf(typed);
-  if (!first || !second) return ErrorKind::Other;
-  if (first == second) return ErrorKind::SameFinger;
-  if (areAdjacent(target, typed)) return ErrorKind::Adjacent;
-  return first->hand == second->hand ? ErrorKind::SameHand : ErrorKind::CrossHand;
-}
-
-std::string KeyboardLayout::relationDescription(char target, char typed,
-                                                const std::optional<ConfusionMeta>& meta) {
-  std::string relation;
-  const auto* first = fingerOf(target);
-  const auto* second = fingerOf(typed);
-  if (target == ' ' || typed == ' ') relation = "空格节奏";
-  else if (first && second) {
-    if (first == second) relation = "同一手指";
-    else relation = first->hand == second->hand ? "同一只手" : "左右手混淆";
+  const auto i = static_cast<std::size_t>(pos);
+  if (i + 1 < text.size() && typed == static_cast<unsigned char>(text[i + 1])) return ErrorKind::Ahead;
+  if (i > 0 && typed == static_cast<unsigned char>(text[i - 1])) return ErrorKind::Repeat;
+  switch (relation(static_cast<unsigned char>(text[i]), typed, layout)) {
+    case KeyRelation::SameFinger: return ErrorKind::SameFinger;
+    case KeyRelation::Adjacent: return ErrorKind::Adjacent;
+    case KeyRelation::SameHand: return ErrorKind::SameHand;
+    case KeyRelation::CrossHand: return ErrorKind::CrossHand;
+    default: return ErrorKind::Other;
   }
-  if (meta && meta->n > 0 && static_cast<double>(meta->ahead) / meta->n >= 0.5) {
-    relation += relation.empty() ? "抢打" : " · 多为抢打";
-  }
-  return relation;
 }
 
-std::string KeyboardLayout::visibleChar(char c) {
-  if (c == ' ') return "空格";
-  if (c == '\b') return "回删";
-  return c ? std::string(1, c) : "";
-}
-
-std::string KeyboardLayout::encodeChar(char c) {
+std::string KeyboardLayout::encodeChar(char32_t c) {
   if (c == ' ') return "space";
   if (c == '\b') return "backspace";
-  return c ? std::string(1, c) : "";
+  return c ? utf8FromCodepoint(c) : "";
 }
 
 std::string KeyboardLayout::wordAt(const std::string& text, int pos) {
-  if (pos < 0 || static_cast<std::size_t>(pos) > text.size()) return "空格";
+  if (pos < 0 || static_cast<std::size_t>(pos) > text.size()) return "";
   auto first = static_cast<std::size_t>(pos);
   auto last = first;
   while (first > 0 && text[first - 1] != ' ') --first;
   while (last < text.size() && text[last] != ' ') ++last;
-  return last > first ? text.substr(first, last - first) : "空格";
+  return last > first ? text.substr(first, last - first) : "";
 }
 
 KeyboardPlatform KeyboardLayout::defaultPlatform() {
@@ -182,41 +204,16 @@ KeyboardPlatform KeyboardLayout::defaultPlatform() {
 #endif
 }
 
-const std::vector<std::vector<KeyCapSpec>>& KeyboardLayout::ansiRows(KeyboardPlatform platform) {
-  static const auto macRows = [] {
-    using Row = std::vector<KeyCapSpec>;
-    const auto append = [](Row& row, std::string_view keys) {
-      for (char key : keys) {
-        row.push_back({std::string(1, key), 1.0, true, "asdfjkl;"sv.find(key) != std::string_view::npos, key});
-      }
-    };
-    std::vector<Row> result(5);
-    append(result[0], "`1234567890-=");
-    result[0].push_back({"delete", 1.5});
-    result[1].push_back({"tab", 1.5});
-    append(result[1], "qwertyuiop[]\\");
-    result[2].push_back({"caps lock", 1.8});
-    append(result[2], "asdfghjkl;'");
-    result[2].push_back({"return", 1.8});
-    result[3].push_back({"shift", 2.3});
-    append(result[3], "zxcvbnm,./");
-    result[3].push_back({"shift", 2.3});
-    result[4] = {{"fn"}, {"⌃"}, {"⌥"}, {"⌘", 1.25}, {" ", 5.2, true, false, ' '},
-                 {"⌘", 1.25}, {"⌥"}, {"←"}, {"↑↓"}, {"→"}};
-    return result;
+const std::vector<std::vector<KeyCapSpec>>& KeyboardLayout::ansiRows(KeyboardPlatform platform,
+                                                                    KeyboardLayoutId layout) {
+  static const auto all = [] {
+    std::array<std::array<KeyCaps, 4>, 2> caps;
+    for (auto p : {KeyboardPlatform::MacOS, KeyboardPlatform::Windows}) {
+      for (std::size_t i = 0; i < kMaps.size(); ++i) caps[static_cast<std::size_t>(p)][i] = makeRows(p, i);
+    }
+    return caps;
   }();
-  static const auto windowsRows = [] {
-    auto result = macRows;
-    result[0].back().label = "Backspace";
-    result[1].front().label = "Tab";
-    result[2].front().label = "Caps";
-    result[2].back().label = "Enter";
-    result[3].front().label = result[3].back().label = "Shift";
-    result[4] = {{"Ctrl", 1.5}, {"Win", 1.25}, {"Alt", 1.25}, {"Space", 6.5, true, false, ' '},
-                 {"Alt", 1.25}, {"Fn", 1.25}, {"Ctrl", 1.5}};
-    return result;
-  }();
-  return platform == KeyboardPlatform::Windows ? windowsRows : macRows;
+  return all.at(static_cast<std::size_t>(platform)).at(static_cast<std::size_t>(layout));
 }
 
 } // namespace weakkey::core

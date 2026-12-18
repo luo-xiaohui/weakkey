@@ -10,12 +10,22 @@
 
 namespace weakkey::core {
 
+class HistoryCache;
+
 struct GeneratorContext {
   const AppSettings& settings;
   const std::vector<SessionRecord>& sessions;
   const AggregateStats& aggregate;
   const ImpactModel& impact;
   std::mt19937& rng;
+  HistoryCache* cache = nullptr;
+};
+
+struct CustomTextRequest {
+  std::string text;
+  bool preserveCase = true;
+  bool preservePunctuation = true;
+  bool normalizeWhitespace = true;
 };
 
 struct WordPiece {
@@ -68,6 +78,6 @@ class DrillSessionGenerator final : public ISessionGenerator {
 };
 
 // Factory helper returning polymorphic strategy instance
-std::unique_ptr<ISessionGenerator> createSessionGenerator(Mode mode);
+std::unique_ptr<ISessionGenerator> createSessionGenerator(Mode mode, CustomTextRequest request = {});
 
 } // namespace weakkey::core

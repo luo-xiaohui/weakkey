@@ -2,15 +2,13 @@
 
 #include "core/metrics_engine.hpp"
 #include "core/word_bank.hpp"
+#include "core/training_policy.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <iomanip>
 #include <limits>
-#include <locale>
 #include <optional>
 #include <span>
-#include <sstream>
 
 namespace weakkey::core {
 namespace {
@@ -37,16 +35,6 @@ std::optional<FocusMetrics> findFocus(Mode mode, const ImpactModel& impact, cons
   return FocusMetrics{x.n, x.impact, x.excess, x.exLatSigned, x.exErr};
 }
 
-std::string fixed(double number, int decimals) {
-  if (!std::isfinite(number)) return "0";
-  const double scale = std::pow(10.0, decimals);
-  const double rounded = std::round(number * scale) / scale;
-  std::ostringstream out;
-  out.imbue(std::locale::classic());
-  out << std::fixed << std::setprecision(decimals) << rounded;
-  return out.str();
-}
-
 int paceAsInt(double pace) {
   return static_cast<int>(std::clamp(std::round(pace), 0.0,
                                      static_cast<double>(std::numeric_limits<int>::max())));
@@ -55,6 +43,7 @@ int paceAsInt(double pace) {
 } // namespace
 
 std::vector<RankedImpact> AdaptiveEngine::rankImpact(Mode mode, const ImpactModel& impact) {
+  if (mode == Mode::Custom) return {};
   const auto& bank = WordBank::instance();
   std::vector<RankedImpact> ranked;
   if (mode == Mode::Letter) {
@@ -71,13 +60,15 @@ std::vector<RankedImpact> AdaptiveEngine::rankImpact(Mode mode, const ImpactMode
     }
   }
   std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
-    return a.impact > b.impact;
+    return a.impact != b.impact ? a.impact > b.impact : a.key < b.key;
   });
   return ranked;
 }
 
 std::map<std::string, FocusItemStatus> AdaptiveEngine::computeFocusStatus(
-    Mode mode, const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact) {
+    Mode mode, const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact, HistoryCache* cache) {
+  if (mode == Mode::Custom) return {};
+  if (cache) cache->sync(sessions);
   std::vector<std::size_t> modeSessions;
   struct Run {
     std::size_t start = 0;
@@ -86,7 +77,7 @@ std::map<std::string, FocusItemStatus> AdaptiveEngine::computeFocusStatus(
   std::map<std::string, Run> runs;
   for (std::size_t i = 0; i < sessions.size(); ++i) {
     const auto& session = sessions[i];
-    if (session.drill || session.mode != mode) continue;
+    if (!trainingPolicy(session).contributesRotation || session.mode != mode) continue;
     const auto index = modeSessions.size();
     modeSessions.push_back(i);
     for (const auto& key : session.focus) {
@@ -98,7 +89,8 @@ std::map<std::string, FocusItemStatus> AdaptiveEngine::computeFocusStatus(
     }
   }
 
-  std::map<std::size_t, ImpactModel> baselines;
+  std::map<std::size_t, ImpactModel> local;
+  auto& baselines = cache ? cache->prefixes_ : local;
   std::map<std::string, FocusItemStatus> result;
   for (const auto& [key, run] : runs) {
     const auto end = modeSessions[run.start];
@@ -140,8 +132,8 @@ std::map<std::string, FocusItemStatus> AdaptiveEngine::computeFocusStatus(
 }
 
 std::vector<std::string> AdaptiveEngine::selectAutoFocus(
-    Mode mode, const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact) {
-  const auto statuses = computeFocusStatus(mode, sessions, currentImpact);
+    Mode mode, const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact, HistoryCache* cache) {
+  const auto statuses = computeFocusStatus(mode, sessions, currentImpact, cache);
   const auto ranked = rankImpact(mode, currentImpact);
   const auto limit = mode == Mode::Letter ? 3U : 4U;
   std::vector<std::string> focus;
@@ -155,35 +147,22 @@ std::vector<std::string> AdaptiveEngine::selectAutoFocus(
   return focus;
 }
 
-std::map<std::string, std::string> AdaptiveEngine::explainFocus(
+std::map<std::string, FocusExplanation> AdaptiveEngine::explainFocus(
     Mode mode, const std::vector<std::string>& focus, bool manual,
-    const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact) {
-  const auto statuses = computeFocusStatus(mode, sessions, currentImpact);
-  std::map<std::string, std::string> result;
+    const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact, HistoryCache* cache) {
+  const auto statuses = computeFocusStatus(mode, sessions, currentImpact, cache);
+  std::map<std::string, FocusExplanation> result;
+  if (mode == Mode::Custom) return result;
   for (const auto& key : focus) {
-    auto& text = result[key];
-    const auto append = [&text](const std::string& part) {
-      if (!text.empty()) text += " · ";
-      text += part;
-    };
-    if (manual) append("手动指定");
+    auto& explanation = result[key];
+    explanation.manual = manual;
     if (const auto item = findFocus(mode, currentImpact, key); item && item->n >= 1) {
-      if (item->exLatSigned) {
-        const auto delta = *item->exLatSigned;
-        append(std::string("耗时比同类") + (delta >= 0.0 ? "慢 " : "快 ") +
-               fixed(std::abs(delta), 0) + " ms");
-      }
-      if (item->exErr >= 2.0) append("出错折算 +" + fixed(item->exErr, 0) + " ms");
-      append("每千词可省 " + fixed(item->impact / 1000.0, 1) + " 秒");
-    } else {
-      append("还没有足够的数据");
+      explanation.latencyDeltaMs = item->exLatSigned;
+      explanation.errorCostMs = item->exErr;
+      explanation.secondsPerThousandWords = std::isfinite(item->impact) ? item->impact / 1000.0 : 0;
     }
     const auto it = statuses.find(key);
-    if (it != statuses.end() && it->second.since == 0) {
-      append("已连续练了 " + std::to_string(it->second.run) + " 组");
-    } else {
-      append("这组新选上");
-    }
+    if (it != statuses.end() && it->second.since == 0) explanation.consecutiveSessions = it->second.run;
   }
   return result;
 }
@@ -199,7 +178,7 @@ int AdaptiveEngine::computeAutoPace(
   std::vector<Sample> all, same, paced;
   for (const auto& session : sessions) {
     const auto it = summaries.find(session.id);
-    if (session.drill || it == summaries.end()) continue;
+    if (!trainingPolicy(session).contributesPace || it == summaries.end()) continue;
     const Sample sample{session, it->second};
     all.push_back(sample);
     if (session.mode != mode) continue;

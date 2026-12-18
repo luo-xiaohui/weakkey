@@ -20,19 +20,22 @@ struct DetailPoint {
   int err = 0;
   std::optional<double> meanLatMs;
   double errRate = 0.0;
+  bool operator==(const DetailPoint&) const = default;
 };
 
 struct SlowWordEntry {
   std::string word;
   double meanLatMs = 0.0;
   int n = 0;
+  bool operator==(const SlowWordEntry&) const = default;
 };
 
 struct ConfusionEntry {
   char expected = '\0';
-  char typed = '\0';
+  char32_t typed = '\0';
   ErrorKind kind = ErrorKind::Other;
   int count = 0;
+  bool operator==(const ConfusionEntry&) const = default;
 };
 
 struct ItemDetailReport {
@@ -40,12 +43,28 @@ struct ItemDetailReport {
   std::string key;
   std::vector<DetailPoint> history;
   std::vector<std::pair<std::string, double>> topSlowBigrams; // for letter: incoming bigrams
-  std::vector<std::pair<std::string, int>> topConfusions;
+  std::vector<std::pair<ConfusionKey, int>> topConfusions;
   std::vector<SlowWordEntry> topSlowWords;
   std::vector<ConfusionEntry> confusions;
+  bool operator==(const ItemDetailReport&) const = default;
 };
 
 using ItemDetail = ItemDetailReport;
+
+// IDs identify immutable completed sessions. Clear after replacing an existing ID.
+class HistoryCache {
+ public:
+  void sync(std::span<const SessionRecord> sessions);
+  void clear();
+  const auto& summaries() const { return summaries_; }
+  std::size_t prefixCount() const { return prefixes_.size(); }
+
+ private:
+  friend class AdaptiveEngine;
+  std::unordered_map<std::string, SessionSummary> summaries_;
+  std::vector<std::string> ids_;
+  std::map<std::size_t, ImpactModel> prefixes_;
+};
 
 class MetricsEngine {
  public:

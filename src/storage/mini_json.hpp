@@ -44,7 +44,9 @@ class Value {
 };
 
 // Throws std::runtime_error on malformed input, with the byte offset in the message.
-Value parse(std::string_view text);
+// Called before allocating each array element, with depth, member name and index.
+using ArrayGuard = std::function<void(std::size_t, std::string_view, std::size_t)>;
+Value parse(std::string_view text, const ArrayGuard& guard = {});
 std::string stringify(const Value& value, int indent = 0);
 std::string formatNumber(double number);
 

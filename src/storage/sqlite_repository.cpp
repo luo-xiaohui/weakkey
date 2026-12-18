@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <unordered_set>
+#include <tuple>
 #include <utility>
 
 namespace weakkey::storage {
@@ -66,7 +67,11 @@ AppSettings readSettings(const Value& value) {
     const auto* entry = value.find(key);
     return entry && entry->boolean() ? *entry->boolean() : fallback;
   };
-  settings.mode = modeFromString(text("mode", modeToString(settings.mode)));
+  const auto mode = tryParseMode(text("mode", modeToString(settings.mode)));
+  const auto layout = tryParseLayout(text("layout", "qwerty"));
+  if (!mode || !layout) throw std::invalid_argument("Invalid settings mode or layout");
+  settings.mode = *mode;
+  settings.layout = *layout;
   settings.len = readInt(value.find("len"), settings.len);
   settings.targetAcc = readInt(value.find("target"), settings.targetAcc);
   settings.highlightFocus = flag("hl", settings.highlightFocus);
@@ -78,7 +83,11 @@ AppSettings readSettings(const Value& value) {
     settings.manualLetter = readStringArray(manual->find("letter"));
     settings.manualBigram = readStringArray(manual->find("bigram"));
   }
-  settings.range = text("range", settings.range);
+  const auto range = text("statsRange", text("range", "all"));
+  if (range == "7d") settings.statsRange = StatsRange::Last7Days;
+  else if (range == "10") settings.statsRange = StatsRange::Last10Sessions;
+  else if (range == "30") settings.statsRange = StatsRange::Last30Sessions;
+  else settings.statsRange = tryParseStatsRange(range).value_or(StatsRange::All);
   settings.statsMode = text("smode", settings.statsMode);
   settings.statsTab = text("tab", settings.statsTab);
   settings.minBigramN = readInt(value.find("minBigramN"), settings.minBigramN);
@@ -117,6 +126,7 @@ void bindSession(SqliteStmt& stmt, const SessionRecord& session) {
   bindOptional(stmt, 10, session.pace);
   bindOptional(stmt, 11, session.paceKeep);
   stmt.bind(12, session.pos);
+  stmt.bind(13, layoutToString(session.layout));
 }
 
 class SessionWriter {
@@ -125,12 +135,12 @@ class SessionWriter {
       : db_(db), replaceEntries_(replaceEntries),
         session_(db, std::string(
             "INSERT INTO sessions(id, mode, started_at_ms, text, parts, focus, cold, manual, drill, "
-            "pace, pace_keep, pos) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ") +
+            "pace, pace_keep, pos, layout) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ") +
             (replaceEntries ?
              "ON CONFLICT(id) DO UPDATE SET mode=excluded.mode, started_at_ms=excluded.started_at_ms, "
              "text=excluded.text, parts=excluded.parts, focus=excluded.focus, cold=excluded.cold, "
              "manual=excluded.manual, drill=excluded.drill, pace=excluded.pace, "
-             "pace_keep=excluded.pace_keep, pos=excluded.pos" : "ON CONFLICT(id) DO NOTHING")),
+             "pace_keep=excluded.pace_keep, pos=excluded.pos, layout=excluded.layout" : "ON CONFLICT(id) DO NOTHING")),
         removeEvents_(db, "DELETE FROM keystrokes WHERE session_id = ?"),
         event_(db, "INSERT INTO keystrokes(session_id, seq, pos, target, typed, ok, first_try, "
                    "is_backspace, dt_ms, lat_ms, ts_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)") {}
@@ -153,7 +163,8 @@ class SessionWriter {
       event_.bind(2, sequence++);
       event_.bind(3, event.pos);
       event_.bind(4, static_cast<unsigned char>(event.target));
-      event_.bind(5, static_cast<unsigned char>(event.typed));
+      if (!isUnicodeScalar(event.typed)) throw std::runtime_error("Invalid keystroke scalar");
+      event_.bind(5, static_cast<int>(event.typed));
       event_.bind(6, event.ok);
       event_.bind(7, event.firstTry);
       event_.bind(8, event.isBackspace);
@@ -174,6 +185,133 @@ class SessionWriter {
   SqliteStmt event_;
 };
 
+std::vector<SessionRecord> readRows(SqliteStmt& stmt) {
+  std::vector<SessionRecord> sessions;
+  while (stmt.step()) {
+    if (auto id = stmt.columnText(0); sessions.empty() || sessions.back().id != id) {
+      auto& record = sessions.emplace_back();
+      record.id = std::move(id);
+      const auto mode = tryParseMode(stmt.columnText(1));
+      const auto layout = tryParseLayout(stmt.columnText(22));
+      if (!mode || !layout) throw std::runtime_error("Unknown session mode or layout");
+      record.mode = *mode;
+      record.layout = *layout;
+      record.startedAtMs = stmt.columnInt64(2);
+      record.text = stmt.columnText(3);
+      record.parts = stmt.columnText(4);
+      try {
+        const auto focus = json::parse(stmt.columnText(5));
+        record.focus = readStringArray(&focus);
+      } catch (const std::runtime_error&) {
+        // Keep the session and its keystrokes with an empty focus list.
+      }
+      record.cold = stmt.columnInt(6) != 0;
+      record.manual = stmt.columnInt(7) != 0;
+      record.drill = stmt.columnInt(8) != 0;
+      record.pace = optionalColumn(stmt, 9);
+      record.paceKeep = optionalColumn(stmt, 10);
+      record.pos = stmt.columnInt(11);
+    }
+    if (!stmt.isNull(12)) {
+      const auto typed = stmt.columnInt64(15);
+      if (typed < 0 || typed > 0x10ffff || !isUnicodeScalar(static_cast<char32_t>(typed))) {
+        throw std::runtime_error("Invalid stored keystroke scalar");
+      }
+      sessions.back().events.push_back({stmt.columnInt(13), static_cast<char>(stmt.columnInt(14)),
+          static_cast<char32_t>(typed), stmt.columnInt(16) != 0, stmt.columnInt(17) != 0,
+          stmt.columnInt(18) != 0, stmt.columnDouble(19), optionalColumn(stmt, 20), stmt.columnDouble(21)});
+    }
+  }
+  return sessions;
+}
+
+constexpr auto kSelect = R"sql(
+    SELECT s.id, s.mode, s.started_at_ms, s.text, s.parts, s.focus, s.cold, s.manual,
+           s.drill, s.pace, s.pace_keep, s.pos,
+           k.seq, k.pos, k.target, k.typed, k.ok, k.first_try, k.is_backspace, k.dt_ms, k.lat_ms, k.ts_ms, s.layout
+    FROM sessions s LEFT JOIN keystrokes k ON k.session_id = s.id
+  )sql";
+const auto kLoad = std::string(kSelect) + " ORDER BY s.started_at_ms ASC, s.id ASC, k.seq ASC";
+const auto kLookup = std::string(kSelect) + " WHERE s.id = ? ORDER BY k.seq ASC";
+
+constexpr auto kSaveSettings = "INSERT INTO settings(key, value) VALUES('app', ?) "
+                               "ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+
+std::int64_t scalar(const SqliteDb& db, std::string_view sql) {
+  SqliteStmt stmt(db, sql);
+  if (!stmt.step()) throw std::runtime_error("Missing SQLite scalar");
+  return stmt.columnInt64(0);
+}
+
+struct Column {
+  const char* name;
+  const char* type;
+  int primaryKey = 0;
+  bool required = true;
+};
+
+void validateColumns(const SqliteDb& db, const std::string& table, std::initializer_list<Column> expected) {
+  SqliteStmt info(db, "PRAGMA table_info(" + table + ")");
+  std::unordered_set<std::string> found;
+  while (info.step()) {
+    const auto name = info.columnText(1);
+    const auto it = std::find_if(expected.begin(), expected.end(), [&](const Column& c) { return name == c.name; });
+    if (it == expected.end()) {
+      if (info.columnInt(5) || (info.columnInt(3) && info.isNull(4))) {
+        throw std::runtime_error("Unsupported required column " + table + "." + name);
+      }
+      continue;
+    }
+    if (info.columnText(2) != it->type || info.columnInt(5) != it->primaryKey ||
+        (info.columnInt(3) != 0) != it->required) {
+      throw std::runtime_error("Incompatible column " + table + "." + name);
+    }
+    found.insert(name);
+  }
+  for (const auto& c : expected) {
+    if (!found.contains(c.name)) throw std::runtime_error("Missing column " + table + "." + c.name);
+  }
+}
+
+void validateSchema(const SqliteDb& db) {
+  validateColumns(db, "sessions", {
+      {"id", "TEXT", 1}, {"mode", "TEXT"}, {"started_at_ms", "INTEGER"}, {"text", "TEXT"},
+      {"parts", "TEXT"}, {"focus", "TEXT"}, {"cold", "INTEGER"}, {"manual", "INTEGER"},
+      {"drill", "INTEGER"}, {"pace", "REAL", 0, false}, {"pace_keep", "REAL", 0, false},
+      {"pos", "INTEGER"}, {"layout", "TEXT"}});
+  validateColumns(db, "keystrokes", {
+      {"session_id", "TEXT", 1}, {"seq", "INTEGER", 2}, {"pos", "INTEGER"}, {"target", "INTEGER"},
+      {"typed", "INTEGER"}, {"ok", "INTEGER"}, {"first_try", "INTEGER"}, {"is_backspace", "INTEGER"},
+      {"dt_ms", "REAL"}, {"lat_ms", "REAL", 0, false}, {"ts_ms", "REAL"}});
+  validateColumns(db, "settings", {{"key", "TEXT", 1}, {"value", "TEXT"}});
+  SqliteStmt fk(db, "PRAGMA foreign_key_list(keystrokes)");
+  if (!fk.step() || fk.columnText(2) != "sessions" || fk.columnText(3) != "session_id" ||
+      fk.columnText(4) != "id" || fk.columnText(6) != "CASCADE" || fk.step()) {
+    throw std::runtime_error("Incompatible keystrokes foreign key");
+  }
+  // Prepare the same SQL used at runtime, including both ON CONFLICT paths.
+  SqliteStmt load(db, kLoad);
+  SqliteStmt lookup(db, kLookup);
+  SqliteStmt settings(db, kSaveSettings);
+  SqliteStmt remove(db, "DELETE FROM sessions WHERE id = ?");
+  SessionWriter replace(db, true);
+  SessionWriter append(db, false);
+}
+
+void snapshotV1(const SqliteDb& source) {
+  const auto* filename = sqlite3_db_filename(source.handle(), "main");
+  if (!filename || !*filename) return;
+  SqliteDb target(std::string(filename) + ".v1-backup");
+  auto* backup = sqlite3_backup_init(target.handle(), "main", source.handle(), "main");
+  if (!backup) throw std::runtime_error("Cannot start SQLite backup: " + std::string(sqlite3_errmsg(target.handle())));
+  const int step = sqlite3_backup_step(backup, -1);
+  const int finish = sqlite3_backup_finish(backup);
+  target.check(finish, "Finish SQLite backup");
+  if (step != SQLITE_DONE || scalar(target, "PRAGMA user_version") != 1) {
+    throw std::runtime_error("Incomplete SQLite v1 backup");
+  }
+}
+
 } // namespace
 
 json::Value settingsToJson(const AppSettings& settings) {
@@ -183,7 +321,8 @@ json::Value settingsToJson(const AppSettings& settings) {
       {"heat", heatName(settings.heatMode)},
       {"manual", Value::Object{{"letter", stringArray(settings.manualLetter)},
                                {"bigram", stringArray(settings.manualBigram)}}},
-      {"range", settings.range}, {"smode", settings.statsMode}, {"tab", settings.statsTab},
+      {"statsRange", statsRangeToString(settings.statsRange)}, {"layout", layoutToString(settings.layout)},
+      {"smode", settings.statsMode}, {"tab", settings.statsTab},
       {"minBigramN", settings.minBigramN}, {"basis", settings.basis}, {"look", settings.lookahead},
       {"paceOn", settings.paceOn}, {"paceLock", settings.paceLock ? Value(*settings.paceLock) : Value{}},
       {"theme", themeName(settings.theme)}, {"backupTs", settings.backupTsMs}};
@@ -192,7 +331,7 @@ json::Value settingsToJson(const AppSettings& settings) {
 std::vector<SessionRecord> InMemorySessionRepository::loadAllSessions() {
   auto result = sessions_;
   std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
-    return a.startedAtMs < b.startedAtMs;
+    return std::tie(a.startedAtMs, a.id) < std::tie(b.startedAtMs, b.id);
   });
   return result;
 }
@@ -205,14 +344,21 @@ void InMemorySessionRepository::saveSession(const SessionRecord& session) {
   else *it = session;
 }
 
-int InMemorySessionRepository::saveSessions(const std::vector<SessionRecord>& sessions) {
+std::vector<std::string> InMemorySessionRepository::insertSessions(
+    const std::vector<SessionRecord>& sessions, const DuplicateHandler& onDuplicate) {
+  std::vector<std::string> added;
   auto merged = sessions_;
-  std::unordered_set<std::string> ids;
-  for (const auto& session : merged) ids.insert(session.id);
+  std::unordered_map<std::string, std::size_t> ids;
+  for (std::size_t i = 0; i < merged.size(); ++i) ids.emplace(merged[i].id, i);
   for (const auto& session : sessions) {
-    if (ids.insert(session.id).second) merged.push_back(session);
+    const auto [it, inserted] = ids.try_emplace(session.id, merged.size());
+    if (inserted) {
+      merged.push_back(session);
+      added.push_back(session.id);
+    } else if (onDuplicate) {
+      onDuplicate(merged[it->second], session);
+    }
   }
-  const auto added = static_cast<int>(merged.size() - sessions_.size());
   sessions_.swap(merged);
   return added;
 }
@@ -241,7 +387,7 @@ void SqliteSessionRepository::initializeSchema() {
     SqliteStmt version(*db_, "PRAGMA user_version");
     if (!version.step()) throw std::runtime_error("Cannot read SQLite user_version");
     const int current = version.columnInt(0);
-    if (current < 0 || current > 1) {
+    if (current < 0 || current > 2) {
       throw std::runtime_error("Unsupported SQLite schema version: " + std::to_string(current));
     }
     return current;
@@ -255,22 +401,19 @@ void SqliteSessionRepository::initializeSchema() {
       throw std::runtime_error("Cannot enable SQLite WAL, journal_mode: " + mode);
     }
   }
-  if (current == 1) return;
-  SqliteTransaction transaction(*db_);
-  if (schemaVersion() == 1) return;
-  {
-    SqliteStmt info(*db_, "PRAGMA table_info(sessions)");
-    std::unordered_set<std::string> columns;
-    while (info.step()) columns.insert(info.columnText(1));
-    if (!columns.empty()) {
-      for (const char* required : {"id", "mode", "started_at_ms", "text", "parts", "focus",
-                                   "cold", "manual", "drill", "pace", "pace_keep", "pos"}) {
-        if (!columns.contains(required)) {
-          throw std::runtime_error(std::string("Incompatible SQLite v0 sessions table: missing column ") + required);
-        }
-      }
-    }
+  if (current == 2) {
+    validateSchema(*db_);
+    return;
   }
+  const auto revision = scalar(*db_, "PRAGMA data_version");
+  if (current == 1) snapshotV1(*db_);
+  SqliteTransaction transaction(*db_);
+  if (schemaVersion() != current || revision != scalar(*db_, "PRAGMA data_version")) {
+    throw std::runtime_error("Database changed during schema migration");
+  }
+  const auto existing = scalar(*db_, "SELECT count(*) FROM sqlite_master WHERE type='table' "
+                                     "AND name IN ('sessions','keystrokes')");
+  if (current == 1 && existing != 2) throw std::runtime_error("Incomplete SQLite v1 schema");
   db_->exec(R"sql(
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY NOT NULL,
@@ -306,48 +449,27 @@ void SqliteSessionRepository::initializeSchema() {
       value TEXT NOT NULL
     ) WITHOUT ROWID;
   )sql");
-  db_->exec("PRAGMA user_version = 1");
+  const auto counts = [&] {
+    return std::pair{scalar(*db_, "SELECT count(*) FROM sessions"),
+                     scalar(*db_, "SELECT count(*) FROM keystrokes")};
+  };
+  const auto before = counts();
+  if (current == 1 || !scalar(*db_, "SELECT count(*) FROM pragma_table_info('sessions') WHERE name='layout'")) {
+    db_->exec("ALTER TABLE sessions ADD COLUMN layout TEXT NOT NULL DEFAULT 'qwerty'");
+  }
+  validateSchema(*db_);
+  if (existing == 1) throw std::runtime_error("Incomplete SQLite v0 sessions/keystrokes schema");
+  SqliteStmt orphan(*db_, "PRAGMA foreign_key_check(keystrokes)");
+  if (orphan.step()) throw std::runtime_error("Orphaned SQLite keystrokes");
+  if (counts() != before) throw std::runtime_error("SQLite migration changed record counts");
+  db_->exec("PRAGMA user_version = 2");
   transaction.commit();
 }
 
 std::vector<SessionRecord> SqliteSessionRepository::loadAllSessions() {
   const auto lock = db_->lockConnection();
-  SqliteStmt stmt(*db_, R"sql(
-    SELECT s.id, s.mode, s.started_at_ms, s.text, s.parts, s.focus, s.cold, s.manual,
-           s.drill, s.pace, s.pace_keep, s.pos,
-           k.seq, k.pos, k.target, k.typed, k.ok, k.first_try, k.is_backspace, k.dt_ms, k.lat_ms, k.ts_ms
-    FROM sessions s LEFT JOIN keystrokes k ON k.session_id = s.id
-    ORDER BY s.started_at_ms, s.rowid, k.seq
-  )sql");
-  std::vector<SessionRecord> sessions;
-  while (stmt.step()) {
-    if (auto id = stmt.columnText(0); sessions.empty() || sessions.back().id != id) {
-      auto& record = sessions.emplace_back();
-      record.id = std::move(id);
-      record.mode = modeFromString(stmt.columnText(1));
-      record.startedAtMs = stmt.columnInt64(2);
-      record.text = stmt.columnText(3);
-      record.parts = stmt.columnText(4);
-      try {
-        const auto focus = json::parse(stmt.columnText(5));
-        record.focus = readStringArray(&focus);
-      } catch (const std::runtime_error&) {
-        // Keep the session and its keystrokes with an empty focus list.
-      }
-      record.cold = stmt.columnInt(6) != 0;
-      record.manual = stmt.columnInt(7) != 0;
-      record.drill = stmt.columnInt(8) != 0;
-      record.pace = optionalColumn(stmt, 9);
-      record.paceKeep = optionalColumn(stmt, 10);
-      record.pos = stmt.columnInt(11);
-    }
-    if (!stmt.isNull(12)) {
-      sessions.back().events.push_back({stmt.columnInt(13), static_cast<char>(stmt.columnInt(14)),
-          static_cast<char>(stmt.columnInt(15)), stmt.columnInt(16) != 0, stmt.columnInt(17) != 0,
-          stmt.columnInt(18) != 0, stmt.columnDouble(19), optionalColumn(stmt, 20), stmt.columnDouble(21)});
-    }
-  }
-  return sessions;
+  SqliteStmt stmt(*db_, kLoad);
+  return readRows(stmt);
 }
 
 void SqliteSessionRepository::saveSession(const SessionRecord& session) {
@@ -357,13 +479,24 @@ void SqliteSessionRepository::saveSession(const SessionRecord& session) {
   transaction.commit();
 }
 
-int SqliteSessionRepository::saveSessions(const std::vector<SessionRecord>& sessions) {
+std::vector<std::string> SqliteSessionRepository::insertSessions(
+    const std::vector<SessionRecord>& sessions, const DuplicateHandler& onDuplicate) {
   const auto lock = db_->lockConnection();
   SqliteTransaction transaction(*db_);
   SessionWriter writer(*db_, false);
-  int inserted = 0;
+  std::vector<std::string> inserted;
+  std::optional<SqliteStmt> lookup;
   for (const auto& session : sessions) {
-    if (writer.write(session)) ++inserted;
+    if (writer.write(session)) {
+      inserted.push_back(session.id);
+    } else if (onDuplicate) {
+      if (!lookup) lookup.emplace(*db_, kLookup);
+      lookup->bind(1, session.id);
+      const auto existing = readRows(*lookup);
+      lookup->reset();
+      if (existing.size() != 1) throw std::runtime_error("Missing duplicate session");
+      onDuplicate(existing.front(), session);
+    }
   }
   transaction.commit();
   return inserted;
@@ -392,8 +525,7 @@ AppSettings SqliteSessionRepository::loadSettings() {
 
 void SqliteSessionRepository::saveSettings(const AppSettings& settings) {
   const auto lock = db_->lockConnection();
-  SqliteStmt stmt(*db_, "INSERT INTO settings(key, value) VALUES('app', ?) "
-                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+  SqliteStmt stmt(*db_, kSaveSettings);
   stmt.bind(1, json::stringify(settingsToJson(settings)));
   stmt.step();
 }

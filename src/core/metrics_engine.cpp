@@ -2,6 +2,7 @@
 
 #include "core/keyboard_layout.hpp"
 #include "core/word_bank.hpp"
+#include "core/training_policy.hpp"
 
 #include <algorithm>
 #include <array>
@@ -62,6 +63,29 @@ bool matchesSwap(const KeystrokeEvent& event, char next, ErrorKind kind) {
 
 } // namespace
 
+void HistoryCache::clear() {
+  summaries_.clear();
+  ids_.clear();
+  prefixes_.clear();
+}
+
+void HistoryCache::sync(std::span<const SessionRecord> sessions) {
+  std::size_t common = 0;
+  while (common < ids_.size() && common < sessions.size() && ids_[common] == sessions[common].id) ++common;
+  if (common == ids_.size() && common == sessions.size()) return;
+  prefixes_.erase(prefixes_.upper_bound(common), prefixes_.end());
+  if (common < ids_.size()) {
+    std::unordered_set<std::string_view> retained;
+    for (const auto& session : sessions) retained.insert(session.id);
+    std::erase_if(summaries_, [&](const auto& item) { return !retained.contains(item.first); });
+  }
+  ids_.resize(common);
+  for (const auto& session : sessions.subspan(common)) {
+    if (!summaries_.contains(session.id)) summaries_.emplace(session.id, MetricsEngine::computeSummary(session));
+    ids_.push_back(session.id);
+  }
+}
+
 bool MetricsEngine::isInWordTransition(char previous, char target) {
   return isLowerLetter(previous) && isLowerLetter(target);
 }
@@ -108,6 +132,7 @@ AggregateStats MetricsEngine::aggregate(const std::vector<SessionRecord>& sessio
   int errors = 0, latN = 0, startN = 0;
   double latSum = 0.0, startSum = 0.0;
   for (const auto& session : sessions) {
+    if (!trainingPolicy(session).contributesImpact) continue;
     FirstTryPositions positions(session);
     for (const auto& event : session.events) {
       if (event.isBackspace) continue;
@@ -115,12 +140,13 @@ AggregateStats MetricsEngine::aggregate(const std::vector<SessionRecord>& sessio
       const char prev = charAt(session.text, event.pos - 1);
       const char next = charAt(session.text, event.pos + 1);
       const auto kind = event.ok ? ErrorKind::Other :
-          KeyboardLayout::classifyError(session.text, event.pos, event.typed);
+          KeyboardLayout::classifyError(session.text, event.pos, event.typed, session.layout);
       if (!event.ok) {
-        const std::string key{target, '>', event.typed};
+        const ConfusionKey key{target, event.typed};
         ++result.confusions[key];
         auto& meta = result.confMeta[key];
         ++meta.n;
+        ++meta.relations[KeyboardLayout::relation(static_cast<unsigned char>(target), event.typed, session.layout)];
         if (kind == ErrorKind::Ahead) ++meta.ahead;
       }
       if (!event.firstTry) continue;
@@ -150,9 +176,7 @@ AggregateStats MetricsEngine::aggregate(const std::vector<SessionRecord>& sessio
         ++result.errorKinds[kind];
         auto& examples = result.errorExamples[kind];
         if (examples.size() == 6) examples.erase(examples.begin());
-        examples.push_back(KeyboardLayout::wordAt(session.text, event.pos) + "：" +
-                           KeyboardLayout::visibleChar(target) + "→" +
-                           KeyboardLayout::visibleChar(event.typed));
+        examples.push_back({KeyboardLayout::wordAt(session.text, event.pos), target, event.typed, session.layout});
       }
       if (!event.ok || !event.latMs || *event.latMs >= kLatencyCapMs) continue;
 
@@ -194,13 +218,13 @@ SessionSummary MetricsEngine::computeSummary(const SessionRecord& session) {
       ++result.backspaces;
       continue;
     }
-    const bool probe = charAt(session.parts, event.pos) == 'p';
+    const bool probe = trainingPolicy(session).contributesProbe && charAt(session.parts, event.pos) == 'p';
     if (probe) ++probeKeys;
     ++result.keys;
     if (!event.ok) {
       streak = 0;
       if (event.firstTry) {
-        ++result.kinds[KeyboardLayout::classifyError(session.text, event.pos, event.typed)];
+        ++result.kinds[KeyboardLayout::classifyError(session.text, event.pos, event.typed, session.layout)];
       }
       continue;
     }
@@ -223,7 +247,7 @@ SessionSummary MetricsEngine::computeSummary(const SessionRecord& session) {
     const char prev = charAt(session.text, event.pos - 1);
     if (isInWordTransition(prev, event.target)) {
       inWord.push_back(latency);
-      inPairs.emplace_back(latency, KeyboardLayout::bigramCategory(prev, event.target));
+      inPairs.emplace_back(latency, KeyboardLayout::bigramCategory(prev, event.target, session.layout));
     } else if (isLowerLetter(event.target) && prev == ' ') {
       startSum += latency;
       ++result.startN;
@@ -324,19 +348,21 @@ ImpactModel MetricsEngine::computeImpact(std::span<const SessionRecord> sessions
   ImpactModel result;
   std::array<CategorySamples, kCategories.size()> categorySamples;
   std::vector<std::string> bigramOrder;
+  std::map<std::string, std::map<Category, double>> latencyWeights;
   double inSum = 0.0, inWeight = 0.0, errorSum = 0.0, errorWeight = 0.0;
-  const auto getBigram = [&](char a, char b) -> BigramImpact& {
+  const auto getBigram = [&](char a, char b, Category cat) -> BigramImpact& {
     auto [it, inserted] = result.bigrams.try_emplace(std::string{a, b});
     if (inserted) {
       bigramOrder.push_back(it->first);
       it->second.key = it->first;
-      it->second.cat = KeyboardLayout::bigramCategory(a, b);
+      it->second.cat = cat;
     }
     return it->second;
   };
-  for (std::size_t i = 0; i < sessions.size(); ++i) {
-    const auto& session = sessions[i];
-    const double weight = std::pow(0.5, static_cast<double>(sessions.size() - 1 - i) / kHalfLifeSessions);
+  const auto history = filterAdaptiveHistory(sessions);
+  for (std::size_t i = 0; i < history.size(); ++i) {
+    const auto& session = *history[i];
+    const double weight = std::pow(0.5, static_cast<double>(history.size() - 1 - i) / kHalfLifeSessions);
     FirstTryPositions positions(session);
     std::unordered_set<int> errorPositions;
     for (const auto& event : session.events) {
@@ -346,22 +372,25 @@ ImpactModel MetricsEngine::computeImpact(std::span<const SessionRecord> sessions
       if (event.isBackspace) continue;
       const char prev = charAt(session.text, event.pos - 1), target = event.target;
       if (!isInWordTransition(prev, target)) continue;
-      const auto category = KeyboardLayout::bigramCategory(prev, target);
+      const auto category = KeyboardLayout::bigramCategory(prev, target, session.layout);
       auto& samples = categorySamples[static_cast<std::size_t>(category)];
       if (event.firstTry) {
-        auto& bigram = getBigram(prev, target);
+        auto& bigram = getBigram(prev, target, category);
         bigram.n += weight;
+        bigram.categoryWeights[category] += weight;
         samples.n += weight;
         if (!event.ok) {
           const char next = charAt(session.text, event.pos + 1);
-          const auto kind = KeyboardLayout::classifyError(session.text, event.pos, event.typed);
+          const auto kind = KeyboardLayout::classifyError(session.text, event.pos, event.typed, session.layout);
           if (matchesSwap(event, next, kind)) {
-            auto& outgoing = getBigram(target, next);
-            auto& swappedSamples = categorySamples[static_cast<std::size_t>(outgoing.cat)];
+            const auto outgoingCategory = KeyboardLayout::bigramCategory(target, next, session.layout);
+            auto& outgoing = getBigram(target, next, outgoingCategory);
+            auto& swappedSamples = categorySamples[static_cast<std::size_t>(outgoingCategory)];
             outgoing.err += weight;
             swappedSamples.errors += weight;
             if (positions.registerSwap(event.pos)) {
               outgoing.n += weight;
+              outgoing.categoryWeights[outgoingCategory] += weight;
               swappedSamples.n += weight;
             }
           } else if (!positions.incomingAlreadyCharged(event.pos)) {
@@ -378,9 +407,10 @@ ImpactModel MetricsEngine::computeImpact(std::span<const SessionRecord> sessions
         continue;
       }
       if (*event.latMs >= kLatencyCapMs) continue;
-      auto& bigram = getBigram(prev, target);
+      auto& bigram = getBigram(prev, target, category);
       bigram.latSum += weight * *event.latMs;
       bigram.latN += weight;
+      latencyWeights[bigram.key][category] += weight;
       samples.latency.emplace_back(*event.latMs, weight);
       inSum += weight * *event.latMs;
       inWeight += weight;
@@ -408,9 +438,25 @@ ImpactModel MetricsEngine::computeImpact(std::span<const SessionRecord> sessions
   }
   for (const auto& key : bigramOrder) {
     auto& b = result.bigrams.at(key);
-    const auto& baseline = result.categories.at(b.cat);
-    b.exp = baseline.expectedLatMs;
-    b.catErr = baseline.errorRate;
+    // A pair can change category across layouts. Mix the error baseline by attempts
+    // and the latency baseline by clean latency samples, never by the current UI layout.
+    const auto& latWeights = latencyWeights[key];
+    if (b.categoryWeights.size() > 1 || latWeights.size() > 1) {
+      double dominant = -1.0;
+      for (const auto& [category, n] : b.categoryWeights) {
+        if (n > dominant) { dominant = n; b.cat = category; }
+        if (b.n > 0) b.catErr += result.categories.at(category).errorRate * (n / b.n);
+      }
+      const auto& weights = b.latN > 0 ? latWeights : b.categoryWeights;
+      const double total = b.latN > 0 ? b.latN : b.n;
+      if (total > 0) {
+        for (const auto& [category, n] : weights) b.exp += result.categories.at(category).expectedLatMs * (n / total);
+      }
+    } else {
+      const auto& baseline = result.categories.at(b.cat);
+      b.exp = baseline.expectedLatMs;
+      b.catErr = baseline.errorRate;
+    }
     if (b.latN > 0.0) b.lat = b.latSum / b.latN;
     b.latS = (b.latSum + kSmoothingK * b.exp) / (b.latN + kSmoothingK);
     b.errS = (b.err + kSmoothingK * b.catErr) / (b.n + kSmoothingK);
@@ -479,9 +525,11 @@ ItemDetailReport MetricsEngine::buildItemDetail(const std::vector<SessionRecord>
   if (key.size() != (isLetter ? 1U : 2U)) return result;
 
   std::vector<std::pair<std::string, RawKeyStat>> words;
-  std::unordered_map<std::string, std::size_t> wordIndices, confusionIndices;
-  std::map<std::tuple<char, char, ErrorKind>, std::size_t> entryIndices;
+  std::unordered_map<std::string, std::size_t> wordIndices;
+  std::map<ConfusionKey, std::size_t> confusionIndices;
+  std::map<std::tuple<char, char32_t, ErrorKind>, std::size_t> entryIndices;
   for (const auto& session : sessions) {
+    if (!trainingPolicy(session).contributesImpact) continue;
     RawKeyStat item;
     std::optional<FirstTryPositions> positions;
     if (!isLetter) positions.emplace(session);
@@ -493,7 +541,8 @@ ItemDetailReport MetricsEngine::buildItemDetail(const std::vector<SessionRecord>
       const char target = event.target;
       const bool hit = isLetter ? target == key[0] :
           isInWordTransition(prev, target) && prev == key[0] && target == key[1];
-      const auto kind = event.ok ? ErrorKind::Other : KeyboardLayout::classifyError(session.text, event.pos, event.typed);
+      const auto kind = event.ok ? ErrorKind::Other :
+          KeyboardLayout::classifyError(session.text, event.pos, event.typed, session.layout);
       const bool swap = !isLetter && matchesSwap(event, next, kind);
       const bool swapHit = swap && target == key[0] && next == key[1];
       const bool incomingError = hit && !event.ok && !swap &&
@@ -518,7 +567,7 @@ ItemDetailReport MetricsEngine::buildItemDetail(const std::vector<SessionRecord>
         const auto [entry, inserted] = entryIndices.try_emplace(std::tuple{target, event.typed, kind}, result.confusions.size());
         if (inserted) result.confusions.push_back({target, event.typed, kind, 0});
         ++result.confusions[entry->second].count;
-        const auto typed = isLetter ? std::string(1, event.typed) : std::string{target, '>', event.typed};
+        const ConfusionKey typed{target, event.typed};
         const auto [confIt, newConfusion] = confusionIndices.try_emplace(typed, result.topConfusions.size());
         if (newConfusion) result.topConfusions.emplace_back(typed, 0);
         ++result.topConfusions[confIt->second].second;
@@ -541,7 +590,9 @@ ItemDetailReport MetricsEngine::buildItemDetail(const std::vector<SessionRecord>
       if (bigram[1] == key[0] && stat.n >= 2.0) result.topSlowBigrams.emplace_back(bigram, stat.impact);
     }
     std::stable_sort(result.topSlowBigrams.begin(), result.topSlowBigrams.end(),
-                     [](const auto& a, const auto& b) { return a.second > b.second; });
+                     [](const auto& a, const auto& b) {
+                       return a.second != b.second ? a.second > b.second : a.first < b.first;
+                     });
     if (result.topSlowBigrams.size() > 6) result.topSlowBigrams.resize(6);
   }
   std::stable_sort(result.confusions.begin(), result.confusions.end(),

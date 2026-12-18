@@ -52,7 +52,7 @@ void addEvent(SessionRecord& session, int pos, char typed, bool first, double ts
   const bool backspace = typed == '\b';
   const bool correct = typed == target;
   const double previous = session.events.empty() ? 0.0 : session.events.back().tsMs;
-  session.events.push_back({pos, target, typed, correct, first, backspace, ts - previous, latency, ts});
+  session.events.push_back({pos, target, static_cast<unsigned char>(typed), correct, first, backspace, ts - previous, latency, ts});
   if (correct) session.pos = pos + 1;
 }
 
@@ -64,17 +64,14 @@ std::vector<std::string> wordsOf(const std::string& text) {
 }
 
 void testKeyboardAndBank() {
-  check(modeToString(Mode::Letter) == "letter" && modeFromString("practice") == Mode::Bigram &&
-        modeFromString("test") == Mode::Test && modeDisplayName(Mode::Bigram) == "组合练习", "mode names");
-  check(categoryToString(BigramCategory::SameFinger) == "finger" &&
-        categoryDisplayName(BigramCategory::Alternate) == "交替", "category names");
-  check(errorKindToString(ErrorKind::SameFinger) == "samefinger" &&
-        errorKindDisplayName(ErrorKind::Repeat) == "重复了上一个字母" &&
-        errorKindTip(ErrorKind::Ahead).find("手指顺序") != std::string::npos, "error labels and tips");
-  check(KeyboardLayout::fingerName('\\') == "右手小指" && KeyboardLayout::handName(' ') == "拇指" &&
-        KeyboardLayout::handName('?').empty(), "finger and hand assignments");
+  check(modeToString(Mode::Letter) == "letter" && tryParseMode("practice") == Mode::Bigram &&
+        tryParseMode("test") == Mode::Test && !tryParseMode("unknown"), "strict mode names");
+  check(categoryToString(BigramCategory::Alternate) == "alt" &&
+        errorKindToString(ErrorKind::Repeat) == "repeat", "category and error tokens");
+  check(KeyboardLayout::finger('\\') == Finger::RightPinky && !KeyboardLayout::hand(' ') &&
+        KeyboardLayout::hand('?') == Hand::Right, "finger and hand assignments");
   check(KeyboardLayout::areAdjacent('a', 'w') && KeyboardLayout::areAdjacent(';', '/') &&
-        !KeyboardLayout::areAdjacent('a', 'e') && !KeyboardLayout::areAdjacent('q', '1'), "NB grid");
+        !KeyboardLayout::areAdjacent('a', 'e') && KeyboardLayout::areAdjacent('q', '1'), "NB grid");
   check(KeyboardLayout::bigramCategory('l', 'l') == BigramCategory::SameKey &&
         KeyboardLayout::bigramCategory('e', 'd') == BigramCategory::SameFinger &&
         KeyboardLayout::bigramCategory('s', 't') == BigramCategory::SameHand &&
@@ -85,10 +82,10 @@ void testKeyboardAndBank() {
         KeyboardLayout::classifyError("ok", 0, 'i') == ErrorKind::Adjacent &&
         KeyboardLayout::classifyError("ok", 0, 'm') == ErrorKind::SameHand &&
         KeyboardLayout::classifyError("ok", 0, 'a') == ErrorKind::CrossHand &&
-        KeyboardLayout::classifyError("ok", 0, '?') == ErrorKind::Other, "error priority");
-  check(KeyboardLayout::encodeChar(' ') == "space" && KeyboardLayout::visibleChar('\b') == "回删" &&
+        KeyboardLayout::classifyError("ok", 0, U'🚀') == ErrorKind::Other, "error priority");
+  check(KeyboardLayout::encodeChar(' ') == "space" && KeyboardLayout::encodeChar('\b') == "backspace" &&
         KeyboardLayout::wordAt("just one", 4) == "just" &&
-        KeyboardLayout::relationDescription('t', 'h', ConfusionMeta{2, 1}) == "左右手混淆 · 多为抢打",
+        KeyboardLayout::relation('t', 'h') == KeyRelation::CrossHand,
         "reference display helpers");
   const auto& rows = KeyboardLayout::ansiRows(KeyboardPlatform::MacOS);
   const auto& windows = KeyboardLayout::ansiRows(KeyboardPlatform::Windows);
@@ -155,16 +152,16 @@ void testAggregateAndImpact() {
   check(all.bigrams.at("an").n == 2 && all.bigrams.at("an").err == 0 &&
         all.bigrams.at("nt").n == 2 && all.bigrams.at("nt").err == 2, "one swap charge per occurrence");
   check(all.errorKinds.at(ErrorKind::Ahead) == 2 && all.errorKinds.at(ErrorKind::Repeat) == 1 &&
-        all.confMeta.at("n>t").ahead == 2, "first-try types and confusion metadata");
+        all.confMeta.at({'n', 't'}).ahead == 2, "first-try types and confusion metadata");
   check(near(all.errRate, 0.5) && near(all.meanLat, 100), "first-try letter rate and latency");
   const auto detail = MetricsEngine::buildItemDetail({swap, truncated}, false, "nt");
   check(detail.confusions.size() == 1 && detail.confusions.front().expected == 'n' &&
         detail.confusions.front().typed == 't' && detail.confusions.front().kind == ErrorKind::Ahead &&
         detail.confusions.front().count == 2 && detail.topConfusions.size() == 1 &&
-        detail.topConfusions.front() == std::pair(std::string("n>t"), 2) &&
+        detail.topConfusions.front() == std::pair(ConfusionKey{'n', 't'}, 2) &&
         MetricsEngine::buildItemDetail({swap}, false, "an").confusions.empty(), "swap charged to one pair only");
   const auto single = MetricsEngine::buildItemDetail({swap}, true, "t");
-  check(single.topConfusions.front().first == "n" && single.confusions.front().kind == ErrorKind::Repeat,
+  check(single.topConfusions.front().first.typed == 'n' && single.confusions.front().kind == ErrorKind::Repeat,
         "letter detail preserves its typed-only display");
 
   auto mistakes = sample("aaaaaaaa");
@@ -209,7 +206,7 @@ void testAggregateAndImpact() {
   check(letter.history.size() == 1 && letter.history[0].sessionId == "repeat" &&
         letter.topSlowBigrams.front().first == "nt", "letter history and incoming bigrams");
   check(bigram.history.size() == 1 && bigram.history[0].err == 1 &&
-        bigram.topConfusions.front() == std::pair(std::string("n>t"), 1) &&
+        bigram.topConfusions.front() == std::pair(ConfusionKey{'n', 't'}, 1) &&
         bigram.topSlowWords.front().word == "ante" && near(bigram.topSlowWords.front().meanLatMs, 250),
         "bigram history, swap confusions, and associated words");
   repeat.text += " ante";
@@ -287,9 +284,15 @@ void testFocusAndPace() {
   auto status = AdaptiveEngine::computeFocusStatus(Mode::Letter, history, model);
   check(status.size() == 1 && status.at("t").run == 3 && status.at("t").status == FocusState::Active,
         "drill does not break, increment or populate focus runs");
+  const auto why = AdaptiveEngine::explainFocus(Mode::Letter, {"t"}, true, history, model).at("t");
   check(AdaptiveEngine::selectAutoFocus(Mode::Letter, history, model) == std::vector<std::string>{"t"} &&
-        AdaptiveEngine::explainFocus(Mode::Letter, {"t"}, true, history, model).at("t") ==
-            "手动指定 · 每千词可省 3.0 秒 · 已连续练了 3 组", "focus ranks and explanations");
+        why.manual && why.secondsPerThousandWords == 3 && why.consecutiveSessions == 3,
+        "focus ranks and explanations");
+
+  auto tied = model;
+  tied.letters['e'] = tied.letters.at('t');
+  const auto ranked = AdaptiveEngine::rankImpact(Mode::Letter, tied);
+  check(ranked.size() == 2 && ranked[0].key == "e" && ranked[1].key == "t", "lexical impact tie break");
 
   ImpactModel halfway;
   auto& item = halfway.letters['e'];
@@ -297,12 +300,13 @@ void testFocusAndPace() {
   item.exLatSigned = 2.5;
   item.exErr = 2.5;
   item.impact = 1250.0;
-  check(AdaptiveEngine::explainFocus(Mode::Letter, {"e"}, false, {}, halfway).at("e") ==
-            "耗时比同类慢 3 ms · 出错折算 +3 ms · 每千词可省 1.3 秒 · 这组新选上",
-        "focus explanation rounds at decimal half steps");
+  const auto details = AdaptiveEngine::explainFocus(Mode::Letter, {"e"}, false, {}, halfway).at("e");
+  check(details.latencyDeltaMs == 2.5 && details.errorCostMs == 2.5 &&
+        details.secondsPerThousandWords == 1.25 && details.consecutiveSessions == 0,
+        "focus explanation keeps full precision for localization");
   item.impact = std::numeric_limits<double>::infinity();
-  check(AdaptiveEngine::explainFocus(Mode::Letter, {"e"}, false, {}, halfway).at("e").find(
-            "每千词可省 0 秒") != std::string::npos, "non-finite focus metrics display as zero");
+  check(AdaptiveEngine::explainFocus(Mode::Letter, {"e"}, false, {}, halfway).at("e").secondsPerThousandWords == 0,
+        "non-finite focus metrics display as zero");
   history.push_back(history.back());
   status = AdaptiveEngine::computeFocusStatus(Mode::Letter, history, model);
   check(status.at("t").run == 4 && status.at("t").status == FocusState::Rest &&

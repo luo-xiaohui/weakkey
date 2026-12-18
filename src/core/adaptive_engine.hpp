@@ -9,6 +9,8 @@
 
 namespace weakkey::core {
 
+class HistoryCache;
+
 struct RankedImpact {
   std::string key;
   double impact = 0.0;
@@ -21,14 +23,17 @@ class AdaptiveEngine {
   static std::vector<RankedImpact> rankImpact(Mode mode, const ImpactModel& impact);
 
   static std::map<std::string, FocusItemStatus> computeFocusStatus(
-      Mode mode, const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact);
+      Mode mode, const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact,
+      HistoryCache* cache = nullptr);
 
   static std::vector<std::string> selectAutoFocus(
-      Mode mode, const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact);
+      Mode mode, const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact,
+      HistoryCache* cache = nullptr);
 
-  static std::map<std::string, std::string> explainFocus(
+  static std::map<std::string, FocusExplanation> explainFocus(
       Mode mode, const std::vector<std::string>& focus, bool manual,
-      const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact);
+      const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact,
+      HistoryCache* cache = nullptr);
 
   static int computeAutoPace(
       Mode mode, const AppSettings& settings, const std::vector<SessionRecord>& sessions,

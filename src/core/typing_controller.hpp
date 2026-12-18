@@ -22,7 +22,7 @@ struct KeyPressOutcome {
   bool correct = false;
   bool finished = false;
   bool discardedTooShort = false;
-  char typed = '\0';
+  char32_t typed = '\0';
   char expected = '\0';
   int pos = 0;
 };
@@ -47,7 +47,7 @@ class TypingController {
   void startNewSession(const GeneratedSession& gen, std::optional<double> paceWpm);
   void restartSameText();
 
-  KeyPressOutcome handlePrintableKey(char ch);
+  KeyPressOutcome handlePrintableKey(char32_t ch);
   KeyPressOutcome handleBackspace();
   bool checkTestTimeout(); // returns true if 60s timer just expired
 

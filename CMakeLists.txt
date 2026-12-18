@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.21)
-project(WeakKeyNative VERSION 1.1.0 LANGUAGES CXX)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" WEAKKEY_RELEASE_VERSION)
+string(STRIP "${WEAKKEY_RELEASE_VERSION}" WEAKKEY_RELEASE_VERSION)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+project(WeakKeyNative VERSION ${WEAKKEY_RELEASE_VERSION} LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,6 +31,7 @@ add_library(weakkey_core STATIC
   src/core/metrics_engine.cpp
   src/core/adaptive_engine.cpp
   src/core/session_generator.cpp
+  src/core/custom_text_generator.cpp
   src/core/typing_controller.cpp
 )
 target_include_directories(weakkey_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -42,9 +46,11 @@ add_library(weakkey_storage STATIC
   src/storage/mini_json.cpp
   src/storage/sqlite_repository.cpp
   src/storage/backup_codec.cpp
+  src/storage/import_service.cpp
 )
 target_include_directories(weakkey_storage PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(weakkey_storage PUBLIC weakkey_core ${WEAKKEY_SQLITE_TARGET})
+target_compile_definitions(weakkey_storage PRIVATE WEAKKEY_VERSION="${PROJECT_VERSION}")
 weakkey_apply_warnings(weakkey_storage)
 
 # ==============================================================================
@@ -133,4 +139,13 @@ if(WEAKKEY_BUILD_TESTS)
   weakkey_apply_warnings(test_storage_and_regression)
   add_test(NAME storage_and_regression COMMAND test_storage_and_regression)
   set_tests_properties(storage_and_regression PROPERTIES TIMEOUT 30)
+
+  foreach(name IN ITEMS training_isolation backup_compatibility)
+    add_executable(test_${name} tests/test_${name}.cpp)
+    target_link_libraries(test_${name} PRIVATE weakkey_storage)
+    target_compile_definitions(test_${name} PRIVATE WEAKKEY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    weakkey_apply_warnings(test_${name})
+    add_test(NAME ${name} COMMAND test_${name})
+    set_tests_properties(${name} PROPERTIES TIMEOUT 30)
+  endforeach()
 endif()

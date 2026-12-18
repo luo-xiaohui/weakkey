@@ -83,7 +83,7 @@ void appendUtf8(std::string& out, unsigned value) {
 
 class Parser {
  public:
-  explicit Parser(std::string_view text) : text_(text) {}
+  Parser(std::string_view text, const ArrayGuard& guard) : text_(text), guard_(guard) {}
 
   Value read() {
     if (text_.starts_with("\xEF\xBB\xBF")) pos_ = 3;
@@ -119,7 +119,7 @@ class Parser {
     pos_ += token.size();
   }
 
-  Value readValue(std::size_t depth) {
+  Value readValue(std::size_t depth, std::string_view member = {}) {
     if (depth > kMaxDepth) fail("nesting limit exceeded");
     skipWhitespace();
     switch (peek()) {
@@ -127,7 +127,7 @@ class Parser {
       case 't': literal("true"); return true;
       case 'f': literal("false"); return false;
       case '"': return readString();
-      case '[': return readArray(depth);
+      case '[': return readArray(depth, member);
       case '{': return readObject(depth);
       default:
         if (peek() == '-' || isDigit(peek())) return readNumber();
@@ -135,12 +135,13 @@ class Parser {
     }
   }
 
-  Value readArray(std::size_t depth) {
+  Value readArray(std::size_t depth, std::string_view member) {
     expect('[');
     skipWhitespace();
     Value::Array result;
     if (consume(']')) return result;
     do {
+      if (guard_) guard_(depth, member, result.size());
       result.push_back(readValue(depth + 1));
       skipWhitespace();
     } while (consume(','));
@@ -158,7 +159,8 @@ class Parser {
       auto key = readString();
       skipWhitespace();
       expect(':');
-      result.insert_or_assign(std::move(key), readValue(depth + 1));
+      auto value = readValue(depth + 1, key);
+      result.insert_or_assign(std::move(key), std::move(value));
       skipWhitespace();
     } while (consume(','));
     expect('}');
@@ -255,6 +257,7 @@ class Parser {
   }
 
   std::string_view text_;
+  const ArrayGuard& guard_;
   std::size_t pos_ = 0;
 };
 
@@ -349,8 +352,8 @@ const Value* Value::find(std::string_view key) const {
   return it == members->end() ? nullptr : &it->second;
 }
 
-Value parse(std::string_view text) {
-  return Parser(text).read();
+Value parse(std::string_view text, const ArrayGuard& guard) {
+  return Parser(text, guard).read();
 }
 
 std::string stringify(const Value& value, int indent) {

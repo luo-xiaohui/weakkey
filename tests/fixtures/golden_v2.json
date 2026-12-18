@@ -1,0 +1,366 @@
+{
+  "app": "weakkey",
+  "version": 2,
+  "schema_revision": 1,
+  "app_version": "2.0.0",
+  "sessions": [
+    {
+      "id": "dvorak",
+      "mode": "test",
+      "layout": "dvorak",
+      "startedAt": 103,
+      "text": "the",
+      "parts": "ppp",
+      "focus": [],
+      "cold": false,
+      "manual": false,
+      "drill": false,
+      "pos": 3,
+      "events": [
+        {
+          "p": 0,
+          "t": "t",
+          "k": "中",
+          "ok": 0,
+          "ft": 1,
+          "bs": 0,
+          "dt": 0,
+          "lat": null,
+          "ts": 0
+        },
+        {
+          "p": 0,
+          "t": "t",
+          "k": "t",
+          "ok": 1,
+          "ft": 0,
+          "bs": 0,
+          "dt": 160,
+          "lat": null,
+          "ts": 160
+        },
+        {
+          "p": 1,
+          "t": "h",
+          "k": "h",
+          "ok": 1,
+          "ft": 1,
+          "bs": 0,
+          "dt": 160,
+          "lat": 160,
+          "ts": 320
+        },
+        {
+          "p": 2,
+          "t": "e",
+          "k": "e",
+          "ok": 1,
+          "ft": 1,
+          "bs": 0,
+          "dt": 160,
+          "lat": 160,
+          "ts": 480
+        }
+      ]
+    },
+    {
+      "id": "qwerty",
+      "mode": "letter",
+      "layout": "qwerty",
+      "startedAt": 100,
+      "text": "eat",
+      "parts": "ppp",
+      "focus": [],
+      "cold": false,
+      "manual": false,
+      "drill": false,
+      "pos": 3,
+      "events": [
+        {
+          "p": 0,
+          "t": "e",
+          "k": "d",
+          "ok": 0,
+          "ft": 1,
+          "bs": 0,
+          "dt": null,
+          "lat": null,
+          "ts": 0
+        },
+        {
+          "p": 0,
+          "t": "e",
+          "k": "e",
+          "ok": 1,
+          "ft": 0,
+          "bs": 0,
+          "dt": 160,
+          "lat": null,
+          "ts": 160
+        },
+        {
+          "p": 1,
+          "t": "a",
+          "k": "a",
+          "ok": 1,
+          "ft": 1,
+          "bs": 0,
+          "dt": 160,
+          "lat": 160,
+          "ts": 320
+        },
+        {
+          "p": 2,
+          "t": "t",
+          "k": "t",
+          "ok": 1,
+          "ft": 1,
+          "bs": 0,
+          "dt": 160,
+          "lat": 160,
+          "ts": 480
+        }
+      ]
+    },
+    {
+      "id": "colemak",
+      "mode": "bigram",
+      "layout": "colemak",
+      "startedAt": 100,
+      "text": "eat",
+      "parts": "ppp",
+      "focus": [],
+      "cold": false,
+      "manual": false,
+      "drill": false,
+      "pos": 3,
+      "events": [
+        {
+          "p": 0,
+          "t": "e",
+          "k": "d",
+          "ok": 0,
+          "ft": 1,
+          "bs": 0,
+          "dt": null,
+          "lat": null,
+          "ts": 0
+        },
+        {
+          "p": 0,
+          "t": "e",
+          "k": "e",
+          "ok": 1,
+          "ft": 0,
+          "bs": 0,
+          "dt": 160,
+          "lat": null,
+          "ts": 160
+        },
+        {
+          "p": 1,
+          "t": "a",
+          "k": "a",
+          "ok": 1,
+          "ft": 1,
+          "bs": 0,
+          "dt": 160,
+          "lat": 160,
+          "ts": 320
+        },
+        {
+          "p": 2,
+          "t": "t",
+          "k": "t",
+          "ok": 1,
+          "ft": 1,
+          "bs": 0,
+          "dt": 160,
+          "lat": 160,
+          "ts": 480
+        }
+      ]
+    },
+    {
+      "id": "dh",
+      "mode": "letter",
+      "layout": "colemak-dh",
+      "startedAt": 102,
+      "text": "cat",
+      "parts": "ppp",
+      "focus": [],
+      "cold": false,
+      "manual": false,
+      "drill": true,
+      "pos": 3,
+      "events": [
+        {
+          "p": 0,
+          "t": "c",
+          "k": "🚀",
+          "ok": 0,
+          "ft": 1,
+          "bs": 0,
+          "dt": null,
+          "lat": null,
+          "ts": 0
+        },
+        {
+          "p": 0,
+          "t": "c",
+          "k": "c",
+          "ok": 1,
+          "ft": 0,
+          "bs": 0,
+          "dt": 160,
+          "lat": null,
+          "ts": 160
+        },
+        {
+          "p": 1,
+          "t": "a",
+          "k": "a",
+          "ok": 1,
+          "ft": 1,
+          "bs": 0,
+          "dt": 160,
+          "lat": 160,
+          "ts": 320
+        },
+        {
+          "p": 2,
+          "t": "t",
+          "k": "t",
+          "ok": 1,
+          "ft": 1,
+          "bs": 0,
+          "dt": 160,
+          "lat": 160,
+          "ts": 480
+        }
+      ]
+    }
+  ],
+  "extensions": {
+    "custom_sessions": [
+      {
+        "id": "custom",
+        "mode": "custom",
+        "layout": "dvorak",
+        "startedAt": 101,
+        "text": "Hi, 42!",
+        "parts": "ccccccc",
+        "focus": [],
+        "cold": false,
+        "manual": false,
+        "drill": false,
+        "pos": 7,
+        "events": [
+          {
+            "p": 0,
+            "t": "H",
+            "k": "é",
+            "ok": 0,
+            "ft": 1,
+            "bs": 0,
+            "dt": 0,
+            "lat": null,
+            "ts": 0
+          },
+          {
+            "p": 0,
+            "t": "H",
+            "k": "H",
+            "ok": 1,
+            "ft": 0,
+            "bs": 0,
+            "dt": 160,
+            "lat": null,
+            "ts": 160
+          },
+          {
+            "p": 1,
+            "t": "i",
+            "k": "i",
+            "ok": 1,
+            "ft": 1,
+            "bs": 0,
+            "dt": 160,
+            "lat": 160,
+            "ts": 320
+          },
+          {
+            "p": 2,
+            "t": ",",
+            "k": ",",
+            "ok": 1,
+            "ft": 1,
+            "bs": 0,
+            "dt": 160,
+            "lat": 160,
+            "ts": 480
+          },
+          {
+            "p": 3,
+            "t": " ",
+            "k": " ",
+            "ok": 1,
+            "ft": 1,
+            "bs": 0,
+            "dt": 160,
+            "lat": 160,
+            "ts": 640
+          },
+          {
+            "p": 4,
+            "t": "4",
+            "k": "4",
+            "ok": 1,
+            "ft": 1,
+            "bs": 0,
+            "dt": 160,
+            "lat": 160,
+            "ts": 800
+          },
+          {
+            "p": 5,
+            "t": "2",
+            "k": "2",
+            "ok": 1,
+            "ft": 1,
+            "bs": 0,
+            "dt": 160,
+            "lat": 160,
+            "ts": 960
+          },
+          {
+            "p": 6,
+            "t": "!",
+            "k": "!",
+            "ok": 1,
+            "ft": 1,
+            "bs": 0,
+            "dt": 160,
+            "lat": 160,
+            "ts": 1120
+          }
+        ]
+      }
+    ],
+    "preferences": {
+      "layout": "colemak-dh",
+      "statsRange": "last_30_days",
+      "targetAcc": 97,
+      "sessionLen": 40,
+      "paceOn": false,
+      "manual": {
+        "letter": [
+          "e"
+        ],
+        "bigram": [
+          "he"
+        ]
+      }
+    }
+  }
+}

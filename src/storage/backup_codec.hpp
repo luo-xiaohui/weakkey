@@ -2,25 +2,59 @@
 
 #include "core/types.hpp"
 
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace weakkey::storage {
 
-struct ImportResult {
-  std::vector<core::SessionRecord> sessions;
+enum class BackupErrorCode {
+  None, FileReadFailure, InvalidJson, InvalidEnvelope, UnsupportedApp, UnsupportedVersion, SummaryFile,
+  InvalidPreferences, NoValidSessions, FileTooLarge, TooManySessions, TooManyEvents,
+  StorageFailure
+};
+
+struct BackupPreferences {
+  std::optional<int> targetAcc;
+  std::optional<int> sessionLen;
+  std::optional<bool> paceOn;
+  std::optional<core::KeyboardLayoutId> layout;
+  std::optional<core::StatsRange> statsRange;
+  std::optional<std::vector<std::string>> manualLetter;
+  std::optional<std::vector<std::string>> manualBigram;
+
+  static BackupPreferences fromSettings(const core::AppSettings& settings);
+  void applyTo(core::AppSettings& settings) const;
+  bool operator==(const BackupPreferences&) const = default;
+};
+
+struct ImportStatus {
   int totalParsed = 0;
   int invalidSkipped = 0;
-  std::string errorMessage;
-  bool ok() const { return errorMessage.empty(); }
+  BackupErrorCode errorCode = BackupErrorCode::None;
+  std::string errorParam;
+  std::optional<BackupPreferences> preferences;
+  bool ok() const { return errorCode == BackupErrorCode::None; }
+};
+
+struct ImportResult : ImportStatus {
+  std::vector<core::SessionRecord> sessions;
 };
 
 class BackupCodec {
  public:
-  static ImportResult parseBackupJson(const std::string& jsonText);
+  static constexpr std::size_t kMaxFileBytes = 64 * 1024 * 1024;
+  static constexpr std::size_t kMaxSessions = 10000;
+  static constexpr std::size_t kMaxEventsPerSession = 50000;
+  static constexpr std::size_t kMaxEvents = 500000;
 
-  static std::string exportBackupJson(const std::vector<core::SessionRecord>& sessions);
+  static ImportResult parseBackupJson(std::string_view jsonText);
+
+  static std::string exportBackupJson(
+      const std::vector<core::SessionRecord>& sessions,
+      const std::optional<BackupPreferences>& preferences = std::nullopt);
 
   static std::string exportSummaryJson(
       const core::AppSettings& settings,
