@@ -535,7 +535,14 @@ void TypingCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
       p.drawText(QPointF(r.left(), r.top() + baselineOff), QString(QChar::fromLatin1(cell.ch)));
     }
 
-    // 4) Pacing does not clutter the typing area; its delta lives in the header.
+    // 4) Optional ghost pacer caret (2px subtle underline gliding smoothly at the target WPM)
+    if (paceEnabled_ && running_ && paceTargetPos_ < n && paceTargetPos_ != cursorPos_) {
+      const double py = kTextTop - scrollOffsetY_ + smoothPaceY_ + underlineTop + 0.5;
+      const double px = smoothPaceX_ + 1.0;
+      p.setPen(Qt::NoPen);
+      p.setBrush(pal.paceCaret);
+      p.drawRoundedRect(QRectF(px, py, cw - 2.0, 2.0), 1.0, 1.0);
+    }
 
     // 5) .c.cur::after — crisp 3px underline (left/right inset 1px), gliding between characters
     if (curInRange) {

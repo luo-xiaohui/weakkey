@@ -68,6 +68,7 @@ export const EN = {
   'disp.highlight_focus': 'Highlight focus keys',
   'disp.lookahead': 'Bold next word (Lookahead)',
   'disp.pace': 'Adaptive Pacer',
+  'disp.pace_caret': 'Pacer caret',
   'disp.focus_fade': 'Fade toolbar while typing',
 
   // Metrics

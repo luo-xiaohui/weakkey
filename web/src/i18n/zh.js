@@ -68,6 +68,7 @@ export const ZH = {
   'disp.highlight_focus': '高亮重点键位',
   'disp.lookahead': '预读加粗下一词',
   'disp.pace': '自适应领跑',
+  'disp.pace_caret': '领跑光标',
   'disp.focus_fade': '打字时淡出顶栏',
 
   // Metrics

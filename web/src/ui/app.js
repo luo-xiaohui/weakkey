@@ -491,6 +491,11 @@ export class WeakKeyApp {
       pRow.appendChild(pLbl);
       pRow.appendChild(stepper);
       menu.appendChild(pRow);
+
+      addSwitch('disp.pace_caret', Boolean(this.settings.paceCaret), (next) => {
+        this._updateSettings({ paceCaret: next });
+        this.practiceView.updateLive();
+      });
     }
 
     // 4. Screen keyboard

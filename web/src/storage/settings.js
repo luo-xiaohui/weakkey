@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   basis: 'probe', // 'probe' | 'all'
   lookahead: true,
   paceOn: true,
+  paceCaret: false,
   paceLock: null,
   theme: 'auto', // 'auto' | 'light' | 'dark'
   lang: 'system', // 'system' | 'en' | 'zh'
@@ -84,6 +85,7 @@ export function migrateSettings(raw) {
   if (!Array.isArray(merged.manualLetter)) merged.manualLetter = [];
   if (!Array.isArray(merged.manualBigram)) merged.manualBigram = [];
 
+  merged.paceCaret = Boolean(merged.paceCaret);
   merged.paceLock =
     merged.paceLock != null && Number(merged.paceLock) > 0 ? Math.round(Number(merged.paceLock)) : null;
   merged.backupTs = Number(merged.backupTs) > 0 ? Number(merged.backupTs) : 0;

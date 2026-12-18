@@ -1499,10 +1499,11 @@ void MainWindow::openDisplayMenu() {
              });
   addSep();
 
-  // 3. Pacer switch + speed control
-  auto* paceRow = makeRow([] { return T("metric.pacer"); }, [] { return L("A ghost caret to keep up with", "一个可追赶的领跑光标"); });
+  // 3. Pacer switch + speed control + optional ghost caret switch
+  auto* paceRow = makeRow([] { return T("metric.pacer"); },
+                          [] { return L("Show ahead/behind count vs target speed", "右上角显示领先或落后目标速度的字数"); });
   auto* paceCtrlRow = new QHBoxLayout();
-  paceCtrlRow->setContentsMargins(0, 0, 0, 8);
+  paceCtrlRow->setContentsMargins(0, 0, 0, 4);
   paceCtrlRow->setSpacing(6);
   auto* paceMinus = new QPushButton(QStringLiteral("−2"), card);
   auto* paceMid = new QPushButton(card);
@@ -1517,7 +1518,14 @@ void MainWindow::openDisplayMenu() {
   paceCtrlRow->addWidget(pacePlus);
   v->addLayout(paceCtrlRow);
 
-  auto refreshPaceUi = [this, paceMinus, paceMid, pacePlus]() {
+  auto* paceCaretRow = makeRow([] { return L("Pacer caret", "领跑光标"); },
+                               [] { return L("Show a subtle moving marker in the text", "在打字区显示一条柔和移动的领跑下划线"); });
+  auto* paceCaretSwitch = makeSwitch(paceCaretRow, settings_.paceCaret, [this, saveAndSync](bool on) {
+    settings_.paceCaret = on;
+    saveAndSync();
+  });
+
+  auto refreshPaceUi = [this, paceMinus, paceMid, pacePlus, paceCaretSwitch]() {
     const int autoP = core::AdaptiveEngine::computeAutoPace(settings_.mode, settings_, sessions_, summaries_);
     paceMid->setText(settings_.paceLock ? L("Locked %1 WPM", "锁定 %1 WPM").arg(*settings_.paceLock)
                                         : L("Auto %1 WPM", "自动 %1 WPM").arg(autoP));
@@ -1526,6 +1534,7 @@ void MainWindow::openDisplayMenu() {
     paceMinus->setEnabled(settings_.paceOn);
     paceMid->setEnabled(settings_.paceOn);
     pacePlus->setEnabled(settings_.paceOn);
+    paceCaretSwitch->setEnabled(settings_.paceOn);
     repolish(paceMid);
   };
   bindText(refreshPaceUi);

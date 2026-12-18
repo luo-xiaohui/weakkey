@@ -355,6 +355,7 @@ struct AppSettings {
   std::string basis = "probe";     // "probe" or "all"
   bool lookahead = true;
   bool paceOn = true;
+  bool paceCaret = false;
   std::optional<int> paceLock;
   ThemeMode theme = ThemeMode::Auto;
   int64_t backupTsMs = 0;

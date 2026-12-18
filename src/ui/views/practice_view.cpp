@@ -1153,6 +1153,7 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
   const bool hlChanged = settings_.highlightFocus != settings.highlightFocus;
   const bool lookChanged = settings_.lookahead != settings.lookahead;
   const bool paceChanged = settings_.paceOn != settings.paceOn || settings_.paceLock != settings.paceLock;
+  const bool paceCaretChanged = settings_.paceCaret != settings.paceCaret;
   const bool manualLetterChanged = settings_.manualLetter != settings.manualLetter;
   const bool manualBigramChanged = settings_.manualBigram != settings.manualBigram;
   const bool kbChanged = settings_.kbMode != settings.kbMode;
@@ -1206,7 +1207,11 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
     } else if (manualAffectsCurrent && !gen.drill) {
       showPendingSettingsHint([] { return L("Pinned focus updated — starts with the next round", "手动专练已更新，将从下一组生效"); });
     }
-    updateLiveBar();
+    if (paceCaretChanged || paceChanged) {
+      syncTypingUi();
+    } else {
+      updateLiveBar();
+    }
     return;
   }
 
@@ -1679,7 +1684,7 @@ void PracticeView::inputMethodEvent(QInputMethodEvent* event) {
 void PracticeView::syncTypingUi() {
   const auto& gen = controller_.generated();
   const bool running = (controller_.state() == core::SessionState::Running);
-  const bool paceEnabled = controller_.currentRecord().pace.has_value();
+  const bool paceEnabled = settings_.paceOn && settings_.paceCaret && controller_.currentRecord().pace.has_value();
 
   canvas_->updateProgress(controller_.cursorPos(),
                           controller_.firstTryMarks(),

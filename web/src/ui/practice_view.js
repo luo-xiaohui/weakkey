@@ -374,7 +374,7 @@ export class PracticeView {
         : [-1, -1];
 
     const pacePos =
-      settings.paceOn && rec.pace != null && this.engine.state === 'running'
+      settings.paceOn && settings.paceCaret && rec.pace != null && this.engine.state === 'running'
         ? this.engine.paceTargetPos()
         : -1;
 
