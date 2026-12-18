@@ -1,0 +1,621 @@
+#include "ui/widgets/typing_canvas.hpp"
+
+#include "ui/theme_manager.hpp"
+
+#include <QFont>
+#include <QFontMetricsF>
+#include <QGuiApplication>
+#include <QPainter>
+#include <QPainterPath>
+#include <QResizeEvent>
+#include <QTimer>
+#include <QVariant>
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+
+namespace weakkey::ui {
+
+namespace {
+
+constexpr double kPadX = 0.0;   // outer .card provides horizontal 24px padding
+// Dedicated bottom banner band cleanly below line 4 descenders for Caps Lock / IME warnings.
+constexpr double kPillH = 26.0;
+constexpr double kPillGap = 12.0;
+constexpr double kTextTop = 10.0;
+constexpr double kPadBottom = 46.0;
+constexpr int kVisibleLines = 4;
+constexpr double kLineHeight = 48.0;  // .text line-height 1.85 × 26px
+constexpr int kFontPx = 26;           // .text font-size
+constexpr int kShakeTicks = 16;
+const char* const kProgProp = "_wkSmoothProgress";
+
+// Always resolve directly from ThemeManager::monoFont so global QSS `QWidget { font-size: 13px; }`
+// can never shrink the 26px typing font.
+QFont typingMonoFont(QFont::Weight weight = QFont::Normal) {
+  QFont f = ThemeManager::monoFont(kFontPx, weight);
+  f.setLetterSpacing(QFont::PercentageSpacing, 101.0);
+  return f;
+}
+
+// Explicit family: QPainter::setFont resolves unset attributes against the widget font,
+// which is monospaced here. Uses the (installed) application UI family, so no font-alias lookup.
+QFont uiFont(int px, QFont::Weight weight = QFont::Normal) {
+  QFont f(QGuiApplication::font().family());
+  f.setPixelSize(px);
+  f.setWeight(weight);
+  return f;
+}
+
+// Caret anchor (content coordinates, before scrolling) for a text index; index == size
+// means "after the last character".
+template <typename Cells>
+QPointF caretPosForIndex(const Cells& cells, int idx) {
+  if (cells.empty()) {
+    return {kPadX, 0.0};
+  }
+  const int n = static_cast<int>(cells.size());
+  if (idx < n) {
+    const auto& c = cells[static_cast<size_t>(std::max(0, idx))];
+    return c.rect.topLeft();
+  }
+  const auto& c = cells.back();
+  return {c.rect.right(), c.rect.top()};
+}
+
+// Start index of the look-ahead word: once the cursor reaches the
+// midpoint of the current word, the next word is pre-emphasised. -1 = none.
+int lookaheadStart(const std::string& t, int p) {
+  const int n = static_cast<int>(t.size());
+  if (p < 0 || p >= n) {
+    return -1;
+  }
+  int ns = -1;
+  if (t[static_cast<size_t>(p)] == ' ') {
+    ns = p + 1;
+  } else {
+    int a = p;
+    int b = p;
+    while (a > 0 && t[static_cast<size_t>(a - 1)] != ' ') {
+      --a;
+    }
+    while (b < n && t[static_cast<size_t>(b)] != ' ') {
+      ++b;
+    }
+    if (p - a >= (b - a) / 2 && b < n) {
+      ns = b + 1;
+    }
+  }
+  return ns >= n ? -1 : ns;
+}
+
+double approach(double cur, double target, double k) {
+  const double d = target - cur;
+  if (std::abs(d) < 0.25) {
+    return target;
+  }
+  return cur + d * k;
+}
+
+void drawPill(QPainter& p, const QRectF& r, const QColor& bg, const QColor& fg, const QString& text,
+              const QFont& font) {
+  p.save();
+  p.setPen(Qt::NoPen);  // flat, like .banner
+  p.setBrush(bg);
+  p.drawRoundedRect(r, r.height() / 2, r.height() / 2);
+  p.setPen(fg);
+  p.setFont(font);
+  p.drawText(r, Qt::AlignCenter, text);
+  p.restore();
+}
+
+} // namespace
+
+TypingCanvasWidget::TypingCanvasWidget(QWidget* parent) : QWidget(parent) {
+  setAttribute(Qt::WA_OpaquePaintEvent, false);
+  setFocusPolicy(Qt::NoFocus);
+  setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  lineHeight_ = kLineHeight;
+  QFont mono = ThemeManager::monoFont(kFontPx);
+  mono.setLetterSpacing(QFont::PercentageSpacing, 101.0);
+  setFont(mono);
+  setProperty(kProgProp, 0.0);
+
+  animTimer_ = new QTimer(this);
+  animTimer_->setTimerType(Qt::PreciseTimer);
+  animTimer_->setInterval(16);
+  connect(animTimer_, &QTimer::timeout, this, [this]() {
+    bool busy = false;
+
+    // Scroll
+    const double newScroll = approach(scrollOffsetY_, targetScrollY_, 0.20);
+    busy |= newScroll != targetScrollY_;
+    scrollOffsetY_ = newScroll;
+
+    // Primary caret target
+    const QPointF caret = caretPosForIndex(cells_, cursorPos_);
+    const double cx = caret.x();
+    const double cy = caret.y();
+    if (!caretInitialized_) {
+      smoothCaretX_ = cx;
+      smoothCaretY_ = cy;
+      caretInitialized_ = true;
+    }
+    smoothCaretX_ = approach(smoothCaretX_, cx, 0.42);
+    smoothCaretY_ = approach(smoothCaretY_, cy, 0.42);
+    busy |= smoothCaretX_ != cx || smoothCaretY_ != cy;
+
+    // Pace caret target
+    if (paceEnabled_ && running_ && !cells_.empty()) {
+      const QPointF pace = caretPosForIndex(cells_, paceTargetPos_);
+      const double px = pace.x();
+      const double py = pace.y();
+      if (std::abs(py - smoothPaceY_) > lineHeight_ * 0.5) {
+        // Line change: jump vertically, keep horizontal glide short
+        smoothPaceY_ = py;
+        smoothPaceX_ = px;
+      }
+      smoothPaceX_ = approach(smoothPaceX_, px, 0.18);
+      smoothPaceY_ = approach(smoothPaceY_, py, 0.18);
+      busy |= smoothPaceX_ != px || smoothPaceY_ != py;
+    }
+
+    // Progress
+    const double n = static_cast<double>(std::max<size_t>(1, cells_.size()));
+    const double targetProg = std::clamp(cursorPos_ / n, 0.0, 1.0);
+    const double prog = property(kProgProp).toDouble();
+    double np = prog + (targetProg - prog) * 0.22;
+    if (std::abs(targetProg - np) < 0.0008) {
+      np = targetProg;
+    }
+    busy |= np != targetProg;
+    setProperty(kProgProp, np);
+
+    // Error shake: damped sine
+    if (shakeTicks_ > 0) {
+      --shakeTicks_;
+      const double t = static_cast<double>(kShakeTicks - shakeTicks_);
+      const double decay = static_cast<double>(shakeTicks_) / kShakeTicks;
+      shakeOffset_ = std::sin(t * 1.9) * 3.2 * decay;
+      busy = true;
+    } else {
+      shakeOffset_ = 0.0;
+    }
+
+    update();
+    if (!busy) {
+      animTimer_->stop();
+    }
+  });
+
+  connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
+          qOverload<>(&QWidget::update));
+}
+
+void TypingCanvasWidget::setSessionData(const std::string& text,
+                                        const std::string& parts,
+                                        core::Mode mode,
+                                        const std::vector<std::string>& focus,
+                                        bool highlightFocus) {
+  text_ = text;
+  parts_ = parts;
+  mode_ = mode;
+  focus_ = focus;
+  highlightFocus_ = highlightFocus;
+  firstTry_.assign(text_.size(), std::nullopt);
+  cursorPos_ = 0;
+  lastKeyWrong_ = false;
+  paceTargetPos_ = 0;
+  running_ = false;
+  shakeTicks_ = 0;
+  shakeOffset_ = 0.0;
+  scrollOffsetY_ = 0.0;
+  targetScrollY_ = 0.0;
+  setProperty(kProgProp, 0.0);
+  computeFocusMask();
+  computeLayout();
+  ensureCursorVisible();
+  scrollOffsetY_ = targetScrollY_;
+  // Snap synchronously so the first painted frame already has the caret in place.
+  const QPointF caret = caretPosForIndex(cells_, cursorPos_);
+  smoothCaretX_ = caret.x();
+  smoothCaretY_ = caret.y();
+  smoothPaceX_ = caret.x();
+  smoothPaceY_ = caret.y();
+  caretInitialized_ = true;
+  animTimer_->start();
+  update();
+}
+
+void TypingCanvasWidget::updateProgress(int cursorPos,
+                                        const std::vector<std::optional<bool>>& firstTryMarks,
+                                        bool lastKeyWrong,
+                                        int paceTargetPos,
+                                        bool paceEnabled,
+                                        bool running) {
+  const int n = static_cast<int>(text_.size());
+  cursorPos_ = std::clamp(cursorPos, 0, n);
+  firstTry_ = firstTryMarks;
+  if (firstTry_.size() < text_.size()) {
+    firstTry_.resize(text_.size(), std::nullopt);
+  }
+  lastKeyWrong_ = lastKeyWrong;
+  const bool paceWasVisible = paceEnabled_ && running_;
+  paceTargetPos_ = std::clamp(paceTargetPos, 0, n);
+  paceEnabled_ = paceEnabled;
+  running_ = running;
+  if (!paceWasVisible && paceEnabled_ && running_) {
+    const QPointF pace = caretPosForIndex(cells_, paceTargetPos_);
+    smoothPaceX_ = pace.x();
+    smoothPaceY_ = pace.y();
+  }
+  ensureCursorVisible();
+  if (!animTimer_->isActive()) {
+    animTimer_->start();
+  }
+  update();
+}
+
+void TypingCanvasWidget::setHighlightFocus(bool enabled) {
+  if (highlightFocus_ == enabled) {
+    return;
+  }
+  highlightFocus_ = enabled;
+  computeFocusMask();
+  update();
+}
+
+void TypingCanvasWidget::setLookaheadEnabled(bool enabled) {
+  if (lookaheadEnabled_ == enabled) {
+    return;
+  }
+  lookaheadEnabled_ = enabled;
+  update();
+}
+
+void TypingCanvasWidget::setCapsLockWarning(bool active) {
+  if (capsWarning_ == active) {
+    return;
+  }
+  capsWarning_ = active;
+  update();
+}
+
+void TypingCanvasWidget::setImeWarning(const QString& message) {
+  if (imeWarning_ == message) {
+    return;
+  }
+  imeWarning_ = message;
+  update();
+}
+
+void TypingCanvasWidget::triggerErrorShake() {
+  shakeTicks_ = kShakeTicks;
+  if (!animTimer_->isActive()) {
+    animTimer_->start();
+  }
+}
+
+QSize TypingCanvasWidget::sizeHint() const {
+  const int h = static_cast<int>(std::ceil(kTextTop + kVisibleLines * kLineHeight + kPadBottom));
+  return {780, h};
+}
+
+QSize TypingCanvasWidget::minimumSizeHint() const {
+  const int h = static_cast<int>(std::ceil(kTextTop + kVisibleLines * kLineHeight + kPadBottom));
+  return {360, h};
+}
+
+void TypingCanvasWidget::resizeEvent(QResizeEvent* event) {
+  QWidget::resizeEvent(event);
+  computeLayout();
+  ensureCursorVisible();
+  scrollOffsetY_ = targetScrollY_;
+  const QPointF caret = caretPosForIndex(cells_, cursorPos_);
+  smoothCaretX_ = caret.x();
+  smoothCaretY_ = caret.y();
+  const QPointF pace = caretPosForIndex(cells_, paceTargetPos_);
+  smoothPaceX_ = pace.x();
+  smoothPaceY_ = pace.y();
+  caretInitialized_ = true;
+  if (!animTimer_->isActive()) {
+    animTimer_->start();
+  }
+}
+
+void TypingCanvasWidget::computeFocusMask() {
+  const size_t n = text_.size();
+  focusMask_.assign(n, false);
+  if (!highlightFocus_ || focus_.empty() || mode_ == core::Mode::Test) {
+    return;
+  }
+  auto isTarget = [this](size_t i) { return i >= parts_.size() || parts_[i] == 't'; };
+  if (mode_ == core::Mode::Letter) {
+    std::set<char> fs;
+    for (const auto& f : focus_) {
+      if (f.size() == 1) {
+        fs.insert(f[0]);
+      }
+    }
+    for (size_t i = 0; i < n; ++i) {
+      if (isTarget(i) && fs.count(text_[i]) > 0) {
+        focusMask_[i] = true;
+      }
+    }
+  } else {
+    std::set<std::string> fs(focus_.begin(), focus_.end());
+    for (size_t i = 1; i < n; ++i) {
+      if (isTarget(i) && fs.count(text_.substr(i - 1, 2)) > 0) {
+        focusMask_[i - 1] = true;
+        focusMask_[i] = true;
+      }
+    }
+  }
+}
+
+void TypingCanvasWidget::computeLayout() {
+  cells_.clear();
+  cells_.reserve(text_.size());
+  if (text_.empty()) {
+    return;
+  }
+  const QFontMetricsF fm(typingMonoFont());
+  const double cw = std::max(1.0, fm.horizontalAdvance(QLatin1Char('M')));
+  const double avail = std::max(cw * 8.0, width() - 2.0 * kPadX);
+  const int maxCols = std::max(8, static_cast<int>(std::floor(avail / cw)));
+
+  int line = 0;
+  int col = 0;
+  auto place = [&](size_t i) {
+    CharCell cell;
+    cell.ch = text_[i];
+    cell.line = line;
+    cell.rect = QRectF(kPadX + col * cw, line * lineHeight_, cw, lineHeight_);
+    cells_.push_back(cell);
+    ++col;
+  };
+
+  size_t i = 0;
+  const size_t n = text_.size();
+  while (i < n) {
+    if (text_[i] == ' ') {
+      // Spaces hang at the end of a line (like CSS white-space: normal) so the
+      // next word starts flush left.
+      place(i);
+      ++i;
+      continue;
+    }
+    size_t j = i;
+    while (j < n && text_[j] != ' ') {
+      ++j;
+    }
+    const int wordLen = static_cast<int>(j - i);
+    if (col > 0 && col + wordLen > maxCols) {
+      ++line;
+      col = 0;
+    }
+    for (size_t k = i; k < j; ++k) {
+      if (col >= maxCols) {
+        // A single word wider than the whole line: hard-break as a last resort.
+        ++line;
+        col = 0;
+      }
+      place(k);
+    }
+    i = j;
+  }
+}
+
+void TypingCanvasWidget::ensureCursorVisible() {
+  if (cells_.empty()) {
+    targetScrollY_ = 0.0;
+    return;
+  }
+  const int n = static_cast<int>(cells_.size());
+  const int activeLine = cursorPos_ < n ? cells_[static_cast<size_t>(cursorPos_)].line : cells_.back().line;
+  const int totalLines = cells_.back().line + 1;
+  // Keep the active line on the 2nd visual row (upper-middle band) once we are past the first line.
+  const int topLine = std::max(0, activeLine - 1);
+  const int maxTop = std::max(0, totalLines - kVisibleLines);
+  targetScrollY_ = std::min(topLine, maxTop) * lineHeight_;
+}
+
+void TypingCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
+  const ThemePalette& pal = ThemeManager::instance().palette();
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing);
+  p.setRenderHint(QPainter::TextAntialiasing);
+
+  const QRectF card = QRectF(rect());
+  // Outer practiceCard owns the single unified white rounded card border & background;
+  // render the slim 2px progress accent cleanly along our top edge.
+  {
+    const double prog = std::clamp(property(kProgProp).toDouble(), 0.0, 1.0);
+    if (prog > 0.0) {
+      QColor bar = pal.accent;
+      bar.setAlphaF(0.65f);
+      p.setPen(Qt::NoPen);
+      p.setBrush(bar);
+      p.drawRoundedRect(QRectF(card.left(), card.top(), card.width() * prog, 2.0), 1.0, 1.0);
+    }
+  }
+
+  const QRectF textArea(0.0, kTextTop, width(), kVisibleLines * lineHeight_);
+  const QFont mono = typingMonoFont(QFont::Normal);
+  const QFontMetricsF fm(mono);
+  // Geometry relative to a line's top edge
+  const double baselineOff = (lineHeight_ + fm.ascent() - fm.descent()) / 2.0;
+  const double boxTop = baselineOff - fm.ascent();      // inline .c span box
+  const double boxBottom = baselineOff + fm.descent();
+  // .c.cur::after { bottom: -.2em; height: 3px }
+  const double underlineTop = std::min(boxBottom + 0.2 * kFontPx - 3.0, lineHeight_ - 3.5);
+
+  if (cells_.empty()) {
+    p.setPen(pal.textMuted);
+    p.setFont(uiFont(14));
+    p.drawText(textArea, Qt::AlignCenter, QStringLiteral("准备中…"));
+  } else {
+    p.save();
+    p.setClipRect(textArea.adjusted(0, -4, 0, 4));
+    const double yBase = kTextTop - scrollOffsetY_;
+    const int n = static_cast<int>(cells_.size());
+    const double cw = cells_.front().rect.width();
+    const int firstVisibleLine = static_cast<int>(std::floor(scrollOffsetY_ / lineHeight_)) - 1;
+    const int lastVisibleLine = static_cast<int>(std::ceil((scrollOffsetY_ + textArea.height()) / lineHeight_)) + 1;
+
+    auto cellRect = [&](int i) {
+      QRectF r = cells_[static_cast<size_t>(i)].rect;
+      r.translate(0.0, yBase);
+      return r;
+    };
+    auto visible = [&](int i) {
+      const int ln = cells_[static_cast<size_t>(i)].line;
+      return ln >= firstVisibleLine && ln <= lastVisibleLine;
+    };
+
+    // 1) .c.fx — focus-soft fill + inset 1.5px bottom bar (accent @ 28%), merged per line run.
+    //    The mark stays on characters after they are typed.
+    if (highlightFocus_ && !focusMask_.empty()) {
+      QColor bar = pal.accent;
+      bar.setAlphaF(0.28f);
+      int i = 0;
+      while (i < n) {
+        if (!focusMask_[static_cast<size_t>(i)] || !visible(i)) {
+          ++i;
+          continue;
+        }
+        int j = i;
+        while (j + 1 < n && focusMask_[static_cast<size_t>(j + 1)] &&
+               cells_[static_cast<size_t>(j + 1)].line == cells_[static_cast<size_t>(i)].line) {
+          ++j;
+        }
+        const QRectF a = cellRect(i);
+        const QRectF b = cellRect(j);
+        const QRectF run(a.left(), a.top() + boxTop, b.right() - a.left(), boxBottom - boxTop);
+        QPainterPath clip;
+        clip.addRoundedRect(run, 3.0, 3.0);
+        p.save();
+        p.setClipPath(clip, Qt::IntersectClip);
+        p.setPen(Qt::NoPen);
+        p.setBrush(pal.focusSoft);
+        p.drawRect(run);
+        p.setBrush(bar);
+        p.drawRect(QRectF(run.left(), run.bottom() - 1.5, run.width(), 1.5));
+        p.restore();
+        i = j + 1;
+      }
+    }
+
+    // 2) .c.cur.bad — err-soft box behind the current character (shakes with it)
+    const bool curInRange = cursorPos_ < n;
+    if (curInRange && lastKeyWrong_) {
+      const QRectF c = cellRect(cursorPos_).translated(shakeOffset_, 0.0);
+      p.setPen(Qt::NoPen);
+      p.setBrush(pal.errSoft);
+      p.drawRoundedRect(QRectF(c.left(), c.top() + boxTop, c.width(), boxBottom - boxTop), 3.0, 3.0);
+    }
+
+    // 3) Glyphs
+    QFont monoBold = mono;
+    monoBold.setWeight(QFont::Bold);  // .c.look { font-weight: 700 } — monospace keeps advance width
+    // Typed-correct (.c.d) uses --done in light mode. In dark mode --done (#5b5c61) is only
+    // ~2.4:1 on the card, so a slightly lifted neutral (#7a7b80, ~3.8:1) keeps it readable.
+    const QColor doneColor = pal.dark ? QColor("#7a7b80") : pal.textFaint;
+    int lookFrom = -1;
+    int lookTo = -1;
+    if (lookaheadEnabled_) {
+      lookFrom = lookaheadStart(text_, cursorPos_);
+      if (lookFrom >= 0) {
+        lookTo = lookFrom;
+        while (lookTo < n && text_[static_cast<size_t>(lookTo)] != ' ') {
+          ++lookTo;
+        }
+      }
+    }
+    for (int i = 0; i < n; ++i) {
+      const auto& cell = cells_[static_cast<size_t>(i)];
+      if (cell.ch == ' ' || !visible(i)) {
+        continue;
+      }
+      QRectF r = cellRect(i);
+      const bool done = i < cursorPos_;
+      const bool isCur = i == cursorPos_;
+      const auto mark = static_cast<size_t>(i) < firstTry_.size() ? firstTry_[static_cast<size_t>(i)]
+                                                                    : std::optional<bool>{};
+      const bool missed = done && mark.has_value() && !*mark;
+      if (isCur && lastKeyWrong_) {
+        r.translate(shakeOffset_, 0.0);
+      }
+      QColor color = pal.text;
+      if (done) {
+        color = missed ? pal.err : doneColor;  // .c.d / .c.d.e
+      }
+      const bool look = i >= lookFrom && i < lookTo;
+      p.setFont(look ? monoBold : mono);
+      p.setPen(color);
+      p.drawText(QPointF(r.left(), r.top() + baselineOff), QString(QChar::fromLatin1(cell.ch)));
+    }
+
+    // 4) Pacing does not clutter the typing area; its delta lives in the header.
+
+    // 5) .c.cur::after — crisp 3px underline (left/right inset 1px), gliding between characters
+    if (curInRange) {
+      const double y = kTextTop - scrollOffsetY_ + smoothCaretY_ + underlineTop;
+      const double x = smoothCaretX_ + 1.0 + (lastKeyWrong_ ? shakeOffset_ : 0.0);
+      p.setPen(Qt::NoPen);
+      p.setBrush(lastKeyWrong_ ? pal.err : pal.caret);
+      p.drawRect(QRectF(x, y, cw - 2.0, 3.0));
+    }
+
+    p.restore();
+
+    // Soft fade at the viewport edges, only where more text is scrolled out of view
+    {
+      QColor s0 = pal.surface;
+      QColor s1 = pal.surface;
+      s1.setAlpha(0);
+      const double fadeH = 8.0;
+      const int topLine = static_cast<int>(std::lround(scrollOffsetY_ / lineHeight_));
+      const bool moreBelow = cells_.back().line > topLine + kVisibleLines - 1;
+      p.save();
+      p.setClipRect(card);
+      p.setPen(Qt::NoPen);
+      if (scrollOffsetY_ > 0.5) {
+        QLinearGradient topG(0, kTextTop - 2, 0, kTextTop + fadeH);
+        topG.setColorAt(0, s0);
+        topG.setColorAt(1, s1);
+        p.setBrush(topG);
+        p.drawRect(QRectF(1, kTextTop - 2, width() - 2, fadeH + 2));
+      }
+      if (moreBelow) {
+        QLinearGradient botG(0, textArea.bottom() - fadeH, 0, textArea.bottom() + 2);
+        botG.setColorAt(0, s1);
+        botG.setColorAt(1, s0);
+        p.setBrush(botG);
+        p.drawRect(QRectF(1, textArea.bottom() - fadeH, width() - 2, fadeH + 2));
+      }
+      p.restore();
+    }
+  }
+
+  // 6) Inline pill banners cleanly placed in the dedicated bottom band below line 4 descenders
+  const QFont bannerFont = uiFont(12, QFont::DemiBold);
+  const QFontMetricsF bfm(bannerFont);
+  const double maxPillW = std::max(60.0, width() - 16.0);
+  const double bannerY = textArea.bottom() + kPillGap;
+  if (capsWarning_) {
+    const QString msg = QStringLiteral("⇪  Caps Lock 已开启，请关闭大写锁定");
+    const double w = std::min(maxPillW, bfm.horizontalAdvance(msg) + 28.0);
+    const QRectF r((width() - w) / 2.0, bannerY, w, kPillH);
+    drawPill(p, r, pal.errSoft, pal.err, bfm.elidedText(msg, Qt::ElideRight, w - 24.0), bannerFont);
+  } else if (!imeWarning_.isEmpty()) {
+    const double w = std::min(maxPillW, bfm.horizontalAdvance(imeWarning_) + 28.0);
+    const QRectF r((width() - w) / 2.0, bannerY, w, kPillH);
+    const QColor bg = pal.dark ? ThemeManager::blendOver(pal.focusSoft, pal.surface) : pal.focusSoft;
+    const QColor fg = pal.dark ? QColor("#c4c4c8") : QColor("#48484d");  // --text2
+    drawPill(p, r, bg, fg, bfm.elidedText(imeWarning_, Qt::ElideRight, w - 24.0), bannerFont);
+  }
+}
+
+} // namespace weakkey::ui

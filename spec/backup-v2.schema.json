@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/luo-xiaohui/weakkey/spec/backup-v2.schema.json",
+  "title": "WeakKey v2 Cross-Platform Backup Format",
+  "description": "Lossless bidirectional backup format shared by WeakKey macOS, Windows, and HTML Web Edition.",
+  "type": "object",
+  "required": ["version", "sessions"],
+  "properties": {
+    "app": {
+      "type": "string",
+      "description": "Canonical value is 'weakkey'. Importers MUST accept legacy 'WeakKey Native 1.1' or omitted app when version <= 2."
+    },
+    "version": {
+      "type": "integer",
+      "const": 2,
+      "description": "Backup schema major version. Importers MUST reject version > 2."
+    },
+    "schema_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1
+    },
+    "app_version": {
+      "type": "string",
+      "description": "SemVer string from VERSION (e.g. '2.0.0')."
+    },
+    "exported_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sessions": {
+      "type": "array",
+      "description": "Adaptive & standard sessions compatible with v1.x and v2.x clients (mode: letter | bigram | test; legacy 'practice' normalizes to 'bigram').",
+      "items": { "$ref": "#/$defs/session" }
+    },
+    "extensions": {
+      "type": "object",
+      "properties": {
+        "custom_sessions": {
+          "type": "array",
+          "description": "Custom Text sessions isolated from the adaptive impact model and safe for older clients that ignore extensions.",
+          "items": { "$ref": "#/$defs/session" }
+        },
+        "preferences": {
+          "type": "object",
+          "properties": {
+            "targetAcc": { "type": "integer", "minimum": 90, "maximum": 99 },
+            "sessionLen": { "type": "integer", "minimum": 10, "maximum": 200 },
+            "paceOn": { "type": "boolean" },
+            "layout": { "$ref": "#/$defs/layoutId" },
+            "statsRange": {
+              "type": "string",
+              "enum": ["all", "today", "last_7_days", "last_30_days", "last_10_sessions", "last_30_sessions"]
+            },
+            "manual": {
+              "type": "object",
+              "properties": {
+                "letter": { "type": "array", "items": { "type": "string" } },
+                "bigram": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "layoutId": {
+      "type": "string",
+      "enum": ["qwerty", "colemak", "colemak-dh", "dvorak"],
+      "default": "qwerty"
+    },
+    "keystroke": {
+      "type": "object",
+      "required": ["p", "t", "k", "ok", "ft", "bs", "ts"],
+      "properties": {
+        "p": { "type": "integer", "minimum": 0 },
+        "t": { "type": "string", "minLength": 1, "maxLength": 1 },
+        "k": { "type": "string", "minLength": 1, "description": "Single Unicode scalar value (including '\\b' for backspace)." },
+        "ok": { "type": "integer", "enum": [0, 1] },
+        "ft": { "type": "integer", "enum": [0, 1] },
+        "bs": { "type": "integer", "enum": [0, 1] },
+        "dt": { "type": ["number", "null"], "minimum": 0 },
+        "lat": { "type": ["number", "null"], "minimum": 0 },
+        "ts": { "type": "number", "minimum": 0 }
+      }
+    },
+    "session": {
+      "type": "object",
+      "required": ["id", "mode", "startedAt", "text", "parts", "events"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "mode": { "type": "string", "enum": ["letter", "bigram", "test", "custom", "practice"] },
+        "layout": { "$ref": "#/$defs/layoutId" },
+        "startedAt": { "type": "integer", "minimum": 0 },
+        "text": { "type": "string", "minLength": 1 },
+        "parts": { "type": "string", "description": "Same length as text: 't'=target, 'p'=probe, 'c'=custom" },
+        "focus": { "type": "array", "items": { "type": "string" } },
+        "cold": { "type": "boolean" },
+        "manual": { "type": "boolean" },
+        "drill": { "type": "boolean" },
+        "pos": { "type": "integer", "minimum": 0 },
+        "pace": { "type": ["number", "null"] },
+        "paceKeep": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/keystroke" } }
+      }
+    }
+  }
+}

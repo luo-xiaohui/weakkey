@@ -1,0 +1,73 @@
+#pragma once
+
+#include "core/types.hpp"
+
+#include <cstdint>
+#include <initializer_list>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace weakkey::core {
+
+struct DetailPoint {
+  std::string sessionId;
+  int64_t startedAtMs = 0;
+  int n = 0;
+  int err = 0;
+  std::optional<double> meanLatMs;
+  double errRate = 0.0;
+};
+
+struct SlowWordEntry {
+  std::string word;
+  double meanLatMs = 0.0;
+  int n = 0;
+};
+
+struct ConfusionEntry {
+  char expected = '\0';
+  char typed = '\0';
+  ErrorKind kind = ErrorKind::Other;
+  int count = 0;
+};
+
+struct ItemDetailReport {
+  bool isLetter = true;
+  std::string key;
+  std::vector<DetailPoint> history;
+  std::vector<std::pair<std::string, double>> topSlowBigrams; // for letter: incoming bigrams
+  std::vector<std::pair<std::string, int>> topConfusions;
+  std::vector<SlowWordEntry> topSlowWords;
+  std::vector<ConfusionEntry> confusions;
+};
+
+using ItemDetail = ItemDetailReport;
+
+class MetricsEngine {
+ public:
+  static double quantileSorted(const std::vector<double>& sorted, double q);
+  static std::optional<double> weightedMedian(std::vector<std::pair<double, double>> items);
+  static bool isInWordTransition(char previous, char target);
+  static bool isInWordTransition(std::string_view text, int pos);
+  static bool isInWordTransition(const SessionRecord& session, const KeystrokeEvent& event);
+  static double computeHesitationThreshold(double medianMs);
+
+  static AggregateStats aggregate(const std::vector<SessionRecord>& sessions);
+  static SessionSummary computeSummary(const SessionRecord& session);
+  static ImpactModel computeImpact(std::span<const SessionRecord> sessions);
+  static ImpactModel computeImpact(std::initializer_list<SessionRecord> sessions) {
+    return computeImpact(std::span(sessions));
+  }
+
+  static std::vector<std::string> extractDrillWords(const SessionRecord& session,
+                                                    const SessionSummary& summary);
+
+  static ItemDetailReport buildItemDetail(const std::vector<SessionRecord>& sessions,
+                                          bool isLetter, const std::string& key);
+};
+
+} // namespace weakkey::core

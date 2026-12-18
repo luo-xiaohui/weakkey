@@ -1,0 +1,136 @@
+cmake_minimum_required(VERSION 3.21)
+project(WeakKeyNative VERSION 1.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(WEAKKEY_BUILD_UI "Build Qt 6 native desktop application" ON)
+option(WEAKKEY_BUILD_TESTS "Build CTest unit and regression test suite" ON)
+
+# Helper compiler flags
+function(weakkey_apply_warnings target_name)
+  if(MSVC)
+    target_compile_options(${target_name} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/Zc:__cplusplus>")
+    target_compile_definitions(${target_name} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  else()
+    target_compile_options(${target_name} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic;-Wconversion;-Wsign-conversion>")
+  endif()
+endfunction()
+
+# ==============================================================================
+# Layer 1: weakkey_core (100% Pure ISO C++20, ZERO Qt dependencies)
+# ==============================================================================
+add_library(weakkey_core STATIC
+  src/core/keyboard_layout.cpp
+  src/core/word_bank.cpp
+  src/core/metrics_engine.cpp
+  src/core/adaptive_engine.cpp
+  src/core/session_generator.cpp
+  src/core/typing_controller.cpp
+)
+target_include_directories(weakkey_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+weakkey_apply_warnings(weakkey_core)
+
+# ==============================================================================
+# Layer 2: weakkey_storage (Pure C++20 + SQLite3 RAII + JSON/CSV codec)
+# ==============================================================================
+include(cmake/WeakKeySQLite.cmake)
+
+add_library(weakkey_storage STATIC
+  src/storage/mini_json.cpp
+  src/storage/sqlite_repository.cpp
+  src/storage/backup_codec.cpp
+)
+target_include_directories(weakkey_storage PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(weakkey_storage PUBLIC weakkey_core ${WEAKKEY_SQLITE_TARGET})
+weakkey_apply_warnings(weakkey_storage)
+
+# ==============================================================================
+# Layer 3: weakkey_ui (Qt 6 Widgets + QPainter custom visualization engine)
+# ==============================================================================
+if(WEAKKEY_BUILD_UI)
+  if(APPLE)
+    foreach(_qt_prefix "/opt/homebrew/opt/qtbase" "/opt/homebrew/opt/qt" "/usr/local/opt/qtbase" "/usr/local/opt/qt")
+      if(EXISTS "${_qt_prefix}")
+        list(PREPEND CMAKE_PREFIX_PATH "${_qt_prefix}")
+      endif()
+    endforeach()
+  endif()
+  find_package(Qt6 REQUIRED COMPONENTS Widgets)
+
+  add_library(weakkey_widgets STATIC
+    src/ui/theme_manager.cpp
+    src/ui/widgets/typing_canvas.cpp
+    src/ui/widgets/keyboard_heatmap.cpp
+    src/ui/widgets/scatter_plot.cpp
+    src/ui/widgets/trend_chart.cpp
+    src/ui/widgets/mini_sparkline.cpp
+  )
+  target_include_directories(weakkey_widgets PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(weakkey_widgets PUBLIC weakkey_core Qt6::Widgets)
+  weakkey_apply_warnings(weakkey_widgets)
+
+  set(WEAKKEY_APP_SOURCES
+    src/main.cpp
+    src/ui/main_window.cpp
+    src/ui/views/practice_view.cpp
+    src/ui/views/stats_view.cpp
+    src/ui/dialogs/detail_dialog.cpp
+    src/ui/dialogs/data_dialog.cpp
+  )
+  if(APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/AppIcon.icns")
+    set(WEAKKEY_MAC_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/AppIcon.icns")
+    set_source_files_properties("${WEAKKEY_MAC_ICON}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+    list(APPEND WEAKKEY_APP_SOURCES "${WEAKKEY_MAC_ICON}")
+  endif()
+
+  add_executable(WeakKey WIN32 MACOSX_BUNDLE ${WEAKKEY_APP_SOURCES})
+  target_compile_definitions(WeakKey PRIVATE WEAKKEY_VERSION="${PROJECT_VERSION}")
+  if(WIN32)
+    enable_language(RC)
+    configure_file(resources/windows/WeakKey.rc.in WeakKey.rc @ONLY)
+    target_sources(WeakKey PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/WeakKey.rc")
+    if(MSVC)
+      target_link_options(WeakKey PRIVATE /MANIFEST:NO)
+      set_property(TARGET WeakKey PROPERTY VS_GLOBAL_GenerateManifest false)
+    endif()
+    install(TARGETS WeakKey RUNTIME DESTINATION .)
+  endif()
+  target_include_directories(WeakKey PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(WeakKey PRIVATE weakkey_widgets weakkey_storage Qt6::Widgets)
+  weakkey_apply_warnings(WeakKey)
+
+  set_target_properties(weakkey_widgets PROPERTIES AUTOMOC ON)
+  set_target_properties(WeakKey PROPERTIES
+    AUTOMOC ON
+    MACOSX_BUNDLE_BUNDLE_NAME "WeakKey"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "com.weakkey.native"
+    MACOSX_BUNDLE_ICON_FILE "AppIcon.icns"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+  )
+endif()
+
+# ==============================================================================
+# Automated Tests (CTest — zero GUI dependency)
+# ==============================================================================
+if(WEAKKEY_BUILD_TESTS)
+  enable_testing()
+
+  add_executable(test_core_algorithms tests/test_core_algorithms.cpp)
+  target_link_libraries(test_core_algorithms PRIVATE weakkey_core)
+  weakkey_apply_warnings(test_core_algorithms)
+  add_test(NAME core_algorithms COMMAND test_core_algorithms)
+  set_tests_properties(core_algorithms PROPERTIES TIMEOUT 10)
+
+  add_executable(test_storage_and_regression tests/test_storage_and_regression.cpp)
+  target_link_libraries(test_storage_and_regression PRIVATE weakkey_storage)
+  target_compile_definitions(test_storage_and_regression PRIVATE
+    WEAKKEY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  weakkey_apply_warnings(test_storage_and_regression)
+  add_test(NAME storage_and_regression COMMAND test_storage_and_regression)
+  set_tests_properties(storage_and_regression PROPERTIES TIMEOUT 30)
+endif()
