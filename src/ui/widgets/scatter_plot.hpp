@@ -33,7 +33,7 @@ class ScatterPlotWidget : public QWidget {
  public:
   explicit ScatterPlotWidget(QWidget* parent = nullptr);
 
-  void setData(const std::vector<ScatterDatum>& data, const QString& subtitle = {});
+  void setData(const std::vector<ScatterDatum>& data, const QString& subtitle, bool hasManualOverride);
 
   QSize sizeHint() const override;
   QSize minimumSizeHint() const override;

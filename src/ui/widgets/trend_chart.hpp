@@ -93,6 +93,9 @@ class TrendChartWidget : public QWidget {
 
   double viewStart_ = 0.0;
   double viewEnd_ = 1.0;
+  enum class ScrollAxis { None, Horizontal, Vertical };
+  ScrollAxis scrollAxis_ = ScrollAxis::None;
+  bool pinching_ = false;
   bool dragging_ = false;
   bool dragMoved_ = false;
   double dragOriginX_ = 0.0;

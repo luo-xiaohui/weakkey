@@ -4,6 +4,10 @@
 #include "core/metrics_engine.hpp"
 #include "core/session_generator.hpp"
 #include "core/typing_controller.hpp"
+#include "storage/backup_codec.hpp"
+
+#include <QDebug>
+#include <QFile>
 
 #include <algorithm>
 #include <array>
@@ -12,6 +16,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <utility>
 
 namespace weakkey::ui {
 
@@ -44,6 +49,21 @@ char wrongKeyFor(char target, std::mt19937& rng) {
 } // namespace
 
 std::vector<core::SessionRecord> buildDemoSessions(int64_t nowEpochMs) {
+  QFile fixture(QStringLiteral(":/demo/ui_demo.json"));
+  if (fixture.open(QIODevice::ReadOnly)) {
+    auto parsed = storage::BackupCodec::parseBackupJson(fixture.readAll().toStdString());
+    if (parsed.ok() && parsed.sessions.size() == 26 && parsed.invalidSkipped == 0) {
+      const auto latest = std::max_element(parsed.sessions.begin(), parsed.sessions.end(),
+                                           [](const auto& left, const auto& right) {
+                                             return left.startedAtMs < right.startedAtMs;
+                                           });
+      const int64_t offset = nowEpochMs - 25 * 60 * 1000 - latest->startedAtMs -
+                             core::MetricsEngine::computeSummary(*latest).durationMs;
+      for (auto& session : parsed.sessions) session.startedAtMs += offset;
+      return std::move(parsed.sessions);
+    }
+  }
+  qWarning("WeakKey: demo resource unavailable or invalid, generating fallback sessions");
   std::mt19937 rng(20261217u);
   std::normal_distribution<double> jitter(0.0, 22.0);
   std::uniform_real_distribution<double> unit(0.0, 1.0);

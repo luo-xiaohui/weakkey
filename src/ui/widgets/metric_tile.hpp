@@ -77,14 +77,15 @@ class MetricTile : public QFrame {
     setMinimumWidth(96);
 
     auto* lay = new QVBoxLayout(this);
-    lay->setContentsMargins(14, 10, 14, 11);
+    lay->setContentsMargins(5, 4, 5, 4);
     lay->setSpacing(2);
 
     valueLabel_ = new QLabel(QStringLiteral("—"), this);
     valueLabel_->setTextFormat(Qt::PlainText);
     // Inline status capsule to the right of the value, e.g. "98.0%  [On target]".
     badgeLabel_ = new QLabel(this);
-    badgeLabel_->setTextFormat(Qt::RichText);
+    badgeLabel_->setTextFormat(Qt::PlainText);
+    badgeLabel_->setFixedHeight(18);
     badgeLabel_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     badgeLabel_->hide();
     valueRow_ = new QHBoxLayout();
@@ -160,34 +161,22 @@ class MetricTile : public QFrame {
     elideSubtitle();
   }
 
-  // Rich-text capsule shown on the value row (empty hides it).
-  void setInlineBadgeHtml(const QString& html) {
-    badgeLabel_->setText(html);
-    badgeLabel_->setVisible(!html.isEmpty());
+  void setInlineBadge(const QString& text, Tone tone) {
+    badgeLabel_->setText(text);
+    badgeLabel_->setVisible(!text.isEmpty());
+    badgeTone_ = tone;
+    refreshTheme();
   }
 
   // Put the title above the value (advice-card style) instead of below it.
   void setCaptionAbove(bool above) {
     detachTitle();
     auto* lay = static_cast<QVBoxLayout*>(layout());
+    lay->setContentsMargins(above ? 12 : 5, 8, above ? 12 : 5, 9);
+    lay->setSpacing(above ? 3 : 0);
     lay->insertWidget(above ? 0 : 1, titleLabel_);
     captionPlacement_ = above ? Caption::Above : Caption::Below;
     refreshTheme();
-  }
-
-  // Put the title on the value row, left of the value ("Next round  Push the speed a bit"):
-  // saves a whole line on compact advice cards.
-  void setCaptionInline(bool inlineCaption) {
-    if (!inlineCaption) {
-      setCaptionAbove(false);
-      return;
-    }
-    detachTitle();
-    titleLabel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-    valueRow_->insertWidget(0, titleLabel_, 0, Qt::AlignVCenter);
-    captionPlacement_ = Caption::Inline;
-    refreshTheme();
-    elideTitle();
   }
 
   // Compact tiles: tighter padding / spacing and a 22 px value (results page, ~74 px tall).
@@ -196,13 +185,13 @@ class MetricTile : public QFrame {
     compact_ = compact;
     auto* lay = static_cast<QVBoxLayout*>(layout());
     if (compact_) {
-      lay->setContentsMargins(12, 7, 12, 8);
+      lay->setContentsMargins(5, 7, 5, 8);
       lay->setSpacing(0);
       if (!valuePxExplicit_) valuePx_ = 22;
     } else {
-      lay->setContentsMargins(14, 10, 14, 11);
+      lay->setContentsMargins(5, 4, 5, 4);
       lay->setSpacing(2);
-      if (!valuePxExplicit_) valuePx_ = 24;
+      if (!valuePxExplicit_) valuePx_ = 26;
     }
     refreshTheme();
     elideTitle();
@@ -227,9 +216,11 @@ class MetricTile : public QFrame {
 
   void refreshTheme() {
     const ThemePalette& pal = ThemeManager::instance().palette();
-    setStyleSheet(QStringLiteral("QFrame#wkMetricTile { background: %1; border: 1px solid %2; border-radius: 10px; }")
-                      .arg(ThemeManager::cssColor(pal.surfaceAlt), ThemeManager::cssColor(pal.border)));
-    valueLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: %2px; font-weight: 700; background: transparent;")
+    const QString background = captionPlacement_ == Caption::Below ? QStringLiteral("transparent")
+                                                                   : ThemeManager::cssColor(pal.surfaceAlt);
+    setStyleSheet(QStringLiteral("QFrame#wkMetricTile { background: %1; border: none; border-radius: %2px; }")
+                      .arg(background).arg(tokens::kSubCardRadius));
+    valueLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: %2px; font-weight: 600; background: transparent;")
                                    .arg(ThemeManager::cssColor(toneColor(valueTone_, pal)))
                                    .arg(valuePx_));
     enableTabularDigits(valueLabel_);
@@ -237,7 +228,7 @@ class MetricTile : public QFrame {
     if (compact_ && captionPlacement_ == Caption::Below) {
       QFont vf = valueLabel_->font();
       vf.setPixelSize(valuePx_);
-      vf.setWeight(QFont::Bold);
+      vf.setWeight(QFont::DemiBold);
       const QFontMetrics vfm(vf);
       valueLabel_->setFixedHeight(vfm.ascent() + std::max(2, vfm.descent() / 2));
     } else {
@@ -249,7 +240,10 @@ class MetricTile : public QFrame {
                                    .arg(compact_ ? 11 : 12));
     subLabel_->setStyleSheet(QStringLiteral("color: %1; font-size: 11px; background: transparent;")
                                  .arg(ThemeManager::cssColor(toneColor(subTone_, pal))));
-    badgeLabel_->setStyleSheet(QStringLiteral("background: transparent;"));
+    const QColor soft = badgeTone_ == Tone::Ok ? pal.okSoft : badgeTone_ == Tone::Err ? pal.errSoft : pal.focusSoft;
+    badgeLabel_->setStyleSheet(
+        QStringLiteral("background: %1; color: %2; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 9px;")
+            .arg(ThemeManager::cssColor(soft), toneColor(badgeTone_, pal).name()));
   }
 
  private:
@@ -259,18 +253,12 @@ class MetricTile : public QFrame {
   }
 
   void detachTitle() {
-    if (captionPlacement_ == Caption::Inline) {
-      valueRow_->removeWidget(titleLabel_);
-      titleLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    } else {
-      static_cast<QVBoxLayout*>(layout())->removeWidget(titleLabel_);
-    }
+    static_cast<QVBoxLayout*>(layout())->removeWidget(titleLabel_);
   }
 
   void elideTitle() {
     titleLabel_->ensurePolished();
-    const int full = std::max(1, contentsRect().width() - 28);
-    const int avail = captionPlacement_ == Caption::Inline ? std::max(1, full / 2) : full;
+    const int avail = innerWidth();
     const QString shown = QFontMetrics(titleLabel_->font()).elidedText(fullTitle_, Qt::ElideRight, avail);
     titleLabel_->setText(shown);
     const QString tip = tooltip_.isEmpty() ? (shown != fullTitle_ ? fullTitle_ : QString()) : tooltip_;
@@ -303,7 +291,7 @@ class MetricTile : public QFrame {
     return pal.text;
   }
 
-  enum class Caption { Below, Above, Inline };
+  enum class Caption { Below, Above };
 
   QLabel* valueLabel_ = nullptr;
   QLabel* badgeLabel_ = nullptr;
@@ -315,8 +303,9 @@ class MetricTile : public QFrame {
   QString subPlain_;
   int subMaxLines_ = 0;
   Tone valueTone_ = Tone::Normal;
+  Tone badgeTone_ = Tone::Normal;
   Tone subTone_ = Tone::Muted;
-  int valuePx_ = 24;
+  int valuePx_ = 26;
   bool valuePxExplicit_ = false;
   bool compact_ = false;
   Caption captionPlacement_ = Caption::Below;

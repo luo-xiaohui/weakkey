@@ -45,10 +45,6 @@ QColor alpha(QColor c, double a) {
   return c;
 }
 
-// Keyboard tokens not carried by ThemePalette
-QColor heatToken(const ThemePalette& pal) { return pal.dark ? QColor("#ff5a46") : QColor("#e0412f"); }    // --heat
-QColor keyInkToken(const ThemePalette& pal) { return pal.dark ? QColor("#d6d6da") : QColor("#3a3a3c"); }  // --key-ink
-
 // Normalisation bounds for every heat mode, computed in one O(K) pass per paint.
 struct HeatBounds {
   double sessionErrHi = 0.0;
@@ -245,7 +241,7 @@ QColor heatColor(char key, core::HeatmapMode mode, bool useSession,
   // Heat tint = mix(heat, key background, 65% · v), v normalised to [lo, hi]
   // (lo = 0 for error rate, min latency for latency).
   const QColor base = pal.keyBg;
-  const QColor heat = heatToken(pal);
+  const QColor heat = pal.heat;
   auto tint = [&](double v) { return v > 0.0 ? mix(base, heat, 0.65 * std::clamp(v, 0.0, 1.0)) : base; };
 
   if (useSession) {
@@ -334,7 +330,7 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
   const int specialPx = std::max(9, static_cast<int>(std::lround(11.0 * scale)));
 
   const double radius = 6.0 * std::max(0.75, scale);
-  const QColor keyInk = keyInkToken(pal);
+  const QColor keyInk = pal.keyInk;
 
   for (const auto& dk : drawnKeys_) {
     const auto& spec = dk.spec;
@@ -394,12 +390,13 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
       QFont specialFont;
       int px = specialPx;
       specialFont.setPixelSize(px);
+      if (isNext) specialFont.setWeight(QFont::DemiBold);
       while (px > 8 && QFontMetricsF(specialFont).horizontalAdvance(label) > textRect.width()) {
         specialFont.setPixelSize(--px);
       }
       const QString shown = QFontMetricsF(specialFont).elidedText(label, Qt::ElideRight, textRect.width());
       p.setFont(specialFont);
-      p.setPen(pal.textMuted);
+      p.setPen(isNext ? nextInk : pal.textMuted);
       p.drawText(textRect, Qt::AlignLeft | Qt::AlignBottom, shown);
     }
 
@@ -463,7 +460,7 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
       const QRectF bar(barX, y + (fm.height() - 8.0) / 2.0, barW, 8.0);
       QLinearGradient g(bar.topLeft(), bar.topRight());
       g.setColorAt(0.0, pal.keyBg);
-      g.setColorAt(1.0, heatToken(pal));
+      g.setColorAt(1.0, pal.heat);
       p.setPen(QPen(pal.keyBorder, 1.0));
       p.setBrush(g);
       p.drawRoundedRect(bar, 4.0, 4.0);

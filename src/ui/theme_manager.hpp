@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/types.hpp"
+#include "ui/generated_tokens.hpp"
 
 #include <QColor>
 #include <QFont>
@@ -12,34 +13,8 @@ class QWidget;
 
 namespace weakkey::ui {
 
-struct ThemePalette {
+struct ThemePalette : tokens::TokenColors {
   bool dark = false;
-  QColor bg;
-  QColor surface;
-  QColor surfaceAlt;
-  QColor border;
-  QColor borderStrong;
-  QColor text;
-  QColor textMuted;
-  QColor textFaint;
-  QColor accent;       // Primary brand orange
-  QColor accentInk;    // High-contrast ink over accent fills
-  QColor accentText;   // High-contrast accent text over light/dark surfaces
-  QColor accentPressed;
-  QColor accentSoft;
-  QColor focus;        // Focus highlight amber/gold
-  QColor focusSoft;
-  QColor ok;           // Target met emerald
-  QColor okSoft;
-  QColor err;          // Bottleneck / error coral red
-  QColor errSoft;
-  QColor caret;
-  QColor paceCaret;
-  QColor keyBg;
-  QColor keySpecialBg;
-  QColor keyBorder;
-  QColor tooltipBg;
-  QColor tooltipText;
 };
 
 class ThemeManager : public QObject {

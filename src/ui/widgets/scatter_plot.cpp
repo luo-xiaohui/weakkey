@@ -279,17 +279,14 @@ void ScatterPlotWidget::hideToast() {
   update();
 }
 
-void ScatterPlotWidget::setData(const std::vector<ScatterDatum>& data, const QString& subtitle) {
+void ScatterPlotWidget::setData(const std::vector<ScatterDatum>& data, const QString& subtitle,
+                                bool hasManualOverride) {
   cancelHold();
   const QString hoverKey = hoveredIdx_ >= 0 ? data_[static_cast<size_t>(hoveredIdx_)].key : QString();
   data_ = data;
   subtitle_ = subtitle;
-  hasManual_ = std::any_of(data_.begin(), data_.end(), [](const auto& d) { return d.isManual; });
-  for (auto& d : data_) {
-    // Older producers supplied the union of manual and recommended keys in isFocus.
-    if (d.isFocus && !d.isManual) d.isAutoRecommended = true;
-    d.isFocus = hasManual_ ? d.isManual : d.isAutoRecommended;
-  }
+  hasManual_ = hasManualOverride;
+  for (auto& point : data_) point.isFocus = hasManual_ ? point.isManual : point.isAutoRecommended;
   impactOrder_.resize(data_.size());
   std::iota(impactOrder_.begin(), impactOrder_.end(), 0);
   std::stable_sort(impactOrder_.begin(), impactOrder_.end(), [this](int l, int r) {
@@ -531,23 +528,30 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   QFont small;
   small.setPixelSize(11);
   const QFontMetricsF fmS(small);
-  // Chart tokens
-  const QColor grid = pal.dark ? QColor("#2c2d31") : QColor("#ececee");   // --grid
-  const QColor axis = pal.dark ? QColor("#45464c") : QColor("#c9c9ce");   // --axis
-  const QColor dotTok = pal.dark ? QColor("#34353a") : QColor("#e9e9ec"); // --dot
-  const QColor heatTok = pal.dark ? QColor("#ff5a46") : QColor("#e0412f"); // --heat
-  const QColor text2 = pal.dark ? QColor("#c4c4c8") : QColor("#48484d");  // --text2
+  const QColor grid = pal.grid;
+  const QColor axis = pal.axis;
+  const QColor dotTok = pal.dot;
+  const QColor heatTok = pal.heat;
+  const QColor text2 = pal.text2;
+  const QPen manualRing(alpha(pal.accent, 0.75), 1.5);
   const QColor halo = pal.surface;
 
   // Keep the legend on one line. The subtitle gives up space first.
   {
-    const QString legend = L("Next-round focus · Redder = more time lost / 1k words",
-                             "下一组重点 · 越红 = 每千词多花越多");
+    const QString legend = hasManual_
+        ? L("Pinned only · Redder = more time lost / 1k words", "仅手动专练 · 越红 = 每千词多花越多")
+        : L("Auto focus · Redder = more time lost / 1k words", "自动推荐 · 越红 = 每千词多花越多");
     const double legendW = fmS.horizontalAdvance(legend);
     const double legendX = width() - kPadR - legendW;
     p.setPen(Qt::NoPen);
     p.setBrush(pal.accent);
-    p.drawEllipse(QPointF(legendX - 9.0, 12.0), 4.0, 4.0);
+    const QPointF swatch(legendX - 11.0, 12.0);
+    p.drawEllipse(swatch, 4.0, 4.0);
+    if (hasManual_) {
+      p.setPen(manualRing);
+      p.setBrush(Qt::NoBrush);
+      p.drawEllipse(swatch, 6.5, 6.5);
+    }
     p.setFont(small);
     p.setPen(text2);
     p.drawText(QPointF(legendX, 16.0), legend);
@@ -735,7 +739,6 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   struct PendingLabel {
     int idx;
     QColor ink;
-    QColor stroke;
     QColor fill;
   };
   std::vector<PendingLabel> pending;
@@ -747,11 +750,8 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     const double r = pp.radius + (isHover ? 1.5 : 0.0);
     const double heat = maxImpact > 0.0 ? std::clamp(d.impactSec / maxImpact, 0.0, 1.0) : 0.0;
 
-    // Fill encodes next-round focus or impact. Only a manual pin has a strong outline.
-    const QColor fill = d.isFocus ? pal.accent : mix(dotTok, heatTok, 0.52 * std::pow(heat, 0.8));
+    const QColor fill = d.isFocus ? pal.accent : mix(dotTok, heatTok, 0.36 * std::pow(heat, 0.8));
     const QColor ink = d.isFocus ? pal.accentInk : pal.text;
-    const QColor stroke = d.isManual ? (pal.dark ? QColor("#f5f5f7") : pal.text) : pal.surface;
-    const double strokeW = d.isManual ? 2.0 : 1.5;
     if (isHover) {
       const QPointF center = pp.screenPos + QPointF(0.0, 2.0);
       const double radius = r + 6.0;
@@ -763,13 +763,19 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
       p.drawEllipse(center, radius, radius);
     }
 
-    p.setPen(QPen(stroke, strokeW));
+    p.setPen(QPen(pal.surface, 1.5));
     p.setBrush(fill);
     p.drawEllipse(pp.screenPos, r, r);
+    const auto pointIndex = static_cast<size_t>(idx);
+    if (d.isManual && !(capsule[pointIndex] && showLabel[pointIndex])) {
+      p.setPen(manualRing);
+      p.setBrush(Qt::NoBrush);
+      p.drawEllipse(pp.screenPos, r + 2.5, r + 2.5);
+    }
 
     // Smooth circular progress ring while holding down for long-press detail view
     if (idx == pressedIdx_ && holdProgress_ > 0.0) {
-      const double hr = r + 4.0;
+      const double hr = r + (d.isManual ? 6.0 : 4.0);
       const QRectF arcRect(pp.screenPos.x() - hr, pp.screenPos.y() - hr, hr * 2.0, hr * 2.0);
       QPen ringPen(pal.accent, 2.8, Qt::SolidLine, Qt::RoundCap);
       p.setPen(ringPen);
@@ -778,7 +784,7 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     }
 
     if (showLabel[static_cast<size_t>(idx)]) {
-      pending.push_back({idx, ink, stroke, fill});
+      pending.push_back({idx, ink, fill});
     }
   }
 
@@ -790,7 +796,13 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     const auto& pp = plotted_[ui];
     if (capsule[ui]) {
       const QRectF cr = labelRect[ui];
-      p.setPen(QPen(pl.stroke, d.isManual ? 2.0 : 1.0));
+      if (d.isManual) {
+        const QRectF outer = cr.adjusted(-2.5, -2.5, 2.5, 2.5);
+        p.setPen(manualRing);
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(outer, outer.height() / 2.0, outer.height() / 2.0);
+      }
+      p.setPen(QPen(pal.surface, 1.5));
       p.setBrush(pl.fill);
       p.drawRoundedRect(cr, cr.height() / 2.0, cr.height() / 2.0);
     }

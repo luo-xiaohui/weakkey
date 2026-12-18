@@ -1,4 +1,19 @@
+/* AUTO-GENERATED from spec/ui-tokens.json via scripts/sync-tokens.mjs — DO NOT EDIT DIRECTLY */
 :root {
+  --toolbar-h: 50px;
+  --ctl-h: 30px;
+  --ctl-sm-h: 26px;
+  --practice-max-w: 1000px;
+  --stats-max-w: 1280px;
+  --stats-nav-w: 124px;
+  --radius-card: 12px;
+  --radius-practice: 14px;
+  --radius-sub: 10px;
+  --radius-ctl: 8px;
+  --radius-chip: 6px;
+  --scatter-head-h: 32px;
+  --record-row-h: 32px;
+  --bar-h: 8px;
   --bg: #f2f2f0;
   --card: #ffffff;
   --text: #1d1d1f;
@@ -13,9 +28,11 @@
   --key-border: #d2d2d6;
   --key-ink: #3a3a3c;
   --accent: #e8892f;
-  --accent-ink: #1d1d1f;
+  --accent-ink: #ffffff;
   --accent-text: #a44e09;
-  --toolbar-h: 52px;
+  --accent-hover: #d9772a;
+  --accent-pressed: #ce7225;
+  --accent-soft: rgba(232, 137, 47, 0.14);
   --err: #d33a3a;
   --err-soft: #fbe1e1;
   --focus-soft: #fff0d9;
@@ -28,7 +45,7 @@
   --dot: #e9e9ec;
   --series: #d9772a;
   --series-soft: #f3c79f;
-  --bar: #d9772a;
+  --bar: #e8892f;
   --bar-track: #f0f0f2;
   --tip: #1d1d1f;
   --tip-ink: #ffffff;
@@ -59,6 +76,9 @@
     --accent: #f0953a;
     --accent-ink: #1a1a1a;
     --accent-text: #f0953a;
+    --accent-hover: #f5a553;
+    --accent-pressed: #d68230;
+    --accent-soft: rgba(240, 149, 58, 0.18);
     --err: #ff6b6b;
     --err-soft: #4a2224;
     --focus-soft: rgba(240, 149, 58, 0.16);
@@ -98,6 +118,9 @@
   --accent: #f0953a;
   --accent-ink: #1a1a1a;
   --accent-text: #f0953a;
+  --accent-hover: #f5a553;
+  --accent-pressed: #d68230;
+  --accent-soft: rgba(240, 149, 58, 0.18);
   --err: #ff6b6b;
   --err-soft: #4a2224;
   --focus-soft: rgba(240, 149, 58, 0.16);

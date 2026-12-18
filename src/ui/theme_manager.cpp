@@ -128,12 +128,6 @@ class TranslucentPopupFilter : public QObject {
   }
 };
 
-QColor rgba(int r, int g, int b, double a = 1.0) {
-  QColor c(r, g, b);
-  c.setAlphaF(static_cast<float>(a));
-  return c;
-}
-
 QColor withAlpha(QColor c, double a) {
   c.setAlphaF(static_cast<float>(a));
   return c;
@@ -141,71 +135,6 @@ QColor withAlpha(QColor c, double a) {
 
 QString css(const QColor& c) {
   return ThemeManager::cssColor(c);
-}
-
-// Light / dark design tokens. Muted text is tuned for >= 4.5:1 contrast on the card surface.
-ThemePalette lightPalette() {
-  ThemePalette p;
-  p.dark = false;
-  p.bg = QColor("#f2f2f0");            // --bg
-  p.surface = QColor("#ffffff");       // --card
-  p.surfaceAlt = QColor("#f6f6f4");    // --soft
-  p.border = QColor("#e3e3e6");        // --border
-  p.borderStrong = QColor("#d2d2d6");  // --key-border
-  p.text = QColor("#1d1d1f");          // --text
-  p.textMuted = QColor("#6e6e73");     // --muted (~5:1 on white)
-  p.textFaint = QColor("#b4b4b9");     // --done
-  p.accent = QColor("#e8892f");        // --accent
-  p.accentInk = QColor("#1d1d1f");     // --accent-ink (6.45:1 on #e8892f)
-  p.accentText = QColor("#a44e09");    // --accent-text (5.72:1 on white)
-  p.accentPressed = QColor("#ce7225");
-  p.accentSoft = rgba(232, 137, 47, 0.14);
-  p.focus = QColor("#d9772a");         // --series
-  p.focusSoft = QColor("#fff0d9");     // --focus-soft
-  p.ok = QColor("#2f9e5b");            // --good
-  p.okSoft = rgba(47, 158, 91, 0.14);
-  p.err = QColor("#d33a3a");           // --err
-  p.errSoft = QColor("#fbe1e1");       // --err-soft
-  p.caret = QColor("#e8892f");
-  p.paceCaret = rgba(134, 134, 139, 0.45);
-  p.keyBg = QColor("#ffffff");         // --key
-  p.keySpecialBg = QColor("#f6f6f4");
-  p.keyBorder = QColor("#d2d2d6");     // --key-border
-  p.tooltipBg = QColor("#1d1d1f");     // --tip
-  p.tooltipText = QColor("#ffffff");   // --tip-ink
-  return p;
-}
-
-ThemePalette darkPalette() {
-  ThemePalette p;
-  p.dark = true;
-  p.bg = QColor("#161719");
-  p.surface = QColor("#202124");
-  p.surfaceAlt = QColor("#26272a");
-  p.border = QColor("#303136");
-  p.borderStrong = QColor("#3b3c42");
-  p.text = QColor("#ececee");
-  p.textMuted = QColor("#9a9aa0");
-  p.textFaint = QColor("#5b5c61");
-  p.accent = QColor("#f0953a");
-  p.accentInk = QColor("#1a1a1a");     // --accent-ink (7.51:1 on #f0953a)
-  p.accentText = QColor("#f0953a");    // --accent-text (6.96:1 on #202124)
-  p.accentPressed = p.accent.darker(112);
-  p.accentSoft = rgba(240, 149, 58, 0.18);
-  p.focus = QColor("#f0953a");
-  p.focusSoft = rgba(240, 149, 58, 0.15);
-  p.ok = QColor("#4cc47e");
-  p.okSoft = rgba(76, 196, 126, 0.16);
-  p.err = QColor("#ff6b6b");
-  p.errSoft = QColor("#4a2224");
-  p.caret = QColor("#f0953a");
-  p.paceCaret = rgba(154, 154, 160, 0.45);
-  p.keyBg = QColor("#2a2b2f");
-  p.keySpecialBg = QColor("#26272a");
-  p.keyBorder = QColor("#3b3c42");
-  p.tooltipBg = QColor("#ececee");
-  p.tooltipText = QColor("#1a1a1a");
-  return p;
 }
 
 // Renders small chevron / tick glyphs into a temp directory so that QSS sub-controls
@@ -411,7 +340,8 @@ void ThemeManager::rebuildPalette() {
   }
   rebuilding_ = true;
   syncPlatformColorScheme();
-  palette_ = resolveDark(mode_) ? darkPalette() : lightPalette();
+  const bool dark = resolveDark(mode_);
+  palette_ = ThemePalette{dark ? tokens::dark() : tokens::light(), dark};
   auto* app = qobject_cast<QApplication*>(QCoreApplication::instance());
   if (app != nullptr && app->property(kThemedProp).toBool()) {
     pushThemeToApplication(app, *this);
@@ -448,14 +378,7 @@ void ThemeManager::syncPlatformColorScheme() {
 
 QString ThemeManager::buildStyleSheet() const {
   const ThemePalette& p = palette_;
-  // Extra design tokens that are not part of ThemePalette.
   const QColor primaryFill = p.accent;
-  const QColor accentHover = p.dark ? p.accent.lighter(108) : QColor("#d9772a");
-  const QColor pill = p.dark ? QColor("#2f3034") : QColor("#ebebe8");        // --pill
-  const QColor hair = p.dark ? QColor("#2a2b2f") : QColor("#ededf0");        // --hair
-  const QColor toolbar = p.dark ? QColor("#1c1d20") : QColor("#ffffff");     // --toolbar
-  const QColor sel = p.dark ? QColor("#33291d") : QColor("#fff6ec");         // --sel
-  const QColor text2 = p.dark ? QColor("#c4c4c8") : QColor("#48484d");       // --text2
   const QColor scrollHandle = withAlpha(p.textMuted, p.dark ? 0.35 : 0.30);
   const QColor scrollHandleHover = withAlpha(p.textMuted, p.dark ? 0.55 : 0.50);
   const QColor dangerBorder = withAlpha(p.err, 0.35);
@@ -486,7 +409,7 @@ QLabel[role="tag"] { background: @{focusSoft}; color: @{text}; border-radius: 5p
 QLabel[role="secondary"] { color: @{text2}; }
 
 QFrame[card="true"], QWidget[card="true"], QFrame#card {
-  background: @{surface}; border: 1px solid @{border}; border-radius: 12px;
+  background: @{surface}; border: 1px solid @{border}; border-radius: @{cardRadius}px;
 }
 QFrame[soft="true"], QWidget[soft="true"] { background: @{surfaceAlt}; border: none; border-radius: 10px; }
 QFrame[toolbar="true"], QWidget[toolbar="true"] { background: @{toolbar}; border: none; border-bottom: 1px solid @{border}; }
@@ -530,7 +453,7 @@ QPushButton[variant="chip"] {
   padding: 1px 6px; min-height: 16px; font-size: 13px; color: @{text};
 }
 QPushButton[variant="chip"]:hover { border-color: @{accentSoft}; }
-QPushButton[variant="chip"]:checked { background: @{focusSoft}; border-color: @{accent}; color: @{text}; }
+QPushButton[variant="chip"]:checked { background: @{accent}; border-color: @{accent}; color: @{accentInk}; font-weight: 600; }
 
 QPushButton[variant="danger"] { background: @{surface}; border: 1px solid @{dangerBorder}; color: @{err}; }
 QPushButton[variant="danger"]:hover { background: @{dangerHover}; border-color: @{err}; }
@@ -544,7 +467,7 @@ QPushButton[variant="link"] {
 QWidget[segmented="true"] { background: @{surface}; border: 1px solid @{border}; border-radius: 8px; }
 QWidget[segmented="true"] QPushButton { border: none; border-radius: 6px; background: transparent; margin: 2px; padding: 3px 10px; }
 QWidget[segmented="true"] QPushButton:hover { background: @{surfaceAlt}; }
-QWidget[segmented="true"] QPushButton:checked { background: @{pill}; color: @{text}; }
+QWidget[segmented="true"] QPushButton:checked { background: @{pill}; color: @{text}; font-weight: 600; }
 
 /* ---------- Inputs ---------- */
 QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit, QDateEdit {
@@ -631,7 +554,8 @@ QTableView, QTableWidget, QTreeView, QListView, QListWidget {
 /* Table items: padding only. Any border/background here would make QStyleSheetStyle paint the
    cell itself and ignore model Qt::BackgroundRole brushes (confusion-matrix heat cells). */
 QTableView::item, QTableWidget::item { padding: 4px 6px; }
-QTableWidget[clickableRows="true"]::item:hover { background: @{surfaceAlt}; }
+QTableView[innerTable="true"] { border: none; border-radius: 0px; }
+QTableView[clickableRows="true"]::item:hover { background: @{surfaceAlt}; }
 QListView::item:hover { background: @{surfaceAlt}; }
 QTableView::item:selected, QTableWidget::item:selected,
 QListView::item:selected, QTreeView::item:selected { background: @{sel}; color: @{text}; }
@@ -716,6 +640,7 @@ QFrame[shadowLine="true"] { background: @{shadowLine}; max-height: 1px; border: 
 #endif
 
   const std::vector<std::pair<QString, QString>> tokens = {
+      {QStringLiteral("cardRadius"), QString::number(tokens::kCardRadius)},
       {QStringLiteral("popupItemRadius"), popupItemRadius},
       {QStringLiteral("popupRadius"), popupRadius},
       {QStringLiteral("bg"), css(p.bg)},
@@ -730,7 +655,7 @@ QFrame[shadowLine="true"] { background: @{shadowLine}; max-height: 1px; border: 
       {QStringLiteral("accentInk"), css(p.accentInk)},
       {QStringLiteral("accentText"), css(p.accentText)},
       {QStringLiteral("primaryFill"), css(primaryFill)},
-      {QStringLiteral("accentHover"), css(accentHover)},
+      {QStringLiteral("accentHover"), css(p.accentHover)},
       {QStringLiteral("accentPressed"), css(p.accentPressed)},
       {QStringLiteral("accent"), css(p.accent)},
       {QStringLiteral("focusSoft"), css(p.focusSoft)},
@@ -739,11 +664,11 @@ QFrame[shadowLine="true"] { background: @{shadowLine}; max-height: 1px; border: 
       {QStringLiteral("ok"), css(p.ok)},
       {QStringLiteral("tooltipBg"), css(p.tooltipBg)},
       {QStringLiteral("tooltipText"), css(p.tooltipText)},
-      {QStringLiteral("pill"), css(pill)},
-      {QStringLiteral("toolbar"), css(toolbar)},
-      {QStringLiteral("sel"), css(sel)},
-      {QStringLiteral("text2"), css(text2)},
-      {QStringLiteral("hair"), css(hair)},
+      {QStringLiteral("pill"), css(p.pill)},
+      {QStringLiteral("toolbar"), css(p.toolbar)},
+      {QStringLiteral("sel"), css(p.sel)},
+      {QStringLiteral("text2"), css(p.text2)},
+      {QStringLiteral("hair"), css(p.hair)},
       {QStringLiteral("scrollHandleHover"), css(scrollHandleHover)},
       {QStringLiteral("scrollHandle"), css(scrollHandle)},
       {QStringLiteral("dangerBorder"), css(dangerBorder)},

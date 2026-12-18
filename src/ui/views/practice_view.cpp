@@ -31,7 +31,6 @@ QT_WARNING_POP
 #include <QLabel>
 #include <QLayoutItem>
 #include <QMouseEvent>
-#include <QPainter>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollArea>
@@ -194,7 +193,7 @@ QString buildReplayHtml(const core::SessionRecord& rec, const core::SessionSumma
     } else if (auto lit = latAt.find(i); lit != latAt.end()) {
       textHtml += QStringLiteral(
                       "<span style='border-bottom:2px solid %1;color:%2;' title='%3'>%4</span>")
-                      .arg(pal.focus.name(), pal.text.name(),
+                      .arg(pal.accentText.name(), pal.text.name(),
                            L("In-word time %1 ms", "词内耗时 %1 ms").arg(std::round(lit->second), 0, 'f', 0), chDisp);
     } else if (i < reachedPos) {
       textHtml += QStringLiteral("<span style='color:%1;'>%2</span>").arg(pal.text.name(), chDisp);
@@ -216,35 +215,6 @@ QString buildReplayHtml(const core::SessionRecord& rec, const core::SessionSumma
 }
 
 } // namespace
-
-// 2 px live progress line across the top of the practice card (characters done, or elapsed
-// time in a 60 s test).
-class ThinProgressBar final : public QWidget {
- public:
-  explicit ThinProgressBar(QWidget* parent = nullptr) : QWidget(parent) {
-    setFixedHeight(2);
-    setAttribute(Qt::WA_TransparentForMouseEvents);
-  }
-  void setFraction(double fraction) {
-    fraction = std::clamp(fraction, 0.0, 1.0);
-    if (std::abs(fraction - fraction_) < 1e-4) return;
-    fraction_ = fraction;
-    update();
-  }
-
- protected:
-  void paintEvent(QPaintEvent* /*event*/) override {
-    if (fraction_ <= 0.0) return;
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(Qt::NoPen);
-    p.setBrush(ThemeManager::instance().palette().accent);
-    p.drawRoundedRect(QRectF(0, 0, width() * fraction_, height()), 1.0, 1.0);
-  }
-
- private:
-  double fraction_ = 0.0;
-};
 
 // Result scroll area that, while the result page is current, reports the real content height as
 // its size hint (instead of QScrollArea's 24-line cap) so the practice card grows to fit the
@@ -410,7 +380,7 @@ void PracticeView::setupUi() {
   // Centered main column, max 1000px wide
   auto* col = new QWidget(this);
   col->setObjectName(QStringLiteral("practiceColumn"));
-  col->setMaximumWidth(1000);
+  col->setMaximumWidth(tokens::kPracticeMaxWidth);
   col->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   auto* root = new QVBoxLayout(col);
   root->setContentsMargins(0, 0, 0, 0);
@@ -424,13 +394,8 @@ void PracticeView::setupUi() {
   auto* card = new QFrame(col);
   card->setObjectName(QStringLiteral("practiceCard"));
   auto* cardLayout = new QVBoxLayout(card);
-  cardLayout->setContentsMargins(24, 0, 24, 16);
+  cardLayout->setContentsMargins(24, 16, 24, 16);
   cardLayout->setSpacing(6);
-
-  // 2 px live progress line flush with the card's top edge.
-  progressBar_ = new ThinProgressBar(card);
-  cardLayout->addWidget(progressBar_);
-  cardLayout->addSpacing(10);
 
   // Header: status + focus chips (left), live metrics (right)
   auto* headerRow = new QHBoxLayout();
@@ -588,7 +553,6 @@ void PracticeView::setupUi() {
   });
   connect(revealWhyBtn_, &QPushButton::clicked, this, [this]() { emit openStatsTabRequested(2); });
 
-  // Compact KPI tiles (~74 px): value (+ inline status capsule) / title / one comparison line.
   auto* tileRow = new QHBoxLayout();
   tileRow->setSpacing(8);
   wpmTile_ = new MetricTile(QStringLiteral("WPM"), resultContainer_);
@@ -597,7 +561,8 @@ void PracticeView::setupUi() {
   errTile_ = new MetricTile(QString(), resultContainer_);
   for (MetricTile* t : {wpmTile_, accTile_, hesTile_, errTile_}) {
     t->setCompact(true);
-    tileRow->addWidget(t, 1);
+    t->setValuePixelSize(30);
+    tileRow->addWidget(t, t == accTile_ ? 5 : 4);
   }
   resLayout->addLayout(tileRow);
 
@@ -618,8 +583,8 @@ void PracticeView::setupUi() {
   for (int i = 0; i < 3; ++i) {
     auto* t = new MetricTile(QString(), adviceRow_);
     t->setCompact(true);
-    t->setCaptionInline(true);
-    t->setValuePixelSize(14);
+    t->setCaptionAbove(true);
+    t->setValuePixelSize(18);
     adviceLay->addWidget(t, 1);
     adviceTiles_.push_back(t);
   }
@@ -895,8 +860,8 @@ void PracticeView::applyThemeStyles() {
 
   if (auto* card = findChild<QFrame*>(QStringLiteral("practiceCard"))) {
     card->setStyleSheet(
-        QStringLiteral("QFrame#practiceCard { background: %1; border: 1px solid %2; border-radius: 12px; }")
-            .arg(pal.surface.name(), pal.border.name()));
+        QStringLiteral("QFrame#practiceCard { background: %1; border: 1px solid %2; border-radius: %3px; }")
+            .arg(pal.surface.name(), pal.border.name()).arg(tokens::kPracticeCardRadius));
   }
   if (pendingHintBar_) {
     pendingHintBar_->setStyleSheet(
@@ -910,7 +875,7 @@ void PracticeView::applyThemeStyles() {
                        "QPushButton#pendingHintClose:hover { color: %3; }")
             .arg(ThemeManager::blendOver(pal.focusSoft, pal.surface).name(),
                  ThemeManager::blendOver(pal.accentSoft, pal.surface).name(), pal.text.name(),
-                 pal.accent.name(), pal.textMuted.name()));
+                 pal.accentText.name(), pal.textMuted.name()));
   }
   updateTypingHint();
   if (resultActionBar_) {
@@ -930,21 +895,19 @@ void PracticeView::applyThemeStyles() {
   }
   if (replayBrowser_) {
     replayBrowser_->setStyleSheet(
-        QStringLiteral("QTextBrowser { background: %1; border: 1px solid %2; border-radius: 10px; padding: 10px; }")
-            .arg(pal.surfaceAlt.name(), pal.border.name()));
+        QStringLiteral("QTextBrowser { background: %1; border: none; border-radius: 10px; padding: 10px; }")
+            .arg(pal.surfaceAlt.name()));
   }
   if (auto* summaryBrowser = findChild<QTextBrowser*>(QStringLiteral("resultSummaryBrowser"))) {
     repolishWidget(summaryBrowser);
   }
   if (revealCard_) {
     revealCard_->setStyleSheet(
-        QStringLiteral("QFrame#revealCard { background: %1; border: 1px solid %2; border-radius: 12px; }"
-                       "QLabel#revealTitle { color: %3; font-size: 15px; font-weight: 700; background: transparent; }"
-                       "QLabel#revealBody { color: %3; font-size: 13px; background: transparent; }")
-            .arg(ThemeManager::blendOver(pal.accentSoft, pal.surface).name(),
-                 ThemeManager::blendOver(pal.accent, pal.surface).name(), pal.text.name()));
+        QStringLiteral("QFrame#revealCard { background: %1; border: none; border-radius: 10px; }"
+                       "QLabel#revealTitle { color: %2; font-size: 15px; font-weight: 700; background: transparent; }"
+                       "QLabel#revealBody { color: %2; font-size: 13px; background: transparent; }")
+            .arg(pal.surfaceAlt.name(), pal.text.name()));
   }
-  if (progressBar_) progressBar_->update();
   repolishWidget(nextBtn_);
   repolishWidget(kbToggleBtn_);
 }
@@ -1031,7 +994,7 @@ void PracticeView::updateKeyboardFit() {
   const QMargins m = layout() ? layout()->contentsMargins() : QMargins();
   const bool onResultPage = stageStack_ && stageStack_->currentIndex() == 1;
   if (onResultPage && resultScroll_) {
-    // Card chrome (progress line, header, margins) from the live geometry: cached layout size
+    // Card chrome (header, margins) from the live geometry: cached layout size
     // hints can lag one event-loop turn behind a content change.
     const int chrome = card->height() - resultScroll_->height();
     const int cardNeed = chrome + resultSummaryNaturalHeight() + 2 * resultScroll_->frameWidth();
@@ -1735,26 +1698,7 @@ void PracticeView::syncTypingUi() {
   }
 
   updateLiveBar();
-  updateProgressBar();
   if (controller_.state() != lastHintState_) updateTypingHint();
-}
-
-void PracticeView::updateProgressBar() {
-  if (!progressBar_) return;
-  if (controller_.state() == core::SessionState::Done || (stageStack_ && stageStack_->currentIndex() == 1)) {
-    progressBar_->setFraction(0.0);
-    return;
-  }
-  const auto& gen = controller_.generated();
-  if (gen.mode == core::Mode::Test) {
-    const auto lm = controller_.liveMetrics();
-    progressBar_->setFraction(controller_.state() == core::SessionState::Running
-                                  ? 1.0 - static_cast<double>(lm.remainingSec) / (core::kTestDurationMs / 1000.0)
-                                  : 0.0);
-    return;
-  }
-  const auto total = static_cast<double>(gen.text.size());
-  progressBar_->setFraction(total > 0 ? controller_.cursorPos() / total : 0.0);
 }
 
 void PracticeView::updateLiveBar() {
@@ -1792,7 +1736,9 @@ void PracticeView::updateLiveBar() {
   const auto lm = controller_.liveMetrics();
   QStringList parts;
   if (gen.mode == core::Mode::Test) {
-    parts.push_back(QStringLiteral("<b>%1s</b>").arg(lm.remainingSec));
+    parts.push_back(QStringLiteral("<b style='color:%1'>%2s</b>")
+                        .arg((lm.remainingSec <= 10 ? pal.accentText : pal.text).name())
+                        .arg(lm.remainingSec));
   }
   parts.push_back(QStringLiteral("<b>%1</b> WPM").arg(std::round(lm.wpm), 0, 'f', 0));
   parts.push_back(QStringLiteral("%1").arg(pctStr(lm.acc)));
@@ -1848,7 +1794,7 @@ void PracticeView::renderStatusBanner() {
     statusLabel_->setText(QStringLiteral("<b>%1</b> · %2 <span style='background:%3;color:%4;padding:2px 7px;"
                                          "border-radius:9px;font-size:11px;'>%5</span>")
                               .arg(modeName, charsText(static_cast<long long>(gen.text.size())),
-                                   ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.focus.name(),
+                                   ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.accentText.name(),
                                    L("memory only", "仅内存")));
   } else if (gen.drill) {
     const QString detail = gen.drillWords.empty()
@@ -1857,7 +1803,7 @@ void PracticeView::renderStatusBanner() {
     statusLabel_->setText(
         QStringLiteral("<b>%1</b> · %2 "
                        "<span style='background:%3;color:%4;padding:2px 7px;border-radius:9px;font-size:11px;'>%5</span>")
-            .arg(T("mode.drill"), detail, ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.focus.name(),
+            .arg(T("mode.drill"), detail, ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.accentText.name(),
                  L("not in baseline", "不计入基线对比")));
   } else if (gen.mode == core::Mode::Test) {
     statusLabel_->setText(QStringLiteral("<b>%1</b> · %2").arg(modeName, L("200 most common words", "最常用 200 词")));
@@ -1866,7 +1812,7 @@ void PracticeView::renderStatusBanner() {
     QString dots;
     for (int i = 1; i <= core::kColdSessions; ++i) dots += i <= current ? QStringLiteral("●") : QStringLiteral("○");
     statusLabel_->setText(QStringLiteral("<b>%1 <span style='color:%2;letter-spacing:2px;'>%3</span></b> · %4")
-                              .arg(L("Calibrating", "校准中"), pal.accent.name(), dots,
+                              .arg(L("Calibrating", "校准中"), pal.accentText.name(), dots,
                                    L("common words to learn your hands", "先用常用词了解你的手感")));
     statusLabel_->setToolTip(L("Round %1 of %2 — after three rounds WeakKey reveals your weakest keys.",
                                "第 %1 / %2 组——3 组后揭晓你最拖后腿的按键。").arg(current).arg(core::kColdSessions));
@@ -2020,14 +1966,6 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
     deltaWpmHtml = deltaWpmHtml.isEmpty() ? pb : deltaWpmHtml + QStringLiteral(" · ") + pb;
   }
 
-  const auto pill = [&pal](const QColor& soft, const QColor& fg, const QString& text) {
-    return QStringLiteral("<span style='background:%1;color:%2;padding:1px 7px;border-radius:9px;font-size:11px;'>%3</span>")
-        .arg(ThemeManager::blendOver(soft, pal.surfaceAlt).name(), fg.name(), text);
-  };
-  const QString accPill = !accOk   ? pill(pal.errSoft, pal.err, L("Below target", "未达标"))
-                          : accHigh ? pill(pal.okSoft, pal.ok, L("On target", "达标"))
-                                    : pill(pal.focusSoft, pal.focus, L("Just on target", "刚好达标"));
-
   // Advice cards (plain text, at most 2 lines; the accuracy figure already sits on its own tile).
   struct AdviceCard {
     QString title;
@@ -2135,7 +2073,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                              "<td align='right'>%4</td></tr>")
                   .arg(linkType, htmlEsc(fkQ), pal.accentText.name(), val, ThemeManager::monoCss());
     }
-    focusSection = QStringLiteral("<td valign='top' width='25%'><h4>%2</h4><table class='mini-tbl'>%1</table></td>")
+    focusSection = QStringLiteral("<td valign='top' width='25%'><h4>%2</h4><table width='100%' class='mini-tbl'>%1</table></td>")
                        .arg(rows, L("Focus progress", "本组重点进度"));
   }
 
@@ -2207,7 +2145,9 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   wpmTile_->setTitle(rec.mode == core::Mode::Test ? L("WPM (60s net)", "WPM（60s 净速）") : QStringLiteral("WPM"));
   wpmTile_->setSubtitle(deltaWpmHtml);
   accTile_->setValue(pctStr(sum.acc), accOk ? MetricTile::Tone::Ok : MetricTile::Tone::Err);
-  accTile_->setInlineBadgeHtml(accPill);
+  accTile_->setInlineBadge(!accOk ? L("Below target", "未达标")
+                                  : accHigh ? L("On target", "达标") : L("Just on target", "刚好达标"),
+                           !accOk ? MetricTile::Tone::Err : accHigh ? MetricTile::Tone::Ok : MetricTile::Tone::Accent);
   accTile_->setTitle(L("Accuracy · target %1%", "准确率 · 目标 %1%").arg(settings_.targetAcc));
   accTile_->setSubtitle(deltaAccHtml);
   hesTile_->setValue(QString::number(sum.hesitations));
@@ -2245,12 +2185,12 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       ".muted { color:%2; font-size:12px; }"
       "</style>"
       "<table width='100%' cellspacing='0' cellpadding='0'><tr>"
-      "<td valign='top' width='%8' style='padding-right:12px;'><h4>%9</h4><table class='mini-tbl'>%4</table></td>"
-      "<td valign='top' width='%8' style='padding-right:12px;'><h4>%10</h4><table class='mini-tbl'>%5</table></td>"
-      "<td valign='top' width='%8'%13><h4>%11</h4><table class='mini-tbl'>%12</table></td>"
+      "<td valign='top' width='%8' style='padding-right:12px;'><h4>%9</h4><table width='100%' class='mini-tbl'>%4</table></td>"
+      "<td valign='top' width='%8' style='padding-right:12px;'><h4>%10</h4><table width='100%' class='mini-tbl'>%5</table></td>"
+      "<td valign='top' width='%8'%13><h4>%11</h4><table width='100%' class='mini-tbl'>%12</table></td>"
       "%6"
       "</tr></table>")
-      .arg(pal.text.name(), pal.textMuted.name(), pal.border.name())
+      .arg(pal.text.name(), pal.textMuted.name(), pal.hair.name())
       .arg(slowRows, confRows, focusSection, ThemeManager::monoCss(), colW, L("Slowest bigrams", "最慢的组合"))
       .arg(L("Wrong keys", "常见错键"), L("Error-prone pairs", "最易错组合"),
            errBgRows, focusSection.isEmpty() ? QString() : QStringLiteral(" style='padding-right:12px;'"));
@@ -2313,7 +2253,6 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   stageStack_->setCurrentIndex(1);
   liveStatsLabel_->clear();
   renderStatusBanner();
-  updateProgressBar();
   fitSummaryBrowser();
   QTimer::singleShot(0, this, [this]() {  // after the first layout pass
     fitSummaryBrowser();

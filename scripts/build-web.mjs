@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Zero-dependency bundler for WeakKey Web Edition.
 // Bundles web/styles CSS + web/src JS modules + resources/AppIcon.png +
-// tests/fixtures/synthetic_regression.json into self-contained single-file HTML.
+// tests/fixtures/ui_demo.json into self-contained single-file HTML.
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -216,7 +216,7 @@ function main() {
   const iconDataUri = `data:image/png;base64,${iconBuf.toString('base64')}`;
 
   const fixtureRaw = fs.readFileSync(
-    path.join(ROOT, 'tests', 'fixtures', 'synthetic_regression.json'),
+    path.join(ROOT, 'tests', 'fixtures', 'ui_demo.json'),
     'utf8'
   );
   const fixtureJson = escapeInlineScript(JSON.stringify(JSON.parse(fixtureRaw)));

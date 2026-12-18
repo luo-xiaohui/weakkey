@@ -9,7 +9,7 @@ import {
   computeImpact,
   computeSummary,
 } from '../core/metrics_engine.js';
-import { computeAutoPace, rankImpact } from '../core/adaptive_engine.js';
+import { computeAutoPace, rankImpact, selectAutoFocus } from '../core/adaptive_engine.js';
 import {
   generateCustomSession,
   generateDrill,
@@ -66,7 +66,6 @@ export class WeakKeyApp {
         mode === 'letter' ? this.settings.manualLetter : this.settings.manualBigram,
       onTogglePin: (mode, key) => {
         this.toggleManualFocus(mode, key);
-        if (this.view === 'stats') this.statsView.render();
       },
     });
 
@@ -154,8 +153,8 @@ export class WeakKeyApp {
         this.setView('practice');
         this.startDrillSession(rec, sum);
       },
-      onDeleteSession: async (id) => {
-        await this.deleteSessionById(id);
+      onDeleteSession: async (id, nextSel) => {
+        await this.deleteSessionById(id, nextSel);
       },
       onEnterDemo: () => this.enterDemoMode(),
       onBackToPractice: () => this.setView('practice'),
@@ -184,7 +183,6 @@ export class WeakKeyApp {
       bData: $('bData'),
       dispMenu: $('dispMenu'),
       practiceView: $('practiceView'),
-      progBar: $('progBar'),
       statusLeft: $('statusLeft'),
       liveMetrics: $('liveMetrics'),
       pendingHintBar: $('pendingHintBar'),
@@ -206,7 +204,6 @@ export class WeakKeyApp {
       customDialog: $('customDialog'),
       tooltip: $('tooltip'),
       toast: $('toast'),
-      appFooter: $('appFooter'),
     };
   }
 
@@ -281,16 +278,21 @@ export class WeakKeyApp {
   _getActiveFocus(mode) {
     const manual = mode === 'letter' ? this.settings.manualLetter : this.settings.manualBigram;
     if (manual && manual.length) return manual.slice();
-    const ranked = rankImpact(mode, this.impactCache);
-    return ranked.slice(0, mode === 'letter' ? 3 : 4).map((x) => x.key);
+    const sessions = this.activeSessions();
+    const adaptiveNormal = sessions.filter((s) => isAdaptiveSession(s) && !s.drill).length;
+    if (adaptiveNormal < COLD_SESSIONS) return [];
+    return selectAutoFocus(mode, sessions, this.impactCache);
   }
 
-  async deleteSessionById(id) {
+  async deleteSessionById(id, nextSel) {
     if (this.demoMode || !id) return;
     await this.repo.deleteSession(id);
     this.realSessions = this.realSessions.filter((s) => s.id !== id);
     this._rebuildCaches();
     this._refreshChrome();
+    if (nextSel !== undefined) {
+      this.statsView.selectedRecordId = nextSel || null;
+    }
     if (this.view === 'stats') this.statsView.render();
     this._showToast(t('records.deleted'));
   }
@@ -316,8 +318,19 @@ export class WeakKeyApp {
     this.dom.inpLen.value = String(this.settings.len);
     this.dom.selTarget.value = String(this.settings.targetAcc);
 
-    this.dom.bRestart.textContent = t('toolbar.restart');
-    this.dom.bNext.textContent = t('toolbar.next');
+    const setKeyBtn = (btn, rawLabel, kbdTxt) => {
+      btn.replaceChildren();
+      const lblText = rawLabel.replace(/\s*(Esc|Tab|Enter)$/i, '').trim();
+      const sp = document.createElement('span');
+      sp.className = 'btn-lbl';
+      sp.textContent = lblText;
+      const kb = document.createElement('kbd');
+      kb.textContent = kbdTxt;
+      btn.appendChild(sp);
+      btn.appendChild(kb);
+    };
+    setKeyBtn(this.dom.bRestart, t('toolbar.restart'), 'Esc');
+    setKeyBtn(this.dom.bNext, t('toolbar.next'), 'Tab');
     this.dom.bDisp.textContent = t('nav.display');
     this.dom.bNavPractice.textContent = t('nav.practice');
     this.dom.bNavStats.textContent = t('nav.stats');
@@ -331,10 +344,6 @@ export class WeakKeyApp {
       ? t('data.last_backup', { time: new Date(this.settings.backupTs).toLocaleString() })
       : t('data.never_backed_up');
 
-    // Footer
-    const ver = window.__WEAKKEY_VERSION__ || '2.0.0';
-    this.dom.appFooter.textContent = t('footer.desktop', { ver });
-
     // Hide/show practice-only toolbar controls
     const pracEls = this.dom.toolbar.querySelectorAll('[data-prac]');
     for (const el of pracEls) {
@@ -347,6 +356,28 @@ export class WeakKeyApp {
   _renderDisplayMenu() {
     const menu = this.dom.dispMenu;
     menu.replaceChildren();
+
+    const addSwitch = (lblKey, checked, onToggle) => {
+      const row = document.createElement('div');
+      row.className = 'mrow';
+      const lbl = document.createElement('span');
+      lbl.textContent = t(lblKey);
+      const sw = document.createElement('button');
+      sw.type = 'button';
+      sw.className = `switch${checked ? ' on' : ''}`;
+      sw.setAttribute('role', 'switch');
+      sw.setAttribute('aria-checked', String(Boolean(checked)));
+      sw.setAttribute('aria-label', t(lblKey));
+      const knob = document.createElement('i');
+      sw.appendChild(knob);
+      sw.addEventListener('click', () => {
+        onToggle(!checked);
+        this._renderDisplayMenu();
+      });
+      row.appendChild(lbl);
+      row.appendChild(sw);
+      menu.appendChild(row);
+    };
 
     const addGroup = (labelKey, options, current, onSelect) => {
       const grp = document.createElement('div');
@@ -373,6 +404,96 @@ export class WeakKeyApp {
       menu.appendChild(grp);
     };
 
+    // 1. Highlight focus
+    addSwitch('disp.highlight_focus', this.settings.highlightFocus, (next) => {
+      this._updateSettings({ highlightFocus: next });
+      this.practiceView._buildTextCanvas();
+      this.practiceView.updateLive();
+    });
+
+    // 2. Lookahead
+    addSwitch('disp.lookahead', this.settings.lookahead, (next) => {
+      this._updateSettings({ lookahead: next });
+      this.practiceView.updateLive();
+    });
+
+    // 3. Pacer switch + speed stepper
+    addSwitch('disp.pace', this.settings.paceOn, (next) => {
+      this._updateSettings({ paceOn: next });
+      if (this.engine.state === 'ready') {
+        this.startNewSession();
+      } else {
+        if (this.engine.state === 'running') {
+          this.practiceView.setPendingChanges(true);
+        }
+        this.practiceView.renderStatusHeader();
+        this.practiceView.updateLive();
+      }
+    });
+
+    if (this.settings.paceOn) {
+      const pRow = document.createElement('div');
+      pRow.className = 'mrow';
+      pRow.style.borderTop = '0';
+      pRow.style.paddingTop = '0';
+      const pLbl = document.createElement('span');
+      pLbl.className = 'sub';
+      pLbl.textContent = t('metric.pacer');
+      const stepper = document.createElement('div');
+      stepper.className = 'btns';
+
+      const autoWpm = computeAutoPace(this.settings.mode, { ...this.settings, paceLock: null }, this.activeSessions(), this.summaries) || 60;
+      const curLock = this.settings.paceLock;
+
+      const applyPaceLock = (nextLock) => {
+        this._updateSettings({ paceLock: nextLock });
+        if (this.engine.state === 'ready') {
+          this.startNewSession();
+        } else if (this.engine.state === 'running') {
+          this.practiceView.setPendingChanges(true);
+          this.practiceView.renderStatusHeader();
+          this.practiceView.updateLive();
+        } else {
+          this.practiceView.renderStatusHeader();
+        }
+        this._renderDisplayMenu();
+      };
+
+      const bMinus = document.createElement('button');
+      bMinus.type = 'button';
+      bMinus.className = 'btn btn-sm';
+      bMinus.textContent = '\u2212';
+      bMinus.addEventListener('click', () => {
+        const base = curLock != null ? curLock : autoWpm;
+        applyPaceLock(Math.max(20, Math.round(base) - 5));
+      });
+
+      const bAuto = document.createElement('button');
+      bAuto.type = 'button';
+      bAuto.className = `btn btn-sm${curLock == null ? ' on' : ''}`;
+      bAuto.textContent = curLock == null ? t('pacer.auto') : `${curLock} WPM`;
+      bAuto.addEventListener('click', () => {
+        applyPaceLock(null);
+      });
+
+      const bPlus = document.createElement('button');
+      bPlus.type = 'button';
+      bPlus.className = 'btn btn-sm';
+      bPlus.textContent = '+';
+      bPlus.addEventListener('click', () => {
+        const base = curLock != null ? curLock : autoWpm;
+        applyPaceLock(Math.min(200, Math.round(base) + 5));
+      });
+
+      stepper.appendChild(bMinus);
+      stepper.appendChild(bAuto);
+      stepper.appendChild(bPlus);
+      pRow.appendChild(pLbl);
+      pRow.appendChild(stepper);
+      menu.appendChild(pRow);
+    }
+
+    // 4. Screen keyboard
     addGroup(
       'kb.label',
       [
@@ -387,20 +508,7 @@ export class WeakKeyApp {
       }
     );
 
-    addGroup(
-      'heat.label',
-      [
-        ['off', 'heat.off'],
-        ['lat', 'heat.lat'],
-        ['err', 'heat.err'],
-      ],
-      this.settings.heatMode,
-      (v) => {
-        this._updateSettings({ heatMode: v });
-        this._updateKeyboardHeatmap();
-      }
-    );
-
+    // 5. Keyboard layout
     addGroup(
       'layout.label',
       LAYOUT_IDS.map((id) => [id, `layout.${id.replace('-', '_')}`]),
@@ -417,6 +525,22 @@ export class WeakKeyApp {
       }
     );
 
+    // 6. Heatmap
+    addGroup(
+      'heat.label',
+      [
+        ['off', 'heat.off'],
+        ['lat', 'heat.lat'],
+        ['err', 'heat.err'],
+      ],
+      this.settings.heatMode,
+      (v) => {
+        this._updateSettings({ heatMode: v });
+        this._updateKeyboardHeatmap();
+      }
+    );
+
+    // 7. Theme
     addGroup(
       'theme.label',
       [
@@ -428,9 +552,11 @@ export class WeakKeyApp {
       (v) => {
         this._updateSettings({ theme: v });
         this._applyTheme();
+        if (this.view === 'stats') this.statsView.render();
       }
     );
 
+    // 8. Language
     addGroup(
       'lang.label',
       [
@@ -446,36 +572,11 @@ export class WeakKeyApp {
       }
     );
 
-    const toggles = document.createElement('div');
-    toggles.className = 'mgrp';
-    for (const [key, lblKey] of [
-      ['highlightFocus', 'disp.highlight_focus'],
-      ['lookahead', 'disp.lookahead'],
-      ['paceOn', 'disp.pace'],
-      ['focusFade', 'disp.focus_fade'],
-    ]) {
-      const row = document.createElement('label');
-      row.className = 'chk-row';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = Boolean(this.settings[key]);
-      cb.addEventListener('change', () => {
-        this._updateSettings({ [key]: cb.checked });
-        if (key === 'focusFade' && !cb.checked) {
-          this._setTypingFocusMode(false);
-        }
-        if (key === 'highlightFocus') {
-          this.practiceView._buildTextCanvas();
-        }
-        this.practiceView.updateLive();
-      });
-      const sp = document.createElement('span');
-      sp.textContent = t(lblKey);
-      row.appendChild(cb);
-      row.appendChild(sp);
-      toggles.appendChild(row);
-    }
-    menu.appendChild(toggles);
+    // 9. Focus fade
+    addSwitch('disp.focus_fade', this.settings.focusFade, (next) => {
+      this._updateSettings({ focusFade: next });
+      if (!next) this._setTypingFocusMode(false);
+    });
   }
 
   _onLanguageChanged() {
@@ -492,6 +593,10 @@ export class WeakKeyApp {
   }
 
   setView(nextView) {
+    const prevView = this.view;
+    if (prevView === 'stats' && nextView !== 'stats' && this.statsView.teardown) {
+      this.statsView.teardown();
+    }
     this.view = nextView;
     this.dom.practiceView.hidden = nextView !== 'practice';
     this.dom.statsView.hidden = nextView !== 'stats';
@@ -574,7 +679,13 @@ export class WeakKeyApp {
       return;
     }
     this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
-    this.engine.restartSameText();
+    const gen = this.engine.generated;
+    const pace =
+      this.settings.paceOn && gen.mode !== 'test' && gen.mode !== 'custom' && !gen.drill
+        ? computeAutoPace(gen.mode, this.settings, this.activeSessions(), this.summaries)
+        : null;
+    const layout = (this.engine.record && this.engine.record.layout) || this.settings.layout;
+    this.engine.startNewSession(gen, pace, layout);
     this._setTypingFocusMode(false);
     this.practiceView.setPendingChanges(false);
     this.practiceView.renderSession();
@@ -641,11 +752,30 @@ export class WeakKeyApp {
     if (!fixture) return;
     const parsed = parseBackupJson(typeof fixture === 'string' ? fixture : JSON.stringify(fixture));
     if (!parsed.ok) return;
+    this._clearToast();
     if (!this.demoMode) {
       this.realSettingsSnapshot = JSON.parse(JSON.stringify(this.settings));
     }
     this.demoMode = true;
-    this.demoSessions = parsed.sessions.slice();
+    const cloned = parsed.sessions.map((s) => ({ ...s }));
+    if (cloned.length) {
+      let maxEnd = 0;
+      for (const s of cloned) {
+        const lastTs = s.events && s.events.length ? (s.events[s.events.length - 1].ts || 0) : 0;
+        const end = (s.startedAt || 0) + lastTs;
+        if (end > maxEnd) maxEnd = end;
+      }
+      if (maxEnd > 0) {
+        const targetEnd = Date.now() - 25 * 60 * 1000;
+        const delta = targetEnd - maxEnd;
+        for (const s of cloned) {
+          if (typeof s.startedAt === 'number') {
+            s.startedAt = Math.round(s.startedAt + delta);
+          }
+        }
+      }
+    }
+    this.demoSessions = cloned;
     this._rebuildCaches();
     this._refreshChrome();
     this._rebuildEngineForModeSwitch();
@@ -656,6 +786,7 @@ export class WeakKeyApp {
 
   exitDemoMode() {
     if (!this.demoMode) return;
+    this._clearToast();
     this.demoMode = false;
     this.demoSessions = [];
     if (this.realSettingsSnapshot) {
@@ -694,10 +825,22 @@ export class WeakKeyApp {
     }
 
     this._updateSettings({ [prop]: next });
+    if (this.view === 'stats') {
+      if (this.statsView.refreshFocusState) this.statsView.refreshFocusState(mode);
+      else this.statsView.render();
+    }
+    const originDemo = this.demoMode;
     this._showToast(msg, () => {
+      if (this.demoMode !== originDemo) return;
       this._updateSettings({ [prop]: prev });
-      if (this.view === 'stats') this.statsView.render();
-      else if (this.engine.state === 'ready') this.startNewSession();
+      if (this.view === 'stats') {
+        if (this.statsView.refreshFocusState) this.statsView.refreshFocusState(mode);
+        else this.statsView.render();
+      } else if (this.engine.state === 'ready') {
+        this.startNewSession();
+      } else if (this.engine.state === 'running') {
+        this.practiceView.setPendingChanges(true);
+      }
     });
 
     if (this.engine.state === 'running') {
@@ -712,6 +855,10 @@ export class WeakKeyApp {
     const prev = this.settings[prop].slice();
     if (!prev.length) return;
     this._updateSettings({ [prop]: [] });
+    if (this.view === 'stats') {
+      if (this.statsView.refreshFocusState) this.statsView.refreshFocusState(mode);
+      else this.statsView.render();
+    }
     if (this.engine.state === 'running') {
       this.practiceView.setPendingChanges(true);
     } else if (this.view === 'practice') {
@@ -796,10 +943,20 @@ export class WeakKeyApp {
     this.dom.tooltip.hidden = true;
   }
 
+  _clearToast() {
+    if (this.toastTimer != null) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    if (this.dom && this.dom.toast) {
+      this.dom.toast.hidden = true;
+      this.dom.toast.replaceChildren();
+    }
+  }
+
   _showToast(message, onUndo = null) {
-    if (this.toastTimer != null) clearTimeout(this.toastTimer);
+    this._clearToast();
     const el = this.dom.toast;
-    el.replaceChildren();
     const span = document.createElement('span');
     span.textContent = message;
     el.appendChild(span);
@@ -809,14 +966,14 @@ export class WeakKeyApp {
       btn.className = 'btn btn-sm';
       btn.textContent = t('scatter.undo');
       btn.addEventListener('click', () => {
-        el.hidden = true;
+        this._clearToast();
         onUndo();
       });
       el.appendChild(btn);
     }
     el.hidden = false;
     this.toastTimer = setTimeout(() => {
-      el.hidden = true;
+      this._clearToast();
     }, 2500);
   }
 
@@ -901,7 +1058,12 @@ export class WeakKeyApp {
     });
 
     document.addEventListener('click', (ev) => {
-      if (!this.dom.dispMenu.hidden && !this.dom.dispMenu.contains(ev.target) && ev.target !== this.dom.bDisp) {
+      const path = ev.composedPath ? ev.composedPath() : [];
+      if (
+        !this.dom.dispMenu.hidden &&
+        !path.includes(this.dom.dispMenu) &&
+        !path.includes(this.dom.bDisp)
+      ) {
         this.dom.dispMenu.hidden = true;
         this.dom.bDisp.setAttribute('aria-expanded', 'false');
       }

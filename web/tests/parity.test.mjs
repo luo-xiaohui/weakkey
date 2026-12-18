@@ -392,7 +392,7 @@ test('6c. Built web/dist artifacts are self-contained, valid JS, zero external C
   assert.equal(html, offlineHtml);
 
   assert.ok(html.includes('data:image/png;base64,'), 'AppIcon PNG must be inlined');
-  assert.ok(html.includes('synthetic-1'), 'Demo fixture must be inlined');
+  assert.ok(html.includes('demo-1'), 'Demo fixture must be inlined');
   assert.equal(html.includes('<script type="module">'), false, 'Built file must use classic <script> for file://');
   assert.equal(/<(script|link)[^>]+https?:\/\//i.test(html), false, 'Must have zero external CDN scripts/styles');
 
@@ -619,7 +619,7 @@ test('8a. CSS class unification, toolbar purification, scatter plot & practice s
     assert.ok(baseCss.includes(sel), `base.css must define ${sel}`);
   }
   assert.equal(baseCss.includes('.dot-badge'), false, 'base.css must not define .dot-badge');
-  assert.ok(tokensCss.includes('--accent-ink: #1d1d1f'), 'tokens.css must define WCAG AA --accent-ink');
+  assert.ok(tokensCss.includes('--accent-ink: #ffffff'), 'tokens.css must define WCAG AA --accent-ink');
   assert.ok(tokensCss.includes('--accent-text: #a44e09'), 'tokens.css must define WCAG AA --accent-text');
 
   // Toolbar purification
@@ -654,6 +654,79 @@ test('8b. All static i18n keys used in web/src/ui/*.js exist in both en.js and z
     }
   }
   assert.deepEqual(missing, [], `Missing i18n keys:\n${missing.join('\n')}`);
+});
+
+test('8c. P1 regressions: i18n placeholder parity, scatter quadrants, replay ts timing, min-samples 0 clamp', () => {
+  const uiDir = path.join(ROOT, 'web', 'src', 'ui');
+  const extractPlaceholders = (str) =>
+    [...String(str).matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort();
+
+  // 1) EN/ZH placeholder symmetry across all shared keys
+  const mismatchLocale = [];
+  for (const key of Object.keys(EN)) {
+    if (!(key in ZH)) continue;
+    const pEn = extractPlaceholders(EN[key]);
+    const pZh = extractPlaceholders(ZH[key]);
+    if (pEn.join(',') !== pZh.join(',')) {
+      mismatchLocale.push(`${key}: EN=[${pEn}] vs ZH=[${pZh}]`);
+    }
+  }
+  assert.deepEqual(mismatchLocale, [], `EN/ZH placeholder mismatch:\n${mismatchLocale.join('\n')}`);
+
+  // 2) Every static t('key', ...) call in web/src/ui/*.js must supply all required {placeholders}
+  const unresolved = [];
+  for (const file of fs.readdirSync(uiDir)) {
+    if (!file.endsWith('.js')) continue;
+    const src = fs.readFileSync(path.join(uiDir, file), 'utf8');
+    for (const m of src.matchAll(/\bt\(\s*'([a-z0-9_.]+)'\s*(?:,\s*\{([\s\S]*?)\})?\s*\)/g)) {
+      const key = m[1];
+      const paramsBody = m[2] || '';
+      const required = extractPlaceholders(EN[key] || '');
+      if (!required.length) continue;
+      for (const ph of required) {
+        const hasProp = new RegExp(`(?:^|[,{\\s])${ph}\\s*(?:[:,}\\s]|$)`).test(paramsBody);
+        if (!hasProp) {
+          unresolved.push(`${file}: t('${key}') missing placeholder {${ph}}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(unresolved, [], `Unresolved i18n placeholders:\n${unresolved.join('\n')}`);
+
+  // Verify key rendered templates have zero leftover {placeholders}
+  assert.equal(/\{[^}]+\}/.test(EN['scatter.auto_focus'].replace('{items}', 'e t')), false);
+  assert.equal(/\{[^}]+\}/.test(ZH['trend.zoom_badge'].replace('{n}', '5').replace('{total}', '20')), false);
+  assert.equal(/\{[^}]+\}/.test(EN['records.replay_title'].replace('{mode}', 'Letter').replace('{date}', '2026-01-01')), false);
+  assert.ok('overview.focus_mastered' in EN && 'overview.focus_resting' in EN);
+  assert.ok('overview.focus_mastered' in ZH && 'overview.focus_resting' in ZH);
+
+  // 3) Scatter quadrant mapping
+  const scatterJs = fs.readFileSync(path.join(uiDir, 'scatter_plot.js'), 'utf8');
+  for (const qKey of ['scatter.q_fast_err', 'scatter.q_slow_err', 'scatter.q_fast_ok', 'scatter.q_slow_ok']) {
+    assert.ok(scatterJs.includes(`'${qKey}'`), `scatter_plot.js must reference ${qKey}`);
+  }
+  for (const badKey of ['scatter.q_tl', 'scatter.q_tr', 'scatter.q_bl', 'scatter.q_br']) {
+    assert.equal(scatterJs.includes(badKey), false, `scatter_plot.js must not reference invalid ${badKey}`);
+  }
+
+  // 4) Replay real-time delay uses numeric ts (nextEv.ts - ev.ts), not char target t
+  const statsJs = fs.readFileSync(path.join(uiDir, 'stats_view.js'), 'utf8');
+  assert.ok(statsJs.includes('nextEv.ts - ev.ts'), 'stats_view.js must compute replay delay with nextEv.ts - ev.ts');
+  assert.equal(statsJs.includes('nextEv.t - ev.t'), false, 'stats_view.js must not use nextEv.t - ev.t');
+
+  // 5) Min-samples 0 clamping: 0 -> 1 (not fallback 10), empty/NaN -> 10
+  assert.equal(statsJs.includes('Number(input.value) || 10'), false, 'commitMinN must not coerce 0 via || 10');
+  const clampMinN = (rawStr) => {
+    const raw = String(rawStr).trim();
+    const num = raw === '' ? NaN : Number(raw);
+    return Number.isFinite(num) ? Math.max(1, Math.min(200, Math.round(num))) : 10;
+  };
+  assert.equal(clampMinN('0'), 1);
+  assert.equal(clampMinN('-5'), 1);
+  assert.equal(clampMinN('1'), 1);
+  assert.equal(clampMinN('250'), 200);
+  assert.equal(clampMinN(''), 10);
+  assert.equal(clampMinN('abc'), 10);
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

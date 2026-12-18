@@ -30,7 +30,6 @@ constexpr int kVisibleLines = 4;
 constexpr double kLineHeight = 48.0;  // .text line-height 1.85 × 26px
 constexpr int kFontPx = 26;           // .text font-size
 constexpr int kShakeTicks = 16;
-const char* const kProgProp = "_wkSmoothProgress";
 
 // Always resolve directly from ThemeManager::monoFont so global QSS `QWidget { font-size: 13px; }`
 // can never shrink the 26px typing font.
@@ -121,7 +120,6 @@ TypingCanvasWidget::TypingCanvasWidget(QWidget* parent) : QWidget(parent) {
   QFont mono = ThemeManager::monoFont(kFontPx);
   mono.setLetterSpacing(QFont::PercentageSpacing, 101.0);
   setFont(mono);
-  setProperty(kProgProp, 0.0);
 
   animTimer_ = new QTimer(this);
   animTimer_->setTimerType(Qt::PreciseTimer);
@@ -161,17 +159,6 @@ TypingCanvasWidget::TypingCanvasWidget(QWidget* parent) : QWidget(parent) {
       smoothPaceY_ = approach(smoothPaceY_, py, 0.18);
       busy |= smoothPaceX_ != px || smoothPaceY_ != py;
     }
-
-    // Progress
-    const double n = static_cast<double>(std::max<size_t>(1, cells_.size()));
-    const double targetProg = std::clamp(cursorPos_ / n, 0.0, 1.0);
-    const double prog = property(kProgProp).toDouble();
-    double np = prog + (targetProg - prog) * 0.22;
-    if (std::abs(targetProg - np) < 0.0008) {
-      np = targetProg;
-    }
-    busy |= np != targetProg;
-    setProperty(kProgProp, np);
 
     // Error shake: damped sine
     if (shakeTicks_ > 0) {
@@ -217,7 +204,6 @@ void TypingCanvasWidget::setSessionData(const std::string& text,
   shakeOffset_ = 0.0;
   scrollOffsetY_ = 0.0;
   targetScrollY_ = 0.0;
-  setProperty(kProgProp, 0.0);
   computeFocusMask();
   computeLayout();
   ensureCursorVisible();
@@ -433,19 +419,6 @@ void TypingCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
   p.setRenderHint(QPainter::TextAntialiasing);
 
   const QRectF card = QRectF(rect());
-  // Outer practiceCard owns the single unified white rounded card border & background;
-  // render the slim 2px progress accent cleanly along our top edge.
-  {
-    const double prog = std::clamp(property(kProgProp).toDouble(), 0.0, 1.0);
-    if (prog > 0.0) {
-      QColor bar = pal.accent;
-      bar.setAlphaF(0.65f);
-      p.setPen(Qt::NoPen);
-      p.setBrush(bar);
-      p.drawRoundedRect(QRectF(card.left(), card.top(), card.width() * prog, 2.0), 1.0, 1.0);
-    }
-  }
-
   const QRectF textArea(0.0, kTextTop, width(), kVisibleLines * lineHeight_);
   const QFont mono = typingMonoFont(QFont::Normal);
   const QFontMetricsF fm(mono);

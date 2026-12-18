@@ -262,6 +262,7 @@ void MainWindow::setupUi() {
   // Compact, self-explanatory top bar: every control carries its own meaning (no captions).
   auto* topBar = new QFrame(central);
   topBar->setObjectName(QStringLiteral("topToolbar"));
+  topBar->setFixedHeight(tokens::kToolbarHeight);
   auto* topOuter = new QHBoxLayout(topBar);
   topOuter->setContentsMargins(14, 8, 14, 8);
   topOuter->setSpacing(8);
@@ -303,7 +304,6 @@ void MainWindow::setupUi() {
     targetAccCombo_->addItem(QStringLiteral("%1%").arg(pct), pct);
   }
 
-  // Joined segmented pair: [ Esc | Tab ]
   auto* grpBox = new QFrame(practiceToolbarGroup_);
   grpBox->setObjectName(QStringLiteral("tbSegPair"));
   auto* grpLay = new QHBoxLayout(grpBox);
@@ -453,8 +453,8 @@ void MainWindow::setupUi() {
   // Toolbar / banner theme colours
   auto applyChromeStyles = [this, topBar]() {
     const auto& pal = ThemeManager::instance().palette();
-    const QColor tbBg = pal.dark ? QColor("#1c1d20") : QColor("#ffffff");
-    const QColor pill = pal.dark ? QColor("#2f3034") : QColor("#ebebe8");
+    const QColor tbBg = pal.toolbar;
+    const QColor pill = pal.pill;
     const QColor segOn = pal.dark ? QColor("#3a3b40") : QColor("#ffffff");
     topBar->setStyleSheet(
         QStringLiteral(
@@ -600,6 +600,9 @@ void MainWindow::setupUi() {
   connect(statsView_, &StatsView::startPracticeRequested, this, &MainWindow::switchToPracticeView);
   connect(statsView_, &StatsView::exploreDemoRequested, this, &MainWindow::enterDemoMode);
   connect(statsView_, &StatsView::openDetailRequested, this, &MainWindow::openDetailDialogFor);
+  connect(statsView_, &StatsView::clearManualFocusRequested, this, [this](bool isLetter) {
+    clearManualFocus(isLetter ? core::Mode::Letter : core::Mode::Bigram);
+  });
   connect(statsView_, &StatsView::toggleManualFocusRequested, this,
           [this](bool isLetter, const QString& key) { onToggleManualFocus(isLetter, key, true); });
   for (auto* plot : statsView_->findChildren<ScatterPlotWidget*>()) {
@@ -931,7 +934,16 @@ void MainWindow::updateCompactToolbar() {
   row->setContentsMargins(margin, 8, margin, 8);
   row->setSpacing(narrow ? 4 : 8);
   practiceToolbarGroup_->layout()->setSpacing(narrow ? 4 : 8);
-  const bool compact = width() < 1080 && mainStack_->currentIndex() == 0;
+  const bool practice = mainStack_->currentIndex() == 0;
+  const bool shortcutsOnly = practice && width() < 1000;
+  const QString restart = shortcutsOnly ? QStringLiteral("Esc") : L("Restart Esc", "重来 Esc");
+  const QString next = shortcutsOnly ? QStringLiteral("Tab") : L("Next Tab", "换组 Tab");
+  if (retryTbBtn_->text() != restart || nextTbBtn_->text() != next) {
+    retryTbBtn_->setText(restart);
+    nextTbBtn_->setText(next);
+    fitToolbarControls();
+  }
+  const bool compact = practice && width() < 960;
   const QString compactText = brandBtn_->icon().isNull() ? QStringLiteral("W") : QString();
   brandBtn_->setText(compact ? compactText : QStringLiteral(" WeakKey"));
 }
@@ -1864,7 +1876,8 @@ void MainWindow::applyManualFocus() {
   saveSettingsOrWarn();
   syncToolbarControls();
   practiceView_->refreshSettings(settings_);
-  refreshStatsView();
+  if (mainStack_->currentIndex() == 1) statsView_->refreshManualFocus(settings_);
+  else statsDirty_ = true;
 }
 
 bool MainWindow::blockDuringTimedTest() {

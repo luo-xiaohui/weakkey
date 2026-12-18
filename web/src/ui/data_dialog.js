@@ -243,7 +243,17 @@ export class DataDialog {
     expRow.appendChild(btnSummary);
     this.el.appendChild(expRow);
 
-    // 3. Clear all local data (two-step arming)
+    // 3. About & Privacy
+    const hAbout = document.createElement('h4');
+    hAbout.textContent = t('data.section_about');
+    this.el.appendChild(hAbout);
+
+    const aboutBox = document.createElement('div');
+    aboutBox.className = 'dlg-about';
+    aboutBox.textContent = t('data.about_privacy', { ver: this.getAppVersion() });
+    this.el.appendChild(aboutBox);
+
+    // 4. Clear all local data (two-step arming)
     if (!demo && sessions.length) {
       const clearRow = document.createElement('div');
       clearRow.className = 'row2';

@@ -7,6 +7,7 @@
 #include "ui/theme_manager.hpp"
 
 #include <QApplication>
+#include <QColorSpace>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QDir>
@@ -20,6 +21,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QString>
+#include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QWidget>
@@ -185,6 +187,11 @@ void migrateLegacySettings() {
 
 int main(int argc, char* argv[]) try {
   QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+#ifdef Q_OS_MACOS
+  QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
+  fmt.setColorSpace(QColorSpace(QColorSpace::SRgb));
+  QSurfaceFormat::setDefaultFormat(fmt);
+#endif
   QApplication app(argc, argv);
   QApplication::setOrganizationName(QStringLiteral("WeakKey"));
   QApplication::setOrganizationDomain(QStringLiteral("io.github.luo-xiaohui.weakkey"));

@@ -72,20 +72,14 @@ if(WEAKKEY_BUILD_UI)
     src/ui/theme_manager.cpp
     src/ui/i18n.cpp
     src/ui/display_formatter.cpp
-    src/ui/demo_data.cpp
+    src/ui/records_table_model.cpp
     src/ui/widgets/typing_canvas.cpp
     src/ui/widgets/keyboard_heatmap.cpp
     src/ui/widgets/scatter_plot.cpp
     src/ui/widgets/trend_chart.cpp
     src/ui/widgets/mini_sparkline.cpp
-  )
-  target_include_directories(weakkey_widgets PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_link_libraries(weakkey_widgets PUBLIC weakkey_core Qt6::Widgets)
-  weakkey_apply_warnings(weakkey_widgets)
-
-  set(WEAKKEY_APP_SOURCES
-    src/main.cpp
     src/ui/main_window.cpp
+    src/ui/demo_data.cpp
     src/ui/views/practice_view.cpp
     src/ui/views/stats_view.cpp
     src/ui/dialogs/detail_dialog.cpp
@@ -93,6 +87,11 @@ if(WEAKKEY_BUILD_UI)
     src/ui/dialogs/about_dialog.cpp
     src/ui/dialogs/custom_text_dialog.cpp
   )
+  target_include_directories(weakkey_widgets PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(weakkey_widgets PUBLIC weakkey_storage Qt6::Widgets)
+  weakkey_apply_warnings(weakkey_widgets)
+
+  set(WEAKKEY_APP_SOURCES src/main.cpp)
   if(APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/AppIcon.icns")
     set(WEAKKEY_MAC_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/AppIcon.icns")
     set_source_files_properties("${WEAKKEY_MAC_ICON}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
@@ -105,6 +104,14 @@ if(WEAKKEY_BUILD_UI)
   endif()
 
   add_executable(WeakKey WIN32 MACOSX_BUNDLE ${WEAKKEY_APP_SOURCES})
+  function(weakkey_embed_demo target)
+    qt_add_resources(${target} "demo_sessions_${target}"
+      PREFIX "/demo"
+      BASE "tests/fixtures"
+      FILES tests/fixtures/ui_demo.json
+    )
+  endfunction()
+  weakkey_embed_demo(WeakKey)
   target_compile_definitions(WeakKey PRIVATE WEAKKEY_VERSION="${PROJECT_VERSION}")
   if(WIN32)
     enable_language(RC)
@@ -127,7 +134,7 @@ if(WEAKKEY_BUILD_UI)
     install(TARGETS WeakKey BUNDLE DESTINATION .)
   endif()
   target_include_directories(WeakKey PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_link_libraries(WeakKey PRIVATE weakkey_widgets weakkey_storage Qt6::Widgets)
+  target_link_libraries(WeakKey PRIVATE weakkey_widgets)
   weakkey_apply_warnings(WeakKey)
 
   set_target_properties(weakkey_widgets PROPERTIES AUTOMOC ON)
@@ -142,10 +149,19 @@ if(WEAKKEY_BUILD_UI)
 endif()
 
 # ==============================================================================
-# Automated Tests (CTest — zero GUI dependency)
+# Automated Tests (CTest)
 # ==============================================================================
 if(WEAKKEY_BUILD_TESTS)
   enable_testing()
+  if(WEAKKEY_BUILD_UI)
+    add_executable(test_desktop_ui tests/test_desktop_ui.cpp)
+    target_link_libraries(test_desktop_ui PRIVATE weakkey_widgets)
+    target_compile_definitions(test_desktop_ui PRIVATE WEAKKEY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    weakkey_embed_demo(test_desktop_ui)
+    weakkey_apply_warnings(test_desktop_ui)
+    add_test(NAME desktop_ui COMMAND test_desktop_ui)
+    set_tests_properties(desktop_ui PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  endif()
 
   add_executable(test_core_algorithms tests/test_core_algorithms.cpp)
   target_link_libraries(test_core_algorithms PRIVATE weakkey_core)

@@ -5,10 +5,12 @@
 #include <QStringList>
 #include <QWidget>
 #include <array>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
 class QBoxLayout;
+class QButtonGroup;
 class QComboBox;
 class QFrame;
 class QGridLayout;
@@ -19,6 +21,7 @@ class QPushButton;
 class QScrollArea;
 class QSpinBox;
 class QStackedWidget;
+class QTableView;
 class QTableWidget;
 
 namespace weakkey::core {
@@ -28,6 +31,7 @@ class HistoryCache;
 namespace weakkey::ui {
 
 class MetricTile;
+class RecordsTableModel;
 class ScatterPlotWidget;
 class TrendChartWidget;
 
@@ -42,6 +46,7 @@ class StatsView : public QWidget {
                    const std::unordered_map<std::string, core::SessionSummary>& summaries,
                    const core::AggregateStats& globalAgg,
                    const core::ImpactModel& globalImpact);
+  void refreshManualFocus(const core::AppSettings& settings);
   void jumpToRecord(const QString& sessionId);
   std::vector<core::SessionRecord> activeFilteredSessions() const;
   void setCurrentTab(int index);
@@ -61,6 +66,7 @@ class StatsView : public QWidget {
   void settingsChanged(const core::AppSettings& settings);
   void openDetailRequested(bool isLetter, const QString& key, const QStringList& nearbyKeys);
   void toggleManualFocusRequested(bool isLetter, const QString& key);
+  void clearManualFocusRequested(bool isLetter);
   void deleteSessionRequested(const QString& sessionId);
   void startDrillRequested(const QString& sessionId);
   void replaySessionRequested(const QString& sessionId);
@@ -92,8 +98,8 @@ class StatsView : public QWidget {
                            const core::AggregateStats& agg,
                            const core::ImpactModel& imp);
   void populateTrendTab(const std::vector<core::SessionRecord>& filtered);
-  void populateLettersTab(const core::AggregateStats& agg, const core::ImpactModel& imp);
-  void populateBigramsTab(const core::AggregateStats& agg, const core::ImpactModel& imp);
+  void populateLettersTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly = false);
+  void populateBigramsTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly = false);
   void populateErrorsTab(const core::AggregateStats& agg);
   void populateRecordsTab(const std::vector<core::SessionRecord>& filtered);
   void restyleForTheme();
@@ -111,7 +117,7 @@ class StatsView : public QWidget {
   void fitTableHeight(QTableWidget* table);
   void applyBigramRowLimit();
   void updateErrorsLayoutDirection();
-  void rebuildFocusChips(bool isLetter);
+  void rebuildFocusChips(bool isLetter, const std::vector<std::string>& recommended);
   void forwardWheelToOuterScroll(QTableWidget* table, QScrollArea* outer);
 
   std::vector<core::SessionRecord> filterSessions() const;
@@ -128,13 +134,13 @@ class StatsView : public QWidget {
   std::vector<core::SessionRecord> cachedFiltered_;
   core::AggregateStats cachedAgg_;
   core::ImpactModel cachedImp_;
+  std::map<std::string, double> letterTrends_;
+  std::map<std::string, double> bigramTrends_;
   std::array<bool, kTabCount> tabDirty_{};
 
-  int recordsPage_ = 0;
-  static constexpr int kRecordsPerPage = 15;
+  bool resetRecordScroll_ = false;
   static constexpr int kBigramRowLimit = 60;
   bool bigramShowAll_ = false;
-  QString highlightedSessionId_;
 
   QStackedWidget* rootStack_ = nullptr;
   QLabel* firstRunTitle_ = nullptr;
@@ -176,8 +182,8 @@ class StatsView : public QWidget {
   QLabel* errMixLink_ = nullptr;
 
   // Trend tab
-  QComboBox* trendMetricCombo_ = nullptr;
-  QComboBox* trendBasisCombo_ = nullptr;
+  QButtonGroup* trendMetricGroup_ = nullptr;
+  QButtonGroup* trendBasisGroup_ = nullptr;
   QLabel* trendHelpIcon_ = nullptr;
   QLabel* trendHintLabel_ = nullptr;
   QLabel* trendRangeLabel_ = nullptr;
@@ -188,7 +194,7 @@ class StatsView : public QWidget {
   QScrollArea* lettersScroll_ = nullptr;
   QLabel* letterMapTitle_ = nullptr;
   QLabel* letterTableTitle_ = nullptr;
-  QWidget* letterChips_ = nullptr;
+  QStackedWidget* letterChipsStack_ = nullptr;
   ScatterPlotWidget* letterScatter_ = nullptr;
   QTableWidget* letterTable_ = nullptr;
 
@@ -198,7 +204,7 @@ class StatsView : public QWidget {
   QLabel* bigramTableTitle_ = nullptr;
   QLabel* minBigramLabel_ = nullptr;
   QSpinBox* minBigramNSpin_ = nullptr;
-  QWidget* bigramChips_ = nullptr;
+  QStackedWidget* bigramChipsStack_ = nullptr;
   ScatterPlotWidget* bigramScatter_ = nullptr;
   QTableWidget* bigramTable_ = nullptr;
   QPushButton* bigramShowAllBtn_ = nullptr;
@@ -216,14 +222,13 @@ class StatsView : public QWidget {
   QTableWidget* confusionPairsTable_ = nullptr;
 
   // Records tab
-  QTableWidget* recordsTable_ = nullptr;
+  QTableView* recordsTable_ = nullptr;
+  RecordsTableModel* recordsModel_ = nullptr;
   QLabel* recordsHint_ = nullptr;
   QPushButton* recordReplayBtn_ = nullptr;
   QPushButton* recordDrillBtn_ = nullptr;
   QPushButton* recordDeleteBtn_ = nullptr;
-  QLabel* recordsPageLabel_ = nullptr;
-  QPushButton* recordsPrevBtn_ = nullptr;
-  QPushButton* recordsNextBtn_ = nullptr;
+  QLabel* recordsCountLabel_ = nullptr;
 };
 
 } // namespace weakkey::ui

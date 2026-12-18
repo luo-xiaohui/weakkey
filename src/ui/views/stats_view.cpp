@@ -6,13 +6,16 @@
 #include "core/training_policy.hpp"
 #include "ui/display_formatter.hpp"
 #include "ui/i18n.hpp"
+#include "ui/records_table_model.hpp"
 #include "ui/theme_manager.hpp"
 #include "ui/widgets/metric_tile.hpp"
 #include "ui/widgets/scatter_plot.hpp"
 #include "ui/widgets/trend_chart.hpp"
 
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QBoxLayout>
+#include <QButtonGroup>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
@@ -38,6 +41,7 @@
 #include <QStackedWidget>
 #include <QStyle>
 #include <QStyledItemDelegate>
+#include <QTableView>
 #include <QTableWidget>
 #include <QTime>
 #include <QTimer>
@@ -66,19 +70,16 @@ constexpr int kSortValueRole = Qt::UserRole + 10;
 constexpr int kSortNullRole = Qt::UserRole + 11;
 constexpr int kSortTextRole = Qt::UserRole + 12;
 constexpr int kKeyIdRole = Qt::UserRole + 13;
+constexpr int kBarFractionRole = Qt::UserRole + 14;
+constexpr int kCompactTextRole = Qt::UserRole + 15;
+constexpr int kBarTextWidthRole = Qt::UserRole + 16;
+constexpr int kFocusColumn = 8;
 constexpr int kMatrixBgRole = Qt::UserRole + 20;
-constexpr int kRecordIdRole = Qt::UserRole + 21;
-constexpr int kRecordHasDrillRole = Qt::UserRole + 22;
 const char* const kTrendMetricKey = "stats/trendMetric";
 const char* const kWheelTargetProp = "wkWheelTarget";
 constexpr int kFilterBarH = 32;
 constexpr int kNavItemH = 32;
-constexpr int kErrorsSideBySideMinW = 860;
-
-// --pill token (not part of ThemePalette): selected nav item background.
-QColor pillColor(const ThemePalette& pal) {
-  return pal.dark ? QColor("#2f3034") : QColor("#ebebe8");
-}
+constexpr int kErrorsSideBySideMinW = 760;
 
 QFrame* makeCard(QWidget* parent, QVBoxLayout** layoutOut) {
   auto* card = new QFrame(parent);
@@ -118,36 +119,38 @@ QScrollArea* makeScrollPage(QWidget* parent, QWidget** contentOut, QVBoxLayout**
   auto* content = new QWidget(scroll);
   auto* lay = new QVBoxLayout(content);
   lay->setContentsMargins(0, 0, 8, 8);
-  lay->setSpacing(12);
+  lay->setSpacing(14);
   scroll->setWidget(content);
   if (contentOut) *contentOut = content;
   if (layoutOut) *layoutOut = lay;
   return scroll;
 }
 
-// Thin horizontal share bar for the error-type distribution.
+void drawBar(QPainter& painter, const QRectF& track, double fraction) {
+  const auto& pal = ThemeManager::instance().palette();
+  const double radius = track.height() / 2.0;
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(pal.barTrack);
+  painter.drawRoundedRect(track, radius, radius);
+  if (fraction <= 0.0) return;
+  painter.setBrush(pal.bar);
+  QRectF fill = track;
+  fill.setWidth(track.width() * std::min(1.0, fraction));
+  painter.drawRoundedRect(fill, radius, radius);
+}
 class KindBar final : public QWidget {
  public:
   explicit KindBar(double fraction, QWidget* parent = nullptr) : QWidget(parent), fraction_(std::clamp(fraction, 0.0, 1.0)) {
-    setFixedHeight(8);
+    setFixedHeight(tokens::kBarHeight);
     setMinimumWidth(60);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   }
 
  protected:
   void paintEvent(QPaintEvent* /*event*/) override {
-    const auto& pal = ThemeManager::instance().palette();
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(Qt::NoPen);
-    const QRectF r(0.0, 0.0, width(), height());
-    p.setBrush(pal.surfaceAlt);
-    p.drawRoundedRect(r, height() / 2.0, height() / 2.0);
-    if (fraction_ > 0.0) {
-      p.setBrush(pal.err);
-      p.drawRoundedRect(QRectF(0.0, 0.0, std::max<double>(height(), width() * fraction_), height()), height() / 2.0,
-                        height() / 2.0);
-    }
+    QPainter painter(this);
+    drawBar(painter, QRectF(rect()), fraction_);
   }
 
  private:
@@ -256,6 +259,120 @@ class NumericTableItem final : public QTableWidgetItem {
   }
 };
 
+class FocusTableDelegate final : public QStyledItemDelegate {
+ public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+
+  void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override {
+    QStyledItemDelegate::initStyleOption(option, index);
+    if (option->rect.width() < option->fontMetrics.horizontalAdvance(option->text) + 20) {
+      const auto compact = index.data(kCompactTextRole);
+      if (compact.isValid()) option->text = compact.toString();
+    }
+  }
+
+  void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+    const QVariant fraction = index.data(kBarFractionRole);
+    if (!fraction.isValid() && index.column() != kFocusColumn) {
+      QStyledItemDelegate::paint(painter, option, index);
+      return;
+    }
+    QStyleOptionViewItem cell(option);
+    initStyleOption(&cell, index);
+    const QString text = cell.text;
+    cell.text.clear();
+    const auto& pal = ThemeManager::instance().palette();
+    painter->save();
+    const QStyle* style = cell.widget ? cell.widget->style() : QApplication::style();
+    style->drawControl(QStyle::CE_ItemViewItem, &cell, painter, cell.widget);
+    painter->setClipRect(cell.rect, Qt::IntersectClip);
+    painter->setRenderHint(QPainter::Antialiasing);
+    const QRectF area = QRectF(cell.rect).adjusted(7, 0, -7, 0);
+    if (index.column() == kFocusColumn) {
+      const bool active = index.data(kSortValueRole).toBool();
+      const QRectF chip(area.left() - 2, area.center().y() - 11, std::min(66.0, area.width() + 4), 22);
+      painter->setPen(Qt::NoPen);
+      painter->setBrush(active ? pal.accent : pal.pill);
+      painter->drawRoundedRect(chip, tokens::kChipRadius, tokens::kChipRadius);
+      cell.font.setWeight(QFont::DemiBold);
+      cell.font.setPixelSize(12);
+      painter->setFont(cell.font);
+      painter->setPen(active ? pal.accentInk : pal.text2);
+      painter->drawText(chip, Qt::AlignCenter, text);
+    } else {
+      painter->setFont(cell.font);
+      const int textWidth = index.data(kBarTextWidthRole).toInt();
+      const double barWidth = std::min<double>(kBarWidth, area.width() - textWidth - 6);
+      if (barWidth >= 12) {
+        drawBar(*painter, QRectF(area.left(), area.center().y() - tokens::kBarHeight / 2.0,
+                                 barWidth, tokens::kBarHeight), fraction.toDouble());
+      }
+      painter->setPen(pal.text);
+      painter->drawText(area, Qt::AlignRight | Qt::AlignVCenter, text);
+    }
+    painter->restore();
+  }
+
+ private:
+  static constexpr int kBarWidth = 52;
+};
+
+void fitFocusColumns(QTableWidget* table, bool letters) {
+  if (table->columnCount() != 9) return;
+  const int width = table->contentsRect().width();
+  const bool compact = width < 940;
+  const auto sizes = letters ? std::array{51, 48, 93, 69, 86, 72, 86, 77, 66}
+                             : std::array{52, 78, 46, 92, 65, 82, 84, 76, 66};
+  const QStringList brief = letters
+      ? QStringList{L("Key", "字母"), L("N", "次数"), L("Time", "词内耗时"), L("Diff.", "差值"), L("Errors", "出错率"),
+                    L("Start", "词首"), L("s/1k", "秒/千词"), L("Trend", "趋势"), L("Pin", "专练")}
+      : QStringList{L("Pair", "组合"), L("Type", "类型"), L("N", "次数"), L("Time", "耗时"), L("Diff.", "差值"),
+                    L("Errors", "出错率"), L("s/1k", "秒/千词"), L("Trend", "趋势"), L("Pin", "专练")};
+  const int extra = std::max(0, width - 650) / 9;
+  for (int column = 0; column < table->columnCount(); ++column) {
+    auto* header = table->horizontalHeaderItem(column);
+    if (!header) return;
+    if (header->toolTip().isEmpty()) header->setToolTip(header->text());
+    header->setText(compact ? brief[column] : header->toolTip());
+    table->setColumnWidth(column, sizes[static_cast<size_t>(column)] + extra);
+  }
+}
+
+void setBarFractions(QTableWidget* table, std::initializer_list<int> columns) {
+  for (const int column : columns) {
+    double maximum = 0.0;
+    int textWidth = 0;
+    const auto metrics = table->fontMetrics();
+    for (int row = 0; row < table->rowCount(); ++row) {
+      const auto* item = table->item(row, column);
+      maximum = std::max(maximum, item->data(kSortValueRole).toDouble());
+      textWidth = std::max(textWidth, metrics.horizontalAdvance(item->text()));
+    }
+    for (int row = 0; row < table->rowCount(); ++row) {
+      auto* item = table->item(row, column);
+      if (item->data(kSortNullRole).toBool()) continue;
+      const double value = item->data(kSortValueRole).toDouble();
+      item->setData(kBarTextWidthRole, textWidth);
+      item->setData(kBarFractionRole, maximum > 0.0 ? value / maximum : 0.0);
+    }
+  }
+}
+
+void updateFocusCells(QTableWidget* table, const std::unordered_set<std::string>& manual) {
+  const bool sorting = table->isSortingEnabled() && table->horizontalHeader()->sortIndicatorSection() == kFocusColumn;
+  if (sorting) table->setSortingEnabled(false);
+  for (int row = 0; row < table->rowCount(); ++row) {
+    const QString key = table->item(row, 0)->data(kKeyIdRole).toString();
+    const bool pinned = manual.contains(key.toStdString());
+    const auto* previous = table->item(row, kFocusColumn);
+    if (previous && previous->data(kSortValueRole).toBool() == pinned) continue;
+    auto* item = new NumericTableItem(pinned ? L("Pinned ×", "已选 ×") : L("+ Pin", "+ 专练"), pinned ? 1.0 : 0.0);
+    item->setToolTip((pinned ? L("Unpin %1", "取消专练 %1") : L("Pin %1", "专练 %1")).arg(key));
+    table->setItem(row, kFocusColumn, item);
+  }
+  if (sorting) table->setSortingEnabled(true);
+}
+
 QString htmlEsc(const QString& s) {
   return s.toHtmlEscaped();
 }
@@ -281,10 +398,6 @@ QString fmtDuration(int64_t totalMs) {
   return L("%1 s", "%1 秒").arg(std::round(static_cast<double>(totalMs) / 1000.0), 0, 'f', 0);
 }
 
-QString fmtTimestamp(int64_t epochMs) {
-  return QDateTime::fromMSecsSinceEpoch(epochMs).toString(QStringLiteral("MM/dd HH:mm"));
-}
-
 QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal) {
   QColor bg = pal.surfaceAlt;
   QColor fg = pal.textMuted;
@@ -299,7 +412,7 @@ QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal) {
       break;
     case core::FocusState::Rest:
       bg = ThemeManager::blendOver(pal.focusSoft, pal.surface);
-      fg = pal.focus;
+      fg = pal.accentText;
       break;
     case core::FocusState::Past:
       break;
@@ -330,9 +443,36 @@ std::string tabIndexToName(int idx) {
   }
 }
 
-std::map<std::string, QString> computeTrendMap(const std::vector<core::SessionRecord>& filtered,
+QString trendText(double change) {
+  if (change == 0.0) return {};
+  return (change < 0 ? L("%1% faster", "快了 %1%") : L("%1% slower", "慢了 %1%"))
+      .arg(std::round(std::abs(change) * 100.0), 0, 'f', 0);
+}
+
+QTableWidgetItem* trendItem(double change) {
+  if (change == 0.0) return new NumericTableItem(QStringLiteral("—"), 0, true);
+  auto* item = new NumericTableItem(trendText(change), change);
+  item->setToolTip(item->text());
+  item->setData(kCompactTextRole, QStringLiteral("%1 %2%").arg(change < 0 ? QStringLiteral("↑") : QStringLiteral("↓"))
+                                     .arg(std::round(std::abs(change) * 100.0), 0, 'f', 0));
+  return item;
+}
+
+QTableWidgetItem* categoryItem(core::BigramCategory category) {
+  auto* item = NumericTableItem::makeText(fmt::category(category));
+  item->setToolTip(item->text());
+  switch (category) {
+    case core::BigramCategory::SameKey: item->setData(kCompactTextRole, L("Repeat", "同键")); break;
+    case core::BigramCategory::SameFinger: item->setData(kCompactTextRole, L("SFB", "同指")); break;
+    case core::BigramCategory::SameHand: item->setData(kCompactTextRole, L("One hand", "同手")); break;
+    case core::BigramCategory::Alternate: item->setData(kCompactTextRole, L("Alt.", "交替")); break;
+  }
+  return item;
+}
+
+std::map<std::string, double> computeTrendMap(const std::vector<core::SessionRecord>& filtered,
                                                bool isLetter) {
-  std::map<std::string, QString> out;
+  std::map<std::string, double> out;
   if (filtered.size() < 8) {
     return out;
   }
@@ -353,8 +493,7 @@ std::map<std::string, QString> computeTrendMap(const std::vector<core::SessionRe
       const double d = meanB / meanA - 1.0;
       if (!std::isfinite(d)) continue;
       if (std::abs(d) >= 0.05) {
-        out[std::string(1, ch)] = (d < 0.0 ? L("%1% faster", "快了 %1%") : L("%1% slower", "慢了 %1%"))
-                                      .arg(std::round(std::abs(d) * 100.0), 0, 'f', 0);
+        out[std::string(1, ch)] = d;
       }
     }
   } else {
@@ -369,8 +508,7 @@ std::map<std::string, QString> computeTrendMap(const std::vector<core::SessionRe
       const double d = meanB / meanA - 1.0;
       if (!std::isfinite(d)) continue;
       if (std::abs(d) >= 0.05) {
-        out[bk] = (d < 0.0 ? L("%1% faster", "快了 %1%") : L("%1% slower", "慢了 %1%"))
-                      .arg(std::round(std::abs(d) * 100.0), 0, 'f', 0);
+        out[bk] = d;
       }
     }
   }
@@ -378,13 +516,12 @@ std::map<std::string, QString> computeTrendMap(const std::vector<core::SessionRe
 }
 
 // Automatic focus the next round would use (empty during cold start or with no candidates).
-std::unordered_set<std::string> nextRoundAutoFocus(core::Mode mode, const std::vector<core::SessionRecord>& sessions,
+std::vector<std::string> nextRoundAutoFocus(core::Mode mode, const std::vector<core::SessionRecord>& sessions,
                                                    const core::ImpactModel& impact, core::HistoryCache* cache) {
   const auto normal = std::count_if(sessions.begin(), sessions.end(),
                                     [](const auto& s) { return core::trainingPolicy(s).contributesColdStart; });
   if (normal < core::kColdSessions) return {};
-  const auto picked = core::AdaptiveEngine::selectAutoFocus(mode, sessions, impact, cache);
-  return {picked.begin(), picked.end()};
+  return core::AdaptiveEngine::selectAutoFocus(mode, sessions, impact, cache);
 }
 
 // Flags the `n` highest-impact points (impact > 0) so the plot can label them.
@@ -404,13 +541,32 @@ int headerHeightOf(const QHeaderView* hh) {
   return std::max(hh->minimumHeight(), hh->sizeHint().height());
 }
 
-void configureDataTable(QTableWidget* tbl) {
+QStackedWidget* makeFocusStack(QWidget* header) {
+  auto* stack = new QStackedWidget(header);
+  stack->setFixedHeight(tokens::kScatterHeaderHeight);
+  stack->setFixedWidth(352);
+  auto* autoLabel = new QLabel(stack);
+  autoLabel->setAlignment(Qt::AlignVCenter | Qt::AlignRight);
+  autoLabel->setProperty("role", QStringLiteral("muted"));
+  stack->addWidget(autoLabel);
+  auto* pins = new QWidget(stack);
+  auto* layout = new QHBoxLayout(pins);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(5);
+  layout->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  stack->addWidget(pins);
+  return stack;
+}
+
+void configureDataTable(QTableView* tbl) {
+  tbl->setProperty("innerTable", true);
   tbl->setEditTriggers(QAbstractItemView::NoEditTriggers);
   tbl->setSelectionBehavior(QAbstractItemView::SelectRows);
   tbl->setSelectionMode(QAbstractItemView::SingleSelection);
   tbl->setAlternatingRowColors(true);
   tbl->verticalHeader()->setVisible(false);
   tbl->horizontalHeader()->setStretchLastSection(true);
+  tbl->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
   tbl->horizontalHeader()->setHighlightSections(false);
   tbl->setShowGrid(false);
 }
@@ -437,6 +593,7 @@ StatsView::StatsView(QWidget* parent) : QWidget(parent) {
 }
 
 void StatsView::setDemoMode(bool demo) {
+  if (demoMode_ != demo) resetRecordScroll_ = true;
   demoMode_ = demo;
 }
 
@@ -469,14 +626,13 @@ void StatsView::retranslateUi() {
   navHint_->setText(L("Esc to practice", "Esc 返回练习"));
   syncNavFonts();
 
-  trendMetricCombo_->setItemText(0, QStringLiteral("WPM"));
-  trendMetricCombo_->setItemText(1, L("Accuracy", "准确率"));
-  trendMetricCombo_->setItemText(2, T("metric.rhythm_iqr"));
-  trendMetricCombo_->setItemText(3, T("metric.word_initial"));
-  trendMetricCombo_->setToolTip(L("Metric", "指标"));
-  trendBasisCombo_->setItemText(0, L("Basis: %1", "口径：%1").arg(T("metric.full_session")));
-  trendBasisCombo_->setItemText(1, L("Basis: %1", "口径：%1").arg(T("metric.probe")));
-  trendBasisCombo_->setToolTip(L("Full Session: every character of the round.\nProbe Only: just the random common words mixed "
+  trendMetricGroup_->button(0)->setText(QStringLiteral("WPM"));
+  trendMetricGroup_->button(1)->setText(L("Accuracy", "准确率"));
+  trendMetricGroup_->button(2)->setText(L("Rhythm", "节奏"));
+  trendMetricGroup_->button(3)->setText(L("Word start", "词首"));
+  trendBasisGroup_->button(0)->setText(L("Full", "全组"));
+  trendBasisGroup_->button(1)->setText(L("Probe", "随机词"));
+  trendBasisGroup_->button(0)->parentWidget()->setToolTip(L("Full Session: every character of the round.\nProbe Only: just the random common words mixed "
                                  "into focused rounds — a fairer view of real progress (WPM / accuracy only).",
                                  "整组：整组所有字符\n探针：只算重点组里随机常用词部分，更能反映真实进步（仅影响 WPM / 准确率）"));
   trendHelpIcon_->setToolTip(
@@ -485,12 +641,13 @@ void StatsView::retranslateUi() {
         "extra pause before the first letter of each word compared with letters inside words.",
         "<b>WPM</b>：每分钟词数（5 个字符 = 1 词）。<br><b>准确率</b>：首次即按对的比例。<br><b>节奏波动</b>：击键间隔的离散程度，越低越稳。"
         "<br><b>词首停顿</b>：每个词第一个字母比词内字母多停顿的时间。"));
-  trendResetZoomBtn_->setText(L("Reset view", "重置视图"));
+  trendResetZoomBtn_->setText(L("Reset", "重置"));
   updateTrendHint();
 
   letterMapTitle_->setText(L("Letter map", "字母分布"));
   letterTableTitle_->setText(L("All letters", "全部字母"));
-  bigramMapTitle_->setText(L("Bigram map · top 40 by impact", "组合分布 · 影响前 40 项"));
+  bigramMapTitle_->setText(L("Bigram map", "组合分布"));
+  bigramMapTitle_->setToolTip(L("Top 40 by impact and pinned bigrams", "按影响取前 40 项及手动专练组合"));
   bigramTableTitle_->setText(L("Bigram details", "组合明细"));
   minBigramLabel_->setText(L("Samples ≥", "样本 ≥"));
   minBigramNSpin_->setSuffix(I18n::instance().isChinese() ? QStringLiteral(" 次") : QStringLiteral("×"));
@@ -507,8 +664,6 @@ void StatsView::retranslateUi() {
   recordDeleteBtn_->setText(L("Delete…", "删除…"));
   recordDeleteBtn_->setToolTip(L("Delete the selected round (Delete)", "删除选中的记录（Delete）"));
   recordsHint_->setText(L("Double-click to replay · right-click for more", "双击回放 · 右键更多操作"));
-  recordsPrevBtn_->setText(L("Previous", "上一页"));
-  recordsNextBtn_->setText(L("Next", "下一页"));
 
   progressTitle_->setText(L("Progress", "进步对比"));
   focusTitle_->setText(L("Focus progress", "攻破进度"));
@@ -582,7 +737,7 @@ void StatsView::setupUi() {
   auto* pageOuter = new QHBoxLayout(pageHost);
   pageOuter->setContentsMargins(0, 0, 0, 0);
   auto* col = new QWidget(pageHost);
-  col->setMaximumWidth(1280);
+  col->setMaximumWidth(tokens::kStatsMaxWidth);
   col->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   auto* body = new QHBoxLayout(col);
   body->setContentsMargins(0, 0, 0, 0);
@@ -712,20 +867,20 @@ void StatsView::setupUi() {
   // ---- Signal connections ----
   connect(rangeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
     settings_.statsRange = static_cast<core::StatsRange>(rangeCombo_->itemData(idx).toInt());
-    recordsPage_ = 0;
+    resetRecordScroll_ = true;
     emitFilterChanges();
     rebuildFilteredViews();
   });
   connect(modeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
     settings_.statsMode = modeCombo_->itemData(idx).toString().toStdString();
-    recordsPage_ = 0;
+    resetRecordScroll_ = true;
     emitFilterChanges();
     rebuildFilteredViews();
   });
   connect(resetFilterBtn_, &QPushButton::clicked, this, [this]() {
     settings_.statsRange = core::StatsRange::All;
     settings_.statsMode = "all";
-    recordsPage_ = 0;
+    resetRecordScroll_ = true;
     {
       const QSignalBlocker b1(rangeCombo_);
       const int rIdx = rangeCombo_->findData(static_cast<int>(core::StatsRange::All));
@@ -748,19 +903,16 @@ void StatsView::setupUi() {
 
   {
     const int savedMetric = QSettings().value(QString::fromLatin1(kTrendMetricKey), 0).toInt();
-    const int idx = trendMetricCombo_->findData(savedMetric);
-    if (idx >= 0) {
-      trendMetricCombo_->setCurrentIndex(idx);
-    }
+    if (auto* button = trendMetricGroup_->button(savedMetric)) button->setChecked(true);
   }
-  connect(trendMetricCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this]() {
+  connect(trendMetricGroup_, &QButtonGroup::idClicked, this, [this](int metric) {
     if (I18n::instance().isPersistEnabled()) {
-      QSettings().setValue(QString::fromLatin1(kTrendMetricKey), trendMetricCombo_->currentData().toInt());
+      QSettings().setValue(QString::fromLatin1(kTrendMetricKey), metric);
     }
     populateTrendTab(cachedFiltered_);
   });
-  connect(trendBasisCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
-    const QString basis = trendBasisCombo_->itemData(idx).toString();
+  connect(trendBasisGroup_, &QButtonGroup::idClicked, this, [this](int idx) {
+    const QString basis = idx == 1 ? QStringLiteral("probe") : QStringLiteral("all");
     settings_.basis = basis.toStdString();
     trendChart_->setProbeBasis(basis == QStringLiteral("probe"));
     emit basisChanged(basis);
@@ -775,14 +927,10 @@ void StatsView::setupUi() {
     }
   });
 
-  connect(recordsTable_, &QTableWidget::itemSelectionChanged, this, &StatsView::updateRecordActions);
-  connect(recordsTable_, &QTableWidget::cellDoubleClicked, this, [this](int row, int /*col*/) {
-    if (auto* item = recordsTable_->item(row, 0)) {
-      const QString id = item->data(kRecordIdRole).toString();
-      if (!id.isEmpty()) {
-        emit replaySessionRequested(id);
-      }
-    }
+  connect(recordsTable_->selectionModel(), &QItemSelectionModel::selectionChanged, this, &StatsView::updateRecordActions);
+  connect(recordsTable_, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
+    const QString id = index.data(Qt::UserRole).toString();
+    if (!id.isEmpty()) emit replaySessionRequested(id);
   });
   connect(recordReplayBtn_, &QPushButton::clicked, this, [this]() {
     const QString id = selectedRecordId();
@@ -806,10 +954,10 @@ void StatsView::setupUi() {
   connect(trendChart_, &TrendChartWidget::zoomChanged, this,
           [this](bool zoomed, const QString& rangeLabel) {
             if (trendRangeLabel_) {
-              trendRangeLabel_->setText(rangeLabel);
+              trendRangeLabel_->setText(rangeLabel.section(QStringLiteral(" ("), 0, 0).section(QStringLiteral("（"), 0, 0));
+              trendRangeLabel_->setToolTip(rangeLabel);
             }
             if (trendResetZoomBtn_) {
-              trendResetZoomBtn_->setVisible(zoomed);
               trendResetZoomBtn_->setEnabled(zoomed);
             }
           });
@@ -821,11 +969,12 @@ void StatsView::setupUi() {
           [this](const QString& key, const QStringList& nearby) {
             emit openDetailRequested(true, key, nearby);
           });
-  connect(letterTable_, &QTableWidget::cellClicked, this, [this](int row, int /*col*/) {
+  connect(letterTable_, &QTableWidget::cellClicked, this, [this](int row, int column) {
     if (auto* item = letterTable_->item(row, 0)) {
       const QString key = item->data(kKeyIdRole).toString();
       if (!key.isEmpty()) {
-        emit openDetailRequested(true, key, {});
+        if (column == kFocusColumn) emit toggleManualFocusRequested(true, key);
+        else emit openDetailRequested(true, key, {});
       }
     }
   });
@@ -843,28 +992,18 @@ void StatsView::setupUi() {
           [this](const QString& key, const QStringList& nearby) {
             emit openDetailRequested(false, key, nearby);
           });
-  connect(bigramTable_, &QTableWidget::cellClicked, this, [this](int row, int /*col*/) {
+  connect(bigramTable_, &QTableWidget::cellClicked, this, [this](int row, int column) {
     if (auto* item = bigramTable_->item(row, 0)) {
       const QString key = item->data(kKeyIdRole).toString();
       if (!key.isEmpty()) {
-        emit openDetailRequested(false, key, {});
+        if (column == kFocusColumn) emit toggleManualFocusRequested(false, key);
+        else emit openDetailRequested(false, key, {});
       }
     }
   });
   connect(bigramShowAllBtn_, &QPushButton::clicked, this, [this]() {
     bigramShowAll_ = !bigramShowAll_;
     applyBigramRowLimit();
-  });
-
-  connect(recordsPrevBtn_, &QPushButton::clicked, this, [this]() {
-    if (recordsPage_ > 0) {
-      --recordsPage_;
-      populateRecordsTab(cachedFiltered_);
-    }
-  });
-  connect(recordsNextBtn_, &QPushButton::clicked, this, [this]() {
-    ++recordsPage_;
-    populateRecordsTab(cachedFiltered_);
   });
 }
 
@@ -876,14 +1015,17 @@ QWidget* StatsView::buildOverviewPage() {
   QVBoxLayout* lay = nullptr;
   auto* scroll = makeScrollPage(overviewStack_, &content, &lay);
 
+  QVBoxLayout* metricsLayout = nullptr;
+  auto* metricsCard = makeCard(content, &metricsLayout);
   auto* tileRow = new QHBoxLayout();
-  tileRow->setSpacing(8);
+  tileRow->setSpacing(12);
   for (int i = 0; i < 5; ++i) {
-    auto* tile = new MetricTile(QString(), content);
+    auto* tile = new MetricTile(QString(), metricsCard);
     tileRow->addWidget(tile, 1);
     overviewTiles_.push_back(tile);
   }
-  lay->addLayout(tileRow);
+  metricsLayout->addLayout(tileRow);
+  lay->addWidget(metricsCard);
 
   auto onLink = [this](const QString& link) { handleOverviewLink(link); };
 
@@ -968,37 +1110,47 @@ QWidget* StatsView::buildOverviewPage() {
 // Tab 1 · Trend: fills the whole viewport (no outer scroll) so wheel zoom / swipe / pan / pin
 // never fight a scroll area.
 QWidget* StatsView::buildTrendPage() {
-  auto* trendTab = new QWidget(pages_);
-  auto* trLayout = new QVBoxLayout(trendTab);
-  trLayout->setContentsMargins(0, 0, 0, 0);
-  trLayout->setSpacing(8);
-
+  QVBoxLayout* trLayout = nullptr;
+  auto* trendTab = makeCard(pages_, &trLayout);
   auto* trTop = new QHBoxLayout();
   trTop->setSpacing(8);
-  trendMetricCombo_ = new QComboBox(trendTab);
-  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::Wpm));
-  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::Accuracy));
-  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::RhythmIqr));
-  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::WordInitial));
-  trTop->addWidget(trendMetricCombo_);
+  const auto segments = [trendTab, trTop](int count) {
+    auto* frame = new QFrame(trendTab);
+    frame->setProperty("segmented", true);
+    frame->setFixedHeight(kFilterBarH);
+    auto* layout = new QHBoxLayout(frame);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    auto* group = new QButtonGroup(frame);
+    for (int index = 0; index < count; ++index) {
+      auto* button = new QPushButton(frame);
+      button->setCursor(Qt::PointingHandCursor);
+      button->setCheckable(true);
+      button->setChecked(index == 0);
+      button->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+      group->addButton(button, index);
+      layout->addWidget(button);
+    }
+    trTop->addWidget(frame);
+    return group;
+  };
+  trendMetricGroup_ = segments(4);
   trendHelpIcon_ = new QLabel(QStringLiteral("?"), trendTab);
   trendHelpIcon_->setObjectName(QStringLiteral("trendHelpIcon"));
   trendHelpIcon_->setAlignment(Qt::AlignCenter);
   trendHelpIcon_->setFixedSize(18, 18);
   trendHelpIcon_->setCursor(Qt::WhatsThisCursor);
   trTop->addWidget(trendHelpIcon_);
-  trendBasisCombo_ = new QComboBox(trendTab);
-  trendBasisCombo_->addItem(QString(), QStringLiteral("all"));
-  trendBasisCombo_->addItem(QString(), QStringLiteral("probe"));
-  trTop->addWidget(trendBasisCombo_);
+  trendBasisGroup_ = segments(2);
   trTop->addSpacing(4);
-  trendHintLabel_ = new QLabel(trendTab);
+  trendHintLabel_ = new ElidedLabel(trendTab);
   trendHintLabel_->setProperty("role", QStringLiteral("muted"));
-  trendHintLabel_->setMinimumWidth(40);
+  trendHintLabel_->setMinimumWidth(0);
   trendHintLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   repolishWidget(trendHintLabel_);
   trTop->addWidget(trendHintLabel_, 1);
-  trendRangeLabel_ = new QLabel(trendTab);
+  trendRangeLabel_ = new ElidedLabel(trendTab);
+  trendRangeLabel_->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
   trendRangeLabel_->setProperty("role", QStringLiteral("muted"));
   repolishWidget(trendRangeLabel_);
   trTop->addWidget(trendRangeLabel_);
@@ -1006,7 +1158,6 @@ QWidget* StatsView::buildTrendPage() {
   trendResetZoomBtn_->setProperty("variant", QStringLiteral("ghost"));
   trendResetZoomBtn_->setCursor(Qt::PointingHandCursor);
   trendResetZoomBtn_->setMaximumHeight(kFilterBarH);
-  trendResetZoomBtn_->setVisible(false);
   trendResetZoomBtn_->setEnabled(false);
   repolishWidget(trendResetZoomBtn_);
   trTop->addWidget(trendResetZoomBtn_);
@@ -1027,17 +1178,16 @@ QWidget* StatsView::buildLettersPage() {
 
   QVBoxLayout* cl = nullptr;
   auto* mapCard = makeCard(content, &cl);
-  auto* head = new QHBoxLayout();
+  auto* header = new QWidget(mapCard);
+  header->setFixedHeight(tokens::kScatterHeaderHeight);
+  auto* head = new QHBoxLayout(header);
+  head->setContentsMargins(0, 0, 0, 0);
   head->setSpacing(8);
-  letterMapTitle_ = makeCardTitle(mapCard);
+  letterMapTitle_ = makeCardTitle(header);
   head->addWidget(letterMapTitle_, 1);
-  letterChips_ = new QWidget(mapCard);
-  auto* chipLay = new QHBoxLayout(letterChips_);
-  chipLay->setContentsMargins(0, 0, 0, 0);
-  chipLay->setSpacing(6);
-  letterChips_->hide();
-  head->addWidget(letterChips_);
-  cl->addLayout(head);
+  letterChipsStack_ = makeFocusStack(header);
+  head->addWidget(letterChipsStack_);
+  cl->addWidget(header);
   letterScatter_ = new ScatterPlotWidget(mapCard);
   letterScatter_->setFixedHeight(360);
   cl->addWidget(letterScatter_);
@@ -1049,6 +1199,8 @@ QWidget* StatsView::buildLettersPage() {
   letterTable_ = new QTableWidget(tableCard);
   configureDataTable(letterTable_);
   configureExpandedTable(letterTable_);
+  letterTable_->setItemDelegate(new FocusTableDelegate(letterTable_));
+  letterTable_->verticalHeader()->setDefaultSectionSize(tokens::kRecordRowHeight);
   letterTable_->setProperty("clickableRows", true);
   repolishWidget(letterTable_);
   letterTable_->viewport()->setCursor(Qt::PointingHandCursor);
@@ -1078,9 +1230,12 @@ QWidget* StatsView::buildBigramsPage() {
 
   QVBoxLayout* cl = nullptr;
   auto* mapCard = makeCard(content, &cl);
-  auto* head = new QHBoxLayout();
+  auto* header = new QWidget(mapCard);
+  header->setFixedHeight(tokens::kScatterHeaderHeight);
+  auto* head = new QHBoxLayout(header);
+  head->setContentsMargins(0, 0, 0, 0);
   head->setSpacing(8);
-  bigramMapTitle_ = makeCardTitle(mapCard);
+  bigramMapTitle_ = makeCardTitle(header);
   head->addWidget(bigramMapTitle_, 1);
   minBigramLabel_ = new QLabel(mapCard);
   minBigramLabel_->setProperty("role", QStringLiteral("muted"));
@@ -1090,13 +1245,9 @@ QWidget* StatsView::buildBigramsPage() {
   minBigramNSpin_->setRange(1, 200);
   minBigramNSpin_->setValue(10);
   head->addWidget(minBigramNSpin_);
-  bigramChips_ = new QWidget(mapCard);
-  auto* chipLay = new QHBoxLayout(bigramChips_);
-  chipLay->setContentsMargins(6, 0, 0, 0);
-  chipLay->setSpacing(6);
-  bigramChips_->hide();
-  head->addWidget(bigramChips_);
-  cl->addLayout(head);
+  bigramChipsStack_ = makeFocusStack(header);
+  head->addWidget(bigramChipsStack_);
+  cl->addWidget(header);
   bigramScatter_ = new ScatterPlotWidget(mapCard);
   bigramScatter_->setFixedHeight(360);
   cl->addWidget(bigramScatter_);
@@ -1108,6 +1259,8 @@ QWidget* StatsView::buildBigramsPage() {
   bigramTable_ = new QTableWidget(tableCard);
   configureDataTable(bigramTable_);
   configureExpandedTable(bigramTable_);
+  bigramTable_->setItemDelegate(new FocusTableDelegate(bigramTable_));
+  bigramTable_->verticalHeader()->setDefaultSectionSize(tokens::kRecordRowHeight);
   bigramTable_->setProperty("clickableRows", true);
   repolishWidget(bigramTable_);
   bigramTable_->viewport()->setCursor(Qt::PointingHandCursor);
@@ -1180,6 +1333,7 @@ QWidget* StatsView::buildErrorsPage() {
   confusionMatrixTable_ = new QTableWidget(mxBox);
   configureDataTable(confusionMatrixTable_);
   configureExpandedTable(confusionMatrixTable_);
+  confusionMatrixTable_->horizontalHeader()->setStretchLastSection(false);
   confusionMatrixTable_->setShowGrid(true);
   confusionMatrixTable_->setItemDelegate(new MatrixCellDelegate(confusionMatrixTable_));
   confusionMatrixTable_->verticalHeader()->setMinimumWidth(48);
@@ -1215,15 +1369,28 @@ QWidget* StatsView::buildErrorsPage() {
   return errorsScroll_;
 }
 
-// Tab 5 · Records: full-height table (no outer scroll) + one compact action / pager row.
 QWidget* StatsView::buildRecordsPage() {
-  auto* recordsTab = new QWidget(pages_);
-  auto* recLayout = new QVBoxLayout(recordsTab);
-  recLayout->setContentsMargins(0, 0, 0, 0);
-  recLayout->setSpacing(8);
-
-  recordsTable_ = new QTableWidget(recordsTab);
+  QVBoxLayout* recLayout = nullptr;
+  auto* recordsTab = makeCard(pages_, &recLayout);
+  recordsTable_ = new QTableView(recordsTab);
+  recordsModel_ = new RecordsTableModel(recordsTable_);
+  recordsTable_->setModel(recordsModel_);
   configureDataTable(recordsTable_);
+  recordsTable_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+  auto* vertical = recordsTable_->verticalHeader();
+  vertical->setSectionResizeMode(QHeaderView::Fixed);
+  vertical->setMinimumSectionSize(tokens::kRecordRowHeight);
+  vertical->setDefaultSectionSize(tokens::kRecordRowHeight);
+  auto* horizontal = recordsTable_->horizontalHeader();
+  horizontal->setStretchLastSection(false);
+  horizontal->setMinimumSectionSize(64);
+  horizontal->setSectionResizeMode(QHeaderView::Stretch);
+  horizontal->setSectionResizeMode(1, QHeaderView::Fixed);
+  horizontal->resizeSection(1, 106);
+  horizontal->setSectionResizeMode(2, QHeaderView::Fixed);
+  horizontal->resizeSection(2, 110);
+  horizontal->setSectionResizeMode(5, QHeaderView::Fixed);
+  horizontal->resizeSection(5, 148);
   recordsTable_->setProperty("clickableRows", true);
   repolishWidget(recordsTable_);
   recordsTable_->setContextMenuPolicy(Qt::DefaultContextMenu);
@@ -1231,8 +1398,8 @@ QWidget* StatsView::buildRecordsPage() {
   recordsTable_->viewport()->installEventFilter(this);
   recLayout->addWidget(recordsTable_, 1);
 
-  auto* pagerRow = new QHBoxLayout();
-  pagerRow->setSpacing(6);
+  auto* actionRow = new QHBoxLayout();
+  actionRow->setSpacing(6);
   recordReplayBtn_ = new QPushButton(recordsTab);
   recordDrillBtn_ = new QPushButton(recordsTab);
   recordDeleteBtn_ = new QPushButton(recordsTab);
@@ -1241,21 +1408,18 @@ QWidget* StatsView::buildRecordsPage() {
     b->setCursor(Qt::PointingHandCursor);
     b->setEnabled(false);
     repolishWidget(b);
-    pagerRow->addWidget(b);
+    actionRow->addWidget(b);
   }
-  recordsHint_ = new QLabel(recordsTab);
+  recordsHint_ = new ElidedLabel(recordsTab);
+  recordsHint_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   recordsHint_->setProperty("role", QStringLiteral("muted"));
   repolishWidget(recordsHint_);
-  pagerRow->addSpacing(6);
-  pagerRow->addWidget(recordsHint_);
-  pagerRow->addStretch(1);
-  recordsPrevBtn_ = new QPushButton(recordsTab);
-  recordsPageLabel_ = new QLabel(recordsTab);
-  recordsNextBtn_ = new QPushButton(recordsTab);
-  pagerRow->addWidget(recordsPrevBtn_);
-  pagerRow->addWidget(recordsPageLabel_);
-  pagerRow->addWidget(recordsNextBtn_);
-  recLayout->addLayout(pagerRow);
+  actionRow->addSpacing(6);
+  actionRow->addWidget(recordsHint_, 1);
+  recordsCountLabel_ = new QLabel(recordsTab);
+  recordsCountLabel_->setProperty("role", QStringLiteral("muted"));
+  actionRow->addWidget(recordsCountLabel_);
+  recLayout->addLayout(actionRow);
   return recordsTab;
 }
 
@@ -1265,6 +1429,7 @@ void StatsView::refreshData(
     const std::unordered_map<std::string, core::SessionSummary>& summaries,
     const core::AggregateStats& globalAgg,
     const core::ImpactModel& globalImpact) {
+  if (settings_.statsRange != settings.statsRange || settings_.statsMode != settings.statsMode) resetRecordScroll_ = true;
   settings_ = settings;
   allSessions_ = allSessions;
   summaries_ = summaries;
@@ -1285,30 +1450,29 @@ void StatsView::refreshData(
 
     selectTab(tabNameToIndex(settings_.statsTab), /*silent=*/true);
 
-    const QSignalBlocker b5(trendBasisCombo_);
-    const int bIdx = trendBasisCombo_->findData(QString::fromStdString(settings_.basis));
-    trendBasisCombo_->setCurrentIndex(bIdx >= 0 ? bIdx : 0);
+    trendBasisGroup_->button(settings_.basis == "probe" ? 1 : 0)->setChecked(true);
     trendChart_->setProbeBasis(settings_.basis == "probe");
   }
 
   rebuildFilteredViews();
 }
 
+void StatsView::refreshManualFocus(const core::AppSettings& settings) {
+  settings_.manualLetter = settings.manualLetter;
+  settings_.manualBigram = settings.manualBigram;
+  tabDirty_[2] = tabDirty_[3] = true;
+  const int tab = currentTab();
+  if (tab == 2) populateLettersTab(cachedAgg_, cachedImp_, true);
+  if (tab == 3) populateBigramsTab(cachedAgg_, cachedImp_, true);
+  if (tab == 2 || tab == 3) tabDirty_[static_cast<size_t>(tab)] = false;
+}
+
 void StatsView::jumpToRecord(const QString& sessionId) {
-  highlightedSessionId_ = sessionId;
-  const auto filtered = filterSessions();
-  const int total = static_cast<int>(filtered.size());
-  // Records are displayed newest-first
-  for (int i = 0; i < total; ++i) {
-    const auto& rec = filtered[static_cast<size_t>(total - 1 - i)];
-    if (QString::fromStdString(rec.id) == sessionId) {
-      recordsPage_ = i / kRecordsPerPage;
-      break;
-    }
-  }
   selectTab(5, /*silent=*/false);
-  populateRecordsTab(filtered);
-  tabDirty_[5] = false;
+  const int row = recordsModel_->rowForId(sessionId);
+  if (row < 0) return;
+  recordsTable_->selectRow(row);
+  recordsTable_->scrollTo(recordsModel_->index(row, 0), QAbstractItemView::PositionAtCenter);
 }
 
 std::vector<core::SessionRecord> StatsView::activeFilteredSessions() const {
@@ -1347,11 +1511,11 @@ std::vector<core::SessionRecord> StatsView::filterSessions() const {
 }
 
 void StatsView::rebuildFilteredViews() {
-  const auto filtered = filterSessions();
+  auto filtered = filterSessions();
   const bool isUnfiltered = (filtered.size() == allSessions_.size());
   cachedAgg_ = isUnfiltered ? globalAgg_ : core::MetricsEngine::aggregate(filtered);
   cachedImp_ = isUnfiltered ? globalImpact_ : core::MetricsEngine::computeImpact(filtered);
-  cachedFiltered_ = filtered;
+  cachedFiltered_ = std::move(filtered);
   bigramShowAll_ = false;
   repopulateViews();
 }
@@ -1434,7 +1598,7 @@ void StatsView::restyleForTheme() {
                        "QListWidget#statsNav::item:hover { background: %3; color: %4; }"
                        "QListWidget#statsNav::item:selected { background: %5; color: %4; }")
             .arg(kNavItemH)
-            .arg(pal.textMuted.name(), pal.surfaceAlt.name(), pal.text.name(), pillColor(pal).name()));
+            .arg(pal.textMuted.name(), pal.surfaceAlt.name(), pal.text.name(), pal.pill.name()));
   }
   refitFilterControls();
   if (allSessions_.empty()) {
@@ -1452,7 +1616,7 @@ void StatsView::restyleForTheme() {
 void StatsView::updateTrendHint() {
   if (trendHintLabel_) {
     const QString fullHint = TrendChartWidget::interactionHint();
-    const QString shortHint = L("Scroll to zoom · Drag to pan · Click to pin", "滚轮缩放 · 拖拽平移 · 点击固定");
+    const QString shortHint = L("Pinch or scroll to zoom · Drag to pan", "捏合或滚轮缩放 · 拖拽平移");
     trendHintLabel_->setText(shortHint);
     trendHintLabel_->setToolTip(fullHint);
   }
@@ -1490,7 +1654,7 @@ bool StatsView::eventFilter(QObject* watched, QEvent* event) {
   if (event->type() == QEvent::Wheel) {
     if (QVariant target = watched->property(kWheelTargetProp); target.isValid()) {
       auto* we = static_cast<QWheelEvent*>(event);
-      const QPoint d = we->angleDelta();
+      const QPoint d = we->pixelDelta().isNull() ? we->angleDelta() : we->pixelDelta();
       if (std::abs(d.y()) >= std::abs(d.x())) {
         if (auto* bar = qobject_cast<QScrollBar*>(target.value<QObject*>())) {
           QCoreApplication::sendEvent(bar, event);
@@ -1506,6 +1670,7 @@ bool StatsView::eventFilter(QObject* watched, QEvent* event) {
     } else if (errorsScroll_ && watched == errorsScroll_->viewport()) {
       updateErrorsLayoutDirection();
     } else if (auto* tbl = qobject_cast<QTableWidget*>(watched); tbl && tbl->property("wkExpanded").toBool()) {
+      if (tbl == letterTable_ || tbl == bigramTable_) fitFocusColumns(tbl, tbl == letterTable_);
       fitTableHeight(tbl);
     }
   }
@@ -1562,19 +1727,19 @@ QString StatsView::selectedRecordId() const {
   if (rows.isEmpty()) {
     return {};
   }
-  if (auto* item = recordsTable_->item(rows.front().row(), 0)) {
-    return item->data(kRecordIdRole).toString();
-  }
-  return {};
+  return rows.front().data(Qt::UserRole).toString();
 }
 
 void StatsView::updateRecordActions() {
-  const QString id = selectedRecordId();
   bool hasDrill = false;
-  if (!id.isEmpty()) {
-    if (auto* item = recordsTable_->item(recordsTable_->currentRow(), 0)) {
-      hasDrill = item->data(kRecordHasDrillRole).toBool();
-    }
+  const auto selected = recordsTable_->selectionModel()->selectedRows();
+  const QString id = selected.isEmpty() ? QString() : selected.front().data(Qt::UserRole).toString();
+  const int row = selected.isEmpty() ? -1 : selected.front().row();
+  if (!id.isEmpty() && row >= 0 && static_cast<size_t>(row) < cachedFiltered_.size()) {
+    const auto& session = cachedFiltered_[cachedFiltered_.size() - 1 - static_cast<size_t>(row)];
+    const auto summary = summaries_.find(session.id);
+    hasDrill = session.mode != core::Mode::Custom && summary != summaries_.end() &&
+               !core::MetricsEngine::extractDrillWords(session, summary->second).empty();
   }
   recordReplayBtn_->setEnabled(!id.isEmpty());
   recordDrillBtn_->setEnabled(!id.isEmpty() && hasDrill);
@@ -1615,9 +1780,6 @@ void StatsView::confirmDeleteRecord(const QString& recId) {
   box.setEscapeButton(cancelBtn);
   box.exec();
   if (box.clickedButton() == confirmBtn) {
-    if (highlightedSessionId_ == recId) {
-      highlightedSessionId_.clear();
-    }
     emit deleteSessionRequested(recId);
   }
 }
@@ -1820,7 +1982,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
                           "table.mini { width:100%; border-collapse:collapse; margin-top:2px; }"
                           "table.mini td { padding:4px 2px; border-top:1px solid %2; font-size:12px; }"
                           "</style>")
-                          .arg(pal.textMuted.name(), pal.border.name());
+                          .arg(pal.textMuted.name(), pal.hair.name());
   const auto linkHtml = [&pal](const QString& href, const QString& text) {
     return QStringLiteral("<a href='%1' style='color:%2;text-decoration:none;font-size:12px;'>%3</a>")
         .arg(href, pal.accentText.name(), text);
@@ -1885,7 +2047,7 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
     pts.push_back(std::move(tp));
   }
 
-  const auto metric = static_cast<TrendChartWidget::Metric>(trendMetricCombo_->currentData().toInt());
+  const auto metric = static_cast<TrendChartWidget::Metric>(trendMetricGroup_->checkedId());
   trendChart_->setMetric(metric);
   if (metric == TrendChartWidget::Metric::Accuracy) {
     trendChart_->setTargetLine(static_cast<double>(settings_.targetAcc),
@@ -1896,14 +2058,14 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
   trendChart_->setPoints(pts);
 }
 
-void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::ImpactModel& imp) {
-  const auto& filtered = cachedFiltered_;
-  const auto trends = computeTrendMap(filtered, true);
+void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly) {
+  if (!focusOnly) letterTrends_ = computeTrendMap(cachedFiltered_, true);
+  const auto& trends = letterTrends_;
   // What the next Letter round will actually practise: pinned items if any, else the automatic
   // recommendation computed on the full history (exactly as the session generator does).
-  const auto autoSet = nextRoundAutoFocus(core::Mode::Letter, allSessions_, globalImpact_, historyCache_);
+  const auto recommended = nextRoundAutoFocus(core::Mode::Letter, allSessions_, globalImpact_, historyCache_);
+  const std::unordered_set<std::string> autoSet(recommended.begin(), recommended.end());
   const std::unordered_set<std::string> manualSet(settings_.manualLetter.begin(), settings_.manualLetter.end());
-  const std::unordered_set<std::string>& focusSet = manualSet.empty() ? autoSet : manualSet;
 
   std::vector<ScatterDatum> scatterData;
   struct RowData {
@@ -1914,7 +2076,7 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
     double err;
     std::optional<double> sLat;
     double impSec;
-    QString trend;
+    double trend = 0.0;
     bool manual;
   };
   std::vector<RowData> rows;
@@ -1950,18 +2112,21 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
       sd.sampleN = rd.n;
       sd.isAutoRecommended = autoSet.count(ks) > 0;
       sd.isManual = rd.manual;
-      sd.isFocus = focusSet.count(ks) > 0;
       sd.errPenaltyMs = exErr;
       sd.categoryLabel = fmt::fingerForKey(static_cast<unsigned char>(ch), settings_.layout);
       // Samples / error rate / impact are already in the plot's own tooltip; only add the trend.
-      sd.detailHint = rd.trend;
+      sd.detailHint = trendText(rd.trend);
       scatterData.push_back(std::move(sd));
     }
   }
   markTopImpact(scatterData, 3);
 
-  letterScatter_->setData(scatterData, L("Time vs. similar keys × error rate", "相对同类耗时 × 出错率"));
-  rebuildFocusChips(true);
+  letterScatter_->setData(scatterData, L("Time vs. similar keys × error rate", "相对同类耗时 × 出错率"), !manualSet.empty());
+  rebuildFocusChips(true, recommended);
+  if (focusOnly) {
+    updateFocusCells(letterTable_, manualSet);
+    return;
+  }
 
   const int sortCol = letterTable_->property("savedSortCol").isValid()
                           ? letterTable_->property("savedSortCol").toInt()
@@ -1978,7 +2143,7 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
     letterTable_->setHorizontalHeaderLabels(
         {L("Letter", "字母"), L("Count", "次数"), L("In-word", "词内耗时"), L("vs similar", "比同类耗时"),
          L("Errors", "出错率"), T("metric.word_initial"), T("metric.saved_per_1k"), L("Trend", "趋势"),
-         L("Status", "状态")});
+         L("Focus", "专练")});
     letterTable_->setRowCount(static_cast<int>(rows.size()));
 
     for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
@@ -2005,25 +2170,26 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
                                rd.sLat.value_or(0.0), !rd.sLat.has_value()));
       letterTable_->setItem(
           r, 6, new NumericTableItem(QStringLiteral("%1 s").arg(rd.impSec, 0, 'f', 1), rd.impSec));
-      letterTable_->setItem(r, 7, NumericTableItem::makeText(rd.trend.isEmpty() ? QStringLiteral("—") : rd.trend));
-      letterTable_->setItem(r, 8, NumericTableItem::makeText(rd.manual ? T("focus.manual") : QString()));
+      letterTable_->setItem(r, 7, trendItem(rd.trend));
     }
 
+    setBarFractions(letterTable_, {2, 4, 6});
+    updateFocusCells(letterTable_, manualSet);
     letterTable_->setSortingEnabled(true);
     letterTable_->sortByColumn(sortCol, sortOrd);
   }
-  letterTable_->resizeColumnsToContents();
+  fitFocusColumns(letterTable_, true);
   fitTableHeight(letterTable_);
   updateScatterHeights();
 }
 
-void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::ImpactModel& imp) {
+void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly) {
   const int minN = minBigramNSpin_->value();
-  const auto& filtered = cachedFiltered_;
-  const auto trends = computeTrendMap(filtered, false);
-  const auto autoSet = nextRoundAutoFocus(core::Mode::Bigram, allSessions_, globalImpact_, historyCache_);
+  if (!focusOnly) bigramTrends_ = computeTrendMap(cachedFiltered_, false);
+  const auto& trends = bigramTrends_;
+  const auto recommended = nextRoundAutoFocus(core::Mode::Bigram, allSessions_, globalImpact_, historyCache_);
+  const std::unordered_set<std::string> autoSet(recommended.begin(), recommended.end());
   const std::unordered_set<std::string> manualSet(settings_.manualBigram.begin(), settings_.manualBigram.end());
-  const std::unordered_set<std::string>& focusSet = manualSet.empty() ? autoSet : manualSet;
 
   struct RowData {
     std::string key;
@@ -2034,7 +2200,7 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
     double exErr;
     double err;
     double impSec;
-    QString trend;
+    double trend = 0.0;
     bool manual;
   };
   std::vector<RowData> rows;
@@ -2085,16 +2251,19 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
     sd.sampleN = rd.n;
     sd.isAutoRecommended = autoSet.count(rd.key) > 0;
     sd.isManual = rd.manual;
-    sd.isFocus = focusSet.count(rd.key) > 0;
     sd.errPenaltyMs = rd.exErr;
     sd.categoryLabel = fmt::category(rd.cat);
-    sd.detailHint = rd.trend;
+    sd.detailHint = trendText(rd.trend);
     scatterData.push_back(std::move(sd));
   }
   markTopImpact(scatterData, 4);
 
-  bigramScatter_->setData(scatterData, L("Time vs. similar keys × error rate", "相对同类耗时 × 出错率"));
-  rebuildFocusChips(false);
+  bigramScatter_->setData(scatterData, L("Time vs. similar keys × error rate", "相对同类耗时 × 出错率"), !manualSet.empty());
+  rebuildFocusChips(false, recommended);
+  if (focusOnly) {
+    updateFocusCells(bigramTable_, manualSet);
+    return;
+  }
 
   const int sortCol = bigramTable_->property("savedSortCol").isValid()
                           ? bigramTable_->property("savedSortCol").toInt()
@@ -2110,7 +2279,7 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
     bigramTable_->setColumnCount(9);
     bigramTable_->setHorizontalHeaderLabels(
         {L("Bigram", "组合"), L("Type", "类型"), L("Count", "次数"), L("Time", "耗时"), L("vs similar", "比同类耗时"),
-         L("Errors", "出错率"), T("metric.saved_per_1k"), L("Trend", "趋势"), L("Status", "状态")});
+         L("Errors", "出错率"), T("metric.saved_per_1k"), L("Trend", "趋势"), L("Focus", "专练")});
     bigramTable_->setRowCount(static_cast<int>(rows.size()));
 
     for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
@@ -2121,7 +2290,7 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
       kItem->setFont(ThemeManager::monoFont(13, QFont::Bold));
 
       bigramTable_->setItem(r, 0, kItem);
-      bigramTable_->setItem(r, 1, NumericTableItem::makeText(fmt::category(rd.cat)));
+      bigramTable_->setItem(r, 1, categoryItem(rd.cat));
       bigramTable_->setItem(r, 2, new NumericTableItem(QString::number(rd.n), static_cast<double>(rd.n)));
       bigramTable_->setItem(
           r, 3,
@@ -2134,14 +2303,15 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
       bigramTable_->setItem(r, 5, new NumericTableItem(fmtPct(rd.err), rd.err));
       bigramTable_->setItem(
           r, 6, new NumericTableItem(QStringLiteral("%1 s").arg(rd.impSec, 0, 'f', 1), rd.impSec));
-      bigramTable_->setItem(r, 7, NumericTableItem::makeText(rd.trend.isEmpty() ? QStringLiteral("—") : rd.trend));
-      bigramTable_->setItem(r, 8, NumericTableItem::makeText(rd.manual ? T("focus.manual") : QString()));
+      bigramTable_->setItem(r, 7, trendItem(rd.trend));
     }
 
+    setBarFractions(bigramTable_, {3, 5, 6});
+    updateFocusCells(bigramTable_, manualSet);
     bigramTable_->setSortingEnabled(true);
     bigramTable_->sortByColumn(sortCol, sortOrd);
   }
-  bigramTable_->resizeColumnsToContents();
+  fitFocusColumns(bigramTable_, false);
   applyBigramRowLimit();
   updateScatterHeights();
 }
@@ -2175,7 +2345,6 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
     repolishWidget(none);
     errorKindsGrid_->addWidget(none, 0, 0, 1, 4);
   } else {
-    const int maxCnt = kinds.front().second;
     int row = 0;
     for (const auto& [kind, cnt] : kinds) {
       QStringList exList;
@@ -2188,10 +2357,10 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
       auto* name = new QLabel(fmt::errorKind(kind), gridHost);
       name->setStyleSheet(QStringLiteral("font-weight: 600; background: transparent;"));
       name->setToolTip(fullTip);
-      auto* bar = new KindBar(maxCnt > 0 ? static_cast<double>(cnt) / maxCnt : 0.0, gridHost);
+      auto* bar = new KindBar(static_cast<double>(cnt) / totalErr, gridHost);
       bar->setFixedWidth(160);
       bar->setToolTip(fullTip);
-      auto* count = new QLabel(QStringLiteral("%1 · %2%").arg(timesText(cnt)).arg(std::round(100.0 * cnt / totalErr), 0, 'f', 0),
+      auto* count = new QLabel(QStringLiteral("%1 · %2%").arg(timesText(cnt)).arg(100.0 * cnt / totalErr, 0, 'f', 1),
                                gridHost);
       count->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
       enableTabularDigits(count);
@@ -2349,102 +2518,19 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
 }
 
 void StatsView::populateRecordsTab(const std::vector<core::SessionRecord>& filtered) {
-  const auto& pal = ThemeManager::instance().palette();
-  const int total = static_cast<int>(filtered.size());
-  const int totalPages = std::max(1, (total + kRecordsPerPage - 1) / kRecordsPerPage);
-  recordsPage_ = std::clamp(recordsPage_, 0, totalPages - 1);
-
-  const int startIdx = recordsPage_ * kRecordsPerPage;
-  const int endIdx = std::min(total, startIdx + kRecordsPerPage);
-  const int pageRows = std::max(0, endIdx - startIdx);
-
-  const QString keepSelected = highlightedSessionId_.isEmpty() ? selectedRecordId() : highlightedSessionId_;
-
-  const QSignalBlocker selBlock(recordsTable_);
-  recordsTable_->clear();
-  recordsTable_->setColumnCount(7);
-  recordsTable_->setHorizontalHeaderLabels(
-      {L("Mode", "模式"), L("Time", "时间"), L("Focus", "重点"), QStringLiteral("WPM"), L("Accuracy", "准确率"),
-       L("Rhythm / hesitations", "节奏波动 / 卡顿"), L("Tag", "标签")});
-  recordsTable_->setRowCount(pageRows);
-
-  int highlightedRow = -1;
-  int selectedRow = -1;
-  const QColor highlightBg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
-
-  for (int r = 0; r < pageRows; ++r) {
-    // Newest first
-    const auto& rec = filtered[static_cast<size_t>(total - 1 - (startIdx + r))];
-    const QString recId = QString::fromStdString(rec.id);
-
-    core::SessionSummary m;
-    if (auto it = summaries_.find(rec.id); it != summaries_.end()) {
-      m = it->second;
-    }
-
-    QStringList focusList;
-    for (const auto& f : rec.focus) focusList.push_back(QString::fromStdString(f));
-
-    QString tag;
-    if (rec.drill) tag = L("Drill", "错词短训");
-    else if (rec.cold) tag = L("Calibration", "校准");
-    else if (rec.manual) tag = T("focus.manual");
-    else if (rec.mode == core::Mode::Custom) tag = L("Not in model", "不计入模型");
-
-    auto* modeItem = new QTableWidgetItem(fmt::mode(rec.mode));
-    modeItem->setData(kRecordIdRole, recId);
-    modeItem->setData(kRecordHasDrillRole,
-                      rec.mode != core::Mode::Custom && !core::MetricsEngine::extractDrillWords(rec, m).empty());
-    recordsTable_->setItem(r, 0, modeItem);
-    recordsTable_->setItem(r, 1, new QTableWidgetItem(fmtTimestamp(rec.startedAtMs)));
-    auto* focusItem = new QTableWidgetItem(focusList.isEmpty() ? QStringLiteral("—") : focusList.join(QLatin1Char(' ')));
-    if (!focusList.isEmpty()) {
-      focusItem->setFont(ThemeManager::monoFont(12, QFont::DemiBold));
-    }
-    recordsTable_->setItem(r, 2, focusItem);
-    recordsTable_->setItem(r, 3, new QTableWidgetItem(QString::number(m.wpm, 'f', 1)));
-    recordsTable_->setItem(r, 4, new QTableWidgetItem(fmtPct(m.acc)));
-    recordsTable_->setItem(
-        r, 5,
-        new QTableWidgetItem(L("%1% · %2", "%1% · %2 处")
-                                 .arg(std::round(m.rhythmIqr * 100.0), 0, 'f', 0)
-                                 .arg(m.hesitations)));
-    recordsTable_->setItem(r, 6, new QTableWidgetItem(tag));
-    for (int c = 0; c < 7; ++c) {
-      if (auto* item = recordsTable_->item(r, c)) {
-        item->setToolTip(L("Double-click to replay · right-click: replay / drill / delete", "双击回放 · 右键：回放 / 错词短训 / 删除"));
-      }
-    }
-    recordsTable_->setRowHeight(r, 32);
-
-    if (!highlightedSessionId_.isEmpty() && recId == highlightedSessionId_) {
-      highlightedRow = r;
-      for (int c = 0; c < 7; ++c) {
-        if (auto* item = recordsTable_->item(r, c)) {
-          item->setBackground(highlightBg);
-        }
-      }
-    }
-    if (!keepSelected.isEmpty() && recId == keepSelected) {
-      selectedRow = r;
-    }
-  }
-
-  recordsTable_->resizeColumnsToContents();
-
-  if (highlightedRow >= 0) {
-    recordsTable_->selectRow(highlightedRow);
-    recordsTable_->scrollToItem(recordsTable_->item(highlightedRow, 0), QAbstractItemView::PositionAtCenter);
-  } else if (selectedRow >= 0) {
-    recordsTable_->selectRow(selectedRow);
-  }
-
-  recordsPageLabel_->setText(L("Page %1 of %2 (%3)", "第 %1 / %2 页（共 %3）")
-                                 .arg(recordsPage_ + 1)
-                                 .arg(totalPages)
-                                 .arg(sessionsText(total)));
-  recordsPrevBtn_->setEnabled(recordsPage_ > 0);
-  recordsNextBtn_->setEnabled(recordsPage_ + 1 < totalPages);
+  const QString selected = selectedRecordId();
+  const int oldRow = recordsTable_->currentIndex().row();
+  auto* scroll = recordsTable_->verticalScrollBar();
+  const int position = resetRecordScroll_ ? 0 : scroll->value();
+  recordsModel_->setSessions(filtered, summaries_);
+  const int total = recordsModel_->rowCount();
+  recordsCountLabel_->setText(I18n::instance().isChinese() ? QStringLiteral("共 %1 组").arg(total) : sessionsText(total));
+  int row = recordsModel_->rowForId(selected);
+  if (row < 0 && !resetRecordScroll_ && !selected.isEmpty()) row = std::min(oldRow, total - 1);
+  if (row >= 0) recordsTable_->selectRow(row);
+  recordsTable_->doItemsLayout();
+  scroll->setValue(position);
+  resetRecordScroll_ = false;
   updateRecordActions();
 }
 
@@ -2452,16 +2538,13 @@ void StatsView::populateRecordsTab(const std::vector<core::SessionRecord>& filte
 // Layout helpers
 // ---------------------------------------------------------------------------------------------
 
-// Filter / trend combos are sized to their longest item and re-fitted on language / theme change.
+// Filter combos are sized to their longest item and re-fitted on language / theme change.
 void StatsView::refitFilterControls() {
   fitComboBoxWidth(rangeCombo_, kFilterBarH);
   fitComboBoxWidth(modeCombo_, kFilterBarH);
-  fitComboBoxWidth(trendMetricCombo_, kFilterBarH);
-  fitComboBoxWidth(trendBasisCombo_, kFilterBarH);
   fitSpinBoxWidth(minBigramNSpin_, QStringLiteral("200"), 28);
 }
 
-// Nav width follows the bold labels: clamp(widest + 32, 108, 140).
 void StatsView::updateNavWidth() {
   if (!statsNav_) return;
   QFont bold = statsNav_->font();
@@ -2471,7 +2554,7 @@ void StatsView::updateNavWidth() {
   for (int i = 0; i < statsNav_->count(); ++i) {
     if (const QListWidgetItem* item = statsNav_->item(i)) maxW = std::max(maxW, fm.horizontalAdvance(item->text()));
   }
-  const int w = std::clamp(maxW + 32, 108, 140);
+  const int w = std::clamp(std::max(tokens::kStatsNavWidth, maxW + 32), 116, 136);
   statsNav_->setFixedWidth(w);
   navHint_->setFixedWidth(w);
 }
@@ -2553,10 +2636,20 @@ void StatsView::updateErrorsLayoutDirection() {
   }
 }
 
-// Compact pinned-focus chips in the scatter card header: "Pinned N/4 [e ×] [Clear]".
-void StatsView::rebuildFocusChips(bool isLetter) {
-  QWidget* host = isLetter ? letterChips_ : bigramChips_;
-  if (!host) return;
+void StatsView::rebuildFocusChips(bool isLetter, const std::vector<std::string>& recommended) {
+  auto* stack = isLetter ? letterChipsStack_ : bigramChipsStack_;
+  const auto& manual = isLetter ? settings_.manualLetter : settings_.manualBigram;
+  stack->setCurrentIndex(manual.empty() ? 0 : 1);
+  if (manual.empty()) {
+    QStringList keys;
+    for (const auto& key : recommended) keys.append(QString::fromStdString(key));
+    auto* label = static_cast<QLabel*>(stack->widget(0));
+    label->setText(keys.isEmpty()
+                       ? L("Click dot to pin (max 4) · Hold for details", "单击圆点指定专练（最多 4 个）· 长按看详情")
+                       : L("Auto focus · %1", "自动推荐 · %1").arg(keys.join(QLatin1Char(' '))));
+    return;
+  }
+  QWidget* host = stack->widget(1);
   auto* lay = qobject_cast<QHBoxLayout*>(host->layout());
   if (!lay) return;
   while (QLayoutItem* item = lay->takeAt(0)) {
@@ -2566,9 +2659,6 @@ void StatsView::rebuildFocusChips(bool isLetter) {
     }
     delete item;
   }
-  const auto& manual = isLetter ? settings_.manualLetter : settings_.manualBigram;
-  host->setVisible(!manual.empty());
-  if (manual.empty()) return;
 
   constexpr int kCapacity = 4;
   auto* count = new QLabel(L("Pinned %1/%2", "专练 %1/%2").arg(manual.size()).arg(kCapacity), host);
@@ -2581,6 +2671,8 @@ void StatsView::rebuildFocusChips(bool isLetter) {
     chip->setProperty("variant", QStringLiteral("chip"));
     chip->setFont(ThemeManager::monoFont(12, QFont::DemiBold));
     chip->setCursor(Qt::PointingHandCursor);
+    chip->setCheckable(true);
+    chip->setChecked(true);
     chip->setFocusPolicy(Qt::NoFocus);
     chip->setMaximumHeight(24);
     chip->setToolTip(L("Unpin %1", "取消专练 %1").arg(key));
@@ -2595,10 +2687,7 @@ void StatsView::rebuildFocusChips(bool isLetter) {
   clear->setMaximumHeight(24);
   clear->setToolTip(L("Unpin all and let WeakKey pick again", "清除全部手动专练，改回自动选择重点"));
   repolishWidget(clear);
-  connect(clear, &QPushButton::clicked, this, [this, isLetter]() {
-    const auto keys = isLetter ? settings_.manualLetter : settings_.manualBigram;  // copy: each toggle refreshes us
-    for (const auto& k : keys) emit toggleManualFocusRequested(isLetter, QString::fromStdString(k));
-  });
+  connect(clear, &QPushButton::clicked, this, [this, isLetter]() { emit clearManualFocusRequested(isLetter); });
   lay->addWidget(clear);
 }
 

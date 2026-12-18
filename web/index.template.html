@@ -30,11 +30,6 @@ try {
 </style>
 </head>
 <body>
-<div id="demoBanner" class="demo-banner" hidden>
-  <span id="demoBannerText"></span>
-  <button type="button" id="bExitDemo" class="btn-exit"></button>
-</div>
-
 <header class="toolbar" id="toolbar">
   <button type="button" class="brand" id="brandHome">
     <img class="brand-icon" id="brandIcon" alt="WeakKey" src="/*__APP_ICON_DATA_URI__*/">
@@ -47,7 +42,7 @@ try {
   <div class="ctl" data-prac id="wrapLen">
     <input id="inpLen" type="number" min="10" max="200" step="5" value="40" aria-label="Words">
   </div>
-  <div class="ctl">
+  <div class="ctl" data-prac id="wrapTarget">
     <select id="selTarget" aria-label="Target Accuracy">
       <option value="90">90%</option>
       <option value="92">92%</option>
@@ -65,9 +60,6 @@ try {
       <button type="button" class="btn" id="bNext"></button>
     </div>
   </div>
-  <div class="ctl">
-    <button type="button" class="btn" id="bDisp" aria-controls="dispMenu" aria-expanded="false"></button>
-  </div>
 
   <div class="spacer"></div>
 
@@ -78,16 +70,23 @@ try {
     </div>
   </div>
   <div class="ctl">
+    <button type="button" class="btn" id="bDisp" aria-controls="dispMenu" aria-expanded="false"></button>
+  </div>
+  <div class="ctl">
     <button type="button" class="btn" id="bData"></button>
   </div>
 </header>
+
+<div id="demoBanner" class="demo-banner" hidden>
+  <span id="demoBannerText"></span>
+  <button type="button" id="bExitDemo" class="btn-exit"></button>
+</div>
 
 <div id="storageBanner" class="banner global-banner" hidden></div>
 <div id="dispMenu" class="menu" hidden></div>
 
 <main id="practiceView" class="practice-wrap">
   <div class="card">
-    <div class="cprog"><i id="progBar"></i></div>
     <div class="cardhead">
       <div class="cardhead-left" id="statusLeft"></div>
       <div class="live-metrics" id="liveMetrics"></div>
@@ -118,8 +117,6 @@ try {
 
 <div id="tooltip" class="tip" hidden></div>
 <div id="toast" class="toast" hidden></div>
-
-<footer class="app-footer" id="appFooter"></footer>
 
 <script>
 window.__WEAKKEY_VERSION__ = /*__APP_VERSION_JSON__*/ "2.0.0";

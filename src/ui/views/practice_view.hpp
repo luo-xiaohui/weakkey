@@ -25,7 +25,6 @@ class HistoryCache;
 
 namespace weakkey::ui {
 
-class ThinProgressBar;
 class TypingCanvasWidget;
 class KeyboardHeatmapWidget;
 class MetricTile;
@@ -113,7 +112,6 @@ class PracticeView : public QWidget {
   void showImeWarning();
   void completeSession();
   void fitSummaryBrowser();
-  void updateProgressBar();
   void renderRevealCard(const core::SessionRecord& rec);
   int calibrationRoundsDone() const;
   QString imeSwitchHint() const;
@@ -150,7 +148,6 @@ class PracticeView : public QWidget {
   bool kbFitFresh_ = false;
   QString resultSubFull_;
 
-  ThinProgressBar* progressBar_ = nullptr;
   QPushButton* backToAutoBtn_ = nullptr;
   QPushButton* editTextBtn_ = nullptr;
   QPushButton* pendingStartBtn_ = nullptr;

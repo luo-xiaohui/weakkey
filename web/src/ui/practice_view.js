@@ -218,7 +218,6 @@ export class PracticeView {
     this.dom.textCanvas.hidden = false;
     this.dom.resultPanel.hidden = true;
     this.dom.resultPanel.replaceChildren();
-    if (this.dom.progBar?.parentElement) this.dom.progBar.parentElement.hidden = false;
     this._renderPendingBar();
     this._renderColdReveal();
     this.renderStatusHeader();
@@ -312,7 +311,7 @@ export class PracticeView {
       left.appendChild(idle);
     }
 
-    if (rec.pace != null) {
+    if (this.getSettings().paceOn && rec.pace != null) {
       const paceBadge = document.createElement('span');
       paceBadge.className = 'tag';
       paceBadge.textContent = `${t('metric.pacer')} ${rec.pace} WPM`;
@@ -421,21 +420,13 @@ export class PracticeView {
     this._renderPendingBar();
 
     const m = this.engine.liveMetrics();
-    const pct =
-      rec.mode === 'test'
-        ? m.remainingSec != null
-          ? Math.max(0, Math.min(100, ((60 - m.remainingSec) / 60) * 100))
-          : 0
-        : m.totalChars > 0
-          ? Math.max(0, Math.min(100, (m.completedChars / m.totalChars) * 100))
-          : 0;
-    this.dom.progBar.style.transform = `scaleX(${(pct / 100).toFixed(4)})`;
     if (this.engine.state === 'running') {
       this.dom.practiceHint.textContent = t('practice.typing_hint');
     } else if (this.engine.state === 'ready') {
       this.dom.practiceHint.textContent = t('practice.start_hint');
     }
 
+    const settings = this.getSettings();
     const host = this.dom.liveMetrics;
     host.replaceChildren();
 
@@ -444,21 +435,24 @@ export class PracticeView {
       box.className = `lm ${cls}`.trim();
       const valEl = document.createElement('b');
       valEl.textContent = value;
-      const lblEl = document.createElement('small');
-      lblEl.textContent = label;
       box.appendChild(valEl);
-      box.appendChild(lblEl);
+      if (label) {
+        const lblEl = document.createElement('small');
+        lblEl.textContent = label;
+        box.appendChild(lblEl);
+      }
       host.appendChild(box);
     };
 
     if (rec.mode === 'test') {
-      addMetric('s', m.remainingSec != null ? `${m.remainingSec}s` : '60s');
+      const sec = m.remainingSec != null ? m.remainingSec : 60;
+      addMetric('', `${sec}s`, sec <= 10 ? 'warn' : '');
     }
     addMetric(t('metric.wpm'), m.wpm > 0 ? m.wpm.toFixed(0) : '0');
     addMetric(t('metric.acc'), `${(m.acc * 100).toFixed(1)}%`);
     addMetric(t('metric.streak'), String(m.streak));
 
-    if (m.paceDeltaChars != null) {
+    if (settings.paceOn && m.paceDeltaChars != null) {
       const txt =
         m.paceDeltaChars >= 0
           ? t('result.pace_ahead', { n: m.paceDeltaChars })
@@ -470,8 +464,6 @@ export class PracticeView {
   renderResult(record, summary) {
     this.lastSummary = summary || computeSummary(record);
     this.updateLive();
-    this.dom.progBar.style.transform = 'scaleX(0)';
-    if (this.dom.progBar?.parentElement) this.dom.progBar.parentElement.hidden = true;
     this.dom.textCanvas.hidden = true;
     this.dom.practiceHint.textContent = t('practice.done_hint');
     this._renderResultPanel(record, this.lastSummary);
@@ -551,11 +543,12 @@ export class PracticeView {
       accPass ? t('result.acc_pass') : t('result.acc_miss', { t: settings.targetAcc }),
       accPass ? 'ok' : 'no'
     );
-    addKpi(t('metric.avg_lat'), `${Math.round(avgLatMs)}ms`);
     addKpi(t('metric.hesitations'), String(summary.hesitations));
+    addKpi(t('metric.errors'), String(summary.errors));
     body.appendChild(kpis);
 
     // 2. Single-line secondary metrics note
+    const iqrPct = Math.round((summary.rhythmIqr || 0) * 100);
     const note = document.createElement('div');
     note.className = 'res-note';
     note.textContent = t('result.note_line', {
@@ -564,11 +557,12 @@ export class PracticeView {
       err: summary.errors,
       bs: summary.backspaces,
       streak: summary.maxStreak,
-      iqr: Math.round(summary.rhythmIqr || 0),
+      iqr: iqrPct,
     });
     body.appendChild(note);
 
-    // 3. 3 concise advice cards
+    // 3. 3 concise borderless advice cards
+    const agg = aggregate([record]);
     const weakItems = this._buildSessionWeakItems(record);
     const topWeak = weakItems[0] || null;
     const adviceGrid = document.createElement('div');
@@ -608,7 +602,7 @@ export class PracticeView {
       addAdvice(
         t('result.advice_bottleneck_title', { k: visibleChar(topWeak.key, getLang()) }),
         t('result.advice_bottleneck_body', {
-          lat: topWeak.lat != null ? Math.round(topWeak.lat) : '—',
+          lat: topWeak.lat != null ? Math.round(topWeak.lat) : '\u2014',
           err: topWeak.errRate.toFixed(1),
         })
       );
@@ -620,64 +614,108 @@ export class PracticeView {
       t('result.advice_rhythm_title'),
       t('result.advice_rhythm_body', {
         hes: summary.hesitations,
-        iqr: Math.round(summary.rhythmIqr || 0),
+        iqr: iqrPct,
         start: startDelta,
       })
     );
     body.appendChild(adviceGrid);
 
-    // 4. 4-column compact 5-row detail table
-    if (weakItems.length > 0) {
-      const tblWrap = document.createElement('div');
-      tblWrap.className = 'res-table-wrap';
-      const tbl = document.createElement('table');
-      tbl.className = 'tbl';
-      const thead = document.createElement('thead');
-      const htr = document.createElement('tr');
-      for (const h of [
-        t('result.col_item'),
-        t('result.col_samples'),
-        t('result.col_lat'),
-        t('result.col_err'),
-      ]) {
-        const th = document.createElement('th');
-        th.textContent = h;
-        htr.appendChild(th);
+    // 4. 4-column hairline mini-lists (always 4 columns matching Desktop)
+    const hasFocus =
+      (record.mode === 'letter' || record.mode === 'bigram') &&
+      Array.isArray(record.focus) &&
+      record.focus.length > 0;
+    const colsWrap = document.createElement('div');
+    colsWrap.className = 'res-cols';
+
+    const buildMiniCol = (title, rows) => {
+      const col = document.createElement('div');
+      col.className = 'res-col';
+      const head = document.createElement('div');
+      head.className = 'res-col-head';
+      head.textContent = title;
+      col.appendChild(head);
+
+      if (!rows.length) {
+        const empty = document.createElement('div');
+        empty.className = 'res-mini-empty';
+        empty.textContent = t('result.none_short');
+        col.appendChild(empty);
+      } else {
+        for (const r of rows) {
+          const row = document.createElement('div');
+          row.className = `res-mini-row${r.onClick ? ' click' : ''}`;
+          if (r.onClick) row.addEventListener('click', r.onClick);
+          const left = document.createElement('span');
+          left.className = 'mono';
+          left.textContent = r.left;
+          const right = document.createElement('span');
+          right.className = 'sub';
+          right.textContent = r.right;
+          row.appendChild(left);
+          row.appendChild(right);
+          col.appendChild(row);
+        }
       }
-      thead.appendChild(htr);
-      tbl.appendChild(thead);
+      colsWrap.appendChild(col);
+    };
 
-      const tbody = document.createElement('tbody');
-      for (const item of weakItems) {
-        const tr = document.createElement('tr');
-        tr.className = 'click';
-        tr.addEventListener('click', () => this.onOpenDetail(item.isLetter, item.key));
+    const slowBigrams = Object.entries(agg.bigrams || {})
+      .filter(([, it]) => it.latN > 0)
+      .map(([k, it]) => ({ key: k, lat: it.latSum / it.latN, err: it.err, n: it.n }))
+      .sort((a, b) => b.lat - a.lat)
+      .slice(0, 5)
+      .map((it) => ({
+        left: it.key,
+        right: `${Math.round(it.lat)}ms`,
+        onClick: () => this.onOpenDetail(false, it.key),
+      }));
+    buildMiniCol(t('result.col_bigrams'), slowBigrams);
 
-        const tdKey = document.createElement('td');
-        const chip = document.createElement('span');
-        chip.className = 'focus-chip';
-        chip.textContent = item.key;
-        tdKey.appendChild(chip);
+    const wrongKeys = Object.entries(agg.letters || {})
+      .filter(([, it]) => it.err > 0)
+      .map(([k, it]) => ({ key: k, err: it.err, rate: it.n ? (it.err / it.n) * 100 : 0 }))
+      .sort((a, b) => b.err - a.err || b.rate - a.rate)
+      .slice(0, 5)
+      .map((it) => ({
+        left: visibleChar(it.key, getLang()),
+        right: `${it.err}\u00d7 (${it.rate.toFixed(0)}%)`,
+        onClick: () => this.onOpenDetail(true, it.key),
+      }));
+    buildMiniCol(t('result.col_wrong'), wrongKeys);
 
-        const tdN = document.createElement('td');
-        tdN.textContent = String(item.n);
+    const confPairs = Object.entries(agg.confusions || {})
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([pair, cnt]) => {
+        const [exp, typed] = pair.split('>');
+        return {
+          left: `${visibleChar(exp, getLang())}\u2192${visibleChar(typed, getLang())}`,
+          right: `${cnt}\u00d7`,
+          onClick: exp && exp.length === 1 ? () => this.onOpenDetail(true, exp) : null,
+        };
+      });
+    buildMiniCol(t('result.col_confusions'), confPairs);
 
-        const tdLat = document.createElement('td');
-        tdLat.textContent = item.lat != null ? `${Math.round(item.lat)}ms` : '—';
-
-        const tdErr = document.createElement('td');
-        tdErr.textContent = `${item.errRate.toFixed(1)}%`;
-
-        tr.appendChild(tdKey);
-        tr.appendChild(tdN);
-        tr.appendChild(tdLat);
-        tr.appendChild(tdErr);
-        tbody.appendChild(tr);
-      }
-      tbl.appendChild(tbody);
-      tblWrap.appendChild(tbl);
-      body.appendChild(tblWrap);
+    if (hasFocus) {
+      const isLetter = record.mode === 'letter';
+      const src = isLetter ? agg.letters : agg.bigrams;
+      const focusRows = record.focus.slice(0, 5).map((fk) => {
+        const st = src && src[fk];
+        const latTxt = st && st.latN > 0 ? `${Math.round(st.latSum / st.latN)}ms` : '\u2014';
+        const errTxt = st && st.n > 0 ? `${((st.err / st.n) * 100).toFixed(0)}%` : '0%';
+        return {
+          left: fk,
+          right: `${latTxt} \u00b7 ${errTxt}`,
+          onClick: () => this.onOpenDetail(isLetter, fk),
+        };
+      });
+      buildMiniCol(t('result.col_focus'), focusRows);
+    } else {
+      buildMiniCol(t('result.col_focus'), []);
     }
+
+    body.appendChild(colsWrap);
 
     const replayHost = document.createElement('div');
     body.appendChild(replayHost);

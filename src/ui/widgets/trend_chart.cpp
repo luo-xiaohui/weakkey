@@ -8,6 +8,7 @@
 #include <QKeyEvent>
 #include <QLinearGradient>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QWheelEvent>
@@ -208,7 +209,7 @@ void TrendChartWidget::resetZoom() {
 }
 
 bool TrendChartWidget::isZoomed() const {
-  return (viewEnd_ - viewStart_) < 0.999;
+  return (viewEnd_ - viewStart_) < 1.0 - 1e-4;
 }
 
 QSize TrendChartWidget::sizeHint() const {
@@ -223,18 +224,9 @@ void TrendChartWidget::clampViewWindow() {
   const size_t n = points_.size();
   const double minSpan = (n > 5) ? std::min(1.0, 4.0 / static_cast<double>(n - 1)) : 1.0;
   double span = std::clamp(viewEnd_ - viewStart_, minSpan, 1.0);
-  double s = std::clamp(viewStart_, 0.0, 1.0 - span);
-  double e = s + span;
-  if (e > 1.0) {
-    e = 1.0;
-    s = std::max(0.0, 1.0 - span);
-  }
-  if (span > 0.995) {
-    s = 0.0;
-    e = 1.0;
-  }
-  viewStart_ = s;
-  viewEnd_ = e;
+  if (span >= 1.0 - 1e-4) span = 1.0;
+  viewStart_ = std::clamp(viewStart_, 0.0, 1.0 - span);
+  viewEnd_ = viewStart_ + span;
 }
 
 void TrendChartWidget::emitZoomSummary() {
@@ -258,7 +250,7 @@ void TrendChartWidget::emitZoomSummary() {
                          .toString(QStringLiteral("MM-dd HH:mm"));
   const QString d1 = QDateTime::fromMSecsSinceEpoch(points_[static_cast<size_t>(hiIdx)].startedAtMs)
                          .toString(QStringLiteral("MM-dd HH:mm"));
-  emit zoomChanged(true, L("Rounds %1–%2 of %3 (%4 ~ %5)", "第 %1–%2 / %3 组（%4 ~ %5）")
+  emit zoomChanged(true, L("%1–%2 / %3 (%4 ~ %5)", "%1–%2 / %3 组（%4 ~ %5）")
                              .arg(loIdx + 1)
                              .arg(hiIdx + 1)
                              .arg(n)
@@ -352,10 +344,10 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
   QFont smallBold = small;
   smallBold.setWeight(QFont::DemiBold);
   const QFontMetricsF fm(small);
-  const QColor series = pal.dark ? QColor("#f0953a") : QColor("#d9772a");      // --series
-  const QColor seriesSoft = pal.dark ? QColor("#7a5230") : QColor("#f3c79f");  // --series-soft
-  const QColor grid = pal.dark ? QColor("#2c2d31") : QColor("#ececee");        // --grid
-  const QColor axis = pal.dark ? QColor("#45464c") : QColor("#c9c9ce");        // --axis
+  const QColor series = pal.series;
+  const QColor seriesSoft = pal.seriesSoft;
+  const QColor grid = pal.grid;
+  const QColor axis = pal.axis;
   const QColor good = pal.ok;
   const QColor halo = pal.surface;
 
@@ -759,6 +751,37 @@ void TrendChartWidget::panBySpanFraction(double fraction) {
 }
 
 bool TrendChartWidget::event(QEvent* event) {
+  if (event->type() == QEvent::Hide || event->type() == QEvent::WindowDeactivate) {
+    pinching_ = false;
+    scrollAxis_ = ScrollAxis::None;
+  }
+  if (event->type() == QEvent::NativeGesture) {
+    auto* gesture = static_cast<QNativeGestureEvent*>(event);
+    const auto type = gesture->gestureType();
+    if (type == Qt::EndNativeGesture) {
+      const bool handled = pinching_;
+      pinching_ = false;
+      scrollAxis_ = ScrollAxis::None;
+      if (handled) {
+        event->accept();
+        return true;
+      }
+    } else if (points_.size() > 5 && plotArea_.width() > 10.0 &&
+               (pinching_ || plotArea_.contains(gesture->position()))) {
+      if (type == Qt::BeginNativeGesture || type == Qt::ZoomNativeGesture) {
+        pinching_ = true;
+        scrollAxis_ = ScrollAxis::None;
+        if (type == Qt::ZoomNativeGesture) {
+          const double scale = 1.0 + gesture->value();
+          if (std::isfinite(scale) && scale > 0.0) {
+            zoomAround(1.0 / scale, (gesture->position().x() - plotArea_.left()) / plotArea_.width());
+          }
+        }
+        event->accept();
+        return true;
+      }
+    }
+  }
   // Claim Esc from the window-level "back to practice" shortcut while a card is pinned.
   if (event->type() == QEvent::ShortcutOverride && pinnedIdx_ >= 0) {
     auto* ke = static_cast<QKeyEvent*>(event);
@@ -810,43 +833,30 @@ void TrendChartWidget::wheelEvent(QWheelEvent* event) {
     QWidget::wheelEvent(event);
     return;
   }
-  const QPoint pixel = event->pixelDelta();
-  const QPoint angle = event->angleDelta();
-  double dx = !pixel.isNull() ? static_cast<double>(pixel.x()) : static_cast<double>(angle.x()) * 0.5;
-  double dy = !pixel.isNull() ? static_cast<double>(pixel.y()) : static_cast<double>(angle.y());
-
-  // Shift + vertical wheel = horizontal pan (Windows/Linux mice have no horizontal axis).
-  // Some platforms already swap the axes for Shift; only remap when the delta is still vertical.
-  if ((event->modifiers() & Qt::ShiftModifier) && std::abs(dy) > std::abs(dx)) {
-    if (!isZoomed()) {
-      event->accept();
-      return;
+  if (pinching_) {
+    event->accept();
+    return;
+  }
+  const auto phase = event->phase();
+  if (phase == Qt::ScrollBegin || phase == Qt::NoScrollPhase) scrollAxis_ = ScrollAxis::None;
+  const bool pixels = !event->pixelDelta().isNull();
+  const QPoint delta = pixels ? event->pixelDelta() : event->angleDelta();
+  if (!delta.isNull()) {
+    const bool horizontal = std::abs(delta.x()) > std::abs(delta.y());
+    const bool shift = event->modifiers().testFlag(Qt::ShiftModifier);
+    if (scrollAxis_ == ScrollAxis::None) {
+      scrollAxis_ = horizontal || shift ? ScrollAxis::Horizontal : ScrollAxis::Vertical;
     }
-    dx = dy;
-    dy = 0.0;
+    if (shift || scrollAxis_ == ScrollAxis::Horizontal) {
+      const double distance = shift && !horizontal ? delta.y() : delta.x();
+      panBySpanFraction(-distance * (pixels ? 1.0 : 0.5) / plotArea_.width());
+    } else if (delta.y() != 0) {
+      const double anchor = (event->position().x() - plotArea_.left()) / plotArea_.width();
+      zoomAround(std::pow(pixels ? 1.0045 : 1.0018, -static_cast<double>(delta.y())), anchor);
+    }
   }
-
-  // Two-finger horizontal trackpad pan when zoomed
-  if (std::abs(dx) > std::abs(dy) && isZoomed()) {
-    const double span = viewEnd_ - viewStart_;
-    const double shift = -(dx / plotArea_.width()) * span;
-    viewStart_ += shift;
-    viewEnd_ += shift;
-    clampViewWindow();
-    emitZoomSummary();
-    update();
-    event->accept();
-    return;
-  }
-
-  if (std::abs(dy) > 0.0) {
-    const double cursorRel = std::clamp((event->position().x() - plotArea_.left()) / plotArea_.width(), 0.0, 1.0);
-    const double factor = !pixel.isNull() ? std::pow(1.0045, -dy) : std::pow(1.0018, -dy);
-    zoomAround(factor, cursorRel);
-    event->accept();
-    return;
-  }
-  QWidget::wheelEvent(event);
+  if (phase == Qt::ScrollEnd || phase == Qt::NoScrollPhase) scrollAxis_ = ScrollAxis::None;
+  event->accept();
 }
 
 void TrendChartWidget::mouseMoveEvent(QMouseEvent* event) {

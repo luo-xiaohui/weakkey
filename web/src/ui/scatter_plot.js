@@ -6,6 +6,7 @@ const HOLD_TRIGGER_MS = 450;
 const DRAG_CANCEL_PX = 10;
 const DOT_RADIUS = 12;
 const DOT_RADIUS_HOVER = 14;
+const MAX_HEAT_MIX = 0.36;
 
 function svgEl(tag, attrs = {}) {
   const el = document.createElementNS(SVG_NS, tag);
@@ -15,14 +16,52 @@ function svgEl(tag, attrs = {}) {
   return el;
 }
 
+function parseCssColor(str, fallback) {
+  if (!str) return fallback;
+  const s = str.trim();
+  if (s.startsWith('#')) {
+    const hex = s.slice(1);
+    if (hex.length === 3) {
+      return [
+        parseInt(hex[0] + hex[0], 16),
+        parseInt(hex[1] + hex[1], 16),
+        parseInt(hex[2] + hex[2], 16),
+      ];
+    }
+    if (hex.length >= 6) {
+      return [
+        parseInt(hex.slice(0, 2), 16),
+        parseInt(hex.slice(2, 4), 16),
+        parseInt(hex.slice(4, 6), 16),
+      ];
+    }
+  }
+  const m = s.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+  if (m) {
+    return [Number(m[1]), Number(m[2]), Number(m[3])];
+  }
+  return fallback;
+}
+
+function readThemeRampColors() {
+  if (typeof window === 'undefined' || !window.getComputedStyle) {
+    return { base: [232, 232, 237], heat: [224, 90, 71] };
+  }
+  const cs = window.getComputedStyle(document.documentElement);
+  const base = parseCssColor(cs.getPropertyValue('--dot'), [232, 232, 237]);
+  const heat = parseCssColor(cs.getPropertyValue('--heat'), [224, 90, 71]);
+  return { base, heat };
+}
+
 /**
- * Neutral grey -> warm coral-red heat ramp based on normalized frequency-weighted impact.
+ * Theme-aware gentle mix of --dot toward --heat (capped at 0.36 intensity)
+ * so high-impact dots warm up subtly without clashing with accent focus dots.
  */
-function impactHeatFill(ratio) {
-  const p = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0));
-  const r = Math.round(168 + (230 - 168) * p);
-  const g = Math.round(168 + (107 - 168) * p);
-  const b = Math.round(174 + (82 - 174) * p);
+function impactHeatFill(ratio, ramp) {
+  const p = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0)) * MAX_HEAT_MIX;
+  const r = Math.round(ramp.base[0] + (ramp.heat[0] - ramp.base[0]) * p);
+  const g = Math.round(ramp.base[1] + (ramp.heat[1] - ramp.base[1]) * p);
+  const b = Math.round(ramp.base[2] + (ramp.heat[2] - ramp.base[2]) * p);
   return `rgb(${r}, ${g}, ${b})`;
 }
 
@@ -31,8 +70,10 @@ export function renderScatterSection(
   {
     title = '',
     items, // [{ key, x (exLatSigned ms), y (errRatePct), impact, n }]
+    maxVisible = Infinity,
     manualList = [],
     activeFocusList = [],
+    maxPins = 4,
     headerExtraEl = null,
     onTogglePin,
     onClearPins,
@@ -41,75 +82,93 @@ export function renderScatterSection(
     hideTip,
   }
 ) {
+  let disposed = false;
+  let ro = null;
+  const activeHoldCancels = new Set();
+
+  const cancelAllHolds = () => {
+    for (const fn of activeHoldCancels) {
+      try {
+        fn();
+      } catch (_) {
+        // ignore
+      }
+    }
+    activeHoldCancels.clear();
+  };
+
   const box = document.createElement('div');
   box.className = 'box';
 
-  // Header row: title + compact pinned chips (only when non-empty) + optional right-side control
+  // Fixed-height 32px zero-jump header row
   const head = document.createElement('div');
-  head.className = 'box-head';
+  head.className = 'box-head scatter-head';
 
   const headLeft = document.createElement('div');
-  headLeft.className = 'row2';
+  headLeft.className = 'scatter-head-left';
   if (title) {
     const h3 = document.createElement('h3');
     h3.textContent = title;
     headLeft.appendChild(h3);
   }
-  if (manualList.length > 0) {
-    const pinnedInline = document.createElement('div');
-    pinnedInline.className = 'scatter-pinned-inline';
-    const lbl = document.createElement('span');
-    lbl.className = 'sub';
-    lbl.textContent = t('scatter.pinned', { n: manualList.length });
-    pinnedInline.appendChild(lbl);
-    for (const key of manualList) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'focus-chip';
-      chip.textContent = `${key} ×`;
-      chip.addEventListener('click', () => onTogglePin(key));
-      pinnedInline.appendChild(chip);
-    }
-    const clearBtn = document.createElement('button');
-    clearBtn.type = 'button';
-    clearBtn.className = 'btn btn-sm';
-    clearBtn.textContent = t('scatter.clear');
-    clearBtn.addEventListener('click', onClearPins);
-    pinnedInline.appendChild(clearBtn);
-    headLeft.appendChild(pinnedInline);
+  if (headerExtraEl) {
+    headLeft.appendChild(headerExtraEl);
   }
   head.appendChild(headLeft);
 
-  if (headerExtraEl) {
-    head.appendChild(headerExtraEl);
-  }
+  // Always-mounted right-side focus status / pinned chips slot
+  const headRight = document.createElement('div');
+  headRight.className = 'scatter-head-right';
+  head.appendChild(headRight);
   box.appendChild(head);
 
-  // Single-line legend: position vs frequency-weighted impact + active/manual states
+  let currentManual = [...manualList];
+  let currentActive = [...activeFocusList];
+
+  const renderHeadRight = () => {
+    headRight.replaceChildren();
+    if (currentManual.length > 0) {
+      const wrap = document.createElement('div');
+      wrap.className = 'scatter-pinned-inline';
+      const lbl = document.createElement('span');
+      lbl.className = 'sub tnum';
+      lbl.textContent = t('scatter.pinned_count', { n: currentManual.length, max: maxPins });
+      wrap.appendChild(lbl);
+      for (const key of currentManual) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'focus-chip on';
+        chip.textContent = `${key} \u00d7`;
+        chip.addEventListener('click', () => onTogglePin(key));
+        wrap.appendChild(chip);
+      }
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'btn btn-sm';
+      clearBtn.textContent = t('scatter.clear');
+      clearBtn.addEventListener('click', onClearPins);
+      wrap.appendChild(clearBtn);
+      headRight.appendChild(wrap);
+    } else {
+      const span = document.createElement('span');
+      span.className = 'sub';
+      span.textContent = currentActive.length
+        ? t('scatter.auto_focus', { items: currentActive.join(' ') })
+        : t('scatter.auto_hint');
+      headRight.appendChild(span);
+    }
+  };
+  renderHeadRight();
+
+  // Single-line right-aligned legend matching Desktop
   const legend = document.createElement('div');
   legend.className = 'scatter-legend';
-  const legendItems = [
-    ['', t('scatter.legend_pos')],
-    ['heat', t('scatter.legend_heat')],
-    ['active', t('scatter.legend_active')],
-    ['manual', t('scatter.legend_manual')],
-  ];
-  for (const [swatchCls, text] of legendItems) {
-    const sp = document.createElement('span');
-    sp.className = 'scatter-legend-item';
-    if (swatchCls) {
-      const sw = document.createElement('i');
-      sw.className = `scatter-swatch ${swatchCls}`;
-      sp.appendChild(sw);
-    }
-    const txt = document.createElement('span');
-    txt.textContent = text;
-    sp.appendChild(txt);
-    legend.appendChild(sp);
-  }
-  const hintSpan = document.createElement('span');
-  hintSpan.textContent = `· ${t('scatter.hint')}`;
-  legend.appendChild(hintSpan);
+  const swatch = document.createElement('i');
+  swatch.className = 'scatter-swatch active';
+  const legendTxt = document.createElement('span');
+  legendTxt.textContent = `${t('scatter.legend_line')} \u00b7 ${t('scatter.hint')}`;
+  legend.appendChild(swatch);
+  legend.appendChild(legendTxt);
   box.appendChild(legend);
 
   if (!items.length) {
@@ -118,35 +177,42 @@ export function renderScatterSection(
     empty.textContent = t('detail.no_data');
     box.appendChild(empty);
     container.appendChild(box);
-    return;
+    return {
+      updateFocus(nextManual, nextActive) {
+        if (disposed) return;
+        currentManual = [...(nextManual || [])];
+        currentActive = [...(nextActive || [])];
+        renderHeadRight();
+      },
+      destroy() {
+        disposed = true;
+        cancelAllHolds();
+        hideTip();
+      },
+    };
   }
 
-  const cleanItems = items.map((d) => ({
+  const allCleanItems = items.map((d) => ({
     ...d,
     x: Number.isFinite(d.x) ? d.x : 0,
     y: Number.isFinite(d.y) ? d.y : 0,
     impact: Number.isFinite(d.impact) ? Math.max(0, d.impact) : 0,
   }));
 
-  // Compute robust axis bounds (p95 outlier boundary pinning)
-  const xs = cleanItems.map((d) => d.x).sort((a, b) => a - b);
-  const ys = cleanItems.map((d) => d.y).sort((a, b) => a - b);
+  const getVisibleItems = () => {
+    if (!Number.isFinite(maxVisible) || allCleanItems.length <= maxVisible) {
+      return allCleanItems;
+    }
+    const manualSet = new Set(currentManual);
+    const topSet = new Set(allCleanItems.slice(0, maxVisible).map((d) => d.key));
+    return allCleanItems.filter((d) => topSet.has(d.key) || manualSet.has(d.key));
+  };
+
   const q = (arr, p) => {
     if (!arr.length) return 0;
     const v = arr[Math.min(arr.length - 1, Math.floor(arr.length * p))];
     return Number.isFinite(v) ? v : 0;
   };
-
-  const minX = Math.min(-20, q(xs, 0.05) * 1.1);
-  const maxX = Math.max(40, q(xs, 0.95) * 1.15);
-  const minY = 0;
-  const qY95 = q(ys, 0.95);
-  const maxY = qY95 > 0 ? Math.max(6, qY95 * 1.15) : 6;
-  const midY = (minY + maxY) / 2;
-
-  const manualSet = new Set(manualList);
-  const activeSet = new Set(activeFocusList);
-  const maxImp = Math.max(1, ...cleanItems.map((d) => d.impact));
 
   const chartHost = document.createElement('div');
   chartHost.className = 'chart';
@@ -154,15 +220,74 @@ export function renderScatterSection(
   container.appendChild(box);
 
   let lastRenderedW = 0;
+  let lastVisibleSig = '';
+  let currentMaxImp = 1;
+  let currentSvg = null;
+  const dotHandles = new Map();
+
+  const applyDotStyles = () => {
+    const manualSet = new Set(currentManual);
+    const activeSet = new Set(currentActive);
+    const ramp = readThemeRampColors();
+
+    const sortedKeys = [...dotHandles.keys()].sort((ka, kb) => {
+      const ha = dotHandles.get(ka);
+      const hb = dotHandles.get(kb);
+      const pa = (manualSet.has(ka) ? 2 : 0) + (activeSet.has(ka) ? 1 : 0);
+      const pb = (manualSet.has(kb) ? 2 : 0) + (activeSet.has(kb) ? 1 : 0);
+      if (pa !== pb) return pa - pb;
+      return ha.item.impact - hb.item.impact;
+    });
+
+    for (const key of sortedKeys) {
+      const h = dotHandles.get(key);
+      const isPinned = manualSet.has(key);
+      const isActive = activeSet.has(key);
+      const isFocused = isPinned || isActive;
+      const impRatio = h.item.impact / currentMaxImp;
+
+      const fill = isFocused ? 'var(--accent)' : impactHeatFill(impRatio, ramp);
+      const ink = isFocused ? 'var(--accent-ink)' : 'var(--text)';
+
+      h.shapeEl.setAttribute('fill', fill);
+      h.shapeEl.setAttribute('stroke', 'var(--card)');
+      h.shapeEl.setAttribute('stroke-width', '1.5');
+      h.txtEl.setAttribute('fill', ink);
+      h.txtEl.setAttribute('font-weight', isFocused ? '600' : '500');
+      h.pinRingEl.setAttribute('opacity', isPinned ? '0.75' : '0');
+
+      if (currentSvg && h.g.parentNode === currentSvg) {
+        currentSvg.appendChild(h.g);
+      }
+    }
+  };
 
   const drawAtWidth = (rawW) => {
+    if (disposed) return;
     const W = Math.max(360, Math.round(rawW || 760));
-    if (Math.abs(W - lastRenderedW) < 4) return;
+    const cleanItems = getVisibleItems();
+    const visibleSig = cleanItems.map((d) => d.key).join('\0');
+    if (Math.abs(W - lastRenderedW) < 4 && visibleSig === lastVisibleSig) return;
     lastRenderedW = W;
+    lastVisibleSig = visibleSig;
+
+    cancelAllHolds();
+
+    // Compute robust axis bounds (p5-p95 with 0ms always visible)
+    const xs = cleanItems.map((d) => d.x).sort((a, b) => a - b);
+    const ys = cleanItems.map((d) => d.y).sort((a, b) => a - b);
+    const minX = Math.min(-20, q(xs, 0.05) * 1.1);
+    const maxX = Math.max(40, q(xs, 0.95) * 1.15);
+    const minY = 0;
+    const qY95 = q(ys, 0.95);
+    const maxY = qY95 > 0 ? Math.max(6, qY95 * 1.15) : 6;
+    const medY = q(ys, 0.5);
+    const maxImp = Math.max(1, ...cleanItems.map((d) => d.impact));
+    currentMaxImp = maxImp;
 
     const H = Math.max(260, Math.min(320, Math.round(W * 0.35)));
     const padL = 50;
-    const padR = 24;
+    const padR = 26;
     const padT = 26;
     const padB = 34;
     const innerW = W - padL - padR;
@@ -181,6 +306,8 @@ export function renderScatterSection(
       finiteOr(padT + dotPadY + plotH - ((clampY(v) - minY) / Math.max(1e-6, maxY - minY)) * plotH, padT + dotPadY + plotH);
 
     const svg = svgEl('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}` });
+    currentSvg = svg;
+    dotHandles.clear();
 
     // Horizontal grid
     for (let i = 0; i <= 4; i++) {
@@ -199,7 +326,7 @@ export function renderScatterSection(
       svg.appendChild(lbl);
     }
 
-    // Zero-excess vertical reference line
+    // Zero-excess vertical dashed reference line + "0 ms" label
     if (minX < 0 && maxX > 0) {
       const zx = xOf(0);
       svg.appendChild(
@@ -212,10 +339,18 @@ export function renderScatterSection(
           'stroke-dasharray': '4 3',
         })
       );
+      const zLbl = svgEl('text', {
+        class: 'axis-text',
+        x: zx + 4,
+        y: padT + 10,
+        'text-anchor': 'start',
+      });
+      zLbl.textContent = '0 ms';
+      svg.appendChild(zLbl);
     }
 
-    // Mid-Y subtle quadrant divider
-    const my = yOf(midY);
+    // Median error-rate solid horizontal divider line
+    const my = yOf(medY);
     svg.appendChild(
       svgEl('line', {
         x1: padL,
@@ -223,12 +358,12 @@ export function renderScatterSection(
         y1: my,
         y2: my,
         stroke: 'var(--axis)',
-        'stroke-dasharray': '2 4',
-        opacity: '0.55',
+        'stroke-width': 1,
+        opacity: '0.65',
       })
     );
 
-    // 4-quadrant symmetric corner labels (skip if a dot sits directly on top of a corner label)
+    // 4-quadrant subtle corner labels with collision avoidance
     const dotCoords = cleanItems.map((d) => ({ x: xOf(d.x), y: yOf(d.y) }));
     const quadCorners = [
       [padL + 6, padT + 11, 'start', t('scatter.q_fast_err')],
@@ -270,27 +405,46 @@ export function renderScatterSection(
       svg.appendChild(lbl);
     }
 
-    // Draw lower-impact dots first so high-impact & active/pinned dots sit on top
-    const ordered = [...cleanItems].sort((a, b) => {
+    // Precompute overlap clusters (+N badges when dots sit within 14px)
+    const manualSet = new Set(currentManual);
+    const activeSet = new Set(currentActive);
+    const priorityOrdered = [...cleanItems].sort((a, b) => {
       const pa = (manualSet.has(a.key) ? 2 : 0) + (activeSet.has(a.key) ? 1 : 0);
       const pb = (manualSet.has(b.key) ? 2 : 0) + (activeSet.has(b.key) ? 1 : 0);
-      if (pa !== pb) return pa - pb;
-      return a.impact - b.impact;
+      if (pa !== pb) return pb - pa;
+      return b.impact - a.impact;
     });
-
-    for (const item of ordered) {
+    const clusterCounts = new Map();
+    const placedLeaders = [];
+    for (const item of priorityOrdered) {
       const cx = xOf(item.x);
       const cy = yOf(item.y);
-      const isOutlier = item.x < minX || item.x > maxX || item.y > maxY;
+      const leader = placedLeaders.find((p) => Math.hypot(p.cx - cx, p.cy - cy) < 14);
+      if (leader) {
+        clusterCounts.set(leader.key, (clusterCounts.get(leader.key) || 0) + 1);
+      } else {
+        placedLeaders.push({ key: item.key, cx, cy });
+      }
+    }
+
+    const ramp = readThemeRampColors();
+    const drawOrder = [...priorityOrdered].reverse();
+
+    for (const item of drawOrder) {
+      const cx = xOf(item.x);
+      const cy = yOf(item.y);
+      const outTop = item.y > maxY;
+      const outRight = item.x > maxX;
+      const outLeft = item.x < minX;
+      const isOutlier = outTop || outRight || outLeft;
       const isPinned = manualSet.has(item.key);
       const isActive = activeSet.has(item.key);
+      const isFocused = isPinned || isActive;
       const impRatio = item.impact / maxImp;
       const r = DOT_RADIUS;
 
-      const fill = isActive ? 'var(--accent)' : impactHeatFill(impRatio);
-      const stroke = isPinned ? 'var(--text)' : isActive ? 'var(--accent)' : 'rgba(0,0,0,0.14)';
-      const strokeWidth = isPinned ? 2 : 1;
-      const ink = isActive ? 'var(--accent-ink)' : '#1d1d1f';
+      const fill = isFocused ? 'var(--accent)' : impactHeatFill(impRatio, ramp);
+      const ink = isFocused ? 'var(--accent-ink)' : 'var(--text)';
 
       const g = svgEl('g', {
         class: 'pt scatter-dot',
@@ -312,6 +466,18 @@ export function renderScatterSection(
       });
       g.appendChild(focusRing);
 
+      // Subtle outer ring for manual-pinned dots (no harsh black border)
+      const pinRingEl = svgEl('circle', {
+        cx,
+        cy,
+        r: r + 2.5,
+        fill: 'none',
+        stroke: 'var(--accent)',
+        'stroke-width': 1.5,
+        opacity: isPinned ? '0.75' : '0',
+      });
+      g.appendChild(pinRingEl);
+
       let shapeEl;
       if (isOutlier) {
         const diamondPts = (rad) =>
@@ -319,8 +485,8 @@ export function renderScatterSection(
         shapeEl = svgEl('polygon', {
           points: diamondPts(r),
           fill,
-          stroke,
-          'stroke-width': strokeWidth,
+          stroke: 'var(--card)',
+          'stroke-width': 1.5,
         });
         g.addEventListener('mouseenter', () => shapeEl.setAttribute('points', diamondPts(DOT_RADIUS_HOVER)));
         g.addEventListener('mouseleave', () => shapeEl.setAttribute('points', diamondPts(r)));
@@ -330,8 +496,8 @@ export function renderScatterSection(
           cy,
           r,
           fill,
-          stroke,
-          'stroke-width': strokeWidth,
+          stroke: 'var(--card)',
+          'stroke-width': 1.5,
         });
         g.addEventListener('mouseenter', () => shapeEl.setAttribute('r', String(DOT_RADIUS_HOVER)));
         g.addEventListener('mouseleave', () => shapeEl.setAttribute('r', String(r)));
@@ -339,7 +505,7 @@ export function renderScatterSection(
       g.appendChild(shapeEl);
 
       // Radial hold progress ring (160ms deadzone -> 450ms trigger)
-      const ringR = r + 4;
+      const ringR = r + 4.5;
       const circ = 2 * Math.PI * ringR;
       const ring = svgEl('circle', {
         cx,
@@ -361,10 +527,58 @@ export function renderScatterSection(
         y: cy + 3.8,
         'text-anchor': 'middle',
         fill: ink,
+        'font-weight': isFocused ? '600' : '500',
         'font-family': 'SF Mono, ui-monospace, monospace',
       });
       txt.textContent = item.key;
       g.appendChild(txt);
+
+      // Edge-clamped outlier direction indicator
+      if (isOutlier) {
+        const outTxt = outTop
+          ? `\u2191 ${Math.round(item.y)}%`
+          : outRight
+            ? `\u2192 +${Math.round(item.x)}ms`
+            : `\u2190 ${Math.round(item.x)}ms`;
+        const ol = svgEl('text', {
+          class: 'axis-text',
+          x: outRight ? cx - r - 4 : outLeft ? cx + r + 4 : cx,
+          y: outTop ? cy - r - 4 : cy + 3.5,
+          'text-anchor': outRight ? 'end' : outLeft ? 'start' : 'middle',
+          'font-size': '9.5',
+        });
+        ol.textContent = outTxt;
+        g.appendChild(ol);
+      }
+
+      // Overlap cluster +N badge
+      const hiddenCount = clusterCounts.get(item.key) || 0;
+      if (hiddenCount > 0) {
+        const bx = cx + r - 1;
+        const by = cy - r + 2;
+        const pill = svgEl('rect', {
+          x: bx - 7,
+          y: by - 6.5,
+          width: hiddenCount >= 10 ? 20 : 16,
+          height: 12,
+          rx: 6,
+          fill: 'var(--card)',
+          stroke: 'var(--border)',
+          'stroke-width': 1,
+        });
+        const btxt = svgEl('text', {
+          x: bx + (hiddenCount >= 10 ? 3 : 1),
+          y: by + 2.5,
+          'text-anchor': 'middle',
+          fill: 'var(--muted)',
+          'font-size': '8.5',
+          'font-weight': '600',
+          'pointer-events': 'none',
+        });
+        btxt.textContent = `+${hiddenCount}`;
+        g.appendChild(pill);
+        g.appendChild(btxt);
+      }
 
       // Pointer gesture state: 160ms deadzone -> 450ms hold, 10px drag cancel, pointerId match
       let activePointerId = null;
@@ -385,6 +599,7 @@ export function renderScatterSection(
           cancelAnimationFrame(rafId);
           rafId = null;
         }
+        activeHoldCancels.delete(cancelHold);
         ring.setAttribute('stroke-dashoffset', circ.toFixed(1));
         ring.setAttribute('opacity', '0');
       };
@@ -401,7 +616,7 @@ export function renderScatterSection(
       };
 
       g.addEventListener('pointerdown', (ev) => {
-        if (ev.button !== 0) return;
+        if (disposed || ev.button !== 0) return;
         activePointerId = ev.pointerId;
         startX = ev.clientX;
         startY = ev.clientY;
@@ -414,8 +629,13 @@ export function renderScatterSection(
             // ignore
           }
         }
+        activeHoldCancels.add(cancelHold);
         const t0 = performance.now();
         const step = () => {
+          if (disposed) {
+            cancelHold();
+            return;
+          }
           const elapsed = performance.now() - t0;
           if (elapsed >= HOLD_DEADZONE_MS) {
             const p = Math.min(
@@ -431,6 +651,10 @@ export function renderScatterSection(
         };
         rafId = requestAnimationFrame(step);
         holdTimer = setTimeout(() => {
+          if (disposed) {
+            cancelHold();
+            return;
+          }
           held = true;
           lastDetailOpenedAt = performance.now();
           cancelHold();
@@ -500,21 +724,22 @@ export function renderScatterSection(
       g.addEventListener('mouseenter', (ev) => {
         showTip(
           ev,
-          `${item.key} · ${item.x >= 0 ? '+' : ''}${Math.round(item.x)} ms · ${item.y.toFixed(1)}% · ${(item.impact / 1000).toFixed(2)} ${t('metric.saved_per_1k')}`
+          `${item.key} \u00b7 ${item.x >= 0 ? '+' : ''}${Math.round(item.x)} ms \u00b7 ${item.y.toFixed(1)}% \u00b7 ${(item.impact / 1000).toFixed(2)} ${t('metric.saved_per_1k')}`
         );
       });
 
+      dotHandles.set(item.key, { g, shapeEl, txtEl: txt, pinRingEl, item });
       svg.appendChild(g);
     }
 
     chartHost.replaceChildren(svg);
   };
 
-  // Render immediately using container width or fallback, then observe resizes
   drawAtWidth(chartHost.clientWidth || box.clientWidth || 760);
 
   if (typeof ResizeObserver !== 'undefined') {
-    const ro = new ResizeObserver((entries) => {
+    ro = new ResizeObserver((entries) => {
+      if (disposed) return;
       for (const entry of entries) {
         if (entry.contentRect && entry.contentRect.width > 0) {
           drawAtWidth(entry.contentRect.width);
@@ -522,7 +747,30 @@ export function renderScatterSection(
       }
     });
     ro.observe(chartHost);
-    // Clean up observer if host is detached
-    chartHost._resizeObserver = ro;
   }
+
+  return {
+    updateFocus(nextManual, nextActive) {
+      if (disposed) return;
+      currentManual = [...(nextManual || [])];
+      currentActive = [...(nextActive || [])];
+      renderHeadRight();
+      const nextSig = getVisibleItems().map((d) => d.key).join('\0');
+      if (nextSig !== lastVisibleSig) {
+        lastRenderedW = 0;
+        drawAtWidth(chartHost.clientWidth || box.clientWidth || 760);
+      } else {
+        applyDotStyles();
+      }
+    },
+    destroy() {
+      disposed = true;
+      if (ro) {
+        ro.disconnect();
+        ro = null;
+      }
+      cancelAllHolds();
+      hideTip();
+    },
+  };
 }
