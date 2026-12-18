@@ -3,6 +3,9 @@
 #include "core/adaptive_engine.hpp"
 #include "core/keyboard_layout.hpp"
 #include "core/metrics_engine.hpp"
+#include "core/training_policy.hpp"
+#include "ui/display_formatter.hpp"
+#include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
 #include "ui/widgets/metric_tile.hpp"
 #include "ui/widgets/scatter_plot.hpp"
@@ -32,6 +35,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTextBrowser>
+#include <QTime>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -163,30 +167,16 @@ QString fmtSignedMs(double ms) {
 QString fmtDuration(int64_t totalMs) {
   const int mins = static_cast<int>(std::round(static_cast<double>(totalMs) / 60000.0));
   if (mins >= 60) {
-    return QStringLiteral("%1 小时 %2 分").arg(mins / 60).arg(mins % 60);
+    return L("%1 h %2 min", "%1 小时 %2 分").arg(mins / 60).arg(mins % 60);
   }
   if (mins >= 1) {
-    return QStringLiteral("%1 分钟").arg(mins);
+    return L("%1 min", "%1 分钟").arg(mins);
   }
-  return QStringLiteral("%1 秒").arg(std::round(static_cast<double>(totalMs) / 1000.0), 0, 'f', 0);
+  return L("%1 s", "%1 秒").arg(std::round(static_cast<double>(totalMs) / 1000.0), 0, 'f', 0);
 }
 
 QString fmtTimestamp(int64_t epochMs) {
   return QDateTime::fromMSecsSinceEpoch(epochMs).toString(QStringLiteral("MM/dd HH:mm"));
-}
-
-QString focusStateName(core::FocusState st) {
-  switch (st) {
-    case core::FocusState::Active:
-      return QStringLiteral("正在攻");
-    case core::FocusState::Done:
-      return QStringLiteral("已攻破");
-    case core::FocusState::Rest:
-      return QStringLiteral("休息中");
-    case core::FocusState::Past:
-      return QStringLiteral("以前练过");
-  }
-  return {};
 }
 
 QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal) {
@@ -209,7 +199,7 @@ QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal) {
       break;
   }
   return QStringLiteral("<span style='background:%1;color:%2;padding:1px 6px;border-radius:9px;font-size:11px;'>%3</span>")
-      .arg(bg.name(), fg.name(), focusStateName(st));
+      .arg(bg.name(), fg.name(), fmt::focusState(st));
 }
 
 int tabNameToIndex(const std::string& name) {
@@ -257,8 +247,7 @@ std::map<std::string, QString> computeTrendMap(const std::vector<core::SessionRe
       const double d = meanB / meanA - 1.0;
       if (!std::isfinite(d)) continue;
       if (std::abs(d) >= 0.05) {
-        out[std::string(1, ch)] = QStringLiteral("%1 %2%")
-                                      .arg(d < 0.0 ? QStringLiteral("快了") : QStringLiteral("慢了"))
+        out[std::string(1, ch)] = (d < 0.0 ? L("%1% faster", "快了 %1%") : L("%1% slower", "慢了 %1%"))
                                       .arg(std::round(std::abs(d) * 100.0), 0, 'f', 0);
       }
     }
@@ -274,8 +263,7 @@ std::map<std::string, QString> computeTrendMap(const std::vector<core::SessionRe
       const double d = meanB / meanA - 1.0;
       if (!std::isfinite(d)) continue;
       if (std::abs(d) >= 0.05) {
-        out[bk] = QStringLiteral("%1 %2%")
-                      .arg(d < 0.0 ? QStringLiteral("快了") : QStringLiteral("慢了"))
+        out[bk] = (d < 0.0 ? L("%1% faster", "快了 %1%") : L("%1% slower", "慢了 %1%"))
                       .arg(std::round(std::abs(d) * 100.0), 0, 'f', 0);
       }
     }
@@ -301,6 +289,72 @@ StatsView::StatsView(QWidget* parent) : QWidget(parent) {
   // Theme switches only restyle colour-bearing rich text from cached results; charts repaint
   // themselves and keep their zoom / pinned state.
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, &StatsView::restyleForTheme);
+  connect(&I18n::instance(), &I18n::languageChanged, this, &StatsView::retranslateUi);
+  retranslateUi();
+  restyleForTheme();
+}
+
+void StatsView::setDemoMode(bool demo) {
+  demoMode_ = demo;
+}
+
+void StatsView::retranslateUi() {
+  rangeLabel_->setText(L("Range", "范围"));
+  modeLabel_->setText(L("Mode", "模式"));
+  const core::StatsRange ranges[] = {core::StatsRange::All, core::StatsRange::Today, core::StatsRange::Last7Days,
+                                     core::StatsRange::Last30Days, core::StatsRange::Last10Sessions,
+                                     core::StatsRange::Last30Sessions};
+  for (int i = 0; i < rangeCombo_->count() && i < 6; ++i) rangeCombo_->setItemText(i, fmt::statsRange(ranges[i]));
+  modeCombo_->setItemText(0, L("All modes", "全部模式"));
+  modeCombo_->setItemText(1, fmt::mode(core::Mode::Letter));
+  modeCombo_->setItemText(2, fmt::mode(core::Mode::Bigram));
+  modeCombo_->setItemText(3, fmt::mode(core::Mode::Test));
+  modeCombo_->setItemText(4, fmt::mode(core::Mode::Custom));
+  resetFilterBtn_->setText(L("Reset filters", "重置筛选"));
+  const char* tabKeys[] = {"stats.tab.overview", "stats.tab.trend", "stats.tab.letters",
+                           "stats.tab.bigrams", "stats.tab.errors", "stats.tab.records"};
+  for (int i = 0; i < tabs_->count() && i < 6; ++i) tabs_->setTabText(i, T(tabKeys[i]));
+
+  trendMetricLabel_->setText(L("Metric", "指标"));
+  trendMetricCombo_->setItemText(0, QStringLiteral("WPM"));
+  trendMetricCombo_->setItemText(1, L("Accuracy", "准确率"));
+  trendMetricCombo_->setItemText(2, T("metric.rhythm_iqr"));
+  trendMetricCombo_->setItemText(3, T("metric.word_initial"));
+  trendBasisLabel_->setText(L("Basis", "口径"));
+  trendBasisCombo_->setItemText(0, T("metric.full_session"));
+  trendBasisCombo_->setItemText(1, T("metric.probe"));
+  trendBasisCombo_->setToolTip(L("Full Session: every character of the round.\nProbe Only: just the random common words mixed "
+                                 "into focused rounds — a fairer view of real progress (WPM / accuracy only).",
+                                 "整组：整组所有字符\n探针：只算重点组里随机常用词部分，更能反映真实进步（仅影响 WPM / 准确率）"));
+  trendHelpIcon_->setToolTip(
+      L("<b>WPM</b> — words per minute (5 characters = 1 word).<br><b>Accuracy</b> — first-try correct keystrokes."
+        "<br><b>Rhythm IQR</b> — spread of your keystroke intervals; lower is steadier.<br><b>Word-Initial</b> — "
+        "extra pause before the first letter of each word compared with letters inside words.",
+        "<b>WPM</b>：每分钟词数（5 个字符 = 1 词）。<br><b>准确率</b>：首次即按对的比例。<br><b>节奏波动</b>：击键间隔的离散程度，越低越稳。"
+        "<br><b>词首停顿</b>：每个词第一个字母比词内字母多停顿的时间。"));
+  trendResetZoomBtn_->setText(L("Reset view", "重置视图"));
+  updateTrendHint();
+  minBigramLabel_->setText(L("Min samples", "样本数下限"));
+  minBigramNSpin_->setSuffix(I18n::instance().isChinese() ? QStringLiteral(" 次") : QStringLiteral("×"));
+  matrixTitle_->setText(L("Confusion matrix (rows = expected top 12 · columns = typed top 10 + other)",
+                          "错键矩阵（行 = 应打 Top 12 · 列 = 实打 Top 10 + 其他）"));
+  matrixCornerLabel_->setText(L("typed →\nexpected ↓", "实打 →\n应打 ↓"));
+  matrixCornerLabel_->setToolTip(L("Rows = key you meant · columns = key you hit", "行 = 应该打的键，列 = 实际按下的键"));
+  pairsTitle_->setText(L("Most common confusions", "最常见混淆对"));
+  recordReplayBtn_->setText(L("Replay", "回放"));
+  recordDrillBtn_->setText(L("Drill misses", "错词短训"));
+  recordDeleteBtn_->setText(L("Delete…", "删除…"));
+  recordDeleteBtn_->setToolTip(L("Delete the selected round (Delete)", "删除选中的记录（Delete）"));
+  recordsHint_->setText(L("Double-click to replay · right-click for more", "双击回放 · 右键更多操作"));
+  recordsPrevBtn_->setText(L("Previous", "上一页"));
+  recordsNextBtn_->setText(L("Next", "下一页"));
+
+  firstRunStartBtn_->setText(L("Start practicing", "开始练习"));
+  firstRunDemoBtn_->setText(T("demo.try_sample"));
+  firstRunDemoBtn_->setToolTip(L("Loads a synthetic two-week history in memory only — nothing is written to your data.",
+                                 "在内存中载入两周的合成示例记录，不会写入你的本地数据。"));
+  // Re-render every data-driven view from the cached snapshot (no recomputation of the filter).
+  repopulateViews();
 }
 
 void StatsView::setCurrentTab(int index) {
@@ -318,46 +372,97 @@ void StatsView::setupUi() {
   outer->setContentsMargins(20, 12, 20, 16);
   outer->setSpacing(0);
 
-  auto* col = new QWidget(this);
+  rootStack_ = new QStackedWidget(this);
+  outer->addWidget(rootStack_, 1);
+
+  auto* pageHost = new QWidget(rootStack_);
+  auto* pageOuter = new QHBoxLayout(pageHost);
+  pageOuter->setContentsMargins(0, 0, 0, 0);
+  auto* col = new QWidget(pageHost);
   col->setMaximumWidth(1120);
   col->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   auto* root = new QVBoxLayout(col);
   root->setContentsMargins(0, 0, 0, 0);
   root->setSpacing(12);
+  pageOuter->addStretch(1);
+  pageOuter->addWidget(col, 100);
+  pageOuter->addStretch(1);
+  rootStack_->addWidget(pageHost);
 
-  outer->addStretch(1);
-  outer->addWidget(col, 100);
-  outer->addStretch(1);
+  // Unified first-run page: no history at all -> no empty tabs, one clear next step.
+  {
+    auto* firstRun = new QWidget(rootStack_);
+    auto* fl = new QVBoxLayout(firstRun);
+    fl->setContentsMargins(40, 40, 40, 40);
+    fl->setSpacing(12);
+    fl->addStretch(2);
+    firstRunTitle_ = new QLabel(firstRun);
+    firstRunTitle_->setAlignment(Qt::AlignCenter);
+    firstRunTitle_->setProperty("role", QStringLiteral("headline"));
+    firstRunProgress_ = new QLabel(firstRun);
+    firstRunProgress_->setAlignment(Qt::AlignCenter);
+    firstRunProgress_->setTextFormat(Qt::RichText);
+    firstRunBody_ = new QLabel(firstRun);
+    firstRunBody_->setAlignment(Qt::AlignCenter);
+    firstRunBody_->setWordWrap(true);
+    firstRunBody_->setFixedWidth(500);
+    firstRunBody_->setProperty("role", QStringLiteral("muted"));
+    auto* btnRow = new QHBoxLayout();
+    btnRow->setSpacing(12);
+    firstRunStartBtn_ = new QPushButton(firstRun);
+    firstRunStartBtn_->setProperty("variant", QStringLiteral("primary"));
+    firstRunStartBtn_->setCursor(Qt::PointingHandCursor);
+    firstRunDemoBtn_ = new QPushButton(firstRun);
+    firstRunDemoBtn_->setCursor(Qt::PointingHandCursor);
+    btnRow->addStretch(1);
+    btnRow->addWidget(firstRunStartBtn_);
+    btnRow->addWidget(firstRunDemoBtn_);
+    btnRow->addStretch(1);
+    for (QWidget* w : {static_cast<QWidget*>(firstRunTitle_), static_cast<QWidget*>(firstRunBody_),
+                       static_cast<QWidget*>(firstRunStartBtn_), static_cast<QWidget*>(firstRunDemoBtn_)}) {
+      repolishWidget(w);
+    }
+    fl->addWidget(firstRunTitle_);
+    fl->addWidget(firstRunProgress_);
+    fl->addWidget(firstRunBody_, 0, Qt::AlignHCenter);
+    fl->addSpacing(6);
+    fl->addLayout(btnRow);
+    fl->addStretch(3);
+    rootStack_->addWidget(firstRun);
+    connect(firstRunStartBtn_, &QPushButton::clicked, this, &StatsView::startPracticeRequested);
+    connect(firstRunDemoBtn_, &QPushButton::clicked, this, &StatsView::exploreDemoRequested);
+  }
 
   // Top filter bar
   auto* filterRow = new QHBoxLayout();
   filterRow->setSpacing(10);
 
-  filterRow->addWidget(new QLabel(QStringLiteral("范围"), col));
+  rangeLabel_ = new QLabel(col);
+  filterRow->addWidget(rangeLabel_);
   rangeCombo_ = new QComboBox(col);
-  rangeCombo_->addItem(QStringLiteral("全部"), QStringLiteral("all"));
-  rangeCombo_->addItem(QStringLiteral("近10组"), QStringLiteral("10"));
-  rangeCombo_->addItem(QStringLiteral("近30组"), QStringLiteral("30"));
-  rangeCombo_->addItem(QStringLiteral("近7天"), QStringLiteral("7d"));
+  for (auto r : {core::StatsRange::All, core::StatsRange::Today, core::StatsRange::Last7Days,
+                 core::StatsRange::Last30Days, core::StatsRange::Last10Sessions, core::StatsRange::Last30Sessions}) {
+    rangeCombo_->addItem(QString(), static_cast<int>(r));
+  }
   filterRow->addWidget(rangeCombo_);
 
   filterRow->addSpacing(8);
-  filterRow->addWidget(new QLabel(QStringLiteral("模式"), col));
+  modeLabel_ = new QLabel(col);
+  filterRow->addWidget(modeLabel_);
   modeCombo_ = new QComboBox(col);
-  modeCombo_->addItem(QStringLiteral("全部"), QStringLiteral("all"));
-  modeCombo_->addItem(QStringLiteral("字母练习"), QStringLiteral("letter"));
-  modeCombo_->addItem(QStringLiteral("组合练习"), QStringLiteral("bigram"));
-  modeCombo_->addItem(QStringLiteral("标准测试"), QStringLiteral("test"));
+  for (const char* m : {"all", "letter", "bigram", "test", "custom"}) {
+    modeCombo_->addItem(QString(), QString::fromLatin1(m));
+  }
   filterRow->addWidget(modeCombo_);
 
   filterRow->addStretch(1);
 
-  filterCountLabel_ = new QLabel(QStringLiteral("共 0 组"), col);
+  filterCountLabel_ = new QLabel(col);
   filterCountLabel_->setProperty("role", QStringLiteral("muted"));
   repolishWidget(filterCountLabel_);
   filterRow->addWidget(filterCountLabel_);
 
-  resetFilterBtn_ = new QPushButton(QStringLiteral("重置筛选"), col);
+  resetFilterBtn_ = new QPushButton(col);
   resetFilterBtn_->setProperty("variant", QStringLiteral("ghost"));
   resetFilterBtn_->setCursor(Qt::PointingHandCursor);
   resetFilterBtn_->setVisible(false);
@@ -383,9 +488,8 @@ void StatsView::setupUi() {
   ovLayout->setSpacing(8);
   auto* tileRow = new QHBoxLayout();
   tileRow->setSpacing(8);
-  for (const QString& title : {QStringLiteral("平均 WPM"), QStringLiteral("平均准确率"), QStringLiteral("练习组数"),
-                               QStringLiteral("稳健波动"), QStringLiteral("词内均值 · 词首停顿")}) {
-    auto* tile = new MetricTile(title, ovPage);
+  for (int i = 0; i < 5; ++i) {
+    auto* tile = new MetricTile(QString(), ovPage);
     tileRow->addWidget(tile, 1);
     overviewTiles_.push_back(tile);
   }
@@ -422,7 +526,7 @@ void StatsView::setupUi() {
   emptyLay->addWidget(emptyActionBtn_, 0, Qt::AlignHCenter);
   emptyLay->addStretch(2);
   overviewStack_->addWidget(emptyPage);
-  tabs_->addTab(overviewTab, QStringLiteral("总览"));
+  tabs_->addTab(overviewTab, QString());
 
   // Tab 1: 趋势
   auto* trendTab = new QWidget(tabs_);
@@ -432,18 +536,26 @@ void StatsView::setupUi() {
 
   auto* trTop = new QHBoxLayout();
   trTop->setSpacing(8);
-  trTop->addWidget(new QLabel(QStringLiteral("指标"), trendTab));
+  trendMetricLabel_ = new QLabel(trendTab);
+  trTop->addWidget(trendMetricLabel_);
   trendMetricCombo_ = new QComboBox(trendTab);
-  trendMetricCombo_->addItem(QStringLiteral("WPM"), static_cast<int>(TrendChartWidget::Metric::Wpm));
-  trendMetricCombo_->addItem(QStringLiteral("准确率"), static_cast<int>(TrendChartWidget::Metric::Accuracy));
-  trendMetricCombo_->addItem(QStringLiteral("节奏波动"), static_cast<int>(TrendChartWidget::Metric::RhythmIqr));
+  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::Wpm));
+  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::Accuracy));
+  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::RhythmIqr));
+  trendMetricCombo_->addItem(QString(), static_cast<int>(TrendChartWidget::Metric::WordInitial));
   trTop->addWidget(trendMetricCombo_);
+  trendHelpIcon_ = new QLabel(QStringLiteral("?"), trendTab);
+  trendHelpIcon_->setObjectName(QStringLiteral("trendHelpIcon"));
+  trendHelpIcon_->setAlignment(Qt::AlignCenter);
+  trendHelpIcon_->setFixedSize(18, 18);
+  trendHelpIcon_->setCursor(Qt::WhatsThisCursor);
+  trTop->addWidget(trendHelpIcon_);
   trTop->addSpacing(6);
-  trTop->addWidget(new QLabel(QStringLiteral("口径"), trendTab));
+  trendBasisLabel_ = new QLabel(trendTab);
+  trTop->addWidget(trendBasisLabel_);
   trendBasisCombo_ = new QComboBox(trendTab);
-  trendBasisCombo_->addItem(QStringLiteral("整组"), QStringLiteral("all"));
-  trendBasisCombo_->addItem(QStringLiteral("探针"), QStringLiteral("probe"));
-  trendBasisCombo_->setToolTip(QStringLiteral("整组：整组所有字符\n探针：只算重点组里随机常用词部分，更能反映真实进步（仅影响 WPM / 准确率）"));
+  trendBasisCombo_->addItem(QString(), QStringLiteral("all"));
+  trendBasisCombo_->addItem(QString(), QStringLiteral("probe"));
   trTop->addWidget(trendBasisCombo_);
   trTop->addSpacing(6);
   trendHintLabel_ = new QLabel(trendTab);
@@ -458,7 +570,7 @@ void StatsView::setupUi() {
   repolishWidget(trendRangeLabel_);
   trTop->addWidget(trendRangeLabel_);
 
-  trendResetZoomBtn_ = new QPushButton(QStringLiteral("重置视图"), trendTab);
+  trendResetZoomBtn_ = new QPushButton(trendTab);
   trendResetZoomBtn_->setProperty("variant", QStringLiteral("ghost"));
   trendResetZoomBtn_->setCursor(Qt::PointingHandCursor);
   trendResetZoomBtn_->setVisible(false);
@@ -471,7 +583,7 @@ void StatsView::setupUi() {
   trendChart_ = new TrendChartWidget(trendTab);
   trendChart_->setMinimumHeight(300);
   trLayout->addWidget(trendChart_, 1);
-  tabs_->addTab(trendTab, QStringLiteral("趋势"));
+  tabs_->addTab(trendTab, QString());
 
   // Tab 2: 字母
   auto* lettersTab = new QWidget(tabs_);
@@ -502,7 +614,7 @@ void StatsView::setupUi() {
   ltSplit->setStretchFactor(0, 5);
   ltSplit->setStretchFactor(1, 5);
   ltLayout->addWidget(ltSplit, 1);
-  tabs_->addTab(lettersTab, QStringLiteral("字母"));
+  tabs_->addTab(lettersTab, QString());
 
   // Tab 3: 组合
   auto* bigramsTab = new QWidget(tabs_);
@@ -511,11 +623,11 @@ void StatsView::setupUi() {
   bgLayout->setSpacing(8);
 
   auto* bgTop = new QHBoxLayout();
-  bgTop->addWidget(new QLabel(QStringLiteral("样本数下限"), bigramsTab));
+  minBigramLabel_ = new QLabel(bigramsTab);
+  bgTop->addWidget(minBigramLabel_);
   minBigramNSpin_ = new QSpinBox(bigramsTab);
   minBigramNSpin_->setRange(1, 200);
   minBigramNSpin_->setValue(10);
-  minBigramNSpin_->setSuffix(QStringLiteral(" 次"));
   minBigramNSpin_->setMinimumWidth(92);
   bgTop->addWidget(minBigramNSpin_);
   bgTop->addStretch(1);
@@ -544,7 +656,7 @@ void StatsView::setupUi() {
   bgSplit->setStretchFactor(0, 5);
   bgSplit->setStretchFactor(1, 5);
   bgLayout->addWidget(bgSplit, 1);
-  tabs_->addTab(bigramsTab, QStringLiteral("组合"));
+  tabs_->addTab(bigramsTab, QString());
 
   // Tab 4: 错误
   auto* errorsTab = new QWidget(tabs_);
@@ -569,9 +681,11 @@ void StatsView::setupUi() {
   auto* mxLayout = new QVBoxLayout(mxBox);
   mxLayout->setContentsMargins(0, 4, 0, 0);
   mxLayout->setSpacing(6);
-  auto* mxTitle = new QLabel(QStringLiteral("错键矩阵（行 = 应打 Top 12 · 列 = 实打 Top 10 + 其他）"), mxBox);
-  mxTitle->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px; padding-left: 2px;"));
-  mxLayout->addWidget(mxTitle);
+  matrixTitle_ = new QLabel(mxBox);
+  matrixTitle_->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px; padding-left: 2px;"));
+  matrixTitle_->setMinimumWidth(40);
+  matrixTitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  mxLayout->addWidget(matrixTitle_);
   confusionMatrixTable_ = new QTableWidget(mxBox);
   configureDataTable(confusionMatrixTable_);
   confusionMatrixTable_->setShowGrid(true);
@@ -579,19 +693,18 @@ void StatsView::setupUi() {
   confusionMatrixTable_->verticalHeader()->setMinimumWidth(48);
   confusionMatrixTable_->horizontalHeader()->setMinimumHeight(36);
   confusionMatrixTable_->installEventFilter(this);
-  matrixCornerLabel_ = new QLabel(QStringLiteral("实打 →\n应打 ↓"), confusionMatrixTable_);
+  matrixCornerLabel_ = new QLabel(confusionMatrixTable_);
   matrixCornerLabel_->setAlignment(Qt::AlignCenter);
   matrixCornerLabel_->setAttribute(Qt::WA_TransparentForMouseEvents);
-  matrixCornerLabel_->setToolTip(QStringLiteral("行 = 应该打的键，列 = 实际按下的键"));
   mxLayout->addWidget(confusionMatrixTable_, 1);
 
   auto* pairBox = new QWidget(erBottomSplit);
   auto* pairLayout = new QVBoxLayout(pairBox);
   pairLayout->setContentsMargins(0, 4, 0, 0);
   pairLayout->setSpacing(6);
-  auto* pairTitle = new QLabel(QStringLiteral("最常见混淆对"), pairBox);
-  pairTitle->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px; padding-left: 2px;"));
-  pairLayout->addWidget(pairTitle);
+  pairsTitle_ = new QLabel(pairBox);
+  pairsTitle_->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px; padding-left: 2px;"));
+  pairLayout->addWidget(pairsTitle_);
   confusionPairsTable_ = new QTableWidget(pairBox);
   configureDataTable(confusionPairsTable_);
   pairLayout->addWidget(confusionPairsTable_, 1);
@@ -606,7 +719,7 @@ void StatsView::setupUi() {
   erTopSplit->setStretchFactor(0, 4);
   erTopSplit->setStretchFactor(1, 6);
   erLayout->addWidget(erTopSplit, 1);
-  tabs_->addTab(errorsTab, QStringLiteral("错误"));
+  tabs_->addTab(errorsTab, QString());
 
   // Tab 5: 记录
   auto* recordsTab = new QWidget(tabs_);
@@ -625,9 +738,9 @@ void StatsView::setupUi() {
 
   auto* pagerRow = new QHBoxLayout();
   pagerRow->setSpacing(6);
-  recordReplayBtn_ = new QPushButton(QStringLiteral("回放"), recordsTab);
-  recordDrillBtn_ = new QPushButton(QStringLiteral("错词短训"), recordsTab);
-  recordDeleteBtn_ = new QPushButton(QStringLiteral("删除…"), recordsTab);
+  recordReplayBtn_ = new QPushButton(recordsTab);
+  recordDrillBtn_ = new QPushButton(recordsTab);
+  recordDeleteBtn_ = new QPushButton(recordsTab);
   for (QPushButton* b : {recordReplayBtn_, recordDrillBtn_, recordDeleteBtn_}) {
     b->setProperty("variant", QStringLiteral("ghost"));
     b->setCursor(Qt::PointingHandCursor);
@@ -635,25 +748,24 @@ void StatsView::setupUi() {
     repolishWidget(b);
     pagerRow->addWidget(b);
   }
-  recordDeleteBtn_->setToolTip(QStringLiteral("删除选中的记录（Delete）"));
-  auto* recHint = new QLabel(QStringLiteral("双击回放 · 右键更多操作"), recordsTab);
-  recHint->setProperty("role", QStringLiteral("muted"));
-  repolishWidget(recHint);
+  recordsHint_ = new QLabel(recordsTab);
+  recordsHint_->setProperty("role", QStringLiteral("muted"));
+  repolishWidget(recordsHint_);
   pagerRow->addSpacing(6);
-  pagerRow->addWidget(recHint);
+  pagerRow->addWidget(recordsHint_);
   pagerRow->addStretch(1);
-  recordsPrevBtn_ = new QPushButton(QStringLiteral("上一页"), recordsTab);
-  recordsPageLabel_ = new QLabel(QStringLiteral("第 1 / 1 页"), recordsTab);
-  recordsNextBtn_ = new QPushButton(QStringLiteral("下一页"), recordsTab);
+  recordsPrevBtn_ = new QPushButton(recordsTab);
+  recordsPageLabel_ = new QLabel(recordsTab);
+  recordsNextBtn_ = new QPushButton(recordsTab);
   pagerRow->addWidget(recordsPrevBtn_);
   pagerRow->addWidget(recordsPageLabel_);
   pagerRow->addWidget(recordsNextBtn_);
   pagerRow->addStretch(1);
   recLayout->addLayout(pagerRow);
-  tabs_->addTab(recordsTab, QStringLiteral("记录"));
+  tabs_->addTab(recordsTab, QString());
 
   auto emitFilterChanges = [this]() {
-    emit filterSettingsChanged(QString::fromStdString(settings_.range),
+    emit filterSettingsChanged(settings_.statsRange,
                                QString::fromStdString(settings_.statsMode),
                                QString::fromStdString(settings_.statsTab),
                                settings_.minBigramN);
@@ -663,7 +775,7 @@ void StatsView::setupUi() {
   // Signal connections
   connect(rangeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
           [this, emitFilterChanges](int idx) {
-            settings_.range = rangeCombo_->itemData(idx).toString().toStdString();
+            settings_.statsRange = static_cast<core::StatsRange>(rangeCombo_->itemData(idx).toInt());
             recordsPage_ = 0;
             emitFilterChanges();
             rebuildFilteredViews();
@@ -678,12 +790,12 @@ void StatsView::setupUi() {
           });
 
   connect(resetFilterBtn_, &QPushButton::clicked, this, [this, emitFilterChanges]() {
-    settings_.range = "all";
+    settings_.statsRange = core::StatsRange::All;
     settings_.statsMode = "all";
     recordsPage_ = 0;
     {
       const QSignalBlocker b1(rangeCombo_);
-      const int rIdx = rangeCombo_->findData(QStringLiteral("all"));
+      const int rIdx = rangeCombo_->findData(static_cast<int>(core::StatsRange::All));
       if (rIdx >= 0) rangeCombo_->setCurrentIndex(rIdx);
       const QSignalBlocker b2(modeCombo_);
       const int mIdx = modeCombo_->findData(QStringLiteral("all"));
@@ -848,7 +960,7 @@ void StatsView::refreshData(
 
   {
     const QSignalBlocker b1(rangeCombo_);
-    const int rIdx = rangeCombo_->findData(QString::fromStdString(settings_.range));
+    const int rIdx = rangeCombo_->findData(static_cast<int>(settings_.statsRange));
     if (rIdx >= 0) rangeCombo_->setCurrentIndex(rIdx);
 
     const QSignalBlocker b2(modeCombo_);
@@ -898,44 +1010,69 @@ std::vector<core::SessionRecord> StatsView::filterSessions() const {
       modeMatched.push_back(s);
     }
   }
-
-  if (settings_.range == "all") {
-    return modeMatched;
-  }
-  if (settings_.range == "10") {
-    if (modeMatched.size() <= 10) return modeMatched;
-    return {modeMatched.end() - 10, modeMatched.end()};
-  }
-  if (settings_.range == "30") {
-    if (modeMatched.size() <= 30) return modeMatched;
-    return {modeMatched.end() - 30, modeMatched.end()};
-  }
-  if (settings_.range == "7d") {
-    const int64_t cutoff = QDateTime::currentMSecsSinceEpoch() - 7LL * 86400000LL;
+  const auto lastN = [&modeMatched](std::size_t n) -> std::vector<core::SessionRecord> {
+    if (modeMatched.size() <= n) return modeMatched;
+    return {modeMatched.end() - static_cast<std::ptrdiff_t>(n), modeMatched.end()};
+  };
+  const auto since = [&modeMatched](int64_t cutoff) {
     std::vector<core::SessionRecord> out;
     for (const auto& s : modeMatched) {
-      if (s.startedAtMs >= cutoff) {
-        out.push_back(s);
-      }
+      if (s.startedAtMs >= cutoff) out.push_back(s);
     }
     return out;
+  };
+  const QDateTime now = QDateTime::currentDateTime();
+  switch (settings_.statsRange) {
+    case core::StatsRange::All: return modeMatched;
+    case core::StatsRange::Today: return since(QDateTime(now.date(), QTime(0, 0)).toMSecsSinceEpoch());
+    case core::StatsRange::Last7Days: return since(now.toMSecsSinceEpoch() - 7LL * 86400000LL);
+    case core::StatsRange::Last30Days: return since(now.toMSecsSinceEpoch() - 30LL * 86400000LL);
+    case core::StatsRange::Last10Sessions: return lastN(10);
+    case core::StatsRange::Last30Sessions: return lastN(30);
   }
   return modeMatched;
 }
 
 void StatsView::rebuildFilteredViews() {
   const auto filtered = filterSessions();
-  if (filterCountLabel_) {
-    filterCountLabel_->setText(QStringLiteral("共 %1 组").arg(filtered.size()));
-  }
-  if (resetFilterBtn_) {
-    resetFilterBtn_->setVisible(settings_.range != "all" || settings_.statsMode != "all");
-  }
   const bool isUnfiltered = (filtered.size() == allSessions_.size());
   cachedAgg_ = isUnfiltered ? globalAgg_ : core::MetricsEngine::aggregate(filtered);
   cachedImp_ = isUnfiltered ? globalImpact_ : core::MetricsEngine::computeImpact(filtered);
   cachedFiltered_ = filtered;
+  repopulateViews();
+}
 
+void StatsView::repopulateViews() {
+  // No history at all: one unified first-run page instead of six empty tabs.
+  if (allSessions_.empty()) {
+    rootStack_->setCurrentIndex(1);
+    const auto& pal = ThemeManager::instance().palette();
+    firstRunTitle_->setText(L("Your stats will appear here", "这里会显示你的统计"));
+    QString dots;
+    for (int i = 0; i < core::kColdSessions; ++i) dots += QStringLiteral("○");
+    firstRunProgress_->setText(QStringLiteral("<span style='color:%1;font-size:18px;letter-spacing:4px;'>%2</span>"
+                                              "<br><span style='color:%3;font-size:12px;'>%4</span>")
+                                   .arg(pal.accent.name(), dots, pal.textMuted.name(),
+                                        L("0 of %1 calibration rounds", "已完成 0 / %1 组校准").arg(core::kColdSessions)));
+    firstRunBody_->setText(L("Type three short calibration rounds and WeakKey will reveal the letters, bigrams and "
+                             "error types that cost you the most time.",
+                             "先完成 3 组简短的校准练习，WeakKey 就会揭示最耗时间的字母、组合和错误类型。"));
+    // Reserve the wrapped height explicitly (stylesheet fonts arrive after the cached size hint).
+    firstRunBody_->ensurePolished();
+    firstRunBody_->setMinimumHeight(
+        QFontMetrics(firstRunBody_->font())
+            .boundingRect(QRect(0, 0, firstRunBody_->width(), 10000), Qt::TextWordWrap | Qt::AlignCenter,
+                          firstRunBody_->text())
+            .height() + 4);
+    return;
+  }
+  rootStack_->setCurrentIndex(0);
+  if (filterCountLabel_) {
+    filterCountLabel_->setText(sessionsText(static_cast<long long>(cachedFiltered_.size())));
+  }
+  if (resetFilterBtn_) {
+    resetFilterBtn_->setVisible(settings_.statsRange != core::StatsRange::All || settings_.statsMode != "all");
+  }
   populateOverviewTab(cachedFiltered_, cachedAgg_, cachedImp_);
   populateTrendTab(cachedFiltered_);
   populateLettersTab(cachedAgg_, cachedImp_);
@@ -945,6 +1082,16 @@ void StatsView::rebuildFilteredViews() {
 }
 
 void StatsView::restyleForTheme() {
+  if (trendHelpIcon_) {
+    const auto& pal = ThemeManager::instance().palette();
+    trendHelpIcon_->setStyleSheet(QStringLiteral("QLabel#trendHelpIcon { border: 1px solid %1; border-radius: 9px; color: %2;"
+                                                 " font-size: 11px; font-weight: 700; background: transparent; }")
+                                      .arg(pal.borderStrong.name(), pal.textMuted.name()));
+  }
+  if (allSessions_.empty()) {
+    repopulateViews();
+    return;
+  }
   // Only views that bake palette colours into rich text / item brushes are re-rendered,
   // from the cached filtered snapshot. No aggregation or impact model is recomputed.
   populateOverviewTab(cachedFiltered_, cachedAgg_, cachedImp_);
@@ -966,6 +1113,16 @@ void StatsView::positionMatrixCorner() {
     return;
   }
   const int fw = confusionMatrixTable_->frameWidth();
+  // The corner caption sets the row-header width so "typed → / expected ↓" never clips.
+  {
+    QFont cf = matrixCornerLabel_->font();
+    cf.setPixelSize(10);
+    const QFontMetrics fm(cf);
+    int textW = 0;
+    for (const auto& line : matrixCornerLabel_->text().split(QLatin1Char('\n'))) textW = std::max(textW, fm.horizontalAdvance(line));
+    confusionMatrixTable_->verticalHeader()->setMinimumWidth(std::max(48, textW + 14));
+    confusionMatrixTable_->horizontalHeader()->setMinimumHeight(std::max(36, 2 * fm.height() + 8));
+  }
   const int w = confusionMatrixTable_->verticalHeader()->isVisible() ? confusionMatrixTable_->verticalHeader()->width() : 0;
   const int h = confusionMatrixTable_->horizontalHeader()->height();
   const auto& pal = ThemeManager::instance().palette();
@@ -1005,11 +1162,11 @@ bool StatsView::eventFilter(QObject* watched, QEvent* event) {
       return false;
     }
     QMenu menu(this);
-    QAction* replayAct = menu.addAction(QStringLiteral("回放这一组"));
-    QAction* drillAct = menu.addAction(QStringLiteral("错词短训"));
+    QAction* replayAct = menu.addAction(L("Replay this round", "回放这一组"));
+    QAction* drillAct = menu.addAction(L("Drill misses", "错词短训"));
     drillAct->setEnabled(recordDrillBtn_->isEnabled());
     menu.addSeparator();
-    QAction* delAct = menu.addAction(QStringLiteral("删除记录…"));
+    QAction* delAct = menu.addAction(L("Delete round…", "删除记录…"));
     QAction* chosen = menu.exec(ce->globalPos());
     if (chosen == replayAct) {
       emit replaySessionRequested(id);
@@ -1048,7 +1205,8 @@ void StatsView::updateRecordActions() {
   }
   recordReplayBtn_->setEnabled(!id.isEmpty());
   recordDrillBtn_->setEnabled(!id.isEmpty() && hasDrill);
-  recordDrillBtn_->setToolTip(!id.isEmpty() && !hasDrill ? QStringLiteral("本组无明显错慢词") : QString());
+  recordDrillBtn_->setToolTip(!id.isEmpty() && !hasDrill ? L("No clear missed or slow words in this round", "本组无明显错慢词")
+                                                         : QString());
   recordDeleteBtn_->setEnabled(!id.isEmpty());
 }
 
@@ -1070,15 +1228,14 @@ void StatsView::confirmDeleteRecord(const QString& recId) {
   }
   QMessageBox box(this);
   box.setIcon(QMessageBox::Warning);
-  box.setWindowTitle(QStringLiteral("删除练习记录"));
-  box.setText(QStringLiteral("确定删除这组练习记录吗？"));
+  box.setWindowTitle(L("Delete round", "删除练习记录"));
+  box.setText(L("Delete this practice round?", "确定删除这组练习记录吗？"));
   box.setInformativeText(
-      QStringLiteral("%1 · %2 · %3 WPM · 准确率 %4\n删除后无法恢复。")
+      L("%1 · %2 · %3 WPM · accuracy %4\nThis can't be undone.", "%1 · %2 · %3 WPM · 准确率 %4\n删除后无法恢复。")
           .arg(QDateTime::fromMSecsSinceEpoch(rec->startedAtMs).toString(QStringLiteral("yyyy-MM-dd HH:mm")),
-               QString::fromStdString(core::modeDisplayName(rec->mode)), QString::number(m.wpm, 'f', 1),
-               fmtPct(m.acc)));
-  QPushButton* cancelBtn = box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
-  QPushButton* confirmBtn = box.addButton(QStringLiteral("确认删除"), QMessageBox::DestructiveRole);
+               fmt::mode(rec->mode), QString::number(m.wpm, 'f', 1), fmtPct(m.acc)));
+  QPushButton* cancelBtn = box.addButton(L("Cancel", "取消"), QMessageBox::RejectRole);
+  QPushButton* confirmBtn = box.addButton(L("Delete", "确认删除"), QMessageBox::DestructiveRole);
   confirmBtn->setProperty("variant", QStringLiteral("danger"));
   repolishWidget(confirmBtn);
   box.setDefaultButton(cancelBtn);
@@ -1096,16 +1253,18 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
                                     const core::AggregateStats& agg,
                                     const core::ImpactModel& imp) {
   const auto& pal = ThemeManager::instance().palette();
+  overviewTiles_[0]->setTitle(L("Avg WPM", "平均 WPM"));
+  overviewTiles_[1]->setTitle(L("Accuracy", "平均准确率"));
+  overviewTiles_[2]->setTitle(L("Rounds", "练习组数"));
+  overviewTiles_[3]->setTitle(T("metric.rhythm_iqr"), L("Spread of keystroke intervals (IQR) — lower is steadier",
+                                                        "击键间隔的稳健波动（IQR），越低越稳"));
+  overviewTiles_[4]->setTitle(L("In-word time", "词内均值"), L("Average time per letter inside words, and the extra pause at word starts",
+                                                             "词内字母的平均耗时，以及词首额外停顿"));
   if (filtered.empty()) {
-    if (allSessions_.empty()) {
-      emptyTitle_->setText(QStringLiteral("还没有练习记录"));
-      emptyBody_->setText(QStringLiteral("先打几组字母练习：前 3 组用常用词收集你的数据，之后这里会显示最拖慢你的字母、组合和错误类型。"));
-      emptyActionBtn_->setText(QStringLiteral("开始练习"));
-    } else {
-      emptyTitle_->setText(QStringLiteral("这个范围内没有记录"));
-      emptyBody_->setText(QStringLiteral("当前的时间范围和模式筛选下没有练习记录，可以放宽筛选再看。"));
-      emptyActionBtn_->setText(QStringLiteral("重置筛选"));
-    }
+    emptyTitle_->setText(L("No rounds in this range", "这个范围内没有记录"));
+    emptyBody_->setText(L("Nothing matches the current range and mode — widen the filters to see more.",
+                          "当前的时间范围和模式筛选下没有练习记录，可以放宽筛选再看。"));
+    emptyActionBtn_->setText(L("Reset filters", "重置筛选"));
     overviewStack_->setCurrentIndex(1);
     return;
   }
@@ -1119,6 +1278,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   double sumRhy = 0.0;
   double sumHes = 0.0;
   int count = 0;
+  std::vector<const core::SessionSummary*> probes;  // chronological probe rounds
 
   for (const auto& s : filtered) {
     auto it = summaries_.find(s.id);
@@ -1132,6 +1292,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     sumRhy += m.rhythmIqr;
     sumHes += static_cast<double>(m.hesitations);
     ++count;
+    if (core::trainingPolicy(s).contributesProbe && m.probeWpm && m.probeAcc && m.probeChars >= 20) probes.push_back(&m);
   }
 
   const double avgWpm = count > 0 ? sumWpm / count : 0.0;
@@ -1143,8 +1304,8 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
                                   : QStringLiteral("—");
 
   // Focus status across all history
-  const auto fsl = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, allSessions_, globalImpact_);
-  const auto fsb = core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, allSessions_, globalImpact_);
+  const auto fsl = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, allSessions_, globalImpact_, historyCache_);
+  const auto fsb = core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, allSessions_, globalImpact_, historyCache_);
 
   auto renderFocusGroup = [&pal](const QString& label, const QString& typeStr,
                                  const std::map<std::string, core::FocusItemStatus>& fs) {
@@ -1169,12 +1330,13 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
                      ThemeManager::monoCss()));
       }
       if (!chips.isEmpty()) {
-        rows.push_back(QStringLiteral("<tr><td width='76' valign='top'>%1</td><td>%2</td></tr>")
+        rows.push_back(QStringLiteral("<tr><td width='86' valign='top'>%1</td><td>%2</td></tr>")
                            .arg(focusStatePillHtml(st, pal), chips.join(QStringLiteral("&nbsp;&nbsp;"))));
       }
     }
     if (rows.isEmpty()) {
-      return QStringLiteral("<div><b>%1</b><div class='muted'>还没有练过这个模式的重点</div></div>").arg(label);
+      return QStringLiteral("<div><b>%1</b><div class='muted'>%2</div></div>")
+          .arg(label, L("No focus practiced in this mode yet", "还没有练过这个模式的重点"));
     }
     return QStringLiteral("<div><b>%1</b><table class='mini'>%2</table></div>").arg(label, rows.join(QString()));
   };
@@ -1186,7 +1348,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   auto renderBottlenecks = [&pal](const QString& typeStr, const std::vector<core::RankedImpact>& items,
                                   const std::map<std::string, core::FocusItemStatus>& fs) {
     if (items.empty()) {
-      return QStringLiteral("<div class='muted'>数据还不够</div>");
+      return QStringLiteral("<div class='muted'>%1</div>").arg(L("Not enough data yet", "数据还不够"));
     }
     QString html = QStringLiteral("<table class='mini'>");
     const size_t n = std::min<size_t>(5, items.size());
@@ -1198,12 +1360,12 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
         pill = QStringLiteral(" ") + focusStatePillHtml(fit->second.status, pal);
       }
       html += QStringLiteral(
-                  "<tr><td><a href='detail:%1:%2' style=\"font-family:%7;font-weight:700;color:%3;text-decoration:none;\">%2</a>%4</td>"
-                  "<td align='right'>综合多 %5 ms · 每千词 %6 s</td></tr>")
-                  .arg(typeStr, htmlEsc(kq), pal.accent.name(), pill)
-                  .arg(std::round(it.excess), 0, 'f', 0)
-                  .arg(it.impact / 1000.0, 0, 'f', 1)
-                  .arg(ThemeManager::monoCss());
+                  "<tr><td><a href='detail:%1:%2' style=\"font-family:%6;font-weight:700;color:%3;text-decoration:none;\">%2</a>%4</td>"
+                  "<td align='right'>%5</td></tr>")
+                  .arg(typeStr, htmlEsc(kq), pal.accent.name(), pill,
+                       L("+%1 ms · %2", "综合多 %1 ms · %2").arg(std::round(it.excess), 0, 'f', 0)
+                           .arg(fmt::secondsPerThousand(it.impact / 1000.0)),
+                       ThemeManager::monoCss());
     }
     html += QStringLiteral("</table>");
     return html;
@@ -1216,31 +1378,67 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   for (const auto& [k, c] : kinds) totalErrs += c;
   QString errHtml;
   if (kinds.empty() || totalErrs == 0) {
-    errHtml = QStringLiteral("<div class='muted'>没有错误记录</div>");
+    errHtml = QStringLiteral("<div class='muted'>%1</div>").arg(L("No misses recorded", "没有错误记录"));
   } else {
     errHtml = QStringLiteral("<table class='mini'>");
     const size_t n = std::min<size_t>(5, kinds.size());
     for (size_t i = 0; i < n; ++i) {
-      errHtml += QStringLiteral("<tr><td>%1</td><td align='right'>%2 次 · %3%</td></tr>")
-                     .arg(htmlEsc(QString::fromStdString(core::errorKindDisplayName(kinds[i].first))))
-                     .arg(kinds[i].second)
+      errHtml += QStringLiteral("<tr><td>%1</td><td align='right'>%2 · %3%</td></tr>")
+                     .arg(htmlEsc(fmt::errorKind(kinds[i].first)), timesText(kinds[i].second))
                      .arg(std::round(100.0 * kinds[i].second / totalErrs), 0, 'f', 0);
     }
     errHtml += QStringLiteral("</table>");
   }
 
+  // Progress card: earliest vs latest probe rounds (random common words only = fair comparison).
+  QString progressHtml;
+  if (probes.size() >= 4) {
+    const std::size_t k = std::min<std::size_t>(5, probes.size() / 2);
+    double w0 = 0, a0 = 0, w1 = 0, a1 = 0;
+    for (std::size_t i = 0; i < k; ++i) {
+      w0 += *probes[i]->probeWpm;
+      a0 += *probes[i]->probeAcc;
+      w1 += *probes[probes.size() - 1 - i]->probeWpm;
+      a1 += *probes[probes.size() - 1 - i]->probeAcc;
+    }
+    w0 /= static_cast<double>(k);
+    w1 /= static_cast<double>(k);
+    a0 /= static_cast<double>(k);
+    a1 /= static_cast<double>(k);
+    const auto delta = [&pal](double d, const QString& text) {
+      const QColor c = d > 0.0 ? pal.ok : (d < 0.0 ? pal.err : pal.textMuted);
+      return QStringLiteral("<span style='color:%1;font-weight:600;'>%2</span>").arg(c.name(), text);
+    };
+    const double dw = w1 - w0;
+    const double da = (a1 - a0) * 100.0;
+    progressHtml = QStringLiteral(
+                       "<table width='100%' cellspacing='8' cellpadding='0'><tr><td class='card'><h3>%1</h3>"
+                       "<table width='100%' cellspacing='0' cellpadding='2'><tr>"
+                       "<td width='50%'><span style='font-size:20px;font-weight:700;'>%2 → %3</span> WPM &nbsp;%4</td>"
+                       "<td width='50%'><span style='font-size:20px;font-weight:700;'>%5 → %6</span> &nbsp;%7</td>"
+                       "</tr></table><div class='muted' style='margin-top:4px;'>%8</div></td></tr></table>")
+                       .arg(L("Progress", "进步对比"))
+                       .arg(std::round(w0), 0, 'f', 0)
+                       .arg(std::round(w1), 0, 'f', 0)
+                       .arg(delta(dw, QStringLiteral("%1%2").arg(dw >= 0 ? QStringLiteral("+") : QString()).arg(dw, 0, 'f', 1)))
+                       .arg(fmtPct(a0), fmtPct(a1),
+                            delta(da, L("%1%2 pts", "%1%2 个百分点").arg(da >= 0 ? QStringLiteral("+") : QString()).arg(da, 0, 'f', 1)),
+                            L("First %1 vs latest %1 probe rounds (random common words only)",
+                              "最早 %1 组 vs 最近 %1 组探针（只算随机常用词部分）").arg(k));
+  }
+
   overviewTiles_[0]->setValue(QString::number(avgWpm, 'f', 1));
-  overviewTiles_[0]->setSubtitle(QStringLiteral("最好一组 %1").arg(std::round(bestWpm), 0, 'f', 0));
+  overviewTiles_[0]->setSubtitle(L("best %1", "最好一组 %1").arg(std::round(bestWpm), 0, 'f', 0));
   overviewTiles_[1]->setValue(fmtPct(avgAcc),
                               core::isAccOk(avgAcc, settings_.targetAcc) ? MetricTile::Tone::Ok : MetricTile::Tone::Normal);
-  overviewTiles_[1]->setSubtitle(QStringLiteral("目标 %1%").arg(settings_.targetAcc));
+  overviewTiles_[1]->setSubtitle(L("target %1%", "目标 %1%").arg(settings_.targetAcc));
   overviewTiles_[2]->setValue(QString::number(filtered.size()));
   overviewTiles_[2]->setSubtitle(fmtDuration(totalDurMs));
   overviewTiles_[3]->setValue(QStringLiteral("%1%").arg(std::round(avgRhy * 100.0), 0, 'f', 0));
-  overviewTiles_[3]->setSubtitle(QStringLiteral("平均卡顿 %1 处/组").arg(avgHes, 0, 'f', 1));
+  overviewTiles_[3]->setSubtitle(L("%1 hesitations / round", "平均卡顿 %1 处/组").arg(avgHes, 0, 'f', 1));
   overviewTiles_[4]->setValue(agg.meanLat > 0.0 ? QStringLiteral("%1 ms").arg(std::round(agg.meanLat), 0, 'f', 0)
                                                 : QStringLiteral("—"));
-  overviewTiles_[4]->setSubtitle(QStringLiteral("词首多停 %1").arg(startGapStr));
+  overviewTiles_[4]->setSubtitle(L("word start %1", "词首多停 %1").arg(startGapStr));
 
   const QString html = QStringLiteral(
       "<style>"
@@ -1252,22 +1450,25 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       "table.mini td { padding:5px 2px; border-top:1px solid %3; font-size:12px; }"
       "a.lnk { color:%5; text-decoration:none; font-size:12px; }"
       "</style>"
+      "%11"
       "<table width='100%' cellspacing='8' cellpadding='0'><tr>"
-      "<td class='card'><h3>攻破进度</h3>"
+      "<td class='card'><h3>%12</h3>"
       "<table width='100%' cellspacing='10' cellpadding='0'><tr>"
       "<td width='50%' valign='top'>%6</td><td width='50%' valign='top'>%7</td>"
       "</tr></table></td></tr></table>"
       "<table width='100%' cellspacing='8' cellpadding='0'><tr>"
-      "<td width='34%' valign='top' class='card'><h3>最该练的字母</h3>%8<div style='margin-top:8px;'><a class='lnk' href='tab:letters'>看全部字母 →</a></div></td>"
-      "<td width='34%' valign='top' class='card'><h3>最该练的组合</h3>%9<div style='margin-top:8px;'><a class='lnk' href='tab:bigrams'>看全部组合 →</a></div></td>"
-      "<td width='32%' valign='top' class='card'><h3>最近错误分布</h3>%10<div style='margin-top:8px;'><a class='lnk' href='tab:errors'>看错误类型 →</a></div></td>"
+      "<td width='34%' valign='top' class='card'><h3>%13</h3>%8<div style='margin-top:8px;'><a class='lnk' href='tab:letters'>%14</a></div></td>"
+      "<td width='34%' valign='top' class='card'><h3>%15</h3>%9<div style='margin-top:8px;'><a class='lnk' href='tab:bigrams'>%16</a></div></td>"
+      "<td width='32%' valign='top' class='card'><h3>%17</h3>%10<div style='margin-top:8px;'><a class='lnk' href='tab:errors'>%18</a></div></td>"
       "</tr></table>")
       .arg(pal.text.name(), pal.surface.name(), pal.border.name(), pal.textMuted.name(), pal.accent.name())
-      .arg(renderFocusGroup(QStringLiteral("字母练习"), QStringLiteral("letter"), fsl))
-      .arg(renderFocusGroup(QStringLiteral("组合练习"), QStringLiteral("bigram"), fsb))
+      .arg(renderFocusGroup(fmt::mode(core::Mode::Letter), QStringLiteral("letter"), fsl))
+      .arg(renderFocusGroup(fmt::mode(core::Mode::Bigram), QStringLiteral("bigram"), fsb))
       .arg(renderBottlenecks(QStringLiteral("letter"), topLetters, fsl))
       .arg(renderBottlenecks(QStringLiteral("bigram"), topBigrams, fsb))
-      .arg(errHtml);
+      .arg(errHtml, progressHtml, L("Focus progress", "攻破进度"), L("Letters to work on", "最该练的字母"),
+           L("All letters →", "看全部字母 →"), L("Bigrams to work on", "最该练的组合"), L("All bigrams →", "看全部组合 →"),
+           L("Error mix", "最近错误分布"), L("Error types →", "看错误类型 →"));
 
   overviewBrowser_->setHtml(html);
 }
@@ -1289,6 +1490,9 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
       tp.probeAccPct = *it->second.probeAcc * 100.0;
     }
     tp.hesitations = it->second.hesitations;
+    if (it->second.startLat && it->second.inLat && it->second.startN >= 5) {
+      tp.wordInitialMs = *it->second.startLat - *it->second.inLat;
+    }
     tp.keys = it->second.keys;
     tp.errors = it->second.errors;
     if (!s.focus.empty()) {
@@ -1300,7 +1504,7 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
       tp.focusSummary = focusList.join(QLatin1Char(' '));
     }
     tp.paceWpm = s.pace;
-    tp.modeLabel = QString::fromStdString(core::modeDisplayName(s.mode));
+    tp.modeLabel = fmt::mode(s.mode);
     tp.drill = s.drill;
     pts.push_back(std::move(tp));
   }
@@ -1309,7 +1513,7 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
   trendChart_->setMetric(metric);
   if (metric == TrendChartWidget::Metric::Accuracy) {
     trendChart_->setTargetLine(static_cast<double>(settings_.targetAcc),
-                               QStringLiteral("目标 %1%").arg(settings_.targetAcc));
+                               L("Target %1%", "目标 %1%").arg(settings_.targetAcc));
   } else {
     trendChart_->setTargetLine(std::nullopt);
   }
@@ -1371,18 +1575,17 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
       sd.sampleN = rd.n;
       sd.isFocus = hotSet.count(ks) > 0;
       sd.isManual = rd.manual;
-      sd.categoryLabel = QString::fromStdString(core::KeyboardLayout::fingerName(ch));
-      sd.detailHint = QStringLiteral("%1 次 · 出错 %2%3 · 每千词可省 %4 s")
-                          .arg(rd.n)
-                          .arg(fmtPct(rd.err))
-                          .arg(exErr >= 2.0 ? QStringLiteral(" (+%1ms)").arg(std::round(exErr), 0, 'f', 0) : QString())
-                          .arg(rd.impSec, 0, 'f', 1);
+      sd.categoryLabel = fmt::fingerForKey(static_cast<unsigned char>(ch), settings_.layout);
+      sd.detailHint = L("%1 · %2 errors%3 · %4", "%1 · 出错 %2%3 · %4")
+                          .arg(timesText(rd.n), fmtPct(rd.err),
+                               exErr >= 2.0 ? QStringLiteral(" (+%1ms)").arg(std::round(exErr), 0, 'f', 0) : QString(),
+                               fmt::secondsPerThousand(rd.impSec));
       scatterData.push_back(std::move(sd));
     }
   }
 
-  letterScatter_->setData(scatterData,
-                          QStringLiteral("字母：比同类慢多少 (ms，平滑) × 出错率 · 单击切换专练 · 长按查看详情"));
+  letterScatter_->setData(scatterData, L("Letters: slower than similar keys (ms, smoothed) × error rate",
+                                         "字母：比同类慢多少 (ms，平滑) × 出错率"));
 
   const int sortCol = letterTable_->property("savedSortCol").isValid()
                           ? letterTable_->property("savedSortCol").toInt()
@@ -1397,9 +1600,9 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
     letterTable_->clear();
     letterTable_->setColumnCount(9);
     letterTable_->setHorizontalHeaderLabels(
-        {QStringLiteral("字母"), QStringLiteral("次数"), QStringLiteral("词内耗时"),
-         QStringLiteral("比同类耗时"), QStringLiteral("出错率"), QStringLiteral("词首耗时"),
-         QStringLiteral("每千词可省"), QStringLiteral("趋势"), QStringLiteral("状态")});
+        {L("Letter", "字母"), L("Count", "次数"), L("In-word", "词内耗时"), L("vs similar", "比同类耗时"),
+         L("Errors", "出错率"), T("metric.word_initial"), T("metric.saved_per_1k"), L("Trend", "趋势"),
+         L("Status", "状态")});
     letterTable_->setRowCount(static_cast<int>(rows.size()));
 
     for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
@@ -1427,8 +1630,7 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
       letterTable_->setItem(
           r, 6, new NumericTableItem(QStringLiteral("%1 s").arg(rd.impSec, 0, 'f', 1), rd.impSec));
       letterTable_->setItem(r, 7, NumericTableItem::makeText(rd.trend.isEmpty() ? QStringLiteral("—") : rd.trend));
-      letterTable_->setItem(
-          r, 8, NumericTableItem::makeText(rd.manual ? QStringLiteral("已专练") : QString()));
+      letterTable_->setItem(r, 8, NumericTableItem::makeText(rd.manual ? T("focus.manual") : QString()));
     }
 
     letterTable_->setSortingEnabled(true);
@@ -1466,7 +1668,7 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
     if (st.n < minN || bk.size() < 2) continue;
     RowData rd;
     rd.key = bk;
-    rd.cat = core::KeyboardLayout::bigramCategory(bk[0], bk[1]);
+    rd.cat = core::KeyboardLayout::bigramCategory(bk[0], bk[1], settings_.layout);
     rd.n = st.n;
     rd.lat = st.meanLat();
     rd.err = st.errRate();
@@ -1480,6 +1682,7 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
       }
       rd.exErr = it->second.exErr;
       rd.impSec = it->second.impact / 1000.0;
+      if (!it->second.categoryWeights.empty()) rd.cat = it->second.cat;  // dominant category across layouts
     }
     rows.push_back(std::move(rd));
   }
@@ -1507,17 +1710,15 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
     sd.sampleN = rd.n;
     sd.isFocus = hotSet.count(rd.key) > 0;
     sd.isManual = rd.manual;
-    sd.categoryLabel = QString::fromStdString(core::categoryDisplayName(rd.cat));
-    sd.detailHint = QStringLiteral("%1 次 · 出错 %2%3 · 每千词可省 %4 s")
-                        .arg(rd.n)
-                        .arg(fmtPct(rd.err))
-                        .arg(rd.exErr >= 2.0 ? QStringLiteral(" (+%1ms)").arg(std::round(rd.exErr), 0, 'f', 0) : QString())
-                        .arg(rd.impSec, 0, 'f', 1);
+    sd.categoryLabel = fmt::category(rd.cat);
+    sd.detailHint = L("%1 · %2 errors%3 · %4", "%1 · 出错 %2%3 · %4")
+                        .arg(timesText(rd.n), fmtPct(rd.err),
+                             rd.exErr >= 2.0 ? QStringLiteral(" (+%1ms)").arg(std::round(rd.exErr), 0, 'f', 0) : QString(),
+                             fmt::secondsPerThousand(rd.impSec));
     scatterData.push_back(std::move(sd));
   }
 
-  bigramScatter_->setData(scatterData,
-                          QStringLiteral("组合：影响前 40 项（样本 ≥ %1 次）· 单击切换专练 · 长按查看详情").arg(minN));
+  bigramScatter_->setData(scatterData, L("Bigrams: top 40 by impact (≥ %1 samples)", "组合：影响前 40 项（样本 ≥ %1 次）").arg(minN));
 
   const int sortCol = bigramTable_->property("savedSortCol").isValid()
                           ? bigramTable_->property("savedSortCol").toInt()
@@ -1532,9 +1733,8 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
     bigramTable_->clear();
     bigramTable_->setColumnCount(9);
     bigramTable_->setHorizontalHeaderLabels(
-        {QStringLiteral("组合"), QStringLiteral("类型"), QStringLiteral("次数"),
-         QStringLiteral("耗时"), QStringLiteral("比同类耗时"), QStringLiteral("出错率"),
-         QStringLiteral("每千词可省"), QStringLiteral("趋势"), QStringLiteral("状态")});
+        {L("Bigram", "组合"), L("Type", "类型"), L("Count", "次数"), L("Time", "耗时"), L("vs similar", "比同类耗时"),
+         L("Errors", "出错率"), T("metric.saved_per_1k"), L("Trend", "趋势"), L("Status", "状态")});
     bigramTable_->setRowCount(static_cast<int>(rows.size()));
 
     for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
@@ -1545,8 +1745,7 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
       kItem->setFont(ThemeManager::monoFont(13, QFont::Bold));
 
       bigramTable_->setItem(r, 0, kItem);
-      bigramTable_->setItem(
-          r, 1, NumericTableItem::makeText(QString::fromStdString(core::categoryDisplayName(rd.cat))));
+      bigramTable_->setItem(r, 1, NumericTableItem::makeText(fmt::category(rd.cat)));
       bigramTable_->setItem(r, 2, new NumericTableItem(QString::number(rd.n), static_cast<double>(rd.n)));
       bigramTable_->setItem(
           r, 3,
@@ -1560,8 +1759,7 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
       bigramTable_->setItem(
           r, 6, new NumericTableItem(QStringLiteral("%1 s").arg(rd.impSec, 0, 'f', 1), rd.impSec));
       bigramTable_->setItem(r, 7, NumericTableItem::makeText(rd.trend.isEmpty() ? QStringLiteral("—") : rd.trend));
-      bigramTable_->setItem(
-          r, 8, NumericTableItem::makeText(rd.manual ? QStringLiteral("已专练") : QString()));
+      bigramTable_->setItem(r, 8, NumericTableItem::makeText(rd.manual ? T("focus.manual") : QString()));
     }
 
     bigramTable_->setSortingEnabled(true);
@@ -1572,6 +1770,7 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
 
 void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
   const auto& pal = ThemeManager::instance().palette();
+  const auto layoutId = settings_.layout;
 
   // 1. Error kinds summary
   std::vector<std::pair<core::ErrorKind, int>> kinds(agg.errorKinds.begin(), agg.errorKinds.end());
@@ -1586,42 +1785,40 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
                             ".cnt{white-space:nowrap;text-align:right;padding-right:16px;}"
                             ".muted{color:%3;font-size:12px;line-height:1.45;}"
                             ".ex{color:%3;font-size:11px;margin-top:3px;font-family:%5;}</style>"
-                            "<div class='muted' style='margin-bottom:6px;'>共 %4 次首次出错，按打错键与前后字母关系自动分类</div>")
-                            .arg(pal.text.name(), pal.border.name(), pal.textMuted.name())
-                            .arg(totalErr)
+                            "<div class='muted' style='margin-bottom:6px;'>%4</div>")
+                            .arg(pal.text.name(), pal.border.name(), pal.textMuted.name(),
+                                 L("%1 first-try misses, classified by how the wrong key relates to its neighbours",
+                                   "共 %1 次首次出错，按打错键与前后字母关系自动分类").arg(totalErr))
                             .arg(ThemeManager::monoCss());
 
   if (kinds.empty() || totalErr == 0) {
-    summaryHtml += QStringLiteral("<div class='muted'>当前筛选范围内没有错误记录。</div>");
+    summaryHtml += QStringLiteral("<div class='muted'>%1</div>").arg(L("No misses in the current range.", "当前筛选范围内没有错误记录。"));
   } else {
     summaryHtml += QStringLiteral("<table>");
     for (const auto& [kind, cnt] : kinds) {
       QStringList exList;
       if (auto it = agg.errorExamples.find(kind); it != agg.errorExamples.end()) {
-        for (const auto& ex : it->second) exList.push_back(htmlEsc(QString::fromStdString(ex)));
+        for (const auto& ex : it->second) exList.push_back(htmlEsc(fmt::errorExample(ex)));
       }
-      const QString exDiv = exList.isEmpty()
-                                ? QString()
-                                : QStringLiteral("<div class='ex'>例：%1</div>")
-                                      .arg(exList.join(QStringLiteral("，")));
+      const QString exDiv = exList.isEmpty() ? QString()
+                                             : QStringLiteral("<div class='ex'>%1 %2</div>")
+                                                   .arg(L("e.g.", "例："), exList.join(L(", ", "，")));
       summaryHtml += QStringLiteral(
-                         "<tr><td width='135'><b>%1</b></td>"
-                         "<td width='105' class='cnt'>%2 次 · %3%</td>"
+                         "<tr><td width='170'><b>%1</b></td>"
+                         "<td width='120' class='cnt'>%2 · %3%</td>"
                          "<td class='muted'>%4%5</td></tr>")
-                         .arg(htmlEsc(QString::fromStdString(core::errorKindDisplayName(kind))))
-                         .arg(cnt)
+                         .arg(htmlEsc(fmt::errorKind(kind)), timesText(cnt))
                          .arg(std::round(100.0 * cnt / totalErr), 0, 'f', 0)
-                         .arg(htmlEsc(QString::fromStdString(core::errorKindTip(kind))))
-                         .arg(exDiv);
+                         .arg(htmlEsc(fmt::errorKindTip(kind)), exDiv);
     }
     summaryHtml += QStringLiteral("</table>");
   }
   errorsSummaryBrowser_->setHtml(summaryHtml);
 
-  // 2. Confusion matrix (Top 12 targets x Top 10 typed + "其他")
+  // 2. Confusion matrix (Top 12 targets x Top 10 typed + "other")
   struct ConfEntry {
     char target;
-    char typed;
+    char32_t typed;
     int count;
     std::optional<core::ConfusionMeta> meta;
   };
@@ -1630,12 +1827,7 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
   int maxCell = 1;
 
   for (const auto& [k, cnt] : agg.confusions) {
-    const auto sep = k.find('>');
-    if (sep == std::string::npos || sep == 0 || sep + 1 >= k.size()) continue;
-    ConfEntry ce;
-    ce.target = k[0];
-    ce.typed = k[sep + 1];
-    ce.count = cnt;
+    ConfEntry ce{k.target, k.typed, cnt, std::nullopt};
     if (auto mit = agg.confMeta.find(k); mit != agg.confMeta.end()) ce.meta = mit->second;
     confList.push_back(ce);
     byTarget[ce.target] += cnt;
@@ -1649,17 +1841,17 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
   std::set<char> topTargetSet;
   for (const auto& [ch, _] : targetVec) topTargetSet.insert(ch);
 
-  std::map<char, int> byTyped;
+  std::map<char32_t, int> byTyped;
   for (const auto& ce : confList) {
     if (topTargetSet.count(ce.target)) {
       byTyped[ce.typed] += ce.count;
     }
   }
-  std::vector<std::pair<char, int>> typedVec(byTyped.begin(), byTyped.end());
+  std::vector<std::pair<char32_t, int>> typedVec(byTyped.begin(), byTyped.end());
   std::sort(typedVec.begin(), typedVec.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
 
-  std::vector<char> topCols;
-  std::set<char> extraCols;
+  std::vector<char32_t> topCols;
+  std::set<char32_t> extraCols;
   for (size_t i = 0; i < typedVec.size(); ++i) {
     if (i < 10) {
       topCols.push_back(typedVec[i].first);
@@ -1669,20 +1861,17 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
   }
   std::sort(topCols.begin(), topCols.end());
   const bool hasOther = !extraCols.empty();
+  const auto glyph = [](char32_t c) { return c == U' ' ? QStringLiteral("␣") : fmt::visibleChar(c); };
 
   confusionMatrixTable_->clear();
   confusionMatrixTable_->setRowCount(static_cast<int>(targetVec.size()));
   confusionMatrixTable_->setColumnCount(static_cast<int>(topCols.size()) + (hasOther ? 1 : 0));
 
   QStringList rowHeaders;
-  for (const auto& [ch, _] : targetVec) {
-    rowHeaders.push_back(ch == ' ' ? QStringLiteral("␣") : QString(QChar(ch)));
-  }
+  for (const auto& [ch, _] : targetVec) rowHeaders.push_back(glyph(static_cast<unsigned char>(ch)));
   QStringList colHeaders;
-  for (char ch : topCols) {
-    colHeaders.push_back(ch == ' ' ? QStringLiteral("␣") : QString(QChar(ch)));
-  }
-  if (hasOther) colHeaders.push_back(QStringLiteral("其他"));
+  for (char32_t ch : topCols) colHeaders.push_back(glyph(ch));
+  if (hasOther) colHeaders.push_back(L("Other", "其他"));
 
   confusionMatrixTable_->verticalHeader()->setVisible(true);
   confusionMatrixTable_->setVerticalHeaderLabels(rowHeaders);
@@ -1690,8 +1879,9 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
 
   for (int r = 0; r < static_cast<int>(targetVec.size()); ++r) {
     const char targetCh = targetVec[static_cast<size_t>(r)].first;
+    const char32_t target32 = static_cast<unsigned char>(targetCh);
     for (int c = 0; c < static_cast<int>(topCols.size()); ++c) {
-      const char typedCh = topCols[static_cast<size_t>(c)];
+      const char32_t typedCh = topCols[static_cast<size_t>(c)];
       const auto it = std::find_if(confList.begin(), confList.end(), [&](const ConfEntry& ce) {
         return ce.target == targetCh && ce.typed == typedCh;
       });
@@ -1705,14 +1895,10 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
         const QColor blended = ThemeManager::blendOver(fg, pal.surface);
         item->setBackground(blended);
         item->setData(kMatrixBgRole, blended);
-        const QString rel = QString::fromStdString(
-            core::KeyboardLayout::relationDescription(targetCh, typedCh, it->meta));
-        item->setToolTip(
-            QStringLiteral("应打 %1 → 实打 %2：%3 次%4")
-                .arg(QString::fromStdString(core::KeyboardLayout::visibleChar(targetCh)),
-                     QString::fromStdString(core::KeyboardLayout::visibleChar(typedCh)))
-                .arg(it->count)
-                .arg(rel.isEmpty() ? QString() : QStringLiteral("（%1）").arg(rel)));
+        const QString rel = fmt::relationForPair(target32, typedCh, layoutId, it->meta);
+        item->setToolTip(L("Expected %1 → typed %2: %3%4", "应打 %1 → 实打 %2：%3%4")
+                             .arg(fmt::visibleChar(target32), fmt::visibleChar(typedCh), timesText(it->count),
+                                  rel.isEmpty() ? QString() : L(" (%1)", "（%1）").arg(rel)));
       }
       confusionMatrixTable_->setItem(r, c, item);
     }
@@ -1723,9 +1909,7 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
       for (const auto& ce : confList) {
         if (ce.target == targetCh && extraCols.count(ce.typed)) {
           otherSum += ce.count;
-          details.push_back(QStringLiteral("%1(%2)")
-                                .arg(QString::fromStdString(core::KeyboardLayout::visibleChar(ce.typed)))
-                                .arg(ce.count));
+          details.push_back(QStringLiteral("%1(%2)").arg(fmt::visibleChar(ce.typed)).arg(ce.count));
         }
       }
       auto* item = new QTableWidgetItem();
@@ -1738,7 +1922,7 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
         const QColor blended = ThemeManager::blendOver(fg, pal.surface);
         item->setBackground(blended);
         item->setData(kMatrixBgRole, blended);
-        item->setToolTip(QStringLiteral("其他误按共 %1 次：%2").arg(otherSum).arg(details.join(QStringLiteral("、"))));
+        item->setToolTip(L("Other keys, %1 in total: %2", "其他误按共 %1 次：%2").arg(otherSum).arg(details.join(L(", ", "、"))));
       }
       confusionMatrixTable_->setItem(r, static_cast<int>(topCols.size()), item);
     }
@@ -1753,19 +1937,16 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
   confusionPairsTable_->clear();
   confusionPairsTable_->setColumnCount(3);
   confusionPairsTable_->setHorizontalHeaderLabels(
-      {QStringLiteral("应打 → 实际"), QStringLiteral("次数"), QStringLiteral("关系")});
+      {L("Expected → typed", "应打 → 实际"), L("Count", "次数"), L("Relation", "关系")});
   confusionPairsTable_->setRowCount(pairCount);
 
   for (int i = 0; i < pairCount; ++i) {
     const auto& ce = confList[static_cast<size_t>(i)];
-    const QString pairTxt = QStringLiteral("%1 → %2")
-                                .arg(QString::fromStdString(core::KeyboardLayout::visibleChar(ce.target)),
-                                     QString::fromStdString(core::KeyboardLayout::visibleChar(ce.typed)));
-    const QString rel = QString::fromStdString(
-        core::KeyboardLayout::relationDescription(ce.target, ce.typed, ce.meta));
+    const char32_t target32 = static_cast<unsigned char>(ce.target);
+    const QString pairTxt = QStringLiteral("%1 → %2").arg(fmt::visibleChar(target32), fmt::visibleChar(ce.typed));
     confusionPairsTable_->setItem(i, 0, new QTableWidgetItem(pairTxt));
     confusionPairsTable_->setItem(i, 1, new QTableWidgetItem(QString::number(ce.count)));
-    confusionPairsTable_->setItem(i, 2, new QTableWidgetItem(rel));
+    confusionPairsTable_->setItem(i, 2, new QTableWidgetItem(fmt::relationForPair(target32, ce.typed, layoutId, ce.meta)));
   }
   confusionPairsTable_->resizeColumnsToContents();
 }
@@ -1786,9 +1967,8 @@ void StatsView::populateRecordsTab(const std::vector<core::SessionRecord>& filte
   recordsTable_->clear();
   recordsTable_->setColumnCount(7);
   recordsTable_->setHorizontalHeaderLabels(
-      {QStringLiteral("模式"), QStringLiteral("时间"), QStringLiteral("重点"),
-       QStringLiteral("WPM"), QStringLiteral("准确率"), QStringLiteral("节奏波动 / 卡顿"),
-       QStringLiteral("标签")});
+      {L("Mode", "模式"), L("Time", "时间"), L("Focus", "重点"), QStringLiteral("WPM"), L("Accuracy", "准确率"),
+       L("Rhythm / hesitations", "节奏波动 / 卡顿"), L("Tag", "标签")});
   recordsTable_->setRowCount(pageRows);
 
   int highlightedRow = -1;
@@ -1809,13 +1989,15 @@ void StatsView::populateRecordsTab(const std::vector<core::SessionRecord>& filte
     for (const auto& f : rec.focus) focusList.push_back(QString::fromStdString(f));
 
     QString tag;
-    if (rec.drill) tag = QStringLiteral("错词短训");
-    else if (rec.cold) tag = QStringLiteral("冷启动");
-    else if (rec.manual) tag = QStringLiteral("手动重点");
+    if (rec.drill) tag = L("Drill", "错词短训");
+    else if (rec.cold) tag = L("Calibration", "校准");
+    else if (rec.manual) tag = T("focus.manual");
+    else if (rec.mode == core::Mode::Custom) tag = L("Not in model", "不计入模型");
 
-    auto* modeItem = new QTableWidgetItem(QString::fromStdString(core::modeDisplayName(rec.mode)));
+    auto* modeItem = new QTableWidgetItem(fmt::mode(rec.mode));
     modeItem->setData(kRecordIdRole, recId);
-    modeItem->setData(kRecordHasDrillRole, !core::MetricsEngine::extractDrillWords(rec, m).empty());
+    modeItem->setData(kRecordHasDrillRole,
+                      rec.mode != core::Mode::Custom && !core::MetricsEngine::extractDrillWords(rec, m).empty());
     recordsTable_->setItem(r, 0, modeItem);
     recordsTable_->setItem(r, 1, new QTableWidgetItem(fmtTimestamp(rec.startedAtMs)));
     auto* focusItem = new QTableWidgetItem(focusList.isEmpty() ? QStringLiteral("—") : focusList.join(QLatin1Char(' ')));
@@ -1827,13 +2009,13 @@ void StatsView::populateRecordsTab(const std::vector<core::SessionRecord>& filte
     recordsTable_->setItem(r, 4, new QTableWidgetItem(fmtPct(m.acc)));
     recordsTable_->setItem(
         r, 5,
-        new QTableWidgetItem(QStringLiteral("%1% · %2 处")
+        new QTableWidgetItem(L("%1% · %2", "%1% · %2 处")
                                  .arg(std::round(m.rhythmIqr * 100.0), 0, 'f', 0)
                                  .arg(m.hesitations)));
     recordsTable_->setItem(r, 6, new QTableWidgetItem(tag));
     for (int c = 0; c < 7; ++c) {
       if (auto* item = recordsTable_->item(r, c)) {
-        item->setToolTip(QStringLiteral("双击回放 · 右键：回放 / 错词短训 / 删除"));
+        item->setToolTip(L("Double-click to replay · right-click: replay / drill / delete", "双击回放 · 右键：回放 / 错词短训 / 删除"));
       }
     }
     recordsTable_->setRowHeight(r, 32);
@@ -1860,8 +2042,10 @@ void StatsView::populateRecordsTab(const std::vector<core::SessionRecord>& filte
     recordsTable_->selectRow(selectedRow);
   }
 
-  recordsPageLabel_->setText(
-      QStringLiteral("第 %1 / %2 页（共 %3 组）").arg(recordsPage_ + 1).arg(totalPages).arg(total));
+  recordsPageLabel_->setText(L("Page %1 of %2 (%3)", "第 %1 / %2 页（共 %3）")
+                                 .arg(recordsPage_ + 1)
+                                 .arg(totalPages)
+                                 .arg(sessionsText(total)));
   recordsPrevBtn_->setEnabled(recordsPage_ > 0);
   recordsNextBtn_->setEnabled(recordsPage_ + 1 < totalPages);
   updateRecordActions();

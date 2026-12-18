@@ -1,9 +1,12 @@
 #pragma once
 
 #include "core/types.hpp"
+#include "core/session_generator.hpp"
 #include "core/typing_controller.hpp"
 
 #include <QWidget>
+#include <functional>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -16,8 +19,13 @@ class QStackedWidget;
 class QTextBrowser;
 class QTimer;
 
+namespace weakkey::core {
+class HistoryCache;
+}
+
 namespace weakkey::ui {
 
+class ThinProgressBar;
 class TypingCanvasWidget;
 class KeyboardHeatmapWidget;
 class MetricTile;
@@ -34,6 +42,15 @@ class PracticeView : public QWidget {
                              const core::AggregateStats& agg,
                              const core::ImpactModel& impact);
   void startFreshSession(bool sameText = false);
+  // Shared with MainWindow; synced against the same history snapshot passed to refreshHistoryContext().
+  void setHistoryCache(core::HistoryCache* cache) { historyCache_ = cache; }
+  // Text for Mode::Custom (memory only). Applies from the next round.
+  void setCustomTextRequest(const core::CustomTextRequest& request);
+  const core::CustomTextRequest& customTextRequest() const { return customRequest_; }
+  void setKeyboardDimmed(bool dimmed);
+  // Re-renders every visible string in the current language without touching the typing state,
+  // timers or replay position.
+  void retranslateUi();
   void startDrillForRecord(const core::SessionRecord& record, const core::SessionSummary& summary);
   void focusTypingArea();
 
@@ -48,6 +65,13 @@ class PracticeView : public QWidget {
   void sessionCompleted(const core::SessionRecord& record);
   void openDetailRequested(bool isLetter, const QString& key);
   void openStatsRequested();
+  void openStatsTabRequested(int tabIndex);
+  void clearManualFocusRequested(core::Mode mode);
+  void switchModeRequested(core::Mode mode);
+  void editCustomTextRequested();
+  // A Custom Text round finished: shown on the result page but never persisted automatically.
+  void customSessionFinished(const core::SessionRecord& record);
+  void saveCustomSessionRequested(const core::SessionRecord& record);
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -78,12 +102,16 @@ class PracticeView : public QWidget {
   void updateKeyboardVisibility();
   void updateKeyboardFit();
   void updateTypingHint();
-  void showPendingSettingsHint(const QString& message);
+  void showPendingSettingsHint(std::function<QString()> message);
   void hidePendingSettingsHint();
   void syncCapsLockFromSystem();
   void showImeWarning();
   void completeSession();
   void fitSummaryBrowser();
+  void updateProgressBar();
+  void renderRevealCard(const core::SessionRecord& rec);
+  int calibrationRoundsDone() const;
+  QString imeSwitchHint() const;
 
   core::AppSettings settings_;
   std::vector<core::SessionRecord> sessions_;
@@ -91,6 +119,12 @@ class PracticeView : public QWidget {
   core::AggregateStats agg_;
   core::ImpactModel impact_;
   core::TypingController controller_;
+  core::HistoryCache* historyCache_ = nullptr;
+  core::CustomTextRequest customRequest_;
+  bool kbDimmed_ = false;
+  bool customSaved_ = false;
+  std::function<QString()> pendingHintText_;
+  core::SessionState lastHintState_ = core::SessionState::Ready;
 
   std::optional<core::SessionRecord> lastCompletedRecord_;
   std::optional<core::SessionSummary> lastCompletedSummary_;
@@ -103,6 +137,17 @@ class PracticeView : public QWidget {
   bool imeComposing_ = false;
   bool kbCollapsedForSpace_ = false;
 
+  ThinProgressBar* progressBar_ = nullptr;
+  QPushButton* backToAutoBtn_ = nullptr;
+  QPushButton* editTextBtn_ = nullptr;
+  QPushButton* pendingStartBtn_ = nullptr;
+  QPushButton* pendingCloseBtn_ = nullptr;
+  QFrame* revealCard_ = nullptr;
+  QLabel* revealTitle_ = nullptr;
+  QLabel* revealBody_ = nullptr;
+  QPushButton* revealStartBtn_ = nullptr;
+  QPushButton* revealWhyBtn_ = nullptr;
+  QPushButton* saveCustomBtn_ = nullptr;
   QLabel* statusLabel_ = nullptr;
   QLabel* liveStatsLabel_ = nullptr;
   QWidget* focusChipBar_ = nullptr;

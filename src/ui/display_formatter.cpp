@@ -1,0 +1,216 @@
+#include "ui/display_formatter.hpp"
+
+#include "core/keyboard_layout.hpp"
+#include "ui/i18n.hpp"
+
+#include <cmath>
+
+namespace weakkey::ui::fmt {
+
+QString mode(core::Mode m) {
+  switch (m) {
+    case core::Mode::Letter: return T("mode.letter");
+    case core::Mode::Bigram: return T("mode.bigram");
+    case core::Mode::Test: return T("mode.test");
+    case core::Mode::Custom: return T("mode.custom");
+  }
+  return {};
+}
+
+QString finger(core::Finger f) {
+  switch (f) {
+    case core::Finger::LeftPinky: return L("Left pinky", "左手小指");
+    case core::Finger::LeftRing: return L("Left ring", "左手无名指");
+    case core::Finger::LeftMiddle: return L("Left middle", "左手中指");
+    case core::Finger::LeftIndex: return L("Left index", "左手食指");
+    case core::Finger::RightIndex: return L("Right index", "右手食指");
+    case core::Finger::RightMiddle: return L("Right middle", "右手中指");
+    case core::Finger::RightRing: return L("Right ring", "右手无名指");
+    case core::Finger::RightPinky: return L("Right pinky", "右手小指");
+  }
+  return {};
+}
+
+QString hand(core::Hand h) {
+  return h == core::Hand::Left ? L("Left hand", "左手") : L("Right hand", "右手");
+}
+
+QString fingerForKey(char32_t key, core::KeyboardLayoutId layoutId) {
+  if (key == U' ') return L("Thumb", "拇指");
+  if (const auto f = core::KeyboardLayout::finger(key, layoutId)) return finger(*f);
+  return {};
+}
+
+QString relation(core::KeyRelation r) {
+  switch (r) {
+    case core::KeyRelation::Unknown: return {};
+    case core::KeyRelation::Space: return L("Space timing", "空格节奏");
+    case core::KeyRelation::SameKey: return L("Same key", "同一键");
+    case core::KeyRelation::SameFinger: return L("Same finger", "同一手指");
+    case core::KeyRelation::Adjacent: return L("Adjacent key", "相邻键");
+    case core::KeyRelation::SameHand: return L("Same hand", "同一只手");
+    case core::KeyRelation::CrossHand: return L("Cross-hand", "左右手混淆");
+  }
+  return {};
+}
+
+QString relationForPair(char32_t target, char32_t typed, core::KeyboardLayoutId layoutId,
+                        const std::optional<core::ConfusionMeta>& meta) {
+  QString text = relation(core::KeyboardLayout::relation(target, typed, layoutId));
+  if (meta && meta->n > 0 && static_cast<double>(meta->ahead) / meta->n >= 0.5) {
+    const QString ahead = L("mostly typed early", "多为抢打");
+    text = text.isEmpty() ? ahead : text + QStringLiteral(" · ") + ahead;
+  }
+  return text;
+}
+
+QString errorKind(core::ErrorKind k) {
+  switch (k) {
+    case core::ErrorKind::Ahead: return T("err.ahead");
+    case core::ErrorKind::Repeat: return T("err.repeat");
+    case core::ErrorKind::SameFinger: return T("err.samefinger");
+    case core::ErrorKind::Adjacent: return T("err.adjacent");
+    case core::ErrorKind::SameHand: return T("err.samehand");
+    case core::ErrorKind::CrossHand: return T("err.crosshand");
+    case core::ErrorKind::Other: return T("err.other");
+  }
+  return {};
+}
+
+QString errorKindTip(core::ErrorKind k) {
+  switch (k) {
+    case core::ErrorKind::Ahead:
+      return L("The next letter landed first. Slow down and keep an even rhythm, one key at a time.",
+               "手指顺序没对齐：后一个字母先落下了。放慢、按节奏一个一个打。");
+    case core::ErrorKind::Repeat:
+      return L("The previous key was pressed again, common when repeating the same rhythm.",
+               "上一个键又按了一次，常见于连打相同节奏时。");
+    case core::ErrorKind::SameFinger:
+      return L("The same finger hit the wrong row (e.g. o vs l). Practice that finger's reach.",
+               "同一根手指负责的上下排键按错，比如 o 和 l。练这根手指的伸缩。");
+    case core::ErrorKind::Adjacent:
+      return L("A neighbouring key was hit; aim for the key centre.", "按到了旁边的键，键位不够准。");
+    case core::ErrorKind::SameHand:
+      return L("Right hand, wrong finger.", "同一只手但用错了手指。");
+    case core::ErrorKind::CrossHand:
+      return L("The other hand fired first, common in alternating-hand pairs.",
+               "另一只手的键先按了，常见于两手交替的组合。");
+    case core::ErrorKind::Other:
+      return L("Doesn't fit the categories above.", "不属于以上几类。");
+  }
+  return {};
+}
+
+QString category(core::BigramCategory c) {
+  switch (c) {
+    case core::BigramCategory::SameKey: return T("cat.same");
+    case core::BigramCategory::SameFinger: return T("cat.finger");
+    case core::BigramCategory::SameHand: return T("cat.hand");
+    case core::BigramCategory::Alternate: return T("cat.alt");
+  }
+  return {};
+}
+
+QString layout(core::KeyboardLayoutId id) {
+  switch (id) {
+    case core::KeyboardLayoutId::QwertyUs: return T("layout.qwerty");
+    case core::KeyboardLayoutId::Colemak: return T("layout.colemak");
+    case core::KeyboardLayoutId::ColemakDh: return T("layout.colemak_dh");
+    case core::KeyboardLayoutId::Dvorak: return T("layout.dvorak");
+  }
+  return {};
+}
+
+QString statsRange(core::StatsRange r) {
+  switch (r) {
+    case core::StatsRange::All: return T("filter.all");
+    case core::StatsRange::Today: return T("filter.today");
+    case core::StatsRange::Last7Days: return T("filter.last_7_days");
+    case core::StatsRange::Last30Days: return T("filter.last_30_days");
+    case core::StatsRange::Last10Sessions: return T("filter.last_10_sessions");
+    case core::StatsRange::Last30Sessions: return T("filter.last_30_sessions");
+  }
+  return {};
+}
+
+QString focusState(core::FocusState s) {
+  switch (s) {
+    case core::FocusState::Active: return T("focus.active");
+    case core::FocusState::Done: return T("focus.done");
+    case core::FocusState::Rest: return T("focus.rest");
+    case core::FocusState::Past: return T("focus.past");
+  }
+  return {};
+}
+
+QString focusExplanation(const core::FocusExplanation& why) {
+  QStringList parts;
+  if (why.manual) parts << T("focus.manual");
+  if (why.latencyDeltaMs && std::abs(*why.latencyDeltaMs) >= 1.0) {
+    const double d = *why.latencyDeltaMs;
+    parts << (d >= 0 ? L("%1 ms slower than similar keys", "比同类慢 %1 ms")
+                     : L("%1 ms faster than similar keys", "比同类快 %1 ms"))
+                 .arg(std::lround(std::abs(d)));
+  }
+  if (why.errorCostMs >= 1.0) {
+    parts << L("errors cost +%1 ms", "出错折合 +%1 ms").arg(std::lround(why.errorCostMs));
+  }
+  if (why.secondsPerThousandWords) {
+    parts << secondsPerThousand(*why.secondsPerThousandWords);
+  }
+  if (why.consecutiveSessions > 1) {
+    parts << L("in focus for %1 rounds", "已连续练 %1 组").arg(why.consecutiveSessions);
+  }
+  return parts.join(QStringLiteral(" · "));
+}
+
+QString errorExample(const core::ErrorExample& ex) {
+  const QString word = QString::fromStdString(ex.word);
+  const QString pair = QStringLiteral("%1 → %2").arg(visibleChar(static_cast<unsigned char>(ex.target)),
+                                                      visibleChar(ex.typed));
+  return word.isEmpty() ? pair : QStringLiteral("%1 (%2)").arg(word, pair);
+}
+
+QString backupError(storage::BackupErrorCode code, const QString& param) {
+  using C = storage::BackupErrorCode;
+  switch (code) {
+    case C::None: return {};
+    case C::FileReadFailure: return L("Couldn't read the file.", "无法读取文件。");
+    case C::InvalidJson:
+      return param.isEmpty() ? L("The file isn't valid JSON.", "文件不是有效的 JSON。")
+                             : L("The file isn't valid JSON (%1).", "文件不是有效的 JSON（%1）。").arg(param);
+    case C::InvalidEnvelope:
+      return L("Not a WeakKey backup: field “%1” is missing or invalid.", "不是 WeakKey 备份：字段「%1」缺失或格式不对。")
+          .arg(param);
+    case C::UnsupportedApp:
+      return L("This backup was made by another app (%1).", "这是其他应用生成的备份（%1）。").arg(param);
+    case C::UnsupportedVersion:
+      return L("Backup version %1 isn't supported by this release.", "当前版本不支持备份格式版本 %1。").arg(param);
+    case C::SummaryFile:
+      return L("This is an analysis summary, not a full backup. Choose a full backup JSON.",
+               "这是分析摘要文件，不是完整备份。请选择完整备份 JSON。");
+    case C::InvalidPreferences: return L("The backup's preferences block is invalid.", "备份中的偏好设置格式不对。");
+    case C::NoValidSessions: return L("No valid practice sessions in this file.", "文件中没有有效的练习记录。");
+    case C::FileTooLarge:
+      return L("The file is too large (limit %1 bytes).", "文件过大（上限 %1 字节）。").arg(param);
+    case C::TooManySessions: return L("Too many sessions (limit %1).", "练习组数过多（上限 %1）。").arg(param);
+    case C::TooManyEvents: return L("Too many keystrokes (limit %1).", "击键数过多（上限 %1）。").arg(param);
+    case C::StorageFailure:
+      return L("Couldn't write to the local database: %1", "写入本地数据库失败：%1").arg(param);
+  }
+  return {};
+}
+
+QString visibleChar(char32_t c) {
+  if (c == U' ') return L("Space", "空格");
+  if (c == U'\b') return QStringLiteral("⌫");
+  if (c == 0) return {};
+  if (!core::isUnicodeScalar(c)) return QStringLiteral("?");
+  return QString::fromStdString(core::utf8FromCodepoint(c));
+}
+
+QString secondsPerThousand(double seconds) {
+  return QStringLiteral("%1 %2").arg(seconds, 0, 'f', 1).arg(T("metric.saved_per_1k"));
+}
+
+} // namespace weakkey::ui::fmt

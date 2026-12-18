@@ -17,6 +17,10 @@ class QTabWidget;
 class QTableWidget;
 class QTextBrowser;
 
+namespace weakkey::core {
+class HistoryCache;
+}
+
 namespace weakkey::ui {
 
 class MetricTile;
@@ -38,13 +42,18 @@ class StatsView : public QWidget {
   std::vector<core::SessionRecord> activeFilteredSessions() const;
   void setCurrentTab(int index);
   int currentTab() const;
+  // Shared cache; only ever synced against the full (unfiltered) history.
+  void setHistoryCache(core::HistoryCache* cache) { historyCache_ = cache; }
+  void setDemoMode(bool demo);
+  void retranslateUi();
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
 
  signals:
-  void filterSettingsChanged(const QString& range, const QString& statsMode,
+  void filterSettingsChanged(core::StatsRange range, const QString& statsMode,
                              const QString& statsTab, int minBigramN);
+  void exploreDemoRequested();
   void settingsChanged(const core::AppSettings& settings);
   void openDetailRequested(bool isLetter, const QString& key, const QStringList& nearbyKeys);
   void toggleManualFocusRequested(bool isLetter, const QString& key);
@@ -57,6 +66,7 @@ class StatsView : public QWidget {
  private:
   void setupUi();
   void rebuildFilteredViews();
+  void repopulateViews();
   void populateOverviewTab(const std::vector<core::SessionRecord>& filtered,
                            const core::AggregateStats& agg,
                            const core::ImpactModel& imp);
@@ -75,6 +85,8 @@ class StatsView : public QWidget {
   std::vector<core::SessionRecord> filterSessions() const;
 
   core::AppSettings settings_;
+  core::HistoryCache* historyCache_ = nullptr;
+  bool demoMode_ = false;
   std::vector<core::SessionRecord> allSessions_;
   std::unordered_map<std::string, core::SessionSummary> summaries_;
   core::AggregateStats globalAgg_;
@@ -89,6 +101,21 @@ class StatsView : public QWidget {
   static constexpr int kRecordsPerPage = 15;
   QString highlightedSessionId_;
 
+  QStackedWidget* rootStack_ = nullptr;
+  QLabel* firstRunTitle_ = nullptr;
+  QLabel* firstRunBody_ = nullptr;
+  QLabel* firstRunProgress_ = nullptr;
+  QPushButton* firstRunStartBtn_ = nullptr;
+  QPushButton* firstRunDemoBtn_ = nullptr;
+  QLabel* rangeLabel_ = nullptr;
+  QLabel* modeLabel_ = nullptr;
+  QLabel* trendMetricLabel_ = nullptr;
+  QLabel* trendBasisLabel_ = nullptr;
+  QLabel* trendHelpIcon_ = nullptr;
+  QLabel* minBigramLabel_ = nullptr;
+  QLabel* matrixTitle_ = nullptr;
+  QLabel* pairsTitle_ = nullptr;
+  QLabel* recordsHint_ = nullptr;
   QComboBox* rangeCombo_ = nullptr;
   QComboBox* modeCombo_ = nullptr;
   QLabel* filterCountLabel_ = nullptr;

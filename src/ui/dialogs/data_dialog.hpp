@@ -5,6 +5,7 @@
 #include <QDialog>
 #include <QString>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -19,24 +20,30 @@ class DataDialog : public QDialog {
   Q_OBJECT
 
  public:
+  // Runs an import through the owner (ImportService on the active repository). Returns success
+  // and a user-facing message.
+  using Importer = std::function<bool(const QString& path, QString* message)>;
+
+  // dbPath: database file, or empty for an in-memory session (the path is then never shown).
   DataDialog(const core::AppSettings& settings, const QString& dbPath, QWidget* parent = nullptr);
+  void setImporter(Importer importer) { importer_ = std::move(importer); }
   void refreshSessions(const std::vector<core::SessionRecord>& sessions,
                        const std::unordered_map<std::string, core::SessionSummary>& summaries,
                        const core::AggregateStats& agg, const core::ImpactModel& impact,
                        std::unordered_set<std::string> unbackedPendingIds);
 
  signals:
-  void sessionsImported(const std::vector<core::SessionRecord>& imported, int64_t newBackupTs);
   void backupExported(int64_t backupTs, const std::unordered_set<std::string>& pendingIds);
 
  private:
   enum class Status { Ok, Error };
 
   void setupUi();
+  void retranslateUi();
   void refreshInfo();
   void refreshTheme();
-  void showStatus(Status status, const QString& message, const QString& exportPath = {});
-  void recomputeSnapshots();
+  // The message is a generator so a language switch can re-render it.
+  void showStatus(Status status, std::function<QString()> message, const QString& exportPath = {});
   void onImportBackup();
   void onExportBackup();
   void onExportSummary();
@@ -50,6 +57,8 @@ class DataDialog : public QDialog {
   core::ImpactModel impact_;
   QString dbPath_;
   QString exportPath_;
+  Importer importer_;
+  std::function<QString()> statusText_;
 
   QLabel* infoLabel_ = nullptr;
   QLabel* statusLabel_ = nullptr;
@@ -57,6 +66,13 @@ class DataDialog : public QDialog {
   QPushButton* exportSummaryBtn_ = nullptr;
   QPushButton* exportBackupBtn_ = nullptr;
   QPushButton* revealExportBtn_ = nullptr;
+  QPushButton* importBackupBtn_ = nullptr;
+  QPushButton* closeBtn_ = nullptr;
+  QLabel* titleLabel_ = nullptr;
+  QLabel* analysisTitle_ = nullptr;
+  QLabel* analysisDesc_ = nullptr;
+  QLabel* backupTitle_ = nullptr;
+  QLabel* backupDesc_ = nullptr;
 };
 
 } // namespace weakkey::ui

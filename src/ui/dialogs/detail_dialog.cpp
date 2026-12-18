@@ -2,6 +2,8 @@
 
 #include "core/adaptive_engine.hpp"
 #include "core/keyboard_layout.hpp"
+#include "ui/display_formatter.hpp"
+#include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
 #include "ui/widgets/mini_sparkline.hpp"
 
@@ -53,23 +55,26 @@ void applyVariant(QPushButton* btn, const QString& variant) {
 }
 
 QString focusStateBadge(core::FocusState st, const ThemePalette& pal) {
+  QColor bg;
+  QColor fg;
   switch (st) {
     case core::FocusState::Done:
-      return QStringLiteral(
-                 " <span style='background:%1;color:%2;padding:2px 7px;border-radius:10px;font-size:11px;'>已攻破</span>")
-          .arg(ThemeManager::blendOver(pal.okSoft, pal.surface).name(), pal.ok.name());
+      bg = ThemeManager::blendOver(pal.okSoft, pal.surface);
+      fg = pal.ok;
+      break;
     case core::FocusState::Rest:
-      return QStringLiteral(
-                 " <span style='background:%1;color:%2;padding:2px 7px;border-radius:10px;font-size:11px;'>休息中</span>")
-          .arg(ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.focus.name());
+      bg = ThemeManager::blendOver(pal.focusSoft, pal.surface);
+      fg = pal.focus;
+      break;
     case core::FocusState::Active:
-      return QStringLiteral(
-                 " <span style='background:%1;color:%2;padding:2px 7px;border-radius:10px;font-size:11px;'>正在攻</span>")
-          .arg(ThemeManager::blendOver(pal.accentSoft, pal.surface).name(), pal.accent.name());
+      bg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
+      fg = pal.accent;
+      break;
     case core::FocusState::Past:
       return {};
   }
-  return {};
+  return QStringLiteral(" <span style='background:%1;color:%2;padding:2px 7px;border-radius:10px;font-size:11px;'>%3</span>")
+      .arg(bg.name(), fg.name(), fmt::focusState(st));
 }
 
 } // namespace
@@ -96,6 +101,17 @@ DetailDialog::DetailDialog(bool isLetter,
 
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
           &DetailDialog::refreshTheme);
+  connect(&I18n::instance(), &I18n::languageChanged, this, &DetailDialog::retranslateUi);
+  retranslateUi();
+}
+
+void DetailDialog::retranslateUi() {
+  backBtn_->setText(L("← Back", "← 返回"));
+  backBtn_->setToolTip(L("Previous item (%1 / Backspace / mouse back button)", "返回上一项（%1 / Backspace / 鼠标侧键）")
+                           .arg(QKeySequence(QKeySequence::Back).toString(QKeySequence::NativeText)));
+  closeBtn_->setText(L("Close", "关闭"));
+  refreshNearby();
+  loadKey();
 }
 
 void DetailDialog::setupUi() {
@@ -110,7 +126,7 @@ void DetailDialog::setupUi() {
   auto* headerRow = new QHBoxLayout();
   headerRow->setSpacing(10);
 
-  backBtn_ = new QPushButton(QStringLiteral("← 返回"), this);
+  backBtn_ = new QPushButton(this);
   backBtn_->setCursor(Qt::PointingHandCursor);
   backBtn_->setProperty("variant", QStringLiteral("ghost"));
   backBtn_->hide();
@@ -124,10 +140,10 @@ void DetailDialog::setupUi() {
   focusToggleBtn_->setCursor(Qt::PointingHandCursor);
   headerRow->addWidget(focusToggleBtn_);
 
-  auto* closeBtn = new QPushButton(QStringLiteral("关闭"), this);
-  closeBtn->setAutoDefault(false);
-  closeBtn->setCursor(Qt::PointingHandCursor);
-  headerRow->addWidget(closeBtn);
+  closeBtn_ = new QPushButton(this);
+  closeBtn_->setAutoDefault(false);
+  closeBtn_->setCursor(Qt::PointingHandCursor);
+  headerRow->addWidget(closeBtn_);
   root->addLayout(headerRow);
 
   evictionNotice_ = new QLabel(this);
@@ -170,7 +186,7 @@ void DetailDialog::setupUi() {
   detailsBrowser_->setFrameShape(QFrame::NoFrame);
   root->addWidget(detailsBrowser_, 1);
 
-  connect(closeBtn, &QPushButton::clicked, this, &QDialog::accept);
+  connect(closeBtn_, &QPushButton::clicked, this, &QDialog::accept);
   connect(backBtn_, &QPushButton::clicked, this, [this]() { goBack(); });
 
   // Back-stack shortcuts: Backspace, Alt+← and the platform "Back" (⌘[ on macOS, Alt+← on Windows).
@@ -187,8 +203,6 @@ void DetailDialog::setupUi() {
     sc->setContext(Qt::WindowShortcut);
     connect(sc, &QShortcut::activated, this, [this]() { goBack(); });
   }
-  backBtn_->setToolTip(QStringLiteral("返回上一项（%1 / Backspace / 鼠标侧键）")
-                           .arg(QKeySequence(QKeySequence::Back).toString(QKeySequence::NativeText)));
   // Mouse side "back" button over the rich-text area (QTextBrowser would swallow it).
   detailsBrowser_->viewport()->installEventFilter(this);
   connect(focusToggleBtn_, &QPushButton::clicked, this, [this]() {
@@ -201,7 +215,7 @@ void DetailDialog::setupUi() {
     } else {
       manualList.push_back(keyStd);
       if (manualList.size() > kManualFocusCapacity) {
-        evictionNotice_->setText(QStringLiteral("已加入专练，已自动移出最早的「%1」")
+        evictionNotice_->setText(L("Pinned — the oldest pin “%1” was removed", "已加入专练，已自动移出最早的「%1」")
                                      .arg(QString::fromStdString(manualList.front())));
         manualList.erase(manualList.begin());
         evictionNotice_->show();
@@ -274,8 +288,8 @@ void DetailDialog::refreshFocusButton() {
   const auto& manualList = isLetter_ ? settings_.manualLetter : settings_.manualBigram;
   const std::string key = currentKey_.toStdString();
   const bool isManual = std::find(manualList.begin(), manualList.end(), key) != manualList.end();
-  focusToggleBtn_->setText((isManual ? QStringLiteral("已设专练 · 取消 (%1/%2)")
-                                    : QStringLiteral("加入专练 (%1/%2)"))
+  focusToggleBtn_->setText((isManual ? L("Pinned · Unpin (%1/%2)", "已设专练 · 取消 (%1/%2)")
+                                    : L("Pin for practice (%1/%2)", "加入专练 (%1/%2)"))
                                .arg(manualList.size())
                                .arg(kManualFocusCapacity));
   applyVariant(focusToggleBtn_, isManual ? QStringLiteral("primary") : QString());
@@ -294,7 +308,7 @@ void DetailDialog::refreshNearby() {
     return;
   }
 
-  auto* label = new QLabel(QStringLiteral("邻近重叠："), nearbyContainer_);
+  auto* label = new QLabel(L("Overlapping nearby:", "邻近重叠："), nearbyContainer_);
   label->setProperty("role", QStringLiteral("muted"));
   nearbyLayout_->addWidget(label);
   for (const QString& key : nearbyKeys_) {
@@ -337,16 +351,15 @@ void DetailDialog::loadKey() {
   const std::string keyStd = key.toStdString();
   const auto& pal = ThemeManager::instance().palette();
 
-  setWindowTitle(isLetter_ ? QStringLiteral("字母详情 · %1").arg(key)
-                           : QStringLiteral("组合详情 · %1").arg(key));
+  const auto layoutId = settings_.layout;
+  setWindowTitle((isLetter_ ? L("Letter · %1", "字母详情 · %1") : L("Bigram · %1", "组合详情 · %1")).arg(key));
 
   // Metadata badge
   QString metaBadge;
   if (isLetter_ && !keyStd.empty()) {
-    metaBadge = QString::fromStdString(core::KeyboardLayout::fingerName(keyStd[0]));
+    metaBadge = fmt::fingerForKey(static_cast<unsigned char>(keyStd[0]), layoutId);
   } else if (!isLetter_ && keyStd.size() >= 2) {
-    const auto cat = core::KeyboardLayout::bigramCategory(keyStd[0], keyStd[1]);
-    metaBadge = QString::fromStdString(core::categoryDisplayName(cat));
+    metaBadge = fmt::category(core::KeyboardLayout::bigramCategory(keyStd[0], keyStd[1], layoutId));
   }
 
   const core::Mode mode = isLetter_ ? core::Mode::Letter : core::Mode::Bigram;
@@ -367,7 +380,7 @@ void DetailDialog::loadKey() {
                pal.accent.name(),
                htmlEsc(key),
                pal.text.name(),
-               isLetter_ ? QStringLiteral("字母详情") : QStringLiteral("组合详情"),
+               isLetter_ ? L("Letter detail", "字母详情") : L("Bigram detail", "组合详情"),
                pal.textMuted.name(),
                htmlEsc(metaBadge),
                stBadge, ThemeManager::monoCss()));
@@ -430,19 +443,22 @@ void DetailDialog::loadKey() {
       QStringLiteral(
           "<table width='100%' cellspacing='0' cellpadding='4'><tr>"
           "<td width='20%'><div style='font-size:17px;font-weight:700;color:%1;'>%2</div>"
-          "<div style='font-size:11px;color:%3;'>样本次数</div></td>"
+          "<div style='font-size:11px;color:%3;'>%9</div></td>"
           "<td width='20%'><div style='font-size:17px;font-weight:700;color:%1;'>%4</div>"
-          "<div style='font-size:11px;color:%3;'>词内平均耗时</div></td>"
+          "<div style='font-size:11px;color:%3;'>%10</div></td>"
           "<td width='20%'><div style='font-size:17px;font-weight:700;color:%1;'>%5</div>"
-          "<div style='font-size:11px;color:%3;'>比同类耗时（平滑）</div></td>"
+          "<div style='font-size:11px;color:%3;'>%11</div></td>"
           "<td width='20%'><div style='font-size:17px;font-weight:700;color:%1;'>%6</div>"
-          "<div style='font-size:11px;color:%3;'>出错率%7</div></td>"
+          "<div style='font-size:11px;color:%3;'>%12%7</div></td>"
           "<td width='20%'><div style='font-size:17px;font-weight:700;color:%1;'>%8</div>"
-          "<div style='font-size:11px;color:%3;'>每千词可省</div></td>"
+          "<div style='font-size:11px;color:%3;'>%13</div></td>"
           "</tr></table>")
           .arg(pal.text.name())
           .arg(sampleN)
-          .arg(pal.textMuted.name(), latStr, exStr, errStr, errSub, impStr));
+          .arg(pal.textMuted.name(), latStr, exStr, errStr, errSub, impStr,
+               L("Samples", "样本次数"), L("Avg in-word time", "词内平均耗时"))
+          .arg(L("vs similar (smoothed)", "比同类耗时（平滑）"), L("Error rate", "出错率"),
+               L("Saved / 1k words", "每千词可省")));
 
   // Build item detail report & sparklines
   const auto report = core::MetricsEngine::buildItemDetail(sessions_, isLetter_, keyStd);
@@ -456,9 +472,9 @@ void DetailDialog::loadKey() {
     errSeries.push_back(pt.errRate * 100.0);
   }
 
-  latSpark_->setSeries(QStringLiteral("历次词内耗时变化"), latSeries, QStringLiteral("ms"),
+  latSpark_->setSeries(L("In-word time per round", "历次词内耗时变化"), latSeries, QStringLiteral("ms"),
                        pal.accent, expectedLat);
-  errSpark_->setSeries(QStringLiteral("历次出错率变化"), errSeries, QStringLiteral("%"),
+  errSpark_->setSeries(L("Error rate per round", "历次出错率变化"), errSeries, QStringLiteral("%"),
                        pal.err, std::nullopt);
 
   // Build rich HTML breakdown
@@ -478,16 +494,15 @@ void DetailDialog::loadKey() {
                    ThemeManager::monoCss());
 
   if (isLetter_) {
-    html += QStringLiteral("<h4>最拖慢「%1」的前接组合</h4>").arg(htmlEsc(key));
+    html += L("<h4>Bigrams leading into “%1” that cost the most</h4>", "<h4>最拖慢「%1」的前接组合</h4>").arg(htmlEsc(key));
     if (report.topSlowBigrams.empty()) {
-      html += QStringLiteral("<div class='muted'>样本不足</div>");
+      html += QStringLiteral("<div class='muted'>%1</div>").arg(L("Not enough samples", "样本不足"));
     } else {
       html += QStringLiteral("<table class='list'>");
       for (const auto& [bg, impactMs] : report.topSlowBigrams) {
         QString catStr;
         if (bg.size() >= 2) {
-          catStr = QString::fromStdString(
-              core::categoryDisplayName(core::KeyboardLayout::bigramCategory(bg[0], bg[1])));
+          catStr = fmt::category(core::KeyboardLayout::bigramCategory(bg[0], bg[1], layoutId));
         }
         std::optional<double> singleLat;
         QString extraInfo;
@@ -495,7 +510,7 @@ void DetailDialog::loadKey() {
         if (auto it = impact_.bigrams.find(bg); it != impact_.bigrams.end()) {
           singleLat = it->second.lat;
           if (it->second.latN > 0.0) {
-            extraInfo = QStringLiteral(" · 比同类 %1").arg(formatSignedMs(it->second.exLatSigned));
+            extraInfo = L(" · vs similar %1", " · 比同类 %1").arg(formatSignedMs(it->second.exLatSigned));
           }
           saveSec = it->second.impact / 1000.0;
         }
@@ -506,12 +521,12 @@ void DetailDialog::loadKey() {
         }
         QString errInfo;
         if (auto it = agg_.bigrams.find(bg); it != agg_.bigrams.end() && it->second.n > 0) {
-          errInfo = QStringLiteral(" · 错 %1%").arg(it->second.errRate() * 100.0, 0, 'f', 1);
+          errInfo = L(" · %1% errors", " · 错 %1%").arg(it->second.errRate() * 100.0, 0, 'f', 1);
         }
         const QString singleLatStr =
             singleLat ? QStringLiteral("%1 ms").arg(std::round(*singleLat), 0, 'f', 0)
                       : QStringLiteral("—");
-        const QString saveInfo = QStringLiteral(" · 每千词可省 %1 秒").arg(saveSec, 0, 'f', 1);
+        const QString saveInfo = QStringLiteral(" · ") + fmt::secondsPerThousand(saveSec);
         const QString bgQ = QString::fromStdString(bg);
         html += QStringLiteral(
                     "<tr><td><a href='bigram:%1'><span class='mono'>%2</span></a> "
@@ -525,79 +540,46 @@ void DetailDialog::loadKey() {
   }
 
   // Confusion pairs
-  html += QStringLiteral("<h4>常见错法</h4>");
+  html += QStringLiteral("<h4>%1</h4>").arg(L("Common slips", "常见错法"));
   if (report.confusions.empty() && report.topConfusions.empty()) {
-    html += QStringLiteral("<div class='muted'>暂无出错记录</div>");
+    html += QStringLiteral("<div class='muted'>%1</div>").arg(L("No misses recorded", "暂无出错记录"));
   } else if (!report.confusions.empty()) {
     html += QStringLiteral("<table class='list'>");
     for (const auto& entry : report.confusions) {
-      const QString leftLabel =
-          QStringLiteral("%1 → %2")
-              .arg(QString::fromStdString(core::KeyboardLayout::visibleChar(entry.expected)),
-                   QString::fromStdString(core::KeyboardLayout::visibleChar(entry.typed)));
-      const QString kindName = QString::fromStdString(core::errorKindDisplayName(entry.kind));
+      const QString leftLabel = QStringLiteral("%1 → %2").arg(fmt::visibleChar(static_cast<unsigned char>(entry.expected)),
+                                                              fmt::visibleChar(entry.typed));
+      const QString kindName = fmt::errorKind(entry.kind);
       const QString suffix = kindName.isEmpty() ? QString() : QStringLiteral(" · %1").arg(htmlEsc(kindName));
-      html += QStringLiteral("<tr><td class='mono'>%1</td><td class='right'>%2 次%3</td></tr>")
-                  .arg(htmlEsc(leftLabel))
-                  .arg(entry.count)
-                  .arg(suffix);
+      html += QStringLiteral("<tr><td class='mono'>%1</td><td class='right'>%2%3</td></tr>")
+                  .arg(htmlEsc(leftLabel), timesText(entry.count), suffix);
     }
     html += QStringLiteral("</table>");
   } else {
     html += QStringLiteral("<table class='list'>");
-    for (const auto& [typedStr, count] : report.topConfusions) {
-      // Entries are either a single typed char (expected char implied by the key) or an
-      // explicit "expected>typed" pair; both render as "expected → typed".
-      char expectedCh = '\0';
-      char typedCh = '\0';
-      if (const auto sep = typedStr.find('>'); sep != std::string::npos && sep > 0 && sep + 1 < typedStr.size()) {
-        expectedCh = typedStr[0];
-        typedCh = typedStr[sep + 1];
-      } else if (!typedStr.empty()) {
-        typedCh = typedStr[0];
-        if (isLetter_ && !keyStd.empty()) {
-          expectedCh = keyStd[0];
-        } else if (!isLetter_ && keyStd.size() >= 2) {
-          // Bigram errors land on its second key, except transpositions ("th" typed as "h…"),
-          // which are charged at the first key with the second key as the typed char.
-          expectedCh = (typedCh == keyStd[1]) ? keyStd[0] : keyStd[1];
-        }
-      }
-      QString leftLabel;
-      QString relStr;
-      if (expectedCh != '\0' && typedCh != '\0') {
-        const std::string ckKey = std::string(1, expectedCh) + ">" + std::string(1, typedCh);
-        std::optional<core::ConfusionMeta> meta;
-        if (auto it = agg_.confMeta.find(ckKey); it != agg_.confMeta.end()) {
-          meta = it->second;
-        }
-        relStr = QString::fromStdString(core::KeyboardLayout::relationDescription(expectedCh, typedCh, meta));
-        leftLabel = QStringLiteral("%1 → %2")
-                        .arg(QString::fromStdString(core::KeyboardLayout::visibleChar(expectedCh)),
-                             QString::fromStdString(core::KeyboardLayout::visibleChar(typedCh)));
-      } else {
-        leftLabel = QString::fromStdString(typedStr);
-      }
+    for (const auto& [ck, count] : report.topConfusions) {
+      std::optional<core::ConfusionMeta> meta;
+      if (auto it = agg_.confMeta.find(ck); it != agg_.confMeta.end()) meta = it->second;
+      const QString relStr = fmt::relationForPair(static_cast<unsigned char>(ck.target), ck.typed, layoutId, meta);
+      const QString leftLabel =
+          QStringLiteral("%1 → %2").arg(fmt::visibleChar(static_cast<unsigned char>(ck.target)), fmt::visibleChar(ck.typed));
       const QString relSuffix = relStr.isEmpty() ? QString() : QStringLiteral(" · %1").arg(htmlEsc(relStr));
-      html += QStringLiteral("<tr><td class='mono'>%1</td><td class='right'>%2 次%3</td></tr>")
-                  .arg(htmlEsc(leftLabel))
-                  .arg(count)
-                  .arg(relSuffix);
+      html += QStringLiteral("<tr><td class='mono'>%1</td><td class='right'>%2%3</td></tr>")
+                  .arg(htmlEsc(leftLabel), timesText(count), relSuffix);
     }
     html += QStringLiteral("</table>");
   }
 
   // Slow words
-  html += QStringLiteral("<h4>最慢 / 易错关联词</h4>");
+  html += QStringLiteral("<h4>%1</h4>").arg(L("Slowest / most error-prone words", "最慢 / 易错关联词"));
   if (report.topSlowWords.empty()) {
-    html += QStringLiteral("<div class='muted'>暂无关联词样本</div>");
+    html += QStringLiteral("<div class='muted'>%1</div>").arg(L("No related words yet", "暂无关联词样本"));
   } else {
     html += QStringLiteral("<table class='list'>");
     for (const auto& sw : report.topSlowWords) {
-      html += QStringLiteral("<tr><td class='mono'>%1</td><td class='right'>%2 ms · %3 次</td></tr>")
+      html += QStringLiteral("<tr><td class='mono'>%1</td><td class='right'>%2 ms · %3</td></tr>")
                   .arg(htmlEsc(QString::fromStdString(sw.word)))
                   .arg(std::round(sw.meanLatMs), 0, 'f', 0)
-                  .arg(sw.n);
+                  .arg(timesText(sw.n));
     }
     html += QStringLiteral("</table>");
   }

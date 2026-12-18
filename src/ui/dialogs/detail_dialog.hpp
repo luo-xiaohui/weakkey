@@ -46,6 +46,7 @@ class DetailDialog : public QDialog {
   };
 
   void setupUi();
+  void retranslateUi();
   void refreshTheme();
   void refreshFocusButton();
   void refreshNearby();
@@ -69,6 +70,7 @@ class DetailDialog : public QDialog {
   QTimer* evictionTimer_ = nullptr;
   QPushButton* backBtn_ = nullptr;
   QPushButton* focusToggleBtn_ = nullptr;
+  QPushButton* closeBtn_ = nullptr;
   QWidget* nearbyContainer_ = nullptr;
   QHBoxLayout* nearbyLayout_ = nullptr;
   MiniSparklineWidget* latSpark_ = nullptr;

@@ -1,23 +1,27 @@
 #pragma once
 
+#include "core/metrics_engine.hpp"
+#include "core/session_generator.hpp"
 #include "core/types.hpp"
 #include "storage/session_repository.hpp"
 
 #include <QMainWindow>
 #include <QPointer>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 class QAction;
+class QActionGroup;
 class QComboBox;
 class QFrame;
 class QLabel;
+class QMenu;
 class QPushButton;
 class QSpinBox;
 class QStackedWidget;
-class QMenu;
 class QTimer;
 
 namespace weakkey::ui {
@@ -30,52 +34,74 @@ class MainWindow : public QMainWindow {
   Q_OBJECT
 
  public:
+  // dbPath: SQLite file path, or empty for an in-memory database (never shown to users then).
   explicit MainWindow(std::unique_ptr<storage::ISessionRepository> repo,
                       const QString& dbPath,
                       QWidget* parent = nullptr);
 
-  void setStorageWarning(const QString& message);
+  // The requested SQLite file could not be opened; the app runs on an in-memory fallback.
+  void setDatabaseOpenFailure(const QString& error);
   void switchToStatsTab(int tabIndex);
   void switchToPracticeView();
   bool importBackupFile(const QString& filePath, QString* messageOut = nullptr);
   void openDetailDialogFor(bool isLetter, const QString& key, const QStringList& nearby = {});
 
+  // Demo Mode: synthetic history in a throw-away InMemorySessionRepository. Nothing reaches the
+  // real repository while it is active; leaving restores the real history and settings.
+  void enterDemoMode();
+  void exitDemoMode();
+  bool isDemoMode() const { return demoMode_; }
+  bool hasHistory() const { return !sessions_.empty(); }
+
  protected:
   void closeEvent(QCloseEvent* event) override;
+  void resizeEvent(QResizeEvent* event) override;
 
  private:
   void setupUi();
   void setupActionsAndMenus();
+  void retranslateUi();
   void restoreWindowState();
   void saveWindowState();
   void loadFromRepository();
   void recomputeDerivedStats();
   void syncToolbarControls();
   void updatePracticeControlsVisibility();
-  void updateBackupCountBadge();
+  void updateBackupIndicator();
+  void updateCompactToolbar();
   void openDisplayMenu();
   void openDataDialog();
   void refreshDataDialog();
   void showAboutDialog();
+  void openCustomTextDialog(bool fromModePicker);
+  void selectMode(core::Mode mode);
+  void setLanguage(int languageValue);
+  void setKeyboardVisual(int visual);  // 0 = show, 1 = dim, 2 = hide
+  int keyboardVisual() const;
   void onSessionCompleted(const core::SessionRecord& record);
   void onDeleteSession(const QString& sessionId);
   void onToggleManualFocus(bool isLetter, const QString& key, bool allowUndo);
   void undoManualFocus(const QString& key);
+  void clearManualFocus(core::Mode mode);
   void applyManualFocus();
   void replayRecord(const QString& sessionId);
   bool blockDuringTimedTest();
+  void pushHistoryToViews();
 
+  storage::ISessionRepository* activeRepo() const;
   // Stats are rebuilt lazily: only while visible, otherwise flagged dirty until shown.
   void refreshStatsView();
-  void saveSettingsOrWarn(const QString& context);
+  void saveSettingsOrWarn();
+  // Error banners keep a text generator so a language switch re-renders them.
+  void setStorageWarning(std::function<QString()> message);
 
   bool retryPendingSaves();
   std::unordered_set<std::string> unbackedPendingIds() const;
   void updateUnsavedBanner();
-  void showNotice(const QString& message, int msec = 4000);
+  void showNotice(std::function<QString()> message, int msec = 4000);
 
   std::unique_ptr<storage::ISessionRepository> repo_;
-  const bool memoryOnly_;
+  bool memoryOnly_;
   QString dbPath_;
   core::AppSettings settings_;
   struct FocusUndo {
@@ -92,12 +118,25 @@ class MainWindow : public QMainWindow {
   std::unordered_map<std::string, core::SessionSummary> summaries_;
   core::AggregateStats agg_;
   core::ImpactModel impact_;
+  core::HistoryCache historyCache_;
   bool statsDirty_ = true;
+  core::CustomTextRequest customRequest_;
+
+  // Demo mode
+  bool demoMode_ = false;
+  std::unique_ptr<storage::ISessionRepository> demoRepo_;
+  std::vector<core::SessionRecord> realSessions_;
+  core::AppSettings realSettings_;
+
+  std::function<QString()> storageWarningText_;
+  std::function<QString()> noticeText_;
 
   QWidget* practiceToolbarGroup_ = nullptr;
   QComboBox* modeCombo_ = nullptr;
   QSpinBox* lenSpin_ = nullptr;
   QComboBox* targetAccCombo_ = nullptr;
+  QPushButton* retryTbBtn_ = nullptr;
+  QPushButton* nextTbBtn_ = nullptr;
   QPushButton* displayBtn_ = nullptr;
   QPushButton* brandBtn_ = nullptr;
   QPushButton* practiceNavBtn_ = nullptr;
@@ -106,6 +145,11 @@ class MainWindow : public QMainWindow {
   QLabel* storageBanner_ = nullptr;
   QFrame* unsavedBanner_ = nullptr;
   QLabel* unsavedLabel_ = nullptr;
+  QPushButton* unsavedRetryBtn_ = nullptr;
+  QPushButton* unsavedExportBtn_ = nullptr;
+  QFrame* demoBanner_ = nullptr;
+  QLabel* demoLabel_ = nullptr;
+  QPushButton* demoExitBtn_ = nullptr;
   QLabel* noticeLabel_ = nullptr;
   QTimer* noticeTimer_ = nullptr;
 
@@ -114,6 +158,36 @@ class MainWindow : public QMainWindow {
   QAction* dataAct_ = nullptr;
   QAction* displayAct_ = nullptr;
   QAction* aboutAct_ = nullptr;
+  QAction* demoAct_ = nullptr;
+  QAction* restartAct_ = nullptr;
+  QAction* nextAct_ = nullptr;
+  QAction* backToAutoAct_ = nullptr;
+  QAction* customEditAct_ = nullptr;
+  QAction* undoAct_ = nullptr;
+  QAction* redoAct_ = nullptr;
+  QAction* cutAct_ = nullptr;
+  QAction* copyAct_ = nullptr;
+  QAction* pasteAct_ = nullptr;
+  QAction* selectAllAct_ = nullptr;
+  QAction* minimizeAct_ = nullptr;
+  QAction* zoomAct_ = nullptr;
+  QAction* githubAct_ = nullptr;
+  QAction* issuesAct_ = nullptr;
+  QActionGroup* modeActGroup_ = nullptr;
+  QActionGroup* langActGroup_ = nullptr;
+  QActionGroup* themeActGroup_ = nullptr;
+  std::vector<QAction*> modeActs_;
+  std::vector<QAction*> tabActs_;
+  std::vector<QAction*> langActs_;
+  std::vector<QAction*> themeActs_;
+  QMenu* practiceMenu_ = nullptr;
+  QMenu* editMenu_ = nullptr;
+  QMenu* viewMenu_ = nullptr;
+  QMenu* languageMenu_ = nullptr;
+  QMenu* themeMenu_ = nullptr;
+  QMenu* dataMenu_ = nullptr;
+  QMenu* windowMenu_ = nullptr;
+  QMenu* helpMenu_ = nullptr;
 
   QStackedWidget* mainStack_ = nullptr;
   PracticeView* practiceView_ = nullptr;

@@ -1,5 +1,6 @@
 #include "ui/widgets/trend_chart.hpp"
 
+#include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
 
 #include <QDateTime>
@@ -126,13 +127,21 @@ TrendChartWidget::TrendChartWidget(QWidget* parent) : QWidget(parent) {
   // Theme switches only restyle: viewport, pinned card and data stay untouched.
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
           qOverload<>(&QWidget::update));
+  // Language switches re-label in place; zoom window and pinned card are untouched.
+  connect(&I18n::instance(), &I18n::languageChanged, this, [this]() {
+    emitZoomSummary();
+    updateGeometry();
+    update();
+  });
 }
 
 QString TrendChartWidget::interactionHint() {
 #ifdef Q_OS_MACOS
-  return QStringLiteral("双指上下 / 滚轮缩放 · 左右滑动或拖拽平移 · ←/→ 平移 · +/− 缩放 · 点击固定 · 双击复位");
+  return L("Pinch or scroll to zoom · swipe or drag to pan · ←/→ pan · +/− zoom · click to pin · double-click to reset",
+           "双指上下 / 滚轮缩放 · 左右滑动或拖拽平移 · ←/→ 平移 · +/− 缩放 · 点击固定 · 双击复位");
 #else
-  return QStringLiteral("滚轮缩放 · Shift+滚轮或拖拽平移 · ←/→ 平移 · +/− 缩放 · 点击固定 · 双击复位");
+  return L("Scroll to zoom · Shift+scroll or drag to pan · ←/→ pan · +/− zoom · click to pin · double-click to reset",
+           "滚轮缩放 · Shift+滚轮或拖拽平移 · ←/→ 平移 · +/− 缩放 · 点击固定 · 双击复位");
 #endif
 }
 
@@ -238,7 +247,7 @@ void TrendChartWidget::emitZoomSummary() {
     const QString d0 = QDateTime::fromMSecsSinceEpoch(points_.front().startedAtMs).toString(QStringLiteral("MM-dd"));
     const QString d1 = QDateTime::fromMSecsSinceEpoch(points_.back().startedAtMs).toString(QStringLiteral("MM-dd"));
     const QString span = (d0 == d1) ? d0 : QStringLiteral("%1 ~ %2").arg(d0, d1);
-    emit zoomChanged(false, QStringLiteral("全部 %1 组（%2）").arg(n).arg(span));
+    emit zoomChanged(false, L("All %1 (%2)", "全部 %1（%2）").arg(sessionsText(static_cast<long long>(n)), span));
     return;
   }
   const int loIdx = std::clamp(static_cast<int>(std::floor(viewStart_ * static_cast<double>(n - 1))),
@@ -249,7 +258,7 @@ void TrendChartWidget::emitZoomSummary() {
                          .toString(QStringLiteral("MM-dd HH:mm"));
   const QString d1 = QDateTime::fromMSecsSinceEpoch(points_[static_cast<size_t>(hiIdx)].startedAtMs)
                          .toString(QStringLiteral("MM-dd HH:mm"));
-  emit zoomChanged(true, QStringLiteral("第 %1–%2 / %3 组（%4 ~ %5）")
+  emit zoomChanged(true, L("Rounds %1–%2 of %3 (%4 ~ %5)", "第 %1–%2 / %3 组（%4 ~ %5）")
                              .arg(loIdx + 1)
                              .arg(hiIdx + 1)
                              .arg(n)
@@ -282,6 +291,8 @@ double TrendChartWidget::valueOf(const TrendPoint& pt) const {
       return probeBasis_ ? pt.probeAccPct.value_or(kMissing) : pt.accPct;
     case Metric::RhythmIqr:
       return pt.rhythmIqrPct;
+    case Metric::WordInitial:
+      return pt.wordInitialMs.value_or(kMissing);
   }
   return pt.wpm;
 }
@@ -294,6 +305,8 @@ QString TrendChartWidget::formatValue(double v) const {
       return QString::number(v, 'f', 1) + QStringLiteral("%");
     case Metric::RhythmIqr:
       return QString::number(v, 'f', 0) + QStringLiteral("%");
+    case Metric::WordInitial:
+      return QStringLiteral("%1 ms").arg(std::llround(v));
   }
   return QString::number(v, 'f', 1);
 }
@@ -377,13 +390,17 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
     QString metricName;
     switch (metric_) {
       case Metric::Wpm:
-        metricName = probeBasis_ ? QStringLiteral("每组 WPM（探针口径）") : QStringLiteral("每组 WPM");
+        metricName = probeBasis_ ? L("WPM per round (probe only)", "每组 WPM（探针口径）") : L("WPM per round", "每组 WPM");
         break;
       case Metric::Accuracy:
-        metricName = probeBasis_ ? QStringLiteral("每组准确率（探针口径）") : QStringLiteral("每组准确率");
+        metricName = probeBasis_ ? L("Accuracy per round (probe only)", "每组准确率（探针口径）")
+                                 : L("Accuracy per round", "每组准确率");
         break;
       case Metric::RhythmIqr:
-        metricName = QStringLiteral("节奏波动（IQR）");
+        metricName = T("metric.rhythm_iqr") + QStringLiteral(" (IQR)");
+        break;
+      case Metric::WordInitial:
+        metricName = L("Word-initial pause (ms)", "词首停顿（ms）");
         break;
     }
     p.drawText(QPointF(x + 12.0, y), metricName);
@@ -393,7 +410,7 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
       p.setBrush(series);
       drawDiamond(p, QPointF(x + 4.0, y - 4.0), 4.5);
       p.setPen(pal.textMuted);
-      const QString t = QStringLiteral("错词加练");
+      const QString t = L("Drill", "错词加练");
       p.drawText(QPointF(x + 12.0, y), t);
       x += 12.0 + fm.horizontalAdvance(t) + 16.0;
     }
@@ -403,7 +420,7 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
       p.setPen(dash);
       p.drawLine(QPointF(x, y - 4.0), QPointF(x + 16.0, y - 4.0));
       p.setPen(pal.textMuted);
-      p.drawText(QPointF(x + 22.0, y), QStringLiteral("目标"));
+      p.drawText(QPointF(x + 22.0, y), L("Target", "目标"));
     }
   }
 
@@ -412,10 +429,12 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
     f.setPixelSize(13);
     p.setFont(f);
     p.setPen(pal.textMuted);
-    const bool probeEmpty = probeBasis_ && n > 0 && metric_ != Metric::RhythmIqr;
+    const bool probeEmpty = probeBasis_ && n > 0 && (metric_ == Metric::Wpm || metric_ == Metric::Accuracy);
     p.drawText(a, Qt::AlignCenter | Qt::TextWordWrap,
-               probeEmpty ? QStringLiteral("探针口径暂无数据：只有带重点的非冷启动组才含随机常用词部分。\n可切换到「整组」口径查看全部记录。")
-                          : QStringLiteral("暂无数据"));
+               probeEmpty ? L("No probe data yet: only focused rounds after calibration include random common words.\n"
+                              "Switch to “Full Session” to see every round.",
+                              "探针口径暂无数据：只有带重点的非冷启动组才含随机常用词部分。\n可切换到「整组」口径查看全部记录。")
+                          : L("No data yet", "暂无数据"));
     return;
   }
 
@@ -460,7 +479,7 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
   const double pad = std::max((hi - lo) * 0.12, minPad);
   lo -= pad;
   hi += pad;
-  lo = std::max(lo, 0.0);
+  if (metric_ != Metric::WordInitial) lo = std::max(lo, 0.0);
   if (metric_ == Metric::Accuracy) {
     hi = std::min(hi, 100.0);
     if (hi - lo < 2.0) {
@@ -484,7 +503,7 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
     p.setPen(pal.textMuted);
     QString lbl = std::abs(step - std::round(step)) < 1e-9 ? QString::number(std::llround(t))
                                                            : QString::number(t, 'f', 1);
-    if (metric_ != Metric::Wpm) {
+    if (metric_ == Metric::Accuracy || metric_ == Metric::RhythmIqr) {
       lbl += QStringLiteral("%");
     }
     p.drawText(QPointF(a.left() - 8.0 - fm.horizontalAdvance(lbl), y + 4.0), lbl);
@@ -611,7 +630,7 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
   p.restore();
 
   if (targetVisible) {
-    const QString lbl = targetLabel_.isEmpty() ? QStringLiteral("目标 ") + formatValue(*target) : targetLabel_;
+    const QString lbl = targetLabel_.isEmpty() ? L("Target ", "目标 ") + formatValue(*target) : targetLabel_;
     const double ty = Y(*target);
     const double labelY = ty - a.top() < 16.0 ? ty + 5.0 + QFontMetricsF(smallBold).ascent() : ty - 5.0;
     haloText(p, QPointF(a.right(), labelY), lbl, smallBold, pal.textMuted, halo, true);
@@ -628,10 +647,10 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
 
       QString meta = pt.modeLabel;
       if (pt.drill) {
-        meta += QStringLiteral("（错词加练）");
+        meta += L(" (drill)", "（错词加练）");
       }
       if (pt.paceWpm && std::isfinite(*pt.paceWpm)) {
-        meta += QStringLiteral(" · 领跑 %1 WPM").arg(std::llround(*pt.paceWpm));
+        meta += QStringLiteral(" · %1 %2 WPM").arg(T("metric.pacer")).arg(std::llround(*pt.paceWpm));
       }
       if (!meta.isEmpty()) {
         lines << meta;
@@ -640,28 +659,33 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
       const auto num = [](double v, int dec) {
         return std::isfinite(v) ? QString::number(v, 'f', dec) : QStringLiteral("—");
       };
-      lines << QStringLiteral("%1 WPM · 准确率 %2% · 波动 %3%")
+      lines << L("%1 WPM · accuracy %2% · rhythm %3%", "%1 WPM · 准确率 %2% · 波动 %3%")
                    .arg(num(pt.wpm, 1), num(pt.accPct, 1), num(pt.rhythmIqrPct, 0));
       if (pt.probeWpm && pt.probeAccPct) {
-        lines << QStringLiteral("探针部分 %1 WPM · 准确率 %2%")
+        lines << L("Probe part %1 WPM · accuracy %2%", "探针部分 %1 WPM · 准确率 %2%")
                      .arg(num(*pt.probeWpm, 1), num(*pt.probeAccPct, 1));
       }
 
       if (pt.keys > 0 || pt.hesitations > 0) {
-        lines << QStringLiteral("共 %1 键（错 %2）· 词内卡顿 %3 次")
-                     .arg(pt.keys)
+        lines << L("%1 (%2 wrong) · %3 hesitations", "共 %1（错 %2）· 词内卡顿 %3 次")
+                     .arg(keysText(pt.keys))
                      .arg(pt.errors)
                      .arg(pt.hesitations);
       }
+      if (pt.wordInitialMs && std::isfinite(*pt.wordInitialMs)) {
+        lines << L("Word-initial pause %1 ms", "词首停顿 %1 ms").arg(std::llround(*pt.wordInitialMs));
+      }
       if (!pt.focusSummary.isEmpty()) {
-        lines << QStringLiteral("本组重点：%1").arg(pt.focusSummary);
+        lines << L("Focus: %1", "本组重点：%1").arg(pt.focusSummary);
       }
       lines << (activeIdx == pinnedIdx_
-                    ? QStringLiteral("已固定卡片 · 再次点击或 Esc 取消 · 双击重置缩放")
+                    ? L("Pinned · click again or Esc to release · double-click resets zoom",
+                        "已固定卡片 · 再次点击或 Esc 取消 · 双击重置缩放")
 #ifdef Q_OS_MACOS
-                    : QStringLiteral("双指缩放 · 左右滑动或拖拽平移 · 点击固定卡片"));
+                    : L("Pinch to zoom · swipe or drag to pan · click to pin", "双指缩放 · 左右滑动或拖拽平移 · 点击固定卡片"));
 #else
-                    : QStringLiteral("滚轮缩放 · Shift+滚轮或拖拽平移 · 点击固定卡片"));
+                    : L("Scroll to zoom · Shift+scroll or drag to pan · click to pin",
+                        "滚轮缩放 · Shift+滚轮或拖拽平移 · 点击固定卡片"));
 #endif
 
       QFont nf;

@@ -1,5 +1,6 @@
 #include "ui/widgets/typing_canvas.hpp"
 
+#include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
 
 #include <QFont>
@@ -189,6 +190,10 @@ TypingCanvasWidget::TypingCanvasWidget(QWidget* parent) : QWidget(parent) {
     }
   });
 
+  connect(&I18n::instance(), &I18n::languageChanged, this, [this]() {
+    updateGeometry();
+    update();
+  });
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
           qOverload<>(&QWidget::update));
 }
@@ -454,7 +459,7 @@ void TypingCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
   if (cells_.empty()) {
     p.setPen(pal.textMuted);
     p.setFont(uiFont(14));
-    p.drawText(textArea, Qt::AlignCenter, QStringLiteral("准备中…"));
+    p.drawText(textArea, Qt::AlignCenter, L("Preparing…", "准备中…"));
   } else {
     p.save();
     p.setClipRect(textArea.adjusted(0, -4, 0, 4));
@@ -605,7 +610,7 @@ void TypingCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
   const double maxPillW = std::max(60.0, width() - 16.0);
   const double bannerY = textArea.bottom() + kPillGap;
   if (capsWarning_) {
-    const QString msg = QStringLiteral("⇪  Caps Lock 已开启，请关闭大写锁定");
+    const QString msg = L("⇪  Caps Lock is on — turn it off to keep typing", "⇪  Caps Lock 已开启，请关闭大写锁定");
     const double w = std::min(maxPillW, bfm.horizontalAdvance(msg) + 28.0);
     const QRectF r((width() - w) / 2.0, bannerY, w, kPillH);
     drawPill(p, r, pal.errSoft, pal.err, bfm.elidedText(msg, Qt::ElideRight, w - 24.0), bannerFont);

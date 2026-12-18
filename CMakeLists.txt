@@ -68,6 +68,9 @@ if(WEAKKEY_BUILD_UI)
 
   add_library(weakkey_widgets STATIC
     src/ui/theme_manager.cpp
+    src/ui/i18n.cpp
+    src/ui/display_formatter.cpp
+    src/ui/demo_data.cpp
     src/ui/widgets/typing_canvas.cpp
     src/ui/widgets/keyboard_heatmap.cpp
     src/ui/widgets/scatter_plot.cpp
@@ -85,11 +88,18 @@ if(WEAKKEY_BUILD_UI)
     src/ui/views/stats_view.cpp
     src/ui/dialogs/detail_dialog.cpp
     src/ui/dialogs/data_dialog.cpp
+    src/ui/dialogs/about_dialog.cpp
+    src/ui/dialogs/custom_text_dialog.cpp
   )
   if(APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/AppIcon.icns")
     set(WEAKKEY_MAC_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/AppIcon.icns")
     set_source_files_properties("${WEAKKEY_MAC_ICON}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
     list(APPEND WEAKKEY_APP_SOURCES "${WEAKKEY_MAC_ICON}")
+  endif()
+  if(APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/AppIcon.png")
+    set(WEAKKEY_ABOUT_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/AppIcon.png")
+    set_source_files_properties("${WEAKKEY_ABOUT_ICON}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+    list(APPEND WEAKKEY_APP_SOURCES "${WEAKKEY_ABOUT_ICON}")
   endif()
 
   add_executable(WeakKey WIN32 MACOSX_BUNDLE ${WEAKKEY_APP_SOURCES})
@@ -103,6 +113,15 @@ if(WEAKKEY_BUILD_UI)
       set_property(TARGET WeakKey PROPERTY VS_GLOBAL_GenerateManifest false)
     endif()
     install(TARGETS WeakKey RUNTIME DESTINATION .)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/AppIcon.png")
+      add_custom_command(TARGET WeakKey POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/resources/AppIcon.png" "$<TARGET_FILE_DIR:WeakKey>/AppIcon.png")
+      install(FILES resources/AppIcon.png DESTINATION .)
+    endif()
+  endif()
+  if(APPLE)
+    install(TARGETS WeakKey BUNDLE DESTINATION .)
   endif()
   target_include_directories(WeakKey PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(WeakKey PRIVATE weakkey_widgets weakkey_storage Qt6::Widgets)
@@ -112,7 +131,7 @@ if(WEAKKEY_BUILD_UI)
   set_target_properties(WeakKey PROPERTIES
     AUTOMOC ON
     MACOSX_BUNDLE_BUNDLE_NAME "WeakKey"
-    MACOSX_BUNDLE_GUI_IDENTIFIER "com.weakkey.native"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.luo-xiaohui.weakkey"
     MACOSX_BUNDLE_ICON_FILE "AppIcon.icns"
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"

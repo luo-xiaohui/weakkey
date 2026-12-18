@@ -16,6 +16,7 @@ struct TrendPoint {
   double rhythmIqrPct = 0.0;
   std::optional<double> probeWpm;     // random common-word ("probe") part only
   std::optional<double> probeAccPct;
+  std::optional<double> wordInitialMs;  // extra pause before a word's first letter (start − in-word)
   int hesitations = 0;
   int keys = 0;
   int errors = 0;
@@ -32,7 +33,8 @@ class TrendChartWidget : public QWidget {
   enum class Metric {
     Wpm,
     Accuracy,
-    RhythmIqr
+    RhythmIqr,
+    WordInitial
   };
 
   explicit TrendChartWidget(QWidget* parent = nullptr);

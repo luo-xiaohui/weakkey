@@ -2,6 +2,8 @@
 
 #include "core/metrics_engine.hpp"
 #include "storage/backup_codec.hpp"
+#include "ui/display_formatter.hpp"
+#include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
 
 #include <QByteArray>
@@ -86,8 +88,9 @@ void applyVariant(QPushButton* btn, const QString& variant) {
 DataDialog::DataDialog(const core::AppSettings& settings, const QString& dbPath, QWidget* parent)
     : QDialog(parent), settings_(settings), dbPath_(dbPath) {
   setupUi();
-  connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
-          &DataDialog::refreshTheme);
+  connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, &DataDialog::refreshTheme);
+  connect(&I18n::instance(), &I18n::languageChanged, this, &DataDialog::retranslateUi);
+  retranslateUi();
 }
 
 void DataDialog::refreshSessions(
@@ -104,16 +107,15 @@ void DataDialog::refreshSessions(
 }
 
 void DataDialog::setupUi() {
-  setWindowTitle(QStringLiteral("导出 / 导入数据"));
-  setMinimumWidth(520);
+  setMinimumWidth(540);
 
   auto* root = new QVBoxLayout(this);
   root->setContentsMargins(22, 20, 22, 20);
   root->setSpacing(14);
 
-  auto* title = new QLabel(QStringLiteral("导出 / 导入"), this);
-  title->setProperty("role", QStringLiteral("headline"));
-  root->addWidget(title);
+  titleLabel_ = new QLabel(this);
+  titleLabel_->setProperty("role", QStringLiteral("headline"));
+  root->addWidget(titleLabel_);
 
   infoLabel_ = new QLabel(this);
   infoLabel_->setTextFormat(Qt::PlainText);
@@ -127,24 +129,20 @@ void DataDialog::setupUi() {
     line->setFrameShape(QFrame::HLine);
     root->addWidget(line);
   };
-
   addDivider();
 
-  auto* analysisTitle = new QLabel(QStringLiteral("数据分析导出"), this);
-  analysisTitle->setProperty("role", QStringLiteral("title"));
-  root->addWidget(analysisTitle);
-
-  auto* analysisDesc = new QLabel(
-      QStringLiteral("<b>keystrokes.csv</b>：每次击键一行。<b>summary.json</b>：各组汇总、字母和组合统计、错误类型和字段说明。"),
-      this);
-  analysisDesc->setWordWrap(true);
-  analysisDesc->setProperty("role", QStringLiteral("muted"));
-  root->addWidget(analysisDesc);
+  analysisTitle_ = new QLabel(this);
+  analysisTitle_->setProperty("role", QStringLiteral("title"));
+  root->addWidget(analysisTitle_);
+  analysisDesc_ = new QLabel(this);
+  analysisDesc_->setWordWrap(true);
+  analysisDesc_->setProperty("role", QStringLiteral("muted"));
+  root->addWidget(analysisDesc_);
 
   auto* analysisRow = new QHBoxLayout();
   analysisRow->setSpacing(10);
-  exportCsvBtn_ = new QPushButton(QStringLiteral("导出逐键 CSV"), this);
-  exportSummaryBtn_ = new QPushButton(QStringLiteral("导出分析摘要 JSON"), this);
+  exportCsvBtn_ = new QPushButton(this);
+  exportSummaryBtn_ = new QPushButton(this);
   analysisRow->addWidget(exportCsvBtn_);
   analysisRow->addWidget(exportSummaryBtn_);
   analysisRow->addStretch(1);
@@ -152,24 +150,20 @@ void DataDialog::setupUi() {
 
   addDivider();
 
-  // Section 2: Backup & Restore
-  auto* bkTitle = new QLabel(QStringLiteral("备份与恢复"), this);
-  bkTitle->setProperty("role", QStringLiteral("title"));
-  root->addWidget(bkTitle);
-
-  auto* bkDesc = new QLabel(
-      QStringLiteral("完整备份含全部原始击键，支持导入 WeakKey 标准格式完整备份。导入时按练习组合并，并跳过已有记录。"),
-      this);
-  bkDesc->setWordWrap(true);
-  bkDesc->setProperty("role", QStringLiteral("muted"));
-  root->addWidget(bkDesc);
+  backupTitle_ = new QLabel(this);
+  backupTitle_->setProperty("role", QStringLiteral("title"));
+  root->addWidget(backupTitle_);
+  backupDesc_ = new QLabel(this);
+  backupDesc_->setWordWrap(true);
+  backupDesc_->setProperty("role", QStringLiteral("muted"));
+  root->addWidget(backupDesc_);
 
   auto* bkRow = new QHBoxLayout();
   bkRow->setSpacing(10);
-  exportBackupBtn_ = new QPushButton(QStringLiteral("导出完整备份 JSON"), this);
-  auto* importBkBtn = new QPushButton(QStringLiteral("导入完整备份 JSON"), this);
+  exportBackupBtn_ = new QPushButton(this);
+  importBackupBtn_ = new QPushButton(this);
   bkRow->addWidget(exportBackupBtn_);
-  bkRow->addWidget(importBkBtn);
+  bkRow->addWidget(importBackupBtn_);
   bkRow->addStretch(1);
   root->addLayout(bkRow);
 
@@ -180,31 +174,25 @@ void DataDialog::setupUi() {
   root->addWidget(statusLabel_);
 
   auto* footerRow = new QHBoxLayout();
-#ifdef Q_OS_MACOS
-  revealExportBtn_ = new QPushButton(QStringLiteral("在访达中显示"), this);
-#elif defined(Q_OS_WIN)
-  revealExportBtn_ = new QPushButton(QStringLiteral("在资源管理器中显示"), this);
-#else
-  revealExportBtn_ = new QPushButton(QStringLiteral("打开所在文件夹"), this);
-#endif
+  revealExportBtn_ = new QPushButton(this);
   revealExportBtn_->setProperty("variant", QStringLiteral("link"));
   revealExportBtn_->hide();
   footerRow->addWidget(revealExportBtn_);
   footerRow->addStretch(1);
-  auto* closeBtn = new QPushButton(QStringLiteral("关闭"), this);
-  closeBtn->setAutoDefault(false);
-  footerRow->addWidget(closeBtn);
+  closeBtn_ = new QPushButton(this);
+  closeBtn_->setAutoDefault(false);
+  footerRow->addWidget(closeBtn_);
   root->addLayout(footerRow);
 
-  for (auto* button : {exportCsvBtn_, exportSummaryBtn_, exportBackupBtn_,
-                       importBkBtn, revealExportBtn_, closeBtn}) {
+  for (auto* button : {exportCsvBtn_, exportSummaryBtn_, exportBackupBtn_, importBackupBtn_, revealExportBtn_,
+                       closeBtn_}) {
     button->setCursor(Qt::PointingHandCursor);
   }
 
   connect(exportCsvBtn_, &QPushButton::clicked, this, &DataDialog::onExportCsv);
   connect(exportSummaryBtn_, &QPushButton::clicked, this, &DataDialog::onExportSummary);
   connect(exportBackupBtn_, &QPushButton::clicked, this, &DataDialog::onExportBackup);
-  connect(importBkBtn, &QPushButton::clicked, this, &DataDialog::onImportBackup);
+  connect(importBackupBtn_, &QPushButton::clicked, this, &DataDialog::onImportBackup);
   connect(revealExportBtn_, &QPushButton::clicked, this, [this]() {
     const QFileInfo file(exportPath_);
 #ifdef Q_OS_MACOS
@@ -217,7 +205,34 @@ void DataDialog::setupUi() {
 #endif
     QDesktopServices::openUrl(QUrl::fromLocalFile(file.absolutePath()));
   });
-  connect(closeBtn, &QPushButton::clicked, this, &QDialog::accept);
+  connect(closeBtn_, &QPushButton::clicked, this, &QDialog::accept);
+}
+
+void DataDialog::retranslateUi() {
+  setWindowTitle(L("Export / Import Data", "导出 / 导入数据"));
+  titleLabel_->setText(L("Export / Import", "导出 / 导入"));
+  analysisTitle_->setText(L("Analysis exports", "数据分析导出"));
+  analysisDesc_->setText(L("keystrokes.csv: one row per keystroke. summary.json: per-round summaries, letter and bigram "
+                           "stats, error types and a field guide.",
+                           "keystrokes.csv：每次击键一行。summary.json：各组汇总、字母和组合统计、错误类型和字段说明。"));
+  exportCsvBtn_->setText(L("Export keystrokes CSV", "导出逐键 CSV"));
+  exportSummaryBtn_->setText(L("Export summary JSON", "导出分析摘要 JSON"));
+  backupTitle_->setText(L("Backup & restore", "备份与恢复"));
+  backupDesc_->setText(L("A full backup keeps every raw keystroke and your preferences. Importing merges by round and "
+                         "skips rounds you already have.",
+                         "完整备份包含全部原始击键和偏好设置。导入时按练习组合并，并跳过已有记录。"));
+  exportBackupBtn_->setText(L("Export full backup…", "导出完整备份…"));
+  importBackupBtn_->setText(L("Import backup…", "导入完整备份…"));
+#ifdef Q_OS_MACOS
+  revealExportBtn_->setText(L("Show in Finder", "在访达中显示"));
+#elif defined(Q_OS_WIN)
+  revealExportBtn_->setText(L("Show in Explorer", "在资源管理器中显示"));
+#else
+  revealExportBtn_->setText(L("Open folder", "打开所在文件夹"));
+#endif
+  closeBtn_->setText(L("Close", "关闭"));
+  if (statusText_ && statusLabel_->isVisible()) statusLabel_->setText(statusText_());
+  refreshInfo();
 }
 
 void DataDialog::refreshInfo() {
@@ -229,27 +244,25 @@ void DataDialog::refreshInfo() {
       ++unbacked;
     }
   }
-
+  const auto n = static_cast<long long>(sessions_.size());
   QString summaryText;
   if (sessions_.empty()) {
-    summaryText = QStringLiteral("当前共 0 组、0 次击键。");
+    summaryText = L("No practice rounds yet.", "当前还没有练习记录。");
   } else if (unbacked > 0) {
-    summaryText = QStringLiteral("当前共 %1 组、%2 次击键，其中 %3 组尚未备份。")
-                      .arg(sessions_.size())
-                      .arg(totalKeys)
-                      .arg(unbacked);
+    summaryText = L("%1 · %2 — %3 not backed up yet.", "共 %1、%2，其中 %3尚未备份。")
+                      .arg(sessionsText(n), keysText(totalKeys), sessionsText(unbacked));
   } else {
-    summaryText = QStringLiteral("当前共 %1 组、%2 次击键，均已备份。")
-                      .arg(sessions_.size())
-                      .arg(totalKeys);
+    summaryText = L("%1 · %2 — all backed up.", "共 %1、%2，均已备份。").arg(sessionsText(n), keysText(totalKeys));
   }
-
-  infoLabel_->setText(QStringLiteral("%1\n本地数据库：%2").arg(summaryText, dbPath_));
+  const QString where = dbPath_.isEmpty()
+                            ? L("Stored in memory only for this session.", "本次会话仅保存在内存中。")
+                            : L("Local database: %1", "本地数据库：%1").arg(QDir::toNativeSeparators(dbPath_));
+  infoLabel_->setText(summaryText + QLatin1Char('\n') + where);
 
   const bool canExport = !sessions_.empty();
   for (auto* button : {exportCsvBtn_, exportSummaryBtn_, exportBackupBtn_}) {
     button->setEnabled(canExport);
-    button->setToolTip(canExport ? QString() : QStringLiteral("暂无练习记录可导出"));
+    button->setToolTip(canExport ? QString() : L("Nothing to export yet", "暂无练习记录可导出"));
   }
   applyVariant(exportBackupBtn_, unbacked > 0 ? QStringLiteral("primary") : QString());
 }
@@ -263,220 +276,107 @@ void DataDialog::refreshTheme() {
           .arg(bg.name(), (ok ? pal.ok : pal.err).name()));
 }
 
-void DataDialog::showStatus(Status status, const QString& message, const QString& exportPath) {
+void DataDialog::showStatus(Status status, std::function<QString()> message, const QString& exportPath) {
   exportPath_ = exportPath;
+  statusText_ = std::move(message);
   statusLabel_->setProperty("role", status == Status::Ok ? QStringLiteral("ok") : QStringLiteral("error"));
-  statusLabel_->setText(message);
+  statusLabel_->setText(statusText_ ? statusText_() : QString());
   refreshTheme();
   statusLabel_->show();
   revealExportBtn_->setVisible(!exportPath_.isEmpty());
 }
 
-void DataDialog::recomputeSnapshots() {
-  summaries_.clear();
-  summaries_.reserve(sessions_.size());
-  for (const auto& s : sessions_) {
-    summaries_.emplace(s.id, core::MetricsEngine::computeSummary(s));
-  }
-  agg_ = core::MetricsEngine::aggregate(sessions_);
-  impact_ = core::MetricsEngine::computeImpact(sessions_);
-}
-
 void DataDialog::onImportBackup() {
   const QString startDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-  const QString path = QFileDialog::getOpenFileName(
-      this,
-      QStringLiteral("选择 WeakKey 完整备份 JSON"),
-      startDir,
-      QStringLiteral("JSON 文件 (*.json);;所有文件 (*)"));
-  if (path.isEmpty()) {
+  const QString path = QFileDialog::getOpenFileName(this, L("Choose a WeakKey backup", "选择 WeakKey 完整备份 JSON"),
+                                                    startDir, L("JSON files (*.json);;All files (*)",
+                                                                "JSON 文件 (*.json);;所有文件 (*)"));
+  if (path.isEmpty()) return;
+  if (!importer_) {
+    showStatus(Status::Error, [] { return L("Import isn't available right now.", "当前无法导入。"); });
     return;
   }
-
-  QFile file(path);
-  if (!file.open(QIODevice::ReadOnly)) {
-    showStatus(Status::Error, QStringLiteral("读取失败：%1").arg(file.errorString()));
-    return;
-  }
-
-  const QByteArray raw = file.readAll();
-  file.close();
-
-  storage::ImportResult res;
-  try {
-    const std::string jsonStr(raw.constData(), static_cast<std::size_t>(raw.size()));
-    res = storage::BackupCodec::parseBackupJson(jsonStr);
-  } catch (const std::exception& ex) {
-    showStatus(Status::Error, QStringLiteral("解析失败：%1").arg(QString::fromUtf8(ex.what())));
-    return;
-  }
-
-  if (!res.ok()) {
-    showStatus(Status::Error, QStringLiteral("解析失败：%1").arg(QString::fromStdString(res.errorMessage)));
-    return;
-  }
-  if (res.sessions.empty()) {
-    showStatus(Status::Error, QStringLiteral("文件里没有可导入的练习记录，请选择完整备份 JSON。"));
-    return;
-  }
-
-  std::unordered_set<std::string> haveIds;
-  haveIds.reserve(sessions_.size());
-  for (const auto& s : sessions_) {
-    haveIds.insert(s.id);
-  }
-
-  std::unordered_set<std::string> fileIds;
-  fileIds.reserve(res.sessions.size());
-  int64_t fileMaxTs = 0;
-
-  std::vector<core::SessionRecord> added;
-  for (const auto& s : res.sessions) {
-    fileIds.insert(s.id);
-    if (s.startedAtMs > fileMaxTs) {
-      fileMaxTs = s.startedAtMs;
-    }
-    if (!haveIds.count(s.id)) {
-      haveIds.insert(s.id);
-      added.push_back(s);
-    }
-  }
-
-  // Compute new watermark before emitting
-  int64_t minMissingTs = std::numeric_limits<int64_t>::max();
-  for (const auto& s : sessions_) {
-    if (!fileIds.count(s.id) && s.startedAtMs < minMissingTs) {
-      minMissingTs = s.startedAtMs;
-    }
-  }
-  int64_t watermark = fileMaxTs;
-  if (minMissingTs != std::numeric_limits<int64_t>::max()) {
-    watermark = std::min(fileMaxTs, minMissingTs - 1);
-  }
-  const int64_t newBackupTs = std::max(settings_.backupTsMs, watermark);
-
-  // Emit synchronously so MainWindow persists to SQLite first; check property for persistence failure
-  setProperty("importPersistError", QString());
-  emit sessionsImported(added, newBackupTs);
-  const QString persistErr = property("importPersistError").toString();
-  if (!persistErr.isEmpty()) {
-    showStatus(Status::Error, QStringLiteral("导入写入数据库失败：%1").arg(persistErr));
-    return;
-  }
-
-  for (const auto& s : added) {
-    sessions_.push_back(s);
-  }
-  std::stable_sort(sessions_.begin(), sessions_.end(),
-                   [](const core::SessionRecord& a, const core::SessionRecord& b) {
-                     return a.startedAtMs < b.startedAtMs;
-                   });
-  settings_.backupTsMs = newBackupTs;
-  recomputeSnapshots();
-
-  const int skipped = static_cast<int>(res.sessions.size()) - static_cast<int>(added.size());
-  showStatus(Status::Ok, QStringLiteral("已导入 %1 组，跳过已有记录 %2 组、异常记录 %3 组。")
-                             .arg(added.size()).arg(skipped).arg(res.invalidSkipped));
+  QString message;
+  const bool ok = importer_(path, &message);
+  showStatus(ok ? Status::Ok : Status::Error, [message] { return message; });
   refreshInfo();
 }
 
 void DataDialog::onExportBackup() {
-  const QString defaultName =
-      defaultSavePath(QStringLiteral("weakkey-backup-%1.json").arg(timestampSlug()));
-  const QString path = QFileDialog::getSaveFileName(
-      this,
-      QStringLiteral("导出完整备份 JSON"),
-      defaultName,
-      QStringLiteral("JSON 文件 (*.json)"));
-  if (path.isEmpty()) {
-    return;
-  }
+  const QString defaultName = defaultSavePath(QStringLiteral("weakkey-backup-%1.json").arg(timestampSlug()));
+  const QString path = QFileDialog::getSaveFileName(this, L("Export full backup", "导出完整备份 JSON"), defaultName,
+                                                    L("JSON files (*.json)", "JSON 文件 (*.json)"));
+  if (path.isEmpty()) return;
 
   std::string payload;
   try {
-    payload = storage::BackupCodec::exportBackupJson(sessions_);
+    payload = storage::BackupCodec::exportBackupJson(sessions_, storage::BackupPreferences::fromSettings(settings_));
   } catch (const std::exception& ex) {
-    showStatus(Status::Error, QStringLiteral("序列化备份失败：%1").arg(QString::fromUtf8(ex.what())));
+    const QString err = QString::fromUtf8(ex.what());
+    showStatus(Status::Error, [err] { return L("Couldn't build the backup: %1", "序列化备份失败：%1").arg(err); });
     return;
   }
 
   QString err;
   if (!writeUtf8FileAtomic(path, payload, &err)) {
-    showStatus(Status::Error, QStringLiteral("导出失败：%1").arg(err));
+    showStatus(Status::Error, [err] { return L("Export failed: %1", "导出失败：%1").arg(err); });
     return;
   }
 
   int64_t maxTs = settings_.backupTsMs;
-  for (const auto& s : sessions_) {
-    if (s.startedAtMs > maxTs) {
-      maxTs = s.startedAtMs;
-    }
-  }
+  for (const auto& s : sessions_) maxTs = std::max(maxTs, s.startedAtMs);
   settings_.backupTsMs = maxTs;
   const auto exportedIds = std::exchange(unbackedPendingIds_, {});
   refreshInfo();
-
-  showStatus(Status::Ok, QStringLiteral("已导出完整备份到：%1").arg(path), path);
+  const QString shown = QDir::toNativeSeparators(path);
+  showStatus(Status::Ok, [shown] { return L("Full backup saved to %1", "已导出完整备份到：%1").arg(shown); }, path);
   emit backupExported(maxTs, exportedIds);
 }
 
 void DataDialog::onExportSummary() {
-  const QString defaultName =
-      defaultSavePath(QStringLiteral("weakkey-summary-%1.json").arg(timestampSlug()));
-  const QString path = QFileDialog::getSaveFileName(
-      this,
-      QStringLiteral("导出分析摘要 JSON"),
-      defaultName,
-      QStringLiteral("JSON 文件 (*.json)"));
-  if (path.isEmpty()) {
-    return;
-  }
+  const QString defaultName = defaultSavePath(QStringLiteral("weakkey-summary-%1.json").arg(timestampSlug()));
+  const QString path = QFileDialog::getSaveFileName(this, L("Export summary JSON", "导出分析摘要 JSON"), defaultName,
+                                                    L("JSON files (*.json)", "JSON 文件 (*.json)"));
+  if (path.isEmpty()) return;
 
   std::string payload;
   try {
-    payload =
-        storage::BackupCodec::exportSummaryJson(settings_, sessions_, summaries_, agg_, impact_);
+    payload = storage::BackupCodec::exportSummaryJson(settings_, sessions_, summaries_, agg_, impact_);
   } catch (const std::exception& ex) {
-    showStatus(Status::Error, QStringLiteral("生成分析摘要失败：%1").arg(QString::fromUtf8(ex.what())));
+    const QString err = QString::fromUtf8(ex.what());
+    showStatus(Status::Error, [err] { return L("Couldn't build the summary: %1", "生成分析摘要失败：%1").arg(err); });
     return;
   }
-
   QString err;
   if (!writeUtf8FileAtomic(path, payload, &err)) {
-    showStatus(Status::Error, QStringLiteral("导出失败：%1").arg(err));
+    showStatus(Status::Error, [err] { return L("Export failed: %1", "导出失败：%1").arg(err); });
     return;
   }
-
-  showStatus(Status::Ok, QStringLiteral("已导出分析摘要到：%1").arg(path), path);
+  const QString shown = QDir::toNativeSeparators(path);
+  showStatus(Status::Ok, [shown] { return L("Summary saved to %1", "已导出分析摘要到：%1").arg(shown); }, path);
 }
 
 void DataDialog::onExportCsv() {
-  const QString defaultName =
-      defaultSavePath(QStringLiteral("weakkey-keystrokes-%1.csv").arg(timestampSlug()));
-  const QString path = QFileDialog::getSaveFileName(
-      this,
-      QStringLiteral("导出逐键 CSV"),
-      defaultName,
-      QStringLiteral("CSV 文件 (*.csv)"));
-  if (path.isEmpty()) {
-    return;
-  }
+  const QString defaultName = defaultSavePath(QStringLiteral("weakkey-keystrokes-%1.csv").arg(timestampSlug()));
+  const QString path = QFileDialog::getSaveFileName(this, L("Export keystrokes CSV", "导出逐键 CSV"), defaultName,
+                                                    L("CSV files (*.csv)", "CSV 文件 (*.csv)"));
+  if (path.isEmpty()) return;
 
   std::string payload;
   try {
     payload = storage::BackupCodec::exportKeystrokesCsv(sessions_);
   } catch (const std::exception& ex) {
-    showStatus(Status::Error, QStringLiteral("生成 CSV 失败：%1").arg(QString::fromUtf8(ex.what())));
+    const QString err = QString::fromUtf8(ex.what());
+    showStatus(Status::Error, [err] { return L("Couldn't build the CSV: %1", "生成 CSV 失败：%1").arg(err); });
     return;
   }
-
   QString err;
   if (!writeUtf8FileAtomic(path, payload, &err)) {
-    showStatus(Status::Error, QStringLiteral("导出失败：%1").arg(err));
+    showStatus(Status::Error, [err] { return L("Export failed: %1", "导出失败：%1").arg(err); });
     return;
   }
-
-  showStatus(Status::Ok, QStringLiteral("已导出逐键 CSV 到：%1").arg(path), path);
+  const QString shown = QDir::toNativeSeparators(path);
+  showStatus(Status::Ok, [shown] { return L("Keystrokes saved to %1", "已导出逐键 CSV 到：%1").arg(shown); }, path);
 }
 
 } // namespace weakkey::ui

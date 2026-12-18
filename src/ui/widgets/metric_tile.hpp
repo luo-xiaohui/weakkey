@@ -6,12 +6,16 @@
 #include "ui/theme_manager.hpp"
 
 #include <QColor>
+#include <QFontMetrics>
+#include <QResizeEvent>
 #include <QFrame>
 #include <QLabel>
 #include <QObject>
 #include <QSizePolicy>
 #include <QString>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace weakkey::ui {
 
@@ -32,9 +36,12 @@ class MetricTile : public QFrame {
 
     valueLabel_ = new QLabel(QStringLiteral("—"), this);
     valueLabel_->setTextFormat(Qt::PlainText);
-    titleLabel_ = new QLabel(title, this);
+    titleLabel_ = new QLabel(this);
     titleLabel_->setTextFormat(Qt::PlainText);
-    titleLabel_->setWordWrap(true);
+    // Titles stay on one line; long ones are elided and the full text moves to the tooltip.
+    titleLabel_->setWordWrap(false);
+    titleLabel_->setMinimumWidth(1);
+    titleLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     subLabel_ = new QLabel(this);
     subLabel_->setTextFormat(Qt::RichText);
     subLabel_->setWordWrap(true);
@@ -48,9 +55,14 @@ class MetricTile : public QFrame {
     QObject::connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
                      [this]() { refreshTheme(); });
     refreshTheme();
+    setTitle(title);
   }
 
-  void setTitle(const QString& title) { titleLabel_->setText(title); }
+  void setTitle(const QString& title, const QString& tooltip = {}) {
+    fullTitle_ = title;
+    tooltip_ = tooltip;
+    elideTitle();
+  }
 
   void setValue(const QString& value, Tone tone = Tone::Normal) {
     valueLabel_->setText(value);
@@ -84,6 +96,12 @@ class MetricTile : public QFrame {
 
   QString value() const { return valueLabel_->text(); }
 
+ protected:
+  void resizeEvent(QResizeEvent* event) override {
+    QFrame::resizeEvent(event);
+    elideTitle();
+  }
+
   void refreshTheme() {
     const ThemePalette& pal = ThemeManager::instance().palette();
     setStyleSheet(QStringLiteral("QFrame#wkMetricTile { background: %1; border: 1px solid %2; border-radius: 10px; }")
@@ -98,6 +116,16 @@ class MetricTile : public QFrame {
   }
 
  private:
+  void elideTitle() {
+    titleLabel_->ensurePolished();
+    const int avail = std::max(1, contentsRect().width() - 28);
+    const QString shown = QFontMetrics(titleLabel_->font()).elidedText(fullTitle_, Qt::ElideRight, avail);
+    titleLabel_->setText(shown);
+    const QString tip = tooltip_.isEmpty() ? (shown != fullTitle_ ? fullTitle_ : QString()) : tooltip_;
+    titleLabel_->setToolTip(tip);
+    setToolTip(tip);
+  }
+
   static QColor toneColor(Tone tone, const ThemePalette& pal) {
     switch (tone) {
       case Tone::Normal:
@@ -117,6 +145,8 @@ class MetricTile : public QFrame {
   QLabel* valueLabel_ = nullptr;
   QLabel* titleLabel_ = nullptr;
   QLabel* subLabel_ = nullptr;
+  QString fullTitle_;
+  QString tooltip_;
   Tone valueTone_ = Tone::Normal;
   Tone subTone_ = Tone::Muted;
   int valuePx_ = 24;

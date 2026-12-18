@@ -93,7 +93,8 @@ class ScatterPlotWidget : public QWidget {
   QString selectedKey_;
 
   // 2.5 s undo toast after a click toggles manual focus.
-  QString toastText_;
+  QString toastText_;      // non-empty while the toast is visible (text resolved at paint time)
+  bool toastRemoved_ = false;
   QString toastKey_;
   QRectF toastUndoRect_;
   QTimer* toastTimer_ = nullptr;

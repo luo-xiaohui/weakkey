@@ -1,5 +1,7 @@
 #include "ui/widgets/keyboard_heatmap.hpp"
 
+#include "ui/display_formatter.hpp"
+#include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
 
 #include <QFontMetricsF>
@@ -93,10 +95,7 @@ QString platformKeyLabel(const std::string& raw) {
 }
 
 QString keyDisplayName(char k) {
-  if (k == ' ') {
-    return QStringLiteral("空格");
-  }
-  return QString(QChar::fromLatin1(k));
+  return fmt::visibleChar(static_cast<unsigned char>(k));
 }
 
 } // namespace
@@ -107,6 +106,11 @@ KeyboardHeatmapWidget::KeyboardHeatmapWidget(QWidget* parent) : QWidget(parent) 
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
           qOverload<>(&QWidget::update));
+  connect(&I18n::instance(), &I18n::languageChanged, this, [this]() {
+    rebuildKeyGeometry();
+    updateGeometry();
+    update();
+  });
 
   flashTimer_ = new QTimer(this);
   flashTimer_->setInterval(16);
@@ -162,7 +166,20 @@ void KeyboardHeatmapWidget::setFocusKeys(const std::vector<std::string>& focus, 
   update();
 }
 
-void KeyboardHeatmapWidget::flashKey(char key, bool correct) {
+void KeyboardHeatmapWidget::setLayoutId(core::KeyboardLayoutId layout) {
+  if (layout_ == layout) return;
+  layout_ = layout;
+  rebuildKeyGeometry();
+  update();
+}
+
+void KeyboardHeatmapWidget::setDimmed(bool dimmed) {
+  if (dimmed_ == dimmed) return;
+  dimmed_ = dimmed;
+  update();
+}
+
+void KeyboardHeatmapWidget::flashKey(char32_t key, bool correct) {
   flashChar_ = key;
   flashOk_ = correct;
   flashFrames_ = kFlashFrames;  // restart the fade for every new key press
@@ -182,7 +199,7 @@ QSize KeyboardHeatmapWidget::minimumSizeHint() const {
 
 void KeyboardHeatmapWidget::rebuildKeyGeometry() {
   drawnKeys_.clear();
-  const auto& rows = core::KeyboardLayout::ansiRows();
+  const auto& rows = core::KeyboardLayout::ansiRows(core::KeyboardLayout::defaultPlatform(), layout_);
   if (rows.empty()) {
     return;
   }
@@ -267,7 +284,7 @@ QColor heatColor(char key, core::HeatmapMode mode, bool useSession,
 } // namespace
 
 QString KeyboardHeatmapWidget::tooltipForKey(char key) const {
-  const QString finger = QString::fromStdString(core::KeyboardLayout::fingerName(key));
+  const QString finger = fmt::fingerForKey(static_cast<unsigned char>(key), layout_);
   QString title = keyDisplayName(key);
   if (!finger.isEmpty()) {
     title += QStringLiteral("  ·  ") + finger;
@@ -275,20 +292,19 @@ QString KeyboardHeatmapWidget::tooltipForKey(char key) const {
   QStringList lines{title};
 
   const std::map<char, core::RawKeyStat>& src = useSessionLetters_ ? sessionLetters_ : aggLetters_;
-  const QString scope = useSessionLetters_ ? QStringLiteral("本组") : QStringLiteral("历史");
   auto it = src.find(key);
   if (it == src.end() || it->second.n <= 0) {
-    lines << scope + QStringLiteral("暂无样本");
+    lines << (useSessionLetters_ ? L("No samples this round", "本组暂无样本") : L("No samples yet", "历史暂无样本"));
     return lines.join(QLatin1Char('\n'));
   }
   const auto& s = it->second;
-  lines << QStringLiteral("%1样本  %2 次").arg(scope).arg(s.n);
+  lines << (useSessionLetters_ ? L("This round  %1", "本组样本  %1") : L("Samples  %1", "历史样本  %1")).arg(timesText(s.n));
   if (const auto lat = s.meanLat()) {
-    lines << QStringLiteral("平均耗时  %1 ms").arg(*lat, 0, 'f', 0);
+    lines << L("Avg time  %1 ms", "平均耗时  %1 ms").arg(*lat, 0, 'f', 0);
   } else {
-    lines << QStringLiteral("平均耗时  —");
+    lines << L("Avg time  —", "平均耗时  —");
   }
-  lines << QStringLiteral("出错率  %1%（错 %2 次）").arg(s.errRate() * 100.0, 0, 'f', 1).arg(s.err);
+  lines << L("Error rate  %1% (%2 misses)", "出错率  %1%（错 %2 次）").arg(s.errRate() * 100.0, 0, 'f', 1).arg(s.err);
   return lines.join(QLatin1Char('\n'));
 }
 
@@ -327,7 +343,7 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
     const char code = spec.code;
     const bool isNext = hasCode && nextExpectedKey_.has_value() && *nextExpectedKey_ == code;
     const bool isFocus = hasCode && code != ' ' && focusChars.count(code) > 0;
-    const bool flashing = hasCode && flashFrames_ > 0 && flashChar_ == code;
+    const bool flashing = hasCode && flashFrames_ > 0 && flashChar_ == static_cast<unsigned char>(code);
     const double flashT = flashing ? static_cast<double>(flashFrames_) / kFlashFrames : 0.0;
     const bool hovered = hasCode && hoveredChar_ == code;
 
@@ -349,6 +365,10 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
     }
 
     QColor border = isNext ? pal.accent : pal.keyBorder;
+    if (dimmed_ && !isNext && !flashing) {
+      fill = mix(pal.surface, fill, 0.35);
+      border = mix(pal.surface, border, 0.55);
+    }
     p.setBrush(fill);
     p.setPen(QPen(border, 1.0));
     p.drawRoundedRect(r, radius, radius);
@@ -362,9 +382,10 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
     // Label
     const QColor nextInk = pal.dark ? QColor("#1a1a1a") : QColor("#ffffff");
     const QString& label = dk.label;
+    const QColor inkNow = dimmed_ && !isNext ? mix(pal.surface, keyInk, 0.45) : keyInk;
     if (hasCode && code != ' ') {
       p.setFont(isNext ? letterBold : letterFont);
-      p.setPen(isNext ? nextInk : keyInk);
+      p.setPen(isNext ? nextInk : inkNow);
       p.drawText(r, Qt::AlignCenter, QString(QChar::fromLatin1(code)));
     } else if (!label.trimmed().isEmpty()) {
       // Non-printable keys: small muted legend, bottom-left. Long legends (Backspace, Enter,
@@ -410,10 +431,10 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
 
     if (nextExpectedKey_.has_value()) {
       const char nk = *nextExpectedKey_;
-      const QString finger = QString::fromStdString(core::KeyboardLayout::fingerName(nk));
+      const QString finger = fmt::fingerForKey(static_cast<unsigned char>(nk), layout_);
       const QString nextHint = finger.isEmpty()
-                                   ? QStringLiteral("下一键 %1").arg(keyDisplayName(nk))
-                                   : QStringLiteral("下一键 %1 → %2").arg(keyDisplayName(nk), finger);
+                                   ? L("Next  %1", "下一键 %1").arg(keyDisplayName(nk))
+                                   : L("Next  %1 → %2", "下一键 %1 → %2").arg(keyDisplayName(nk), finger);
       p.setPen(pal.textMuted);
       p.drawText(QPointF(boardLeft, y + fm.ascent()), nextHint);
     }
@@ -422,18 +443,18 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
     if (heatActive) {
       QString label;
       if (useSessionLetters_) {
-        label = QStringLiteral("本组各键出错率");
+        label = L("Error rate this round", "本组各键出错率");
       } else if (heatMode_ == core::HeatmapMode::Latency) {
-        label = QStringLiteral("历史平均耗时（词内）");
+        label = L("Avg in-word time", "历史平均耗时（词内）");
       } else {
-        label = QStringLiteral("历史出错率");
+        label = L("Error rate (history)", "历史出错率");
       }
       const double barW = 80.0;
-      const QString hiTxt = QStringLiteral("高");
-      const QString loTxt = QStringLiteral("低");
+      const QString hiTxt = L("High", "高");
+      const QString loTxt = L("Low", "低");
       const double hiW = fm.horizontalAdvance(hiTxt);
       const double barX = boardRight - hiW - 6.0 - barW;
-      const QString left = label + QStringLiteral("：") + loTxt;
+      const QString left = label + L(":  ", "：") + loTxt;
       const double leftW = fm.horizontalAdvance(left);
       p.setPen(pal.textMuted);
       p.drawText(QPointF(barX - 6.0 - leftW, y + fm.ascent()), left);

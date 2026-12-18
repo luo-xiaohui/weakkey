@@ -1,28 +1,22 @@
 #include "core/types.hpp"
 #include "storage/sqlite_repository.hpp"
+#include "ui/dialogs/about_dialog.hpp"
 #include "ui/dialogs/detail_dialog.hpp"
+#include "ui/i18n.hpp"
 #include "ui/main_window.hpp"
 #include "ui/theme_manager.hpp"
 
 #include <QApplication>
-#include <QColor>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QDir>
 #include <QEvent>
 #include <QEventLoop>
+#include <QFile>
+#include <QFileDevice>
 #include <QFileInfo>
-#include <QFont>
-#include <QFontDatabase>
-#include <QIcon>
 #include <QObject>
-#include <QPainter>
-#include <QPainterPath>
-#include <QPen>
-#include <QPixmap>
-#include <QPointF>
 #include <QPointer>
-#include <QRectF>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QString>
@@ -100,69 +94,94 @@ class DetailCapture final : public QObject {
   bool timedOut_ = false;
 };
 
+QString databaseIn(QStandardPaths::StandardLocation kind) {
+  const auto directory = QStandardPaths::writableLocation(kind);
+  return directory.isEmpty() ? QString{} : QDir(directory).filePath(QStringLiteral("weakkey.sqlite3"));
+}
+
 QString defaultDatabasePath() {
-  const auto location = [](QStandardPaths::StandardLocation kind) {
-    const auto directory = QStandardPaths::writableLocation(kind);
-    return directory.isEmpty() ? QString{} : QDir(directory).filePath(QStringLiteral("weakkey.sqlite3"));
+#ifdef Q_OS_WIN
+  return databaseIn(QStandardPaths::AppLocalDataLocation);
+#else
+  return databaseIn(QStandardPaths::AppDataLocation);
+#endif
+}
+
+// Database locations used by WeakKey Native 1.x (organization "WeakKeyNative").
+QStringList legacyDatabaseCandidates() {
+  const QString org = QCoreApplication::organizationName();
+  const QString domain = QCoreApplication::organizationDomain();
+  QCoreApplication::setOrganizationName(QStringLiteral("WeakKeyNative"));
+  QCoreApplication::setOrganizationDomain(QString());
+  QStringList candidates{databaseIn(QStandardPaths::AppDataLocation)};
+#ifdef Q_OS_WIN
+  candidates << databaseIn(QStandardPaths::AppLocalDataLocation);
+#endif
+  QCoreApplication::setOrganizationName(org);
+  QCoreApplication::setOrganizationDomain(domain);
+  candidates.removeAll(QString());
+  candidates.removeDuplicates();
+  return candidates;
+}
+
+// Copies the 1.x database (and its -wal / -shm companions) into the new location without
+// touching the originals. The main file is written last under a temporary name and renamed, so an
+// interrupted copy never leaves a half-migrated weakkey.sqlite3 behind (the next launch retries).
+// Returns the path to open: the new path on success or when there is nothing to migrate, and the
+// legacy path in place when copying failed, so history never disappears.
+QString migrateLegacyDatabase(const QString& target) {
+  if (target.isEmpty() || QFileInfo::exists(target)) return target;
+  QString legacy;
+  for (const auto& candidate : legacyDatabaseCandidates()) {
+    const QFileInfo info(candidate);
+    if (info.isFile() && info.size() > 0 && info.absoluteFilePath() != QFileInfo(target).absoluteFilePath()) {
+      legacy = candidate;
+      break;
+    }
+  }
+  if (legacy.isEmpty()) return target;
+  if (!QDir().mkpath(QFileInfo(target).absolutePath())) {
+    std::cerr << "[WeakKey] Migration skipped (cannot create data directory); using the 1.x database in place.\n";
+    return legacy;
+  }
+  QStringList copied;
+  const auto rollback = [&copied] {
+    for (const auto& file : copied) QFile::remove(file);
   };
-  const auto previous = location(QStandardPaths::AppDataLocation);
-#ifdef Q_OS_WIN
-  const auto local = location(QStandardPaths::AppLocalDataLocation);
-  const QFileInfo localFile(local);
-  if (QFileInfo(previous).isFile() && (!localFile.exists() || (localFile.isFile() && localFile.size() == 0))) {
-    return previous;
+  for (const QString& suffix : {QStringLiteral("-wal"), QStringLiteral("-shm")}) {
+    if (!QFileInfo::exists(legacy + suffix)) continue;
+    QFile::remove(target + suffix);
+    if (!QFile::copy(legacy + suffix, target + suffix)) {
+      rollback();
+      std::cerr << "[WeakKey] Migration failed; using the 1.x database in place.\n";
+      return legacy;
+    }
+    copied << target + suffix;
   }
-  return local;
-#else
-  return previous;
-#endif
+  const QString staging = target + QStringLiteral(".migrating");
+  QFile::remove(staging);
+  if (!QFile::copy(legacy, staging) || !QFile::rename(staging, target)) {
+    QFile::remove(staging);
+    rollback();
+    std::cerr << "[WeakKey] Migration failed; using the 1.x database in place.\n";
+    return legacy;
+  }
+  copied << target;
+  for (const auto& file : copied) {
+    QFile(file).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+  }
+  std::cerr << "[WeakKey] Migrated practice history from " << legacy.toStdString() << '\n';
+  return target;
 }
 
-void applyPlatformFont() {
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-#ifdef Q_OS_WIN
-  const QStringList preferred{QStringLiteral("Microsoft YaHei UI"), QStringLiteral("Segoe UI")};
-#else
-  const QStringList preferred{QStringLiteral("PingFang SC")};
-#endif
-  const auto available = QFontDatabase::families();
-  for (const auto& family : preferred) {
-    if (!available.contains(family)) continue;
-    auto font = QApplication::font();
-    font.setFamily(family);
-    QApplication::setFont(font);
-    break;
-  }
-#endif
-}
-
-QIcon buildWeakKeyIcon() {
-  QIcon icon;
-  for (int sz : {64, 128, 256, 512}) {
-    QPixmap pm(sz, sz);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing);
-    const double pad = sz * 0.06;
-    const double s = sz - 2.0 * pad;
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor("#e8892f"));
-    p.drawRoundedRect(QRectF(pad, pad, s, s), s * (7.0 / 32.0), s * (7.0 / 32.0));
-
-    QPainterPath w;
-    auto pt = [&](double x, double y) { return QPointF(pad + s * (x / 32.0), pad + s * (y / 32.0)); };
-    w.moveTo(pt(7, 10));
-    w.lineTo(pt(11, 22));
-    w.lineTo(pt(16, 13));
-    w.lineTo(pt(21, 22));
-    w.lineTo(pt(25, 10));
-    QPen pen(Qt::white, s * (3.0 / 32.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-    p.setPen(pen);
-    p.setBrush(Qt::NoBrush);
-    p.drawPath(w);
-    icon.addPixmap(pm);
-  }
-  return icon;
+// Copies 1.x QSettings (window geometry, replay speed, splitter state, ...) exactly once.
+void migrateLegacySettings() {
+  QSettings current;
+  if (!current.allKeys().isEmpty()) return;
+  const QSettings legacy(QStringLiteral("WeakKeyNative"), QStringLiteral("WeakKey"));
+  const auto keys = legacy.allKeys();
+  for (const auto& key : keys) current.setValue(key, legacy.value(key));
+  if (!keys.isEmpty()) current.sync();
 }
 
 } // namespace
@@ -170,37 +189,45 @@ QIcon buildWeakKeyIcon() {
 int main(int argc, char* argv[]) try {
   QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
   QApplication app(argc, argv);
-  QApplication::setApplicationVersion(QStringLiteral(WEAKKEY_VERSION));
-  applyPlatformFont();
+  QApplication::setOrganizationName(QStringLiteral("WeakKey"));
+  QApplication::setOrganizationDomain(QStringLiteral("io.github.luo-xiaohui.weakkey"));
   QApplication::setApplicationName(QStringLiteral("WeakKey"));
-  QApplication::setOrganizationName(QStringLiteral("WeakKeyNative"));
+  QApplication::setApplicationVersion(QStringLiteral(WEAKKEY_VERSION));
   QApplication::setApplicationDisplayName(QStringLiteral("WeakKey"));
-  app.setWindowIcon(buildWeakKeyIcon());
+  app.setWindowIcon(weakkey::ui::appIcon());
 
   QCommandLineParser parser;
-  parser.setApplicationDescription(QStringLiteral("WeakKey Native — Adaptive Typing Trainer"));
+  parser.setApplicationDescription(QStringLiteral("WeakKey — adaptive typing trainer"));
   parser.addHelpOption();
   parser.addVersionOption();
-  const QCommandLineOption smokeOpt(QStringLiteral("smoke-test"), QStringLiteral("Exercise all views and exit"));
+  const QCommandLineOption smokeOpt(QStringLiteral("smoke-test"),
+                                    QStringLiteral("Exercise all views in isolation (in-memory database) and exit"));
+  const QCommandLineOption dbOpt(QStringLiteral("db"), QStringLiteral("Custom SQLite database path"),
+                                 QStringLiteral("path"));
+  const QCommandLineOption importOpt(QStringLiteral("import"),
+                                     QStringLiteral("Import a WeakKey backup JSON at startup"),
+                                     QStringLiteral("json_path"));
+  const QCommandLineOption themeOpt(QStringLiteral("theme"), QStringLiteral("Override theme (light|dark|auto)"),
+                                    QStringLiteral("mode"));
+  const QCommandLineOption langOpt(QStringLiteral("lang"),
+                                   QStringLiteral("UI language for this run only (en|zh-CN|system)"),
+                                   QStringLiteral("lang"));
+  const QCommandLineOption shotsOpt(QStringLiteral("capture-shots"),
+                                    QStringLiteral("Render UI screenshots into directory (in-memory database)"),
+                                    QStringLiteral("dir"));
   parser.addOption(smokeOpt);
-
-  const QCommandLineOption dbOpt(
-      QStringLiteral("db"), QStringLiteral("Custom SQLite database path"), QStringLiteral("path"));
-  const QCommandLineOption importOpt(
-      QStringLiteral("import"), QStringLiteral("Import a WeakKey backup JSON at startup"), QStringLiteral("json_path"));
-  const QCommandLineOption themeOpt(
-      QStringLiteral("theme"), QStringLiteral("Override theme (light|dark|auto)"), QStringLiteral("mode"));
-  const QCommandLineOption shotsOpt(
-      QStringLiteral("capture-shots"), QStringLiteral("Render and save UI screenshots into directory"), QStringLiteral("dir"));
-
   parser.addOption(dbOpt);
   parser.addOption(importOpt);
   parser.addOption(themeOpt);
+  parser.addOption(langOpt);
   parser.addOption(shotsOpt);
   parser.process(app);
 
   const bool exerciseViews = parser.isSet(smokeOpt) || parser.isSet(shotsOpt);
   const bool automated = exerciseViews || parser.isSet(importOpt);
+
+  // Automation never touches the user's settings or history: isolated temporary QSettings and an
+  // in-memory database unless --db is given explicitly.
   std::optional<QTemporaryDir> tempIniDir;
   if (exerciseViews) {
     tempIniDir.emplace();
@@ -211,42 +238,55 @@ int main(int argc, char* argv[]) try {
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tempIniDir->path());
     QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, tempIniDir->filePath(QStringLiteral("system")));
+  } else {
+    migrateLegacySettings();
   }
+
+  auto& i18n = weakkey::ui::I18n::instance();
+  i18n.loadFromSettings();
+  if (parser.isSet(langOpt)) {
+    weakkey::ui::Language lang = weakkey::ui::Language::System;
+    if (!weakkey::ui::I18n::tryParseLanguage(parser.value(langOpt), &lang)) {
+      std::cerr << "[WeakKey] Unknown --lang value: " << parser.value(langOpt).toStdString()
+                << " (expected en, zh-CN or system)\n";
+      return 2;
+    }
+    i18n.setLanguage(lang, /*persist=*/false);
+  }
+  weakkey::ui::I18n::applyPlatformFont();
 
   QString dbPath = parser.value(dbOpt);
   if (!parser.isSet(dbOpt)) {
-    dbPath = parser.isSet(smokeOpt) && !parser.isSet(importOpt) && !parser.isSet(shotsOpt)
-        ? QStringLiteral(":memory:") : defaultDatabasePath();
+    dbPath = exerciseViews ? QStringLiteral(":memory:") : migrateLegacyDatabase(defaultDatabasePath());
   }
+  const bool memoryDb = dbPath == QStringLiteral(":memory:");
   std::unique_ptr<weakkey::storage::ISessionRepository> repo;
   QString sqliteFallbackWarning;
   try {
-    if (dbPath.isEmpty()) throw std::runtime_error("数据库路径为空");
-    const QString directory = QFileInfo(dbPath).absolutePath();
-    if (!QDir().mkpath(directory)) {
-      throw std::runtime_error("无法创建数据库目录：" + directory.toStdString());
+    if (dbPath.isEmpty()) throw std::runtime_error("empty database path");
+    if (!memoryDb) {
+      const QString directory = QFileInfo(dbPath).absolutePath();
+      if (!QDir().mkpath(directory)) {
+        throw std::runtime_error("cannot create database directory: " + directory.toStdString());
+      }
     }
     repo = std::make_unique<weakkey::storage::SqliteSessionRepository>(dbPath.toStdString());
   } catch (const std::exception& ex) {
     if (automated) throw;
-    const QString errMsg = QString::fromUtf8(ex.what());
     std::cerr << "[WeakKey] Failed to open SQLite repository: " << ex.what()
               << " — falling back to in-memory repository.\n";
-    sqliteFallbackWarning =
-        QStringLiteral("无法打开本地 SQLite 数据库（%1），当前已降级为内存模式，关闭应用后数据将不会保留。")
-            .arg(errMsg);
+    sqliteFallbackWarning = QString::fromUtf8(ex.what());
     repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
   }
 
-  weakkey::ui::MainWindow window(std::move(repo), dbPath);
+  weakkey::ui::MainWindow window(std::move(repo), memoryDb ? QString() : dbPath);
   if (!sqliteFallbackWarning.isEmpty()) {
-    window.setStorageWarning(sqliteFallbackWarning);
+    window.setDatabaseOpenFailure(sqliteFallbackWarning);
   }
 
   if (parser.isSet(importOpt)) {
     QString msg;
-    const QString importPath = parser.value(importOpt);
-    if (!window.importBackupFile(importPath, &msg)) {
+    if (!window.importBackupFile(parser.value(importOpt), &msg)) {
       std::cerr << "[WeakKey] Import failed: " << msg.toStdString() << "\n";
       return 1;
     }
@@ -273,7 +313,7 @@ int main(int argc, char* argv[]) try {
       if (tab < 0) window.switchToPracticeView();
       else window.switchToStatsTab(tab);
       pumpUiEvents();
-      return window.isVisible() && (!capture || saveWidgetShot(window, directory.filePath(file)));
+      return window.isVisible() && (!capture || file.isEmpty() || saveWidgetShot(window, directory.filePath(file)));
     };
     const auto applyTheme = [&](weakkey::core::ThemeMode mode) {
       auto& theme = weakkey::ui::ThemeManager::instance();
@@ -283,6 +323,16 @@ int main(int argc, char* argv[]) try {
     window.setWindowState(Qt::WindowNoState);
     window.resize(1280, 820);
     window.show();
+    pumpUiEvents();
+
+    // Empty-history paths first (calibration hint, unified empty stats page).
+    if (!window.hasHistory() && (!visit(-1, QStringLiteral("00_first_run.png")) ||
+                                 !visit(0, QStringLiteral("00_stats_empty.png")))) {
+      return 1;
+    }
+    // Stats pages need data: fall back to the in-memory demo history.
+    const bool demo = !window.hasHistory();
+    if (demo) window.enterDemoMode();
     if (capture) applyTheme(weakkey::core::ThemeMode::Light);
     if (!visit(-1, QStringLiteral("01_practice_light.png")) ||
         !visit(0, QStringLiteral("02_stats_overview_light.png")) ||
@@ -291,6 +341,16 @@ int main(int argc, char* argv[]) try {
         !visit(3, QStringLiteral("05_stats_bigrams_light.png")) ||
         !visit(4, QStringLiteral("06_stats_errors_light.png")) ||
         !visit(5, QStringLiteral("07_stats_records_light.png"))) return 1;
+
+    // Hot language switch round-trip on a live window (no rebuild, no session restart).
+    const auto original = i18n.language();
+    for (const auto lang : {weakkey::ui::Language::Chinese, weakkey::ui::Language::English}) {
+      i18n.setLanguage(lang, /*persist=*/false);
+      if (!visit(0, QString()) || !visit(-1, QString())) return 1;
+    }
+    i18n.setLanguage(original, /*persist=*/false);
+    pumpUiEvents();
+
     if (capture) {
       if (!DetailCapture().capture(window, directory.filePath(QStringLiteral("08_detail_dialog_light.png")))) {
         std::cerr << "[WeakKey] Detail dialog capture failed or timed out.\n";
@@ -299,6 +359,22 @@ int main(int argc, char* argv[]) try {
       applyTheme(weakkey::core::ThemeMode::Dark);
       if (!visit(-1, QStringLiteral("09_practice_dark.png")) ||
           !visit(2, QStringLiteral("10_stats_letters_dark.png"))) return 1;
+      // Minimum-width English toolbar must fit without clipping.
+      applyTheme(weakkey::core::ThemeMode::Light);
+      i18n.setLanguage(weakkey::ui::Language::English, /*persist=*/false);
+      window.resize(window.minimumWidth(), 620);
+      if (!visit(-1, QStringLiteral("11_practice_min_width_en.png")) ||
+          !visit(0, QStringLiteral("12_stats_min_width_en.png"))) return 1;
+      i18n.setLanguage(weakkey::ui::Language::Chinese, /*persist=*/false);
+      if (!visit(-1, QStringLiteral("13_practice_min_width_zh.png"))) return 1;
+      i18n.setLanguage(original, /*persist=*/false);
+    }
+    if (demo) {
+      window.exitDemoMode();
+      if (window.hasHistory() || !visit(0, QString())) {
+        std::cerr << "[WeakKey] Demo data leaked into the real repository.\n";
+        return 1;
+      }
     }
     window.close();
     return 0;

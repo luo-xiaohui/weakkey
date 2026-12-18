@@ -23,7 +23,12 @@ class KeyboardHeatmapWidget : public QWidget {
   void setSessionLetterStats(const std::map<char, core::RawKeyStat>* sessionLetters);
   void setNextExpectedKey(std::optional<char> nextKey);
   void setFocusKeys(const std::vector<std::string>& focus, core::Mode mode);
-  void flashKey(char key, bool correct);
+  void flashKey(char32_t key, bool correct);
+  // Physical key legends follow the active layout (QWERTY / Colemak / Colemak-DH / Dvorak).
+  void setLayoutId(core::KeyboardLayoutId layout);
+  core::KeyboardLayoutId layoutId() const { return layout_; }
+  // Dim: keys fade to a low-contrast outline so the board stays available without pulling focus.
+  void setDimmed(bool dimmed);
 
   QSize sizeHint() const override;
   QSize minimumSizeHint() const override;
@@ -52,8 +57,10 @@ class KeyboardHeatmapWidget : public QWidget {
   std::optional<char> nextExpectedKey_;
   std::vector<std::string> focus_;
   core::Mode mode_ = core::Mode::Letter;
+  core::KeyboardLayoutId layout_ = core::KeyboardLayoutId::QwertyUs;
+  bool dimmed_ = false;
 
-  char flashChar_ = '\0';
+  char32_t flashChar_ = 0;
   bool flashOk_ = true;
   int flashFrames_ = 0;
   QTimer* flashTimer_ = nullptr;

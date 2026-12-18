@@ -1,5 +1,6 @@
 #include "ui/widgets/mini_sparkline.hpp"
 
+#include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
 
 #include <QFontMetricsF>
@@ -41,6 +42,10 @@ QString formatValue(double v, const QString& unit) {
 
 MiniSparklineWidget::MiniSparklineWidget(QWidget* parent) : QWidget(parent) {
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  connect(&I18n::instance(), &I18n::languageChanged, this, [this]() {
+    updateGeometry();
+    update();
+  });
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
           qOverload<>(&QWidget::update));
 }
@@ -130,7 +135,7 @@ void MiniSparklineWidget::paintEvent(QPaintEvent* /*event*/) {
     ef.setPixelSize(12);
     p.setFont(ef);
     p.setPen(pal.textFaint);
-    p.drawText(plot, Qt::AlignCenter, QStringLiteral("数据不足"));
+    p.drawText(plot, Qt::AlignCenter, L("Not enough data", "数据不足"));
     return;
   }
 

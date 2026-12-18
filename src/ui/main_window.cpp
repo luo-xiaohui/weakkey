@@ -1,10 +1,17 @@
 #include "ui/main_window.hpp"
 
 #include "core/adaptive_engine.hpp"
+#include "core/custom_text_generator.hpp"
 #include "core/metrics_engine.hpp"
 #include "storage/backup_codec.hpp"
+#include "storage/import_service.hpp"
+#include "ui/demo_data.hpp"
+#include "ui/dialogs/about_dialog.hpp"
+#include "ui/dialogs/custom_text_dialog.hpp"
 #include "ui/dialogs/data_dialog.hpp"
 #include "ui/dialogs/detail_dialog.hpp"
+#include "ui/display_formatter.hpp"
+#include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
 #include "ui/views/practice_view.hpp"
 #include "ui/views/stats_view.hpp"
@@ -17,8 +24,12 @@
 #include <QButtonGroup>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QGraphicsDropShadowEffect>
 #include <QGuiApplication>
@@ -29,9 +40,11 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMetaObject>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QScreen>
 #include <QSettings>
 #include <QShortcut>
@@ -39,7 +52,9 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStyle>
+#include <QStyleOptionButton>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
 
@@ -47,14 +62,17 @@
 #include <exception>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <unordered_set>
 
 namespace weakkey::ui {
 
 namespace {
 
-const QString kAppVersion = QStringLiteral("v1.1.0");
 const char* const kGeometryKey = "window/geometry";
+const char* const kKeyboardDimKey = "ui/keyboardDim";
+const char* const kRepoUrl = "https://github.com/luo-xiaohui/weakkey";
+constexpr int64_t kBackupNudgeMs = 7LL * 24 * 3600 * 1000;
 #ifdef Q_OS_WIN
 constexpr int kPopoverRadius = 0;  // opaque popup; DWM rounds the window on Windows 11
 #else
@@ -88,23 +106,113 @@ void sortByStart(std::vector<core::SessionRecord>& v) {
   });
 }
 
-// Vector chevron matching the combo-box drop-down arrow, rendered at the screen's DPR.
-QIcon chevronIcon(const QColor& color, qreal dpr) {
-  const qreal scale = std::max<qreal>(1.0, dpr);
-  QPixmap pm(QSize(10, 10) * scale);
-  pm.setDevicePixelRatio(scale);
-  pm.fill(Qt::transparent);
-  QPainter p(&pm);
-  p.setRenderHint(QPainter::Antialiasing);
-  p.setPen(QPen(color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-  QPainterPath path;
-  path.moveTo(2.0, 3.5);
-  path.lineTo(5.0, 6.5);
-  path.lineTo(8.0, 3.5);
-  p.drawPath(path);
-  p.end();
-  return QIcon(pm);
+void repolish(QWidget* w) {
+  if (!w) return;
+  w->style()->unpolish(w);
+  w->style()->polish(w);
+  w->update();
 }
+
+// Toolbar button with an optional small status dot in its top-right corner (backup reminder).
+class DotButton final : public QPushButton {
+ public:
+  using QPushButton::QPushButton;
+  void setDot(bool on, const QColor& color) {
+    dot_ = on;
+    color_ = color;
+    update();
+  }
+
+ protected:
+  void paintEvent(QPaintEvent* event) override {
+    QPushButton::paintEvent(event);
+    if (!dot_) return;
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(ThemeManager::instance().palette().surface, 1.5));
+    p.setBrush(color_);
+    p.drawEllipse(QPointF(width() - 7.0, 6.0), 3.6, 3.6);
+  }
+
+ private:
+  bool dot_ = false;
+  QColor color_;
+};
+
+// "Display" toolbar button: vector gear · label · chevron, laid out by hand so the glyphs are
+// crisp at any DPR and the chevron sits exactly where the combo-box arrows do.
+class DisplayButton final : public QPushButton {
+ public:
+  using QPushButton::QPushButton;
+
+  QSize sizeHint() const override {
+    const QFontMetrics fm(font());
+    const int h = QPushButton::sizeHint().height();
+    return {kPadL + kGear + kGap + fm.horizontalAdvance(text()) + kChevGap + kChev + kPadR, h};
+  }
+  QSize minimumSizeHint() const override { return sizeHint(); }
+
+ protected:
+  void paintEvent(QPaintEvent* /*event*/) override {
+    const ThemePalette& pal = ThemeManager::instance().palette();
+    // Frame / hover / pressed background come from the style sheet; contents are painted below.
+    {
+      QStyleOptionButton opt;
+      initStyleOption(&opt);
+      opt.text.clear();
+      opt.icon = QIcon();
+      QPainter bg(this);
+      style()->drawControl(QStyle::CE_PushButton, &opt, &bg, this);
+    }
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QColor ink = isDown() || underMouse() ? pal.text : pal.textMuted;
+    const double cy = height() / 2.0;
+
+    // Gear: 8 rounded teeth around a ring, hollow centre.
+    const QPointF c(kPadL + kGear / 2.0, cy);
+    QPainterPath gear;
+    gear.addEllipse(c, 5.0, 5.0);
+    for (int i = 0; i < 8; ++i) {
+      QPainterPath tooth;
+      tooth.addRoundedRect(QRectF(-1.35, -7.0, 2.7, 3.2), 0.8, 0.8);
+      QTransform t;
+      t.translate(c.x(), c.y());
+      t.rotate(45.0 * i);
+      gear = gear.united(t.map(tooth));
+    }
+    QPainterPath hole;
+    hole.addEllipse(c, 2.1, 2.1);
+    gear = gear.subtracted(hole);
+    p.setPen(Qt::NoPen);
+    p.setBrush(ink);
+    p.drawPath(gear);
+
+    // Label
+    const int textX = kPadL + kGear + kGap;
+    const QFontMetrics fm(font());
+    p.setPen(pal.text);
+    p.drawText(QRect(textX, 0, fm.horizontalAdvance(text()) + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, text());
+
+    // Chevron (same geometry as the combo-box arrows)
+    const double x0 = width() - kPadR - kChev;
+    QPainterPath chev;
+    chev.moveTo(x0 + 2.0, cy - 1.5);
+    chev.lineTo(x0 + 5.0, cy + 1.5);
+    chev.lineTo(x0 + 8.0, cy - 1.5);
+    p.setPen(QPen(pal.textMuted, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+    p.drawPath(chev);
+  }
+
+ private:
+  static constexpr int kPadL = 11;
+  static constexpr int kGear = 14;
+  static constexpr int kGap = 7;
+  static constexpr int kChevGap = 9;
+  static constexpr int kChev = 10;
+  static constexpr int kPadR = 10;
+};
 
 // Compact iOS/macOS-style slider switch. Plain QAbstractButton subclass (no Q_OBJECT needed).
 class SwitchButton : public QAbstractButton {
@@ -172,9 +280,13 @@ MainWindow::MainWindow(std::unique_ptr<storage::ISessionRepository> repo,
                        QWidget* parent)
     : QMainWindow(parent),
       repo_(std::move(repo)),
-      memoryOnly_(!repo_ || dynamic_cast<const storage::InMemorySessionRepository*>(repo_.get()) != nullptr),
+      memoryOnly_(!repo_ || dynamic_cast<const storage::InMemorySessionRepository*>(repo_.get()) != nullptr ||
+                  dbPath.isEmpty()),
       dbPath_(dbPath) {
   setWindowTitle(QStringLiteral("WeakKey"));
+  // An explicit ":memory:" SQLite database behaves like the in-memory fallback for persistence UX
+  // (no "saved" promises), but writes still succeed so nothing is reported as failed.
+  memoryOnly_ = !repo_ || dynamic_cast<const storage::InMemorySessionRepository*>(repo_.get()) != nullptr;
 
   setupUi();
   setupActionsAndMenus();
@@ -187,43 +299,57 @@ MainWindow::MainWindow(std::unique_ptr<storage::ISessionRepository> repo,
     ThemeManager::instance().applyToApplication(app);
   }
 
+  practiceView_->setHistoryCache(&historyCache_);
+  statsView_->setHistoryCache(&historyCache_);
+  practiceView_->setKeyboardDimmed(keyboardVisual() == 1);
+
   syncToolbarControls();
   updatePracticeControlsVisibility();
-  updateBackupCountBadge();
+  retranslateUi();
 
   // Settings first, so the very first generated group already uses the stored mode / length /
   // manual focus; the history snapshot then triggers exactly one generation.
   practiceView_->refreshSettings(settings_);
   practiceView_->refreshHistoryContext(sessions_, summaries_, agg_, impact_);
   statsDirty_ = true;  // built on first visit to the stats page
+
+  connect(&I18n::instance(), &I18n::languageChanged, this, &MainWindow::retranslateUi);
 }
 
-void MainWindow::setStorageWarning(const QString& message) {
-  if (!storageBanner_) {
-    return;
-  }
-  if (message.isEmpty()) {
-    storageBanner_->clear();
-    storageBanner_->hide();
-  } else {
-    storageBanner_->setText(message);
-    storageBanner_->show();
-  }
+storage::ISessionRepository* MainWindow::activeRepo() const {
+  return demoMode_ && demoRepo_ ? demoRepo_.get() : repo_.get();
 }
 
-void MainWindow::saveSettingsOrWarn(const QString& context) {
+void MainWindow::setDatabaseOpenFailure(const QString& error) {
+  setStorageWarning([error] {
+    return L("Couldn't open the local database (%1). Running in memory — this session's rounds won't be kept after you quit.",
+             "无法打开本地 SQLite 数据库（%1），当前已降级为内存模式，关闭应用后数据将不会保留。")
+        .arg(error);
+  });
+  updateBackupIndicator();
+}
+
+void MainWindow::setStorageWarning(std::function<QString()> message) {
+  storageWarningText_ = std::move(message);
+  if (!storageBanner_) return;
+  const QString text = storageWarningText_ ? storageWarningText_() : QString();
+  storageBanner_->setText(text);
+  storageBanner_->setVisible(!text.isEmpty());
+}
+
+void MainWindow::saveSettingsOrWarn() {
   try {
-    if (repo_) repo_->saveSettings(settings_);
+    if (auto* repo = activeRepo()) repo->saveSettings(settings_);
   } catch (const std::exception& ex) {
-    setStorageWarning(QStringLiteral("%1失败：%2").arg(context, QString::fromUtf8(ex.what())));
+    const QString err = QString::fromUtf8(ex.what());
+    setStorageWarning([err] { return L("Couldn't save settings: %1", "保存设置失败：%1").arg(err); });
   }
 }
 
-void MainWindow::showNotice(const QString& message, int msec) {
-  if (!noticeLabel_) {
-    return;
-  }
-  noticeLabel_->setText(message);
+void MainWindow::showNotice(std::function<QString()> message, int msec) {
+  if (!noticeLabel_) return;
+  noticeText_ = std::move(message);
+  noticeLabel_->setText(noticeText_ ? noticeText_() : QString());
   noticeLabel_->show();
   noticeTimer_->start(std::max(800, msec));
 }
@@ -234,119 +360,80 @@ void MainWindow::setupUi() {
   root->setContentsMargins(0, 0, 0, 0);
   root->setSpacing(0);
 
-  // Top toolbar: controls with small captions underneath
+  // Compact, self-explanatory top bar: every control carries its own meaning (no captions).
   auto* topBar = new QFrame(central);
   topBar->setObjectName(QStringLiteral("topToolbar"));
   auto* topOuter = new QHBoxLayout(topBar);
-  topOuter->setContentsMargins(20, 8, 20, 8);
-  topOuter->setSpacing(12);
+  topOuter->setContentsMargins(14, 8, 14, 8);
+  topOuter->setSpacing(8);
 
-  auto* brandWrap = new QWidget(topBar);
-  auto* brandCol = new QVBoxLayout(brandWrap);
-  brandCol->setContentsMargins(0, 0, 8, 0);
-  brandCol->setSpacing(0);
-  brandBtn_ = new QPushButton(QStringLiteral(" WeakKey"), brandWrap);
+  brandBtn_ = new QPushButton(QStringLiteral(" WeakKey"), topBar);
   brandBtn_->setObjectName(QStringLiteral("brandBtn"));
   brandBtn_->setIcon(QApplication::windowIcon());
-  brandBtn_->setIconSize(QSize(26, 26));
+  brandBtn_->setIconSize(QSize(24, 24));
   brandBtn_->setCursor(Qt::PointingHandCursor);
   brandBtn_->setFocusPolicy(Qt::NoFocus);
   brandBtn_->setContextMenuPolicy(Qt::CustomContextMenu);
-  brandCol->addStretch(1);
-  brandCol->addWidget(brandBtn_);
-  brandCol->addStretch(1);
-  topOuter->addWidget(brandWrap);
-
-  auto* tbInner = new QWidget(topBar);
-  tbInner->setMaximumWidth(1000);
-  tbInner->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-  auto* topLayout = new QHBoxLayout(tbInner);
-  topLayout->setContentsMargins(0, 0, 0, 0);
-  topLayout->setSpacing(12);
-
-  auto makeCtl = [](QWidget* parent, QWidget* ctrl, const QString& caption, QLabel** capOut = nullptr) {
-    auto* box = new QWidget(parent);
-    auto* v = new QVBoxLayout(box);
-    v->setContentsMargins(0, 0, 0, 0);
-    v->setSpacing(3);
-    v->addWidget(ctrl, 0, Qt::AlignHCenter);
-    auto* lb = new QLabel(caption, box);
-    lb->setProperty("tbCap", true);
-    lb->setAlignment(Qt::AlignCenter);
-    v->addWidget(lb);
-    if (capOut) *capOut = lb;
-    return box;
-  };
+  topOuter->addWidget(brandBtn_);
 
   // Practice-only controls container
-  practiceToolbarGroup_ = new QWidget(tbInner);
+  practiceToolbarGroup_ = new QWidget(topBar);
   auto* pracLayout = new QHBoxLayout(practiceToolbarGroup_);
   pracLayout->setContentsMargins(0, 0, 0, 0);
-  pracLayout->setSpacing(12);
+  pracLayout->setSpacing(8);
 
   modeCombo_ = new QComboBox(practiceToolbarGroup_);
   modeCombo_->setFocusPolicy(Qt::ClickFocus);
-  modeCombo_->setMinimumWidth(96);
-  modeCombo_->addItem(QStringLiteral("字母练习"), static_cast<int>(core::Mode::Letter));
-  modeCombo_->addItem(QStringLiteral("组合练习"), static_cast<int>(core::Mode::Bigram));
-  modeCombo_->addItem(QStringLiteral("标准测试"), static_cast<int>(core::Mode::Test));
+  modeCombo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+  for (core::Mode m : {core::Mode::Letter, core::Mode::Bigram, core::Mode::Test, core::Mode::Custom}) {
+    modeCombo_->addItem(QString(), static_cast<int>(m));
+  }
 
   lenSpin_ = new QSpinBox(practiceToolbarGroup_);
   lenSpin_->setRange(10, 200);
   lenSpin_->setSingleStep(5);
   lenSpin_->setValue(40);
-  lenSpin_->setFixedWidth(78);
   lenSpin_->setKeyboardTracking(false);
   lenSpin_->setFocusPolicy(Qt::ClickFocus);
 
   targetAccCombo_ = new QComboBox(practiceToolbarGroup_);
   targetAccCombo_->setFocusPolicy(Qt::ClickFocus);
-  targetAccCombo_->setFixedWidth(78);
+  targetAccCombo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
   for (int pct : {94, 95, 96, 97, 98}) {
-    targetAccCombo_->addItem(QString::number(pct), pct);
+    targetAccCombo_->addItem(QStringLiteral("%1%").arg(pct), pct);
   }
 
-  // Joined segmented pair: [ 重来 Esc | 下一组 Tab ]
+  // Joined segmented pair: [ Esc | Tab ]
   auto* grpBox = new QFrame(practiceToolbarGroup_);
   grpBox->setObjectName(QStringLiteral("tbSegPair"));
   auto* grpLay = new QHBoxLayout(grpBox);
   grpLay->setContentsMargins(0, 0, 0, 0);
   grpLay->setSpacing(0);
-  auto* retryTbBtn = new QPushButton(QStringLiteral("重来 Esc"), grpBox);
-  retryTbBtn->setObjectName(QStringLiteral("tbSegLeft"));
-  retryTbBtn->setCursor(Qt::PointingHandCursor);
-  retryTbBtn->setFocusPolicy(Qt::NoFocus);
-  auto* nextTbBtn = new QPushButton(QStringLiteral("下一组 Tab"), grpBox);
-  nextTbBtn->setObjectName(QStringLiteral("tbSegRight"));
-  nextTbBtn->setCursor(Qt::PointingHandCursor);
-  nextTbBtn->setFocusPolicy(Qt::NoFocus);
-  grpLay->addWidget(retryTbBtn);
-  grpLay->addWidget(nextTbBtn);
+  retryTbBtn_ = new QPushButton(QStringLiteral("Esc"), grpBox);
+  retryTbBtn_->setObjectName(QStringLiteral("tbSegLeft"));
+  nextTbBtn_ = new QPushButton(QStringLiteral("Tab"), grpBox);
+  nextTbBtn_->setObjectName(QStringLiteral("tbSegRight"));
+  for (QPushButton* b : {retryTbBtn_, nextTbBtn_}) {
+    b->setCursor(Qt::PointingHandCursor);
+    b->setFocusPolicy(Qt::NoFocus);
+    grpLay->addWidget(b);
+  }
 
-  displayBtn_ = new QPushButton(QStringLiteral("显示"), practiceToolbarGroup_);
-  displayBtn_->setObjectName(QStringLiteral("displayBtn"));
-  displayBtn_->setCursor(Qt::PointingHandCursor);
-  displayBtn_->setFocusPolicy(Qt::NoFocus);
-  displayBtn_->setLayoutDirection(Qt::RightToLeft);  // chevron icon after the text
-  displayBtn_->setIconSize(QSize(10, 10));
+  pracLayout->addWidget(modeCombo_);
+  pracLayout->addWidget(lenSpin_);
+  pracLayout->addWidget(targetAccCombo_);
+  pracLayout->addWidget(grpBox);
+  topOuter->addWidget(practiceToolbarGroup_);
+  topOuter->addStretch(1);
 
-  pracLayout->addWidget(makeCtl(practiceToolbarGroup_, modeCombo_, QStringLiteral("模式")));
-  pracLayout->addWidget(makeCtl(practiceToolbarGroup_, lenSpin_, QStringLiteral("每组词数")));
-  pracLayout->addWidget(makeCtl(practiceToolbarGroup_, targetAccCombo_, QStringLiteral("目标准确率 %")));
-  pracLayout->addWidget(makeCtl(practiceToolbarGroup_, grpBox, QStringLiteral("本组")));
-  pracLayout->addWidget(makeCtl(practiceToolbarGroup_, displayBtn_, QStringLiteral("键盘与标记")));
-
-  topLayout->addWidget(practiceToolbarGroup_);
-  topLayout->addStretch(1);
-
-  // [练习 | 统计] segmented navigation
-  auto* navSeg = new QFrame(tbInner);
+  // [Practice | Stats] segmented navigation
+  auto* navSeg = new QFrame(topBar);
   navSeg->setObjectName(QStringLiteral("navSeg"));
   auto* navLay = new QHBoxLayout(navSeg);
   navLay->setContentsMargins(2, 2, 2, 2);
   navLay->setSpacing(2);
-  practiceNavBtn_ = new QPushButton(QStringLiteral("练习"), navSeg);
-  statsNavBtn_ = new QPushButton(QStringLiteral("统计"), navSeg);
+  practiceNavBtn_ = new QPushButton(navSeg);
+  statsNavBtn_ = new QPushButton(navSeg);
   auto* navGroup = new QButtonGroup(navSeg);
   navGroup->setExclusive(true);
   for (QPushButton* b : {practiceNavBtn_, statsNavBtn_}) {
@@ -358,26 +445,42 @@ void MainWindow::setupUi() {
     navLay->addWidget(b);
   }
   practiceNavBtn_->setChecked(true);
-  QLabel* viewCap = nullptr;
-  auto* viewBox = makeCtl(tbInner, navSeg, QStringLiteral("打字 · 记录与图表"), &viewCap);
-  viewCap->setObjectName(QStringLiteral("viewToggleCap"));
+  topOuter->addWidget(navSeg);
 
-  dataBtn_ = new QPushButton(QStringLiteral("导出 / 导入"), tbInner);
+  // Display settings stay reachable from every page (also via ⌘, / Ctrl+,).
+  displayBtn_ = new DisplayButton(topBar);
+  displayBtn_->setObjectName(QStringLiteral("displayBtn"));
+  displayBtn_->setCursor(Qt::PointingHandCursor);
+  displayBtn_->setFocusPolicy(Qt::NoFocus);
+  displayBtn_->setAttribute(Qt::WA_Hover);
+  topOuter->addWidget(displayBtn_);
+
+  dataBtn_ = new DotButton(topBar);
+  dataBtn_->setObjectName(QStringLiteral("dataBtn"));
   dataBtn_->setCursor(Qt::PointingHandCursor);
   dataBtn_->setFocusPolicy(Qt::NoFocus);
-  QLabel* dataCap = nullptr;
-  auto* dataBox = makeCtl(tbInner, dataBtn_, QStringLiteral("0 组"), &dataCap);
-  dataCap->setObjectName(QStringLiteral("dataCountCap"));
-
-  topLayout->addWidget(viewBox);
-  topLayout->addWidget(dataBox);
-
-  topOuter->addStretch(1);
-  topOuter->addWidget(tbInner, 100);
-  topOuter->addStretch(1);
+  topOuter->addWidget(dataBtn_);
   root->addWidget(topBar);
 
-  // Dedicated storage error banner (hidden unless DB error occurs)
+  // Demo banner
+  demoBanner_ = new QFrame(central);
+  demoBanner_->setObjectName(QStringLiteral("demoBanner"));
+  auto* dbLay = new QHBoxLayout(demoBanner_);
+  dbLay->setContentsMargins(20, 6, 20, 6);
+  dbLay->setSpacing(10);
+  demoLabel_ = new QLabel(demoBanner_);
+  demoLabel_->setObjectName(QStringLiteral("demoLabel"));
+  demoExitBtn_ = new QPushButton(demoBanner_);
+  demoExitBtn_->setObjectName(QStringLiteral("demoExit"));
+  demoExitBtn_->setCursor(Qt::PointingHandCursor);
+  demoExitBtn_->setFocusPolicy(Qt::NoFocus);
+  dbLay->addWidget(demoLabel_, 1);
+  dbLay->addWidget(demoExitBtn_);
+  demoBanner_->hide();
+  root->addWidget(demoBanner_);
+  connect(demoExitBtn_, &QPushButton::clicked, this, &MainWindow::exitDemoMode);
+
+  // Storage error banner (hidden unless a database error occurs)
   storageBanner_ = new QLabel(central);
   storageBanner_->setObjectName(QStringLiteral("storageBanner"));
   storageBanner_->setWordWrap(true);
@@ -394,30 +497,30 @@ void MainWindow::setupUi() {
   unsavedLabel_ = new QLabel(unsavedBanner_);
   unsavedLabel_->setObjectName(QStringLiteral("unsavedLabel"));
   unsavedLabel_->setWordWrap(true);
-  auto* retryBtn = new QPushButton(QStringLiteral("重试保存"), unsavedBanner_);
-  retryBtn->setObjectName(QStringLiteral("unsavedRetry"));
-  retryBtn->setCursor(Qt::PointingHandCursor);
-  retryBtn->setFocusPolicy(Qt::NoFocus);
-  retryBtn->setHidden(memoryOnly_);
-  auto* exportBtn = new QPushButton(QStringLiteral("导出完整备份"), unsavedBanner_);
-  exportBtn->setObjectName(QStringLiteral("unsavedExport"));
-  exportBtn->setCursor(Qt::PointingHandCursor);
-  exportBtn->setFocusPolicy(Qt::NoFocus);
+  unsavedRetryBtn_ = new QPushButton(unsavedBanner_);
+  unsavedRetryBtn_->setObjectName(QStringLiteral("unsavedRetry"));
+  unsavedRetryBtn_->setCursor(Qt::PointingHandCursor);
+  unsavedRetryBtn_->setFocusPolicy(Qt::NoFocus);
+  unsavedRetryBtn_->setHidden(memoryOnly_);
+  unsavedExportBtn_ = new QPushButton(unsavedBanner_);
+  unsavedExportBtn_->setObjectName(QStringLiteral("unsavedExport"));
+  unsavedExportBtn_->setCursor(Qt::PointingHandCursor);
+  unsavedExportBtn_->setFocusPolicy(Qt::NoFocus);
   ubLay->addWidget(unsavedLabel_, 1);
-  ubLay->addWidget(retryBtn);
-  ubLay->addWidget(exportBtn);
+  ubLay->addWidget(unsavedRetryBtn_);
+  ubLay->addWidget(unsavedExportBtn_);
   unsavedBanner_->hide();
   root->addWidget(unsavedBanner_);
-  connect(retryBtn, &QPushButton::clicked, this, [this]() {
-    const size_t before = pendingUnsaved_.size();
+  connect(unsavedRetryBtn_, &QPushButton::clicked, this, [this]() {
+    const auto before = static_cast<long long>(pendingUnsaved_.size());
     if (retryPendingSaves()) {
-      showNotice(QStringLiteral("已补存 %1 组练习记录到本地数据库").arg(before));
+      showNotice([before] { return L("Saved %1 to the local database", "已补存 %1练习记录到本地数据库").arg(sessionsText(before)); });
     } else {
-      showNotice(QStringLiteral("仍然无法写入数据库，建议先导出备份"));
+      showNotice([] { return L("Still can't write to the database — export a backup first.", "仍然无法写入数据库，建议先导出备份"); });
     }
     practiceView_->focusTypingArea();
   });
-  connect(exportBtn, &QPushButton::clicked, this, &MainWindow::openDataDialog);
+  connect(unsavedExportBtn_, &QPushButton::clicked, this, &MainWindow::openDataDialog);
 
   // Transient info notice (auto-hides)
   noticeLabel_ = new QLabel(central);
@@ -428,7 +531,10 @@ void MainWindow::setupUi() {
   root->addWidget(noticeLabel_);
   noticeTimer_ = new QTimer(this);
   noticeTimer_->setSingleShot(true);
-  connect(noticeTimer_, &QTimer::timeout, noticeLabel_, &QLabel::hide);
+  connect(noticeTimer_, &QTimer::timeout, noticeLabel_, [this]() {
+    noticeLabel_->hide();
+    noticeText_ = nullptr;
+  });
 
   // Main stacked views: 0 = PracticeView, 1 = StatsView
   mainStack_ = new QStackedWidget(central);
@@ -454,24 +560,24 @@ void MainWindow::setupUi() {
     topBar->setStyleSheet(
         QStringLiteral(
             "QFrame#topToolbar { background: %1; border-bottom: 1px solid %2; }"
-            "QPushButton#brandBtn { border: none; border-radius: 8px; padding: 4px 10px 4px 6px;"
-            "  background: transparent; color: %6; font-size: 20px; font-weight: 700; }"
+            "QPushButton#brandBtn { border: none; border-radius: 8px; padding: 4px 8px 4px 4px;"
+            "  background: transparent; color: %6; font-size: 18px; font-weight: 700; }"
             "QPushButton#brandBtn:hover { background: %5; }"
             "QPushButton#brandBtn:pressed { background: %2; }"
-            "QLabel[tbCap='true'] { color: %3; font-size: 11px; background: transparent; }"
             "QFrame#tbSegPair { background: %4; border: 1px solid %2; border-radius: 8px; }"
             "QPushButton#tbSegLeft { border: none; border-right: 1px solid %2; border-top-left-radius: 7px;"
             "  border-bottom-left-radius: 7px; border-top-right-radius: 0px; border-bottom-right-radius: 0px;"
-            "  padding: 4px 10px; min-height: 22px; background: transparent; }"
+            "  padding: 4px 10px; min-height: 22px; background: transparent; font-size: 12px; }"
             "QPushButton#tbSegRight { border: none; border-top-right-radius: 7px; border-bottom-right-radius: 7px;"
             "  border-top-left-radius: 0px; border-bottom-left-radius: 0px;"
-            "  padding: 4px 10px; min-height: 22px; background: transparent; }"
+            "  padding: 4px 10px; min-height: 22px; background: transparent; font-size: 12px; }"
             "QPushButton#tbSegLeft:hover, QPushButton#tbSegRight:hover { background: %5; }"
             "QPushButton#tbSegLeft:pressed, QPushButton#tbSegRight:pressed { background: %7; }"
-            "QPushButton#displayBtn { padding: 5px 10px 5px 12px; }"
+            "QPushButton#displayBtn { padding: 5px 10px 5px 10px; }"
+            "QPushButton#dataBtn { padding: 5px 14px 5px 12px; }"
             "QFrame#navSeg { background: %7; border: 1px solid %2; border-radius: 8px; }"
             "QPushButton[navSegBtn='true'] { border: none; border-radius: 6px; background: transparent;"
-            "  color: %3; padding: 3px 14px; min-height: 20px; }"
+            "  color: %3; padding: 3px 12px; min-height: 20px; }"
             "QPushButton[navSegBtn='true']:hover:!checked { color: %6; }"
             "QPushButton[navSegBtn='true']:checked { background: %8; color: %6; font-weight: 600;"
             "  border: 1px solid %2; }")
@@ -489,10 +595,17 @@ void MainWindow::setupUi() {
             .arg(ThemeManager::blendOver(pal.errSoft, pal.surface).name(), pal.err.name(),
                  ThemeManager::blendOver(withAlphaHelper(pal.err, 0.35), pal.surface).name(),
                  pal.dark ? QStringLiteral("#1a1a1a") : QStringLiteral("#ffffff")));
+    demoBanner_->setStyleSheet(
+        QStringLiteral("QFrame#demoBanner { background: %1; border-bottom: 1px solid %2; }"
+                       "QLabel#demoLabel { color: %3; font-size: 12px; font-weight: 600; background: transparent; }"
+                       "QPushButton#demoExit { padding: 3px 12px; min-height: 18px; font-size: 12px; }")
+            .arg(ThemeManager::blendOver(pal.focusSoft, pal.surface).name(),
+                 ThemeManager::blendOver(withAlphaHelper(pal.focus, 0.35), pal.surface).name(), pal.text.name()));
     noticeLabel_->setStyleSheet(
         QStringLiteral("QLabel#noticeBanner { background: %1; color: %2; font-size: 12px; }")
             .arg(ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.text.name()));
-    displayBtn_->setIcon(chevronIcon(pal.textMuted, devicePixelRatioF()));
+    displayBtn_->update();
+    updateBackupIndicator();
   };
   applyChromeStyles();
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, applyChromeStyles);
@@ -500,8 +613,8 @@ void MainWindow::setupUi() {
   connect(brandBtn_, &QPushButton::clicked, this, &MainWindow::switchToPracticeView);
   connect(brandBtn_, &QPushButton::customContextMenuRequested, this, [this](const QPoint& pos) {
     QMenu menu(this);
-    QAction* back = menu.addAction(QStringLiteral("返回打字练习"));
-    QAction* about = menu.addAction(QStringLiteral("关于 WeakKey…"));
+    QAction* back = menu.addAction(L("Back to practice", "返回打字练习"));
+    QAction* about = menu.addAction(L("About WeakKey…", "关于 WeakKey…"));
     QAction* chosen = menu.exec(brandBtn_->mapToGlobal(pos));
     if (chosen == back) {
       switchToPracticeView();
@@ -509,38 +622,38 @@ void MainWindow::setupUi() {
       showAboutDialog();
     }
   });
-  connect(retryTbBtn, &QPushButton::clicked, this, [this]() {
+  connect(retryTbBtn_, &QPushButton::clicked, this, [this]() {
+    switchToPracticeView();
     practiceView_->startFreshSession(true);
     practiceView_->focusTypingArea();
   });
-  connect(nextTbBtn, &QPushButton::clicked, this, [this]() {
+  connect(nextTbBtn_, &QPushButton::clicked, this, [this]() {
+    switchToPracticeView();
     practiceView_->startFreshSession(false);
     practiceView_->focusTypingArea();
   });
 
   // Toolbar connections
-  connect(modeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
-    settings_.mode = static_cast<core::Mode>(modeCombo_->itemData(idx).toInt());
-    saveSettingsOrWarn(QStringLiteral("保存设置"));
-    practiceView_->refreshSettings(settings_);
-    practiceView_->focusTypingArea();
-  });
-  connect(modeCombo_, qOverload<int>(&QComboBox::activated), this, [this](int) {
+  connect(modeCombo_, qOverload<int>(&QComboBox::activated), this, [this](int idx) {
+    const auto mode = static_cast<core::Mode>(modeCombo_->itemData(idx).toInt());
+    if (mode == core::Mode::Custom) {
+      openCustomTextDialog(/*fromModePicker=*/true);
+    } else {
+      selectMode(mode);
+    }
     practiceView_->focusTypingArea();
   });
 
   connect(lenSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
     settings_.len = std::clamp(val, 10, 200);
-    saveSettingsOrWarn(QStringLiteral("保存设置"));
+    saveSettingsOrWarn();
     practiceView_->refreshSettings(settings_);
   });
-  connect(lenSpin_, &QSpinBox::editingFinished, this, [this]() {
-    practiceView_->focusTypingArea();
-  });
+  connect(lenSpin_, &QSpinBox::editingFinished, this, [this]() { practiceView_->focusTypingArea(); });
 
   connect(targetAccCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
     settings_.targetAcc = targetAccCombo_->itemData(idx).toInt();
-    saveSettingsOrWarn(QStringLiteral("保存设置"));
+    saveSettingsOrWarn();
     practiceView_->refreshSettings(settings_);
     refreshStatsView();
     practiceView_->focusTypingArea();
@@ -557,24 +670,30 @@ void MainWindow::setupUi() {
 
   // PracticeView signals
   connect(practiceView_, &PracticeView::sessionCompleted, this, &MainWindow::onSessionCompleted);
+  connect(practiceView_, &PracticeView::saveCustomSessionRequested, this, &MainWindow::onSessionCompleted);
   connect(practiceView_, &PracticeView::openDetailRequested, this,
           [this](bool isLetter, const QString& key) { openDetailDialogFor(isLetter, key, {}); });
   connect(practiceView_, &PracticeView::openStatsRequested, this, [this]() { switchToStatsTab(0); });
+  connect(practiceView_, &PracticeView::openStatsTabRequested, this, &MainWindow::switchToStatsTab);
+  connect(practiceView_, &PracticeView::clearManualFocusRequested, this, &MainWindow::clearManualFocus);
+  connect(practiceView_, &PracticeView::switchModeRequested, this, &MainWindow::selectMode);
+  connect(practiceView_, &PracticeView::editCustomTextRequested, this, [this]() { openCustomTextDialog(false); });
 
   // StatsView signals (merge ONLY filter/tab fields to preserve backupTsMs and other settings)
   connect(statsView_, &StatsView::filterSettingsChanged, this,
-          [this](const QString& range, const QString& statsMode, const QString& statsTab, int minBigramN) {
-            settings_.range = range.toStdString();
+          [this](core::StatsRange range, const QString& statsMode, const QString& statsTab, int minBigramN) {
+            settings_.statsRange = range;
             settings_.statsMode = statsMode.toStdString();
             settings_.statsTab = statsTab.toStdString();
             settings_.minBigramN = std::clamp(minBigramN, 1, 200);
-            saveSettingsOrWarn(QStringLiteral("保存设置"));
+            saveSettingsOrWarn();
           });
   connect(statsView_, &StatsView::basisChanged, this, [this](const QString& basis) {
     settings_.basis = basis.toStdString();
-    saveSettingsOrWarn(QStringLiteral("保存统计口径"));
+    saveSettingsOrWarn();
   });
   connect(statsView_, &StatsView::startPracticeRequested, this, &MainWindow::switchToPracticeView);
+  connect(statsView_, &StatsView::exploreDemoRequested, this, &MainWindow::enterDemoMode);
   connect(statsView_, &StatsView::openDetailRequested, this, &MainWindow::openDetailDialogFor);
   connect(statsView_, &StatsView::toggleManualFocusRequested, this,
           [this](bool isLetter, const QString& key) { onToggleManualFocus(isLetter, key, true); });
@@ -601,80 +720,248 @@ void MainWindow::setupUi() {
 }
 
 void MainWindow::setupActionsAndMenus() {
-  auto makeAction = [this](const QString& text, const QKeySequence& seq, std::function<void()> fn) {
-    auto* act = new QAction(text, this);
-    act->setShortcut(seq);
+  auto makeAction = [this](const QKeySequence& seq, std::function<void()> fn) {
+    auto* act = new QAction(this);
+    if (!seq.isEmpty()) act->setShortcut(seq);
     act->setShortcutContext(Qt::WindowShortcut);
     connect(act, &QAction::triggered, this, [cb = std::move(fn)]() { cb(); });
     return act;
   };
+  // Standard edit commands act on whichever widget has focus (text fields, browsers, tables).
+  auto editAction = [makeAction](QKeySequence::StandardKey key, const char* slot) {
+    return makeAction(QKeySequence(key), [slot]() {
+      if (QWidget* fw = QApplication::focusWidget()) QMetaObject::invokeMethod(fw, slot);
+    });
+  };
 
-  practiceAct_ = makeAction(QStringLiteral("练习"), QKeySequence(Qt::CTRL | Qt::Key_1),
-                            [this]() { switchToPracticeView(); });
-  statsAct_ = makeAction(QStringLiteral("统计"), QKeySequence(Qt::CTRL | Qt::Key_2),
-                         [this]() { switchToStatsTab(-1); });
-  dataAct_ = makeAction(QStringLiteral("导出 / 导入…"), QKeySequence(Qt::CTRL | Qt::Key_E),
-                        [this]() { openDataDialog(); });
-  displayAct_ = makeAction(QStringLiteral("显示设置…"), QKeySequence(Qt::CTRL | Qt::Key_Comma), [this]() {
-    if (mainStack_->currentIndex() != 0) {
-      switchToPracticeView();
-    }
-    QTimer::singleShot(0, this, &MainWindow::openDisplayMenu);
-  });
+  practiceAct_ = makeAction(QKeySequence(Qt::CTRL | Qt::Key_1), [this]() { switchToPracticeView(); });
+  statsAct_ = makeAction(QKeySequence(Qt::CTRL | Qt::Key_2), [this]() { switchToStatsTab(-1); });
+  dataAct_ = makeAction(QKeySequence(Qt::CTRL | Qt::Key_E), [this]() { openDataDialog(); });
+  // ⌘, opens Display from any page (no forced jump back to Practice).
+  displayAct_ = makeAction(QKeySequence(Qt::CTRL | Qt::Key_Comma),
+                           [this]() { QTimer::singleShot(0, this, &MainWindow::openDisplayMenu); });
   displayAct_->setMenuRole(QAction::PreferencesRole);
-  aboutAct_ = new QAction(QStringLiteral("关于 WeakKey"), this);
+  aboutAct_ = makeAction(QKeySequence(), [this]() { showAboutDialog(); });
   aboutAct_->setMenuRole(QAction::AboutRole);
-  connect(aboutAct_, &QAction::triggered, this, &MainWindow::showAboutDialog);
+  demoAct_ = makeAction(QKeySequence(), [this]() { demoMode_ ? exitDemoMode() : enterDemoMode(); });
+  restartAct_ = makeAction(QKeySequence(), [this]() {
+    switchToPracticeView();
+    practiceView_->startFreshSession(true);
+  });
+  nextAct_ = makeAction(QKeySequence(), [this]() {
+    switchToPracticeView();
+    practiceView_->startFreshSession(false);
+  });
+  backToAutoAct_ = makeAction(QKeySequence(), [this]() { clearManualFocus(settings_.mode); });
+  customEditAct_ = makeAction(QKeySequence(), [this]() { openCustomTextDialog(false); });
+  undoAct_ = editAction(QKeySequence::Undo, "undo");
+  redoAct_ = editAction(QKeySequence::Redo, "redo");
+  cutAct_ = editAction(QKeySequence::Cut, "cut");
+  copyAct_ = editAction(QKeySequence::Copy, "copy");
+  pasteAct_ = editAction(QKeySequence::Paste, "paste");
+  selectAllAct_ = editAction(QKeySequence::SelectAll, "selectAll");
+  minimizeAct_ = makeAction(QKeySequence(Qt::CTRL | Qt::Key_M), [this]() { showMinimized(); });
+  zoomAct_ = makeAction(QKeySequence(), [this]() { isMaximized() ? showNormal() : showMaximized(); });
+  githubAct_ = makeAction(QKeySequence(), []() { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kRepoUrl))); });
+  issuesAct_ = makeAction(QKeySequence(),
+                          []() { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kRepoUrl) + QStringLiteral("/issues"))); });
 
-  const QStringList tabNames = {QStringLiteral("总览"), QStringLiteral("趋势"), QStringLiteral("字母"),
-                                QStringLiteral("组合"), QStringLiteral("错误"), QStringLiteral("记录")};
+  modeActGroup_ = new QActionGroup(this);
+  for (core::Mode m : {core::Mode::Letter, core::Mode::Bigram, core::Mode::Test, core::Mode::Custom}) {
+    QAction* a = makeAction(QKeySequence(), [this, m]() {
+      if (m == core::Mode::Custom) openCustomTextDialog(true);
+      else selectMode(m);
+    });
+    a->setCheckable(true);
+    a->setData(static_cast<int>(m));
+    modeActGroup_->addAction(a);
+    modeActs_.push_back(a);
+  }
+
   const Qt::Key digitKeys[] = {Qt::Key_1, Qt::Key_2, Qt::Key_3, Qt::Key_4, Qt::Key_5, Qt::Key_6};
-  std::vector<QAction*> tabActs;
-  for (int i = 0; i < static_cast<int>(tabNames.size()); ++i) {
-    tabActs.push_back(makeAction(QStringLiteral("统计 · %1").arg(tabNames[i]),
-                                 QKeySequence(Qt::CTRL | Qt::SHIFT | digitKeys[i]),
-                                 [this, i]() { switchToStatsTab(i); }));
+  for (int i = 0; i < 6; ++i) {
+    tabActs_.push_back(makeAction(QKeySequence(Qt::CTRL | Qt::SHIFT | digitKeys[i]), [this, i]() { switchToStatsTab(i); }));
+  }
+
+  langActGroup_ = new QActionGroup(this);
+  for (Language lang : {Language::System, Language::English, Language::Chinese}) {
+    QAction* a = makeAction(QKeySequence(), [this, lang]() { setLanguage(static_cast<int>(lang)); });
+    a->setCheckable(true);
+    a->setData(static_cast<int>(lang));
+    langActGroup_->addAction(a);
+    langActs_.push_back(a);
+  }
+  themeActGroup_ = new QActionGroup(this);
+  for (core::ThemeMode tm : {core::ThemeMode::Auto, core::ThemeMode::Light, core::ThemeMode::Dark}) {
+    QAction* a = makeAction(QKeySequence(), [this, tm]() {
+      settings_.theme = tm;
+      ThemeManager::instance().setThemeMode(tm);
+      saveSettingsOrWarn();
+    });
+    a->setCheckable(true);
+    a->setData(static_cast<int>(tm));
+    themeActGroup_->addAction(a);
+    themeActs_.push_back(a);
   }
 
 #ifdef Q_OS_MACOS
-  // Native global menu bar (Windows keeps a clean chrome without one).
+  // Native global menu bar: WeakKey / Practice / Edit / View / Data / Window / Help.
   QMenuBar* mb = menuBar();
   QMenu* appMenu = mb->addMenu(QStringLiteral("WeakKey"));
   appMenu->addAction(aboutAct_);    // moved into the application menu by AboutRole
   appMenu->addAction(displayAct_);  // "Settings…" (⌘,) via PreferencesRole
-  QMenu* viewMenu = mb->addMenu(QStringLiteral("视图"));
-  viewMenu->addAction(practiceAct_);
-  viewMenu->addAction(statsAct_);
-  viewMenu->addSeparator();
-  for (QAction* a : tabActs) {
-    viewMenu->addAction(a);
-  }
-  QMenu* dataMenu = mb->addMenu(QStringLiteral("数据"));
-  dataMenu->addAction(dataAct_);
-  QMenu* winMenu = mb->addMenu(QStringLiteral("窗口"));
-  QAction* minAct = winMenu->addAction(QStringLiteral("最小化"));
-  minAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
-  connect(minAct, &QAction::triggered, this, &QWidget::showMinimized);
-  QAction* zoomAct = winMenu->addAction(QStringLiteral("缩放"));
-  connect(zoomAct, &QAction::triggered, this, [this]() { isMaximized() ? showNormal() : showMaximized(); });
+  practiceMenu_ = mb->addMenu(QString());
+  practiceMenu_->addAction(restartAct_);
+  practiceMenu_->addAction(nextAct_);
+  practiceMenu_->addSeparator();
+  for (QAction* a : modeActs_) practiceMenu_->addAction(a);
+  practiceMenu_->addAction(customEditAct_);
+  practiceMenu_->addSeparator();
+  practiceMenu_->addAction(backToAutoAct_);
+  editMenu_ = mb->addMenu(QString());
+  editMenu_->addAction(undoAct_);
+  editMenu_->addAction(redoAct_);
+  editMenu_->addSeparator();
+  editMenu_->addAction(cutAct_);
+  editMenu_->addAction(copyAct_);
+  editMenu_->addAction(pasteAct_);
+  editMenu_->addAction(selectAllAct_);
+  viewMenu_ = mb->addMenu(QString());
+  viewMenu_->addAction(practiceAct_);
+  viewMenu_->addAction(statsAct_);
+  viewMenu_->addSeparator();
+  for (QAction* a : tabActs_) viewMenu_->addAction(a);
+  viewMenu_->addSeparator();
+  languageMenu_ = viewMenu_->addMenu(QString());
+  for (QAction* a : langActs_) languageMenu_->addAction(a);
+  themeMenu_ = viewMenu_->addMenu(QString());
+  for (QAction* a : themeActs_) themeMenu_->addAction(a);
+  dataMenu_ = mb->addMenu(QString());
+  dataMenu_->addAction(dataAct_);
+  dataMenu_->addSeparator();
+  dataMenu_->addAction(demoAct_);
+  windowMenu_ = mb->addMenu(QString());
+  windowMenu_->addAction(minimizeAct_);
+  windowMenu_->addAction(zoomAct_);
+  helpMenu_ = mb->addMenu(QString());
+  helpMenu_->addAction(githubAct_);
+  helpMenu_->addAction(issuesAct_);
 #else
+  // Windows keeps a clean chrome without a menu bar; shortcuts stay active on the window.
   for (QAction* a : {practiceAct_, statsAct_, dataAct_, displayAct_}) {
     addAction(a);
   }
-  for (QAction* a : tabActs) {
+  for (QAction* a : tabActs_) {
     addAction(a);
   }
 #endif
+}
+
+void MainWindow::retranslateUi() {
+  const auto modeText = [](core::Mode m) {
+    return m == core::Mode::Custom ? T("mode.custom") + QStringLiteral("…") : fmt::mode(m);
+  };
+  for (int i = 0; i < modeCombo_->count(); ++i) {
+    modeCombo_->setItemText(i, modeText(static_cast<core::Mode>(modeCombo_->itemData(i).toInt())));
+  }
+  modeCombo_->setToolTip(L("Practice mode", "练习模式"));
+  lenSpin_->setSuffix(I18n::instance().isChinese() ? QStringLiteral(" 词") : QStringLiteral(" words"));
+  lenSpin_->setToolTip(L("Words per round", "每组词数"));
+  {
+    const QFontMetrics fm(lenSpin_->font());
+    lenSpin_->setFixedWidth(fm.horizontalAdvance(QStringLiteral("200") + lenSpin_->suffix()) + 40);
+  }
+  targetAccCombo_->setToolTip(L("Target accuracy — the pacer and advice adapt to it", "目标准确率：领跑和建议会据此调整"));
+  retryTbBtn_->setToolTip(L("Restart this round (Esc)", "重来本组（Esc）"));
+  nextTbBtn_->setToolTip(L("Skip to a new round (Tab)", "换一组（Tab）"));
+  practiceNavBtn_->setText(T("nav.practice"));
+  statsNavBtn_->setText(T("nav.stats"));
+  // The checked segment turns semi-bold; reserve that width so the label never clips.
+  for (QPushButton* b : {practiceNavBtn_, statsNavBtn_}) {
+    QFont bold = b->font();
+    bold.setWeight(QFont::DemiBold);
+    b->setMinimumWidth(QFontMetrics(bold).horizontalAdvance(b->text()) + 28);
+  }
+  displayBtn_->setText(T("nav.display"));
+  displayBtn_->updateGeometry();
+  dataBtn_->setText(T("nav.data"));
+  demoLabel_->setText(T("demo.banner"));
+  demoExitBtn_->setText(T("demo.exit"));
+  unsavedRetryBtn_->setText(L("Retry save", "重试保存"));
+  unsavedExportBtn_->setText(L("Export full backup", "导出完整备份"));
+
+  practiceAct_->setText(T("nav.practice"));
+  statsAct_->setText(T("nav.stats"));
+  dataAct_->setText(L("Export / Import…", "导出 / 导入…"));
+  displayAct_->setText(L("Display Settings…", "显示设置…"));
+  aboutAct_->setText(L("About WeakKey", "关于 WeakKey"));
+  demoAct_->setText(demoMode_ ? T("demo.exit") : T("demo.try_sample"));
+  restartAct_->setText(L("Restart Round  (Esc)", "重来本组  (Esc)"));
+  nextAct_->setText(L("Next Round  (Tab)", "下一组  (Tab)"));
+  backToAutoAct_->setText(T("focus.back_to_auto"));
+  customEditAct_->setText(L("Edit Custom Text…", "编辑自定义文本…"));
+  undoAct_->setText(L("Undo", "撤销"));
+  redoAct_->setText(L("Redo", "重做"));
+  cutAct_->setText(L("Cut", "剪切"));
+  copyAct_->setText(L("Copy", "拷贝"));
+  pasteAct_->setText(L("Paste", "粘贴"));
+  selectAllAct_->setText(L("Select All", "全选"));
+  minimizeAct_->setText(L("Minimize", "最小化"));
+  zoomAct_->setText(L("Zoom", "缩放"));
+  githubAct_->setText(L("WeakKey on GitHub", "WeakKey GitHub 主页"));
+  issuesAct_->setText(L("Report an Issue…", "反馈问题…"));
+  for (QAction* a : modeActs_) a->setText(modeText(static_cast<core::Mode>(a->data().toInt())));
+  const char* tabKeys[] = {"stats.tab.overview", "stats.tab.trend", "stats.tab.letters",
+                           "stats.tab.bigrams", "stats.tab.errors", "stats.tab.records"};
+  for (std::size_t i = 0; i < tabActs_.size(); ++i) {
+    tabActs_[i]->setText(QStringLiteral("%1 · %2").arg(T("nav.stats"), T(tabKeys[i])));
+  }
+  const char* langKeys[] = {"lang.system", "lang.en", "lang.zh"};
+  for (std::size_t i = 0; i < langActs_.size(); ++i) {
+    langActs_[i]->setText(T(langKeys[i]));
+    langActs_[i]->setChecked(langActs_[i]->data().toInt() == static_cast<int>(I18n::instance().language()));
+  }
+  const char* themeKeys[] = {"theme.auto", "theme.light", "theme.dark"};
+  for (std::size_t i = 0; i < themeActs_.size(); ++i) {
+    themeActs_[i]->setText(T(themeKeys[i]));
+    themeActs_[i]->setChecked(themeActs_[i]->data().toInt() == static_cast<int>(ThemeManager::instance().themeMode()));
+  }
+  if (practiceMenu_) practiceMenu_->setTitle(T("nav.practice"));
+  if (editMenu_) editMenu_->setTitle(L("Edit", "编辑"));
+  if (viewMenu_) viewMenu_->setTitle(L("View", "显示"));
+  if (languageMenu_) languageMenu_->setTitle(L("Language", "语言"));
+  if (themeMenu_) themeMenu_->setTitle(L("Theme", "主题"));
+  if (dataMenu_) dataMenu_->setTitle(T("nav.data"));
+  if (windowMenu_) windowMenu_->setTitle(L("Window", "窗口"));
+  if (helpMenu_) helpMenu_->setTitle(L("Help", "帮助"));
 
   // Tooltips carry the platform-native shortcut text (⌘1 on macOS, Ctrl+1 elsewhere).
-  brandBtn_->setToolTip(QStringLiteral("WeakKey %1 · 返回打字练习（%2）· 右键：关于")
-                            .arg(kAppVersion, nativeShortcut(practiceAct_->shortcut())));
-  practiceNavBtn_->setToolTip(QStringLiteral("打字练习（%1）").arg(nativeShortcut(practiceAct_->shortcut())));
-  statsNavBtn_->setToolTip(QStringLiteral("记录与图表（%1；%2 起切换子页）")
+  brandBtn_->setToolTip(L("WeakKey %1 · back to practice (%2) · right-click: About", "WeakKey %1 · 返回打字练习（%2）· 右键：关于")
+                            .arg(QApplication::applicationVersion(), nativeShortcut(practiceAct_->shortcut())));
+  practiceNavBtn_->setToolTip(L("Typing practice (%1)", "打字练习（%1）").arg(nativeShortcut(practiceAct_->shortcut())));
+  statsNavBtn_->setToolTip(L("Records & charts (%1; %2 and up switch tabs)", "记录与图表（%1；%2 起切换子页）")
                                .arg(nativeShortcut(statsAct_->shortcut()),
                                     nativeShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_1))));
-  dataBtn_->setToolTip(QStringLiteral("导出备份、摘要或导入备份（%1）").arg(nativeShortcut(dataAct_->shortcut())));
-  displayBtn_->setToolTip(QStringLiteral("键盘、热力图、领跑与主题（%1）").arg(nativeShortcut(displayAct_->shortcut())));
+  displayBtn_->setToolTip(L("Keyboard, layout, heatmap, pacer, theme and language (%1)", "键盘、布局、热力图、领跑、主题与语言（%1）")
+                              .arg(nativeShortcut(displayAct_->shortcut())));
+  if (storageWarningText_) storageBanner_->setText(storageWarningText_());
+  if (noticeText_ && noticeLabel_->isVisible()) noticeLabel_->setText(noticeText_());
+  updateUnsavedBanner();
+  updateBackupIndicator();
+  updateCompactToolbar();
+}
+
+void MainWindow::resizeEvent(QResizeEvent* event) {
+  QMainWindow::resizeEvent(event);
+  updateCompactToolbar();
+}
+
+// Narrow windows (down to the 900 px minimum) drop the brand word mark so the English toolbar
+// never clips or squeezes its controls.
+void MainWindow::updateCompactToolbar() {
+  if (!brandBtn_) return;
+  const bool compact = width() < 1080;
+  brandBtn_->setText(compact ? QString() : QStringLiteral(" WeakKey"));
 }
 
 // Initial size fits the available screen area (e.g. 1366×768 @125% laptops), then any saved
@@ -699,22 +986,24 @@ void MainWindow::saveWindowState() {
 
 void MainWindow::closeEvent(QCloseEvent* event) {
   while (!pendingUnsaved_.empty()) {
-    const auto unbacked = unbackedPendingIds().size();
+    const auto unbacked = static_cast<long long>(unbackedPendingIds().size());
     if (unbacked == 0) break;
     QMessageBox box(this);
     box.setIcon(QMessageBox::Warning);
-    box.setWindowTitle(QStringLiteral("有练习记录尚未保存"));
-    box.setText(QStringLiteral("还有 %1 组练习记录仅在内存中，尚未备份。").arg(unbacked));
-    QString advice = memoryOnly_ ? QStringLiteral("当前为内存模式，直接退出会丢失这些记录。请先导出完整备份。")
-                                 : QStringLiteral("直接退出会丢失这些记录。请先重试保存或导出完整备份。");
+    box.setWindowTitle(L("Unsaved practice rounds", "有练习记录尚未保存"));
+    box.setText(L("%1 only in memory and not backed up.", "还有 %1练习记录仅在内存中，尚未备份。").arg(sessionsText(unbacked)));
+    QString advice = memoryOnly_ ? L("WeakKey is running in memory — quitting now loses these rounds. Export a full backup first.",
+                                     "当前为内存模式，直接退出会丢失这些记录。请先导出完整备份。")
+                                 : L("Quitting now loses these rounds. Retry saving or export a full backup first.",
+                                     "直接退出会丢失这些记录。请先重试保存或导出完整备份。");
     if (!lastSaveError_.isEmpty()) {
-      advice += QStringLiteral("\n最近一次错误：%1").arg(lastSaveError_);
+      advice += L("\nLast error: %1", "\n最近一次错误：%1").arg(lastSaveError_);
     }
     box.setInformativeText(advice);
-    QPushButton* retryBtn = memoryOnly_ ? nullptr : box.addButton(QStringLiteral("重试保存"), QMessageBox::AcceptRole);
-    QPushButton* exportBtn = box.addButton(QStringLiteral("导出完整备份…"), QMessageBox::ActionRole);
-    QPushButton* quitBtn = box.addButton(QStringLiteral("仍然退出"), QMessageBox::DestructiveRole);
-    QPushButton* cancelBtn = box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
+    QPushButton* retryBtn = memoryOnly_ ? nullptr : box.addButton(L("Retry save", "重试保存"), QMessageBox::AcceptRole);
+    QPushButton* exportBtn = box.addButton(L("Export full backup…", "导出完整备份…"), QMessageBox::ActionRole);
+    QPushButton* quitBtn = box.addButton(L("Quit anyway", "仍然退出"), QMessageBox::DestructiveRole);
+    QPushButton* cancelBtn = box.addButton(L("Cancel", "取消"), QMessageBox::RejectRole);
     box.setDefaultButton(retryBtn ? retryBtn : exportBtn);
     box.setEscapeButton(cancelBtn);
     box.exec();
@@ -726,6 +1015,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
       break;
     }
     if (clicked == exportBtn) {
+      if (demoMode_) exitDemoMode();
       openDataDialog();
       event->ignore();
       return;
@@ -742,28 +1032,34 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 
 void MainWindow::loadFromRepository() {
   if (!repo_) {
-    setStorageWarning(QStringLiteral("本地数据库未初始化，当前数据仅保存在内存中。"));
+    setStorageWarning([] { return L("The local database isn't initialised — data stays in memory.", "本地数据库未初始化，当前数据仅保存在内存中。"); });
     return;
   }
   try {
     settings_ = repo_->loadSettings();
+    if (settings_.mode == core::Mode::Custom) settings_.mode = core::Mode::Letter;  // custom text is never persisted
     sessions_ = repo_->loadAllSessions();
     sortByStart(sessions_);
-    setStorageWarning(QString());
   } catch (const std::exception& ex) {
-    setStorageWarning(
-        QStringLiteral("读取本地数据库失败：%1").arg(QString::fromUtf8(ex.what())));
+    const QString err = QString::fromUtf8(ex.what());
+    setStorageWarning([err] { return L("Couldn't read the local database: %1", "读取本地数据库失败：%1").arg(err); });
   }
 }
 
 void MainWindow::recomputeDerivedStats() {
-  summaries_.clear();
-  summaries_.reserve(sessions_.size());
-  for (const auto& s : sessions_) {
-    summaries_.emplace(s.id, core::MetricsEngine::computeSummary(s));
-  }
+  // Summaries are cached per immutable session id; only new / changed suffixes are recomputed.
+  historyCache_.sync(sessions_);
+  summaries_ = historyCache_.summaries();
   agg_ = core::MetricsEngine::aggregate(sessions_);
   impact_ = core::MetricsEngine::computeImpact(sessions_);
+}
+
+void MainWindow::pushHistoryToViews() {
+  recomputeDerivedStats();
+  refreshDataDialog();
+  updateBackupIndicator();
+  practiceView_->refreshHistoryContext(sessions_, summaries_, agg_, impact_);
+  refreshStatsView();
 }
 
 void MainWindow::refreshStatsView() {
@@ -776,49 +1072,105 @@ void MainWindow::refreshStatsView() {
 }
 
 void MainWindow::syncToolbarControls() {
-  const QSignalBlocker b1(modeCombo_);
-  const int mIdx = modeCombo_->findData(static_cast<int>(settings_.mode));
-  if (mIdx >= 0) modeCombo_->setCurrentIndex(mIdx);
+  {
+    const QSignalBlocker b1(modeCombo_);
+    const int mIdx = modeCombo_->findData(static_cast<int>(settings_.mode));
+    if (mIdx >= 0) modeCombo_->setCurrentIndex(mIdx);
+  }
+  {
+    const QSignalBlocker b2(lenSpin_);
+    lenSpin_->setValue(std::clamp(settings_.len, 10, 200));
+    lenSpin_->setEnabled(settings_.mode == core::Mode::Letter || settings_.mode == core::Mode::Bigram);
+  }
+  {
+    const QSignalBlocker b3(targetAccCombo_);
+    const int aIdx = targetAccCombo_->findData(settings_.targetAcc);
+    if (aIdx >= 0) targetAccCombo_->setCurrentIndex(aIdx);
+  }
+  for (QAction* a : modeActs_) a->setChecked(a->data().toInt() == static_cast<int>(settings_.mode));
+  if (customEditAct_) customEditAct_->setEnabled(settings_.mode == core::Mode::Custom);
+  if (backToAutoAct_) {
+    backToAutoAct_->setEnabled((settings_.mode == core::Mode::Letter && !settings_.manualLetter.empty()) ||
+                               (settings_.mode == core::Mode::Bigram && !settings_.manualBigram.empty()));
+  }
+}
 
-  const QSignalBlocker b2(lenSpin_);
-  lenSpin_->setValue(std::clamp(settings_.len, 10, 200));
+void MainWindow::selectMode(core::Mode mode) {
+  if (mode == core::Mode::Custom && core::CustomTextGenerator::normalize(customRequest_).size() < 10) {
+    openCustomTextDialog(true);
+    return;
+  }
+  settings_.mode = mode;
+  saveSettingsOrWarn();
+  syncToolbarControls();
+  switchToPracticeView();
+  practiceView_->refreshSettings(settings_);
+  practiceView_->focusTypingArea();
+}
 
-  const QSignalBlocker b3(targetAccCombo_);
-  const int aIdx = targetAccCombo_->findData(settings_.targetAcc);
-  if (aIdx >= 0) targetAccCombo_->setCurrentIndex(aIdx);
+void MainWindow::openCustomTextDialog(bool fromModePicker) {
+  CustomTextDialog dlg(customRequest_, this);
+  if (dlg.exec() == QDialog::Accepted) {
+    customRequest_ = dlg.request();
+    practiceView_->setCustomTextRequest(customRequest_);
+    const bool wasCustom = settings_.mode == core::Mode::Custom;
+    settings_.mode = core::Mode::Custom;
+    saveSettingsOrWarn();
+    syncToolbarControls();
+    switchToPracticeView();
+    if (wasCustom) {
+      if (!practiceView_->isTimedTestRunning()) practiceView_->startFreshSession(false);
+    } else {
+      practiceView_->refreshSettings(settings_);
+    }
+  } else if (fromModePicker) {
+    syncToolbarControls();  // revert the picker to the active mode
+  }
+  practiceView_->focusTypingArea();
 }
 
 void MainWindow::updatePracticeControlsVisibility() {
   const bool inPractice = (mainStack_->currentIndex() == 0);
   practiceToolbarGroup_->setVisible(inPractice);
-  {
-    const QSignalBlocker bp(practiceNavBtn_);
-    const QSignalBlocker bs(statsNavBtn_);
-    practiceNavBtn_->setChecked(inPractice);
-    statsNavBtn_->setChecked(!inPractice);
-  }
-  if (auto* cap = findChild<QLabel*>(QStringLiteral("viewToggleCap"))) {
-    cap->setText(inPractice ? QStringLiteral("打字 · 记录与图表") : QStringLiteral("Esc 返回打字"));
-  }
+  const QSignalBlocker bp(practiceNavBtn_);
+  const QSignalBlocker bs(statsNavBtn_);
+  practiceNavBtn_->setChecked(inPractice);
+  statsNavBtn_->setChecked(!inPractice);
 }
 
-void MainWindow::updateBackupCountBadge() {
+// Backup anxiety, reduced: a small orange dot on Data (with a tooltip) only when unsaved rounds
+// exist, the database is failing, or rounds have gone more than 7 days without a backup.
+void MainWindow::updateBackupIndicator() {
+  if (!dataBtn_) return;
+  auto* button = static_cast<DotButton*>(dataBtn_);
+  const auto& pal = ThemeManager::instance().palette();
+  QString tip = L("Export backups and analysis files, or import a backup (%1)", "导出备份、摘要或导入备份（%1）")
+                    .arg(dataAct_ ? nativeShortcut(dataAct_->shortcut()) : QString());
+  if (demoMode_) {
+    button->setDot(false, pal.focus);
+    dataBtn_->setToolTip(tip);
+    return;
+  }
   const auto unbackedIds = unbackedPendingIds();
   int unbacked = 0;
+  int64_t oldestUnbacked = std::numeric_limits<int64_t>::max();
   for (const auto& s : sessions_) {
     if (s.startedAtMs > settings_.backupTsMs || unbackedIds.contains(s.id)) {
       ++unbacked;
+      oldestUnbacked = std::min(oldestUnbacked, s.startedAtMs);
     }
   }
-  dataBtn_->setText(QStringLiteral("导出 / 导入"));
-  if (auto* cap = findChild<QLabel*>(QStringLiteral("dataCountCap"))) {
-    QString text = unbacked > 0 ? QStringLiteral("%1 组 · %2 组未备份").arg(sessions_.size()).arg(unbacked)
-                                : QStringLiteral("%1 组 · 已备份").arg(sessions_.size());
-    if (!pendingUnsaved_.empty()) {
-      text += QStringLiteral(" · %1 组未入库").arg(pendingUnsaved_.size());
-    }
-    cap->setText(text);
+  const int64_t now = QDateTime::currentMSecsSinceEpoch();
+  const bool writeFailing = !pendingUnsaved_.empty();
+  const bool stale = unbacked > 0 && now - oldestUnbacked > kBackupNudgeMs;
+  if (writeFailing) {
+    tip += QStringLiteral("\n") + L("%1 couldn't be written to the database — export a backup.", "%1未能写入数据库，建议导出备份。")
+                                      .arg(sessionsText(static_cast<long long>(pendingUnsaved_.size())));
+  } else if (stale) {
+    tip += QStringLiteral("\n") + L("%1 not backed up for more than 7 days.", "%1超过 7 天未备份。").arg(sessionsText(unbacked));
   }
+  button->setDot(writeFailing || stale, writeFailing ? pal.err : QColor("#e8892f"));
+  dataBtn_->setToolTip(tip);
 }
 
 void MainWindow::switchToStatsTab(int tabIndex) {
@@ -836,8 +1188,8 @@ void MainWindow::switchToStatsTab(int tabIndex) {
   }
   statsView_->setFocus(Qt::OtherFocusReason);
   if (wasPractice && practiceView_->isTimedTestRunning()) {
-    showNotice(QStringLiteral("60 秒标准测试仍在计时 · 按 %1 或 Esc 回到练习页继续")
-                   .arg(nativeShortcut(practiceAct_ ? practiceAct_->shortcut() : QKeySequence())),
+    const QString sc = nativeShortcut(practiceAct_ ? practiceAct_->shortcut() : QKeySequence());
+    showNotice([sc] { return L("The 60s test is still running · press %1 or Esc to get back", "60 秒标准测试仍在计时 · 按 %1 或 Esc 回到练习页继续").arg(sc); },
                5000);
   }
 }
@@ -850,91 +1202,90 @@ void MainWindow::switchToPracticeView() {
 }
 
 bool MainWindow::importBackupFile(const QString& filePath, QString* messageOut) {
-  QFile file(filePath);
-  if (!file.open(QIODevice::ReadOnly)) {
-    if (messageOut) *messageOut = QStringLiteral("无法打开文件：%1").arg(file.errorString());
+  const auto fail = [&](const QString& message) {
+    if (messageOut) *messageOut = message;
     return false;
+  };
+  const QFileInfo info(filePath);
+  if (!info.isFile()) return fail(fmt::backupError(storage::BackupErrorCode::FileReadFailure));
+  if (static_cast<std::size_t>(info.size()) > storage::BackupCodec::kMaxFileBytes) {
+    return fail(fmt::backupError(storage::BackupErrorCode::FileTooLarge,
+                                 QString::number(storage::BackupCodec::kMaxFileBytes)));
   }
+  QFile file(filePath);
+  if (!file.open(QIODevice::ReadOnly)) return fail(fmt::backupError(storage::BackupErrorCode::FileReadFailure));
   const QByteArray raw = file.readAll();
   file.close();
 
-  storage::ImportResult res;
-  try {
-    res = storage::BackupCodec::parseBackupJson(
-        std::string(raw.constData(), static_cast<size_t>(raw.size())));
-  } catch (const std::exception& ex) {
-    if (messageOut) {
-      *messageOut = QStringLiteral("解析备份文件失败：%1").arg(QString::fromUtf8(ex.what()));
-    }
-    return false;
+  auto parsed = storage::BackupCodec::parseBackupJson(std::string_view(raw.constData(), static_cast<std::size_t>(raw.size())));
+  if (!parsed.ok()) {
+    return fail(fmt::backupError(parsed.errorCode, QString::fromStdString(parsed.errorParam)));
   }
-
-  if (!res.ok() || res.sessions.empty()) {
-    if (messageOut) {
-      if (!res.ok()) {
-        *messageOut = QString::fromStdString(res.errorMessage);
-      } else if (res.invalidSkipped > 0) {
-        *messageOut = QStringLiteral("文件中无有效练习记录（%1 条记录格式异常已跳过）").arg(res.invalidSkipped);
-      } else {
-        *messageOut = QStringLiteral("文件中无有效练习记录");
-      }
+  if (parsed.sessions.empty()) {
+    QString msg = fmt::backupError(storage::BackupErrorCode::NoValidSessions);
+    if (parsed.invalidSkipped > 0) {
+      msg += L(" (%1 malformed entries skipped)", "（%1 条记录格式异常已跳过）").arg(parsed.invalidSkipped);
     }
-    return false;
+    return fail(msg);
+  }
+  const std::vector<core::SessionRecord> incoming = parsed.sessions;
+  const auto preferences = parsed.preferences;
+  const int invalidSkipped = parsed.invalidSkipped;
+  const bool wasEmpty = sessions_.empty();
+
+  auto* repo = activeRepo();
+  if (!repo) return fail(fmt::backupError(storage::BackupErrorCode::StorageFailure, QStringLiteral("no repository")));
+  const auto report = storage::ImportService::importParsed(*repo, std::move(parsed));
+  if (!report.ok()) {
+    const QString msg = fmt::backupError(report.errorCode, QString::fromStdString(report.errorParam));
+    setStorageWarning([code = report.errorCode, param = QString::fromStdString(report.errorParam)] {
+      return fmt::backupError(code, param);
+    });
+    return fail(msg);
   }
 
   std::unordered_set<std::string> have;
   have.reserve(sessions_.size());
   for (const auto& s : sessions_) have.insert(s.id);
-
+  const std::unordered_set<std::string> inserted(report.insertedIds.begin(), report.insertedIds.end());
   std::unordered_set<std::string> fileIds;
   int64_t fileMaxTs = 0;
-  std::vector<core::SessionRecord> added;
-  for (const auto& s : res.sessions) {
+  int added = 0;
+  for (const auto& s : incoming) {
     fileIds.insert(s.id);
-    if (s.startedAtMs > fileMaxTs) fileMaxTs = s.startedAtMs;
-    if (!have.count(s.id)) {
-      have.insert(s.id);
-      added.push_back(s);
+    fileMaxTs = std::max(fileMaxTs, s.startedAtMs);
+    if (inserted.contains(s.id) && have.insert(s.id).second) {
+      sessions_.push_back(s);
+      ++added;
     }
   }
-
-  try {
-    if (repo_ && !added.empty()) {
-      repo_->saveSessions(added);
-    }
-  } catch (const std::exception& ex) {
-    const QString errMsg =
-        QStringLiteral("导入写入数据库失败：%1").arg(QString::fromUtf8(ex.what()));
-    setStorageWarning(errMsg);
-    if (messageOut) *messageOut = errMsg;
-    return false;
-  }
-
-  for (const auto& s : added) sessions_.push_back(s);
   sortByStart(sessions_);
 
+  // Everything up to the newest imported round is backed up, unless an older local round is
+  // missing from the file.
   int64_t minMissing = std::numeric_limits<int64_t>::max();
   for (const auto& s : sessions_) {
     if (!fileIds.count(s.id) && s.startedAtMs < minMissing) minMissing = s.startedAtMs;
   }
-  const int64_t watermark = (minMissing == std::numeric_limits<int64_t>::max())
-                                ? fileMaxTs
-                                : std::min(fileMaxTs, minMissing - 1);
+  const int64_t watermark = (minMissing == std::numeric_limits<int64_t>::max()) ? fileMaxTs
+                                                                                : std::min(fileMaxTs, minMissing - 1);
   settings_.backupTsMs = std::max(settings_.backupTsMs, watermark);
-  saveSettingsOrWarn(QStringLiteral("保存备份状态"));
-
-  recomputeDerivedStats();
-  updateBackupCountBadge();
-  practiceView_->refreshHistoryContext(sessions_, summaries_, agg_, impact_);
-  refreshStatsView();
+  // Restoring onto a fresh install also restores the backed-up preferences.
+  if (wasEmpty && preferences) {
+    const int64_t keepTs = settings_.backupTsMs;
+    preferences->applyTo(settings_);
+    settings_.backupTsMs = keepTs;
+    syncToolbarControls();
+    practiceView_->refreshSettings(settings_);
+  }
+  saveSettingsOrWarn();
+  pushHistoryToViews();
 
   if (messageOut) {
-    const auto duplicates = res.sessions.size() - added.size();
-    QString msg = QStringLiteral("已导入 %1 组（重复跳过 %2 组").arg(added.size()).arg(duplicates);
-    if (res.invalidSkipped > 0) {
-      msg += QStringLiteral("，格式异常跳过 %1 条").arg(res.invalidSkipped);
-    }
-    msg += QStringLiteral("）");
+    QString msg = L("Imported %1 (%2 already here", "已导入 %1（%2 已存在").arg(sessionsText(added)).arg(report.identicalSkipped);
+    if (report.conflicts > 0) msg += L(", %1 conflicting IDs kept as local", "，%1 条 ID 冲突保留本地").arg(report.conflicts);
+    if (invalidSkipped > 0) msg += L(", %1 malformed skipped", "，格式异常跳过 %1 条").arg(invalidSkipped);
+    msg += L(").", "）。");
     *messageOut = msg;
   }
   return true;
@@ -962,21 +1313,27 @@ void MainWindow::openDetailDialogFor(bool isLetter, const QString& key, const QS
 }
 
 void MainWindow::showAboutDialog() {
-  const auto& pal = ThemeManager::instance().palette();
-  QMessageBox box(this);
-  box.setWindowTitle(QStringLiteral("关于 WeakKey"));
-  box.setIconPixmap(QApplication::windowIcon().pixmap(64, 64));
-  box.setTextFormat(Qt::RichText);
-  box.setText(QStringLiteral("<div style='font-size:18px;font-weight:700;'>WeakKey <span style='color:%1;'>%2</span></div>"
-                             "<div style='margin-top:4px;'>自适应弱点打字训练 · Qt 6 原生桌面版</div>")
-                  .arg(pal.accent.name(), kAppVersion));
-  box.setInformativeText(
-      QStringLiteral("找出最拖慢你的字母与组合，生成针对性练习，并用趋势、散点与逐键回放追踪进步。\n\n"
-                     "数据保存在本机：%1\n\nQt %2")
-          .arg(dbPath_.isEmpty() ? QStringLiteral("（内存模式）") : QDir::toNativeSeparators(dbPath_),
-               QString::fromLatin1(qVersion())));
-  box.addButton(QStringLiteral("好"), QMessageBox::AcceptRole);
-  box.exec();
+  // In-memory / demo sessions never advertise a database path.
+  AboutDialog dlg(memoryOnly_ || demoMode_ ? QString() : dbPath_, this);
+  dlg.exec();
+}
+
+int MainWindow::keyboardVisual() const {
+  if (settings_.kbMode == core::KeyboardDisplayMode::Hide) return 2;
+  return QSettings().value(QString::fromLatin1(kKeyboardDimKey), false).toBool() ? 1 : 0;
+}
+
+void MainWindow::setKeyboardVisual(int visual) {
+  settings_.kbMode = visual == 2 ? core::KeyboardDisplayMode::Hide : core::KeyboardDisplayMode::Show;
+  QSettings().setValue(QString::fromLatin1(kKeyboardDimKey), visual == 1);
+  practiceView_->setKeyboardDimmed(visual == 1);
+  saveSettingsOrWarn();
+  practiceView_->refreshSettings(settings_);
+}
+
+void MainWindow::setLanguage(int languageValue) {
+  I18n::instance().setLanguage(static_cast<Language>(languageValue));
+  for (QAction* a : langActs_) a->setChecked(a->data().toInt() == languageValue);
 }
 
 void MainWindow::openDisplayMenu() {
@@ -1000,7 +1357,7 @@ void MainWindow::openDisplayMenu() {
 
   auto* card = new QFrame(popup);
   card->setObjectName(QStringLiteral("displayPopoverCard"));
-  card->setFixedWidth(332);
+  card->setMinimumWidth(360);  // grows with the longest localized row instead of a fixed width
   QGraphicsDropShadowEffect* shadow = nullptr;
 #ifndef Q_OS_WIN
   shadow = new QGraphicsDropShadowEffect(card);
@@ -1010,8 +1367,16 @@ void MainWindow::openDisplayMenu() {
 #endif
 
   auto* v = new QVBoxLayout(card);
-  v->setContentsMargins(14, 10, 14, 12);
+  v->setContentsMargins(14, 8, 14, 12);
   v->setSpacing(0);
+
+  // Every label registers a re-translator, so a language switch made from inside the popover
+  // relabels it in place.
+  auto retranslators = std::make_shared<std::vector<std::function<void()>>>();
+  auto bindText = [retranslators](std::function<void()> fn) {
+    fn();
+    retranslators->push_back(std::move(fn));
+  };
 
   auto applyCardStyle = [card, shadow]() {
     const auto& p = ThemeManager::instance().palette();
@@ -1025,8 +1390,9 @@ void MainWindow::openDisplayMenu() {
             "QFrame#displayPopoverCard { background: %1; border: 1px solid %2; border-radius: %9px; }"
             "QFrame[popSep='true'] { background: %3; max-height: 1px; border: none; }"
             "QLabel[popHint='true'] { color: %4; font-size: 11px; background: transparent; }"
+            "QLabel[popTitle='true'] { font-size: 13px; background: transparent; }"
             "QPushButton[segBtn='true'] { background: transparent; border: 1px solid %2; border-radius: 7px;"
-            "  padding: 4px 10px; min-height: 20px; color: %4; font-size: 12px; }"
+            "  padding: 4px 9px; min-height: 20px; color: %4; font-size: 12px; }"
             "QPushButton[segBtn='true']:hover { border-color: %5; color: %6; }"
             "QPushButton[segBtn='true'][active='true'] { background: %7; border-color: %2; color: %6; font-weight: 600; }"
             "QPushButton[segBtn='true']:disabled { color: %8; border-color: %3; }")
@@ -1037,15 +1403,8 @@ void MainWindow::openDisplayMenu() {
   applyCardStyle();
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, popup, applyCardStyle);
 
-  auto repolish = [](QWidget* w) {
-    if (!w) return;
-    w->style()->unpolish(w);
-    w->style()->polish(w);
-    w->update();
-  };
-
   auto saveAndSync = [this]() {
-    saveSettingsOrWarn(QStringLiteral("保存设置"));
+    saveSettingsOrWarn();
     practiceView_->refreshSettings(settings_);
   };
 
@@ -1056,15 +1415,26 @@ void MainWindow::openDisplayMenu() {
     v->addWidget(sep);
   };
 
-  auto makeRow = [&](const QString& labelText) {
+  // Row: title + grey one-line explanation on the left, control(s) on the right.
+  auto makeRow = [&](std::function<QString()> title, std::function<QString()> hint) {
     auto* rowW = new QWidget(card);
     auto* row = new QHBoxLayout(rowW);
-    row->setContentsMargins(0, 8, 0, 8);
+    row->setContentsMargins(0, 7, 0, 7);
     row->setSpacing(10);
-    auto* lbl = new QLabel(labelText, rowW);
-    lbl->setStyleSheet(QStringLiteral("font-size: 13px; background: transparent;"));
-    row->addWidget(lbl);
+    auto* texts = new QVBoxLayout();
+    texts->setSpacing(1);
+    auto* lbl = new QLabel(rowW);
+    lbl->setProperty("popTitle", true);
+    auto* sub = new QLabel(rowW);
+    sub->setProperty("popHint", true);
+    texts->addWidget(lbl);
+    texts->addWidget(sub);
+    row->addLayout(texts);
     row->addStretch(1);
+    bindText([lbl, sub, title, hint]() {
+      lbl->setText(title());
+      sub->setText(hint());
+    });
     v->addWidget(rowW);
     return row;
   };
@@ -1073,30 +1443,33 @@ void MainWindow::openDisplayMenu() {
     auto* sw = new SwitchButton(card);
     sw->setCheckedImmediate(initial);
     connect(sw, &QAbstractButton::toggled, this, [onToggle](bool on) { onToggle(on); });
-    row->addWidget(sw);
+    row->addWidget(sw, 0, Qt::AlignVCenter);
     return sw;
   };
 
-  // 1. 标出重点
-  makeSwitch(makeRow(QStringLiteral("标出重点")), settings_.highlightFocus, [this, saveAndSync](bool on) {
-    settings_.highlightFocus = on;
-    saveAndSync();
-  });
+  // 1. Highlight focus
+  makeSwitch(makeRow([] { return L("Highlight focus", "标出重点"); },
+                     [] { return L("Tint this round's weak letters", "给本组重点字母着色"); }),
+             settings_.highlightFocus, [this, saveAndSync](bool on) {
+               settings_.highlightFocus = on;
+               saveAndSync();
+             });
   addSep();
 
-  // 2. 预读高亮
-  makeSwitch(makeRow(QStringLiteral("预读高亮")), settings_.lookahead, [this, saveAndSync](bool on) {
-    settings_.lookahead = on;
-    saveAndSync();
-  });
+  // 2. Lookahead
+  makeSwitch(makeRow([] { return L("Lookahead", "预读高亮"); },
+                     [] { return L("Softly mark the next word", "轻标下一个词，帮助提前看词"); }),
+             settings_.lookahead, [this, saveAndSync](bool on) {
+               settings_.lookahead = on;
+               saveAndSync();
+             });
   addSep();
 
-  // 3. 领跑开关 + 速度控制
-  auto* paceRow = makeRow(QStringLiteral("领跑"));
+  // 3. Pacer switch + speed control
+  auto* paceRow = makeRow([] { return T("metric.pacer"); }, [] { return L("A ghost caret to keep up with", "一个可追赶的领跑光标"); });
   auto* paceCtrlRow = new QHBoxLayout();
   paceCtrlRow->setContentsMargins(0, 0, 0, 8);
   paceCtrlRow->setSpacing(6);
-
   auto* paceMinus = new QPushButton(QStringLiteral("−2"), card);
   auto* paceMid = new QPushButton(card);
   auto* pacePlus = new QPushButton(QStringLiteral("+2"), card);
@@ -1110,17 +1483,18 @@ void MainWindow::openDisplayMenu() {
   paceCtrlRow->addWidget(pacePlus);
   v->addLayout(paceCtrlRow);
 
-  auto refreshPaceUi = [this, paceMinus, paceMid, pacePlus, repolish]() {
+  auto refreshPaceUi = [this, paceMinus, paceMid, pacePlus]() {
     const int autoP = core::AdaptiveEngine::computeAutoPace(settings_.mode, settings_, sessions_, summaries_);
-    paceMid->setText(settings_.paceLock ? QStringLiteral("锁定 %1 WPM").arg(*settings_.paceLock)
-                                        : QStringLiteral("自动 %1 WPM").arg(autoP));
+    paceMid->setText(settings_.paceLock ? L("Locked %1 WPM", "锁定 %1 WPM").arg(*settings_.paceLock)
+                                        : L("Auto %1 WPM", "自动 %1 WPM").arg(autoP));
+    paceMid->setToolTip(L("Click to lock or unlock the pacer speed", "点击锁定 / 解锁领跑速度"));
     paceMid->setProperty("active", settings_.paceLock.has_value());
     paceMinus->setEnabled(settings_.paceOn);
     paceMid->setEnabled(settings_.paceOn);
     pacePlus->setEnabled(settings_.paceOn);
     repolish(paceMid);
   };
-  refreshPaceUi();
+  bindText(refreshPaceUi);
 
   makeSwitch(paceRow, settings_.paceOn, [this, saveAndSync, refreshPaceUi](bool on) {
     settings_.paceOn = on;
@@ -1137,47 +1511,42 @@ void MainWindow::openDisplayMenu() {
     saveAndSync();
     refreshPaceUi();
   });
-  connect(paceMinus, &QPushButton::clicked, this, [this, saveAndSync, refreshPaceUi]() {
-    const int autoP = core::AdaptiveEngine::computeAutoPace(settings_.mode, settings_, sessions_, summaries_);
-    const int base = settings_.paceLock.value_or(autoP > 0 ? autoP : 45);
-    settings_.paceLock = std::clamp(base - 2, 15, 200);
-    saveAndSync();
-    refreshPaceUi();
-  });
-  connect(pacePlus, &QPushButton::clicked, this, [this, saveAndSync, refreshPaceUi]() {
-    const int autoP = core::AdaptiveEngine::computeAutoPace(settings_.mode, settings_, sessions_, summaries_);
-    const int base = settings_.paceLock.value_or(autoP > 0 ? autoP : 45);
-    settings_.paceLock = std::clamp(base + 2, 15, 200);
-    saveAndSync();
-    refreshPaceUi();
-  });
+  for (auto [btn, step] : {std::pair{paceMinus, -2}, std::pair{pacePlus, 2}}) {
+    connect(btn, &QPushButton::clicked, this, [this, saveAndSync, refreshPaceUi, step = step]() {
+      const int autoP = core::AdaptiveEngine::computeAutoPace(settings_.mode, settings_, sessions_, summaries_);
+      const int base = settings_.paceLock.value_or(autoP > 0 ? autoP : 45);
+      settings_.paceLock = std::clamp(base + step, 15, 200);
+      saveAndSync();
+      refreshPaceUi();
+    });
+  }
   addSep();
 
   // Helper for segmented rows
-  auto addSegmented = [&](const QString& title,
-                          const std::vector<std::pair<QString, int>>& opts,
-                          int currentVal,
+  auto addSegmented = [&](std::function<QString()> title, std::function<QString()> hint,
+                          const std::vector<std::pair<std::function<QString()>, int>>& opts, int currentVal,
                           std::function<void(int)> onSelect) {
-    auto* row = makeRow(title);
+    auto* row = makeRow(std::move(title), std::move(hint));
     row->setSpacing(4);
     auto btns = std::make_shared<std::vector<QPushButton*>>();
-    auto selectSegment = [btns, repolish](int value) {
+    auto selectSegment = [btns](int value) {
       for (QPushButton* item : *btns) {
         item->setProperty("active", item->property("segVal").toInt() == value);
         repolish(item);
       }
     };
-    for (const auto& [lbl, val] : opts) {
-      auto* b = new QPushButton(lbl, card);
+    for (const auto& [label, val] : opts) {
+      auto* b = new QPushButton(card);
       b->setProperty("segBtn", true);
       b->setProperty("segVal", val);
       b->setProperty("active", val == currentVal);
       b->setCursor(Qt::PointingHandCursor);
       b->setFocusPolicy(Qt::NoFocus);
+      bindText([b, label = label]() { b->setText(label()); });
       repolish(b);
       btns->push_back(b);
-      row->addWidget(b);
-      connect(b, &QPushButton::clicked, this, [selectSegment, val, onSelect]() {
+      row->addWidget(b, 0, Qt::AlignVCenter);
+      connect(b, &QPushButton::clicked, this, [selectSegment, val = val, onSelect]() {
         selectSegment(val);
         onSelect(val);
       });
@@ -1185,57 +1554,74 @@ void MainWindow::openDisplayMenu() {
     return selectSegment;
   };
 
-  // 4. 屏幕键盘
-  addSegmented(
-      QStringLiteral("屏幕键盘"),
-      {{QStringLiteral("显示"), static_cast<int>(core::KeyboardDisplayMode::Show)},
-       {QStringLiteral("隐藏"), static_cast<int>(core::KeyboardDisplayMode::Hide)}},
-      static_cast<int>(settings_.kbMode),
-      [this, saveAndSync](int vMode) {
-        settings_.kbMode = static_cast<core::KeyboardDisplayMode>(vMode);
-        saveAndSync();
-      });
+  // 4. On-screen keyboard
+  addSegmented([] { return L("Keyboard", "屏幕键盘"); }, [] { return L("On-screen keyboard below the text", "文本下方的屏幕键盘"); },
+               {{[] { return T("kb.show"); }, 0}, {[] { return T("kb.dim"); }, 1}, {[] { return T("kb.hide"); }, 2}},
+               keyboardVisual(), [this](int visual) { setKeyboardVisual(visual); });
   addSep();
 
-  // 5. 热力图
-  addSegmented(
-      QStringLiteral("热力图"),
-      {{QStringLiteral("关闭"), static_cast<int>(core::HeatmapMode::Off)},
-       {QStringLiteral("耗时"), static_cast<int>(core::HeatmapMode::Latency)},
-       {QStringLiteral("出错率"), static_cast<int>(core::HeatmapMode::ErrorRate)}},
-      static_cast<int>(settings_.heatMode),
-      [this, saveAndSync](int vMode) {
-        settings_.heatMode = static_cast<core::HeatmapMode>(vMode);
-        saveAndSync();
-      });
+  // 5. Physical layout
+  addSegmented([] { return L("Layout", "键位布局"); }, [] { return L("The layout you physically type on", "你实际使用的键盘布局"); },
+               {{[] { return T("layout.qwerty"); }, static_cast<int>(core::KeyboardLayoutId::QwertyUs)},
+                {[] { return T("layout.colemak"); }, static_cast<int>(core::KeyboardLayoutId::Colemak)},
+                {[] { return T("layout.colemak_dh"); }, static_cast<int>(core::KeyboardLayoutId::ColemakDh)},
+                {[] { return T("layout.dvorak"); }, static_cast<int>(core::KeyboardLayoutId::Dvorak)}},
+               static_cast<int>(settings_.layout), [this, saveAndSync](int id) {
+                 settings_.layout = static_cast<core::KeyboardLayoutId>(id);
+                 saveAndSync();
+               });
   addSep();
 
-  // 6. 主题
+  // 6. Heatmap
+  addSegmented([] { return L("Heatmap", "热力图"); }, [] { return L("Colour keys by your history", "按历史数据给按键着色"); },
+               {{[] { return L("Off", "关闭"); }, static_cast<int>(core::HeatmapMode::Off)},
+                {[] { return L("Time", "耗时"); }, static_cast<int>(core::HeatmapMode::Latency)},
+                {[] { return L("Errors", "出错率"); }, static_cast<int>(core::HeatmapMode::ErrorRate)}},
+               static_cast<int>(settings_.heatMode), [this, saveAndSync](int vMode) {
+                 settings_.heatMode = static_cast<core::HeatmapMode>(vMode);
+                 saveAndSync();
+               });
+  addSep();
+
+  // 7. Theme
   const auto selectTheme = addSegmented(
-      QStringLiteral("主题"),
-      {{QStringLiteral("跟随系统"), static_cast<int>(core::ThemeMode::Auto)},
-       {QStringLiteral("浅色"), static_cast<int>(core::ThemeMode::Light)},
-       {QStringLiteral("深色"), static_cast<int>(core::ThemeMode::Dark)}},
-      static_cast<int>(ThemeManager::instance().themeMode()),
-      [this, saveAndSync](int vMode) {
+      [] { return L("Theme", "主题"); }, [] { return L("Light, dark or follow the system", "浅色、深色或跟随系统"); },
+      {{[] { return T("theme.auto"); }, static_cast<int>(core::ThemeMode::Auto)},
+       {[] { return T("theme.light"); }, static_cast<int>(core::ThemeMode::Light)},
+       {[] { return T("theme.dark"); }, static_cast<int>(core::ThemeMode::Dark)}},
+      static_cast<int>(ThemeManager::instance().themeMode()), [this, saveAndSync](int vMode) {
         settings_.theme = static_cast<core::ThemeMode>(vMode);
         ThemeManager::instance().setThemeMode(settings_.theme);
+        for (QAction* a : themeActs_) a->setChecked(a->data().toInt() == vMode);
         saveAndSync();
       });
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, popup, [selectTheme]() {
     selectTheme(static_cast<int>(ThemeManager::instance().themeMode()));
   });
+  addSep();
+
+  // 8. Language (switches live; the typing round, timers and replay keep going)
+  addSegmented([] { return L("Language", "语言"); }, [] { return L("Switches instantly, nothing restarts", "即时切换，不打断练习"); },
+               {{[] { return T("lang.system"); }, static_cast<int>(Language::System)},
+                {[] { return T("lang.en"); }, static_cast<int>(Language::English)},
+                {[] { return T("lang.zh"); }, static_cast<int>(Language::Chinese)}},
+               static_cast<int>(I18n::instance().language()), [this](int lang) { setLanguage(lang); });
 
   // Footer: shortcut hint + about entry
   {
     auto* foot = new QHBoxLayout();
     foot->setContentsMargins(0, 8, 0, 0);
-    auto* hint = new QLabel(QStringLiteral("快捷键 %1").arg(nativeShortcut(displayAct_->shortcut())), card);
+    auto* hint = new QLabel(card);
     hint->setProperty("popHint", true);
-    auto* aboutBtn = new QPushButton(QStringLiteral("关于 WeakKey"), card);
+    auto* aboutBtn = new QPushButton(card);
     aboutBtn->setProperty("segBtn", true);
     aboutBtn->setCursor(Qt::PointingHandCursor);
     aboutBtn->setFocusPolicy(Qt::NoFocus);
+    const QString sc = nativeShortcut(displayAct_->shortcut());
+    bindText([hint, aboutBtn, sc]() {
+      hint->setText(L("Shortcut %1", "快捷键 %1").arg(sc));
+      aboutBtn->setText(L("About WeakKey", "关于 WeakKey"));
+    });
     connect(aboutBtn, &QPushButton::clicked, this, [this, popup]() {
       popup->close();
       QTimer::singleShot(0, this, &MainWindow::showAboutDialog);
@@ -1247,12 +1633,17 @@ void MainWindow::openDisplayMenu() {
     v->addLayout(foot);
   }
 
+  connect(&I18n::instance(), &I18n::languageChanged, popup, [retranslators, popup]() {
+    for (const auto& fn : *retranslators) fn();
+    popup->adjustSize();
+  });
+
   outer->addWidget(card);
   popup->adjustSize();
 
   // The visible card border sits exactly 6px below displayBtn_ (outer top margin compensated),
   // matching every QComboBox popup gap; both axes are clamped to the available screen area.
-  QPoint pos = displayBtn_->mapToGlobal(QPoint(displayBtn_->width() / 2 - popup->width() / 2,
+  QPoint pos = displayBtn_->mapToGlobal(QPoint(displayBtn_->width() - popup->width() + outerMargins.right(),
                                                displayBtn_->height() + 6 - shadowTop));
   if (QScreen* scr = displayBtn_->screen()) {
     const QRect avail = scr->availableGeometry();
@@ -1267,46 +1658,25 @@ void MainWindow::openDisplayMenu() {
 
 void MainWindow::openDataDialog() {
   if (activeDataDialog_) return;
-  DataDialog dlg(settings_, memoryOnly_ ? QStringLiteral("内存模式") : dbPath_, this);
+  if (demoMode_) {
+    showNotice([] { return L("Exit the demo to export or import your own data.", "请先退出演示，再导出或导入你自己的数据。"); });
+    return;
+  }
+  DataDialog dlg(settings_, memoryOnly_ ? QString() : dbPath_, this);
   activeDataDialog_ = &dlg;
+  dlg.setImporter([this](const QString& path, QString* message) { return importBackupFile(path, message); });
   refreshDataDialog();
-
-  connect(&dlg, &DataDialog::sessionsImported, this,
-          [this, &dlg](const std::vector<core::SessionRecord>& imported, int64_t newBackupTs) {
-            try {
-              if (repo_ && !imported.empty()) {
-                repo_->saveSessions(imported);
-              }
-            } catch (const std::exception& ex) {
-              const QString errMsg =
-                  QStringLiteral("写入导入记录失败：%1").arg(QString::fromUtf8(ex.what()));
-              dlg.setProperty("importPersistError", errMsg);
-              setStorageWarning(errMsg);
-              return;
-            }
-            for (const auto& s : imported) {
-              sessions_.push_back(s);
-            }
-            sortByStart(sessions_);
-            settings_.backupTsMs = std::max(settings_.backupTsMs, newBackupTs);
-            saveSettingsOrWarn(QStringLiteral("保存备份状态"));
-
-            recomputeDerivedStats();
-            updateBackupCountBadge();
-            practiceView_->refreshHistoryContext(sessions_, summaries_, agg_, impact_);
-            refreshStatsView();
-          });
 
   connect(&dlg, &DataDialog::backupExported, this,
           [this](int64_t backupTs, const std::unordered_set<std::string>& pendingIds) {
-    exportedPendingIds_.insert(pendingIds.begin(), pendingIds.end());
-    settings_.backupTsMs = std::max(settings_.backupTsMs, backupTs);
-    saveSettingsOrWarn(QStringLiteral("保存备份状态"));
-    updateBackupCountBadge();
-    if (!pendingUnsaved_.empty()) {
-      updateUnsavedBanner();
-    }
-  });
+            exportedPendingIds_.insert(pendingIds.begin(), pendingIds.end());
+            settings_.backupTsMs = std::max(settings_.backupTsMs, backupTs);
+            saveSettingsOrWarn();
+            updateBackupIndicator();
+            if (!pendingUnsaved_.empty()) {
+              updateUnsavedBanner();
+            }
+          });
 
   dlg.exec();
 }
@@ -1318,10 +1688,11 @@ void MainWindow::refreshDataDialog() {
 }
 
 void MainWindow::onSessionCompleted(const core::SessionRecord& record) {
-  bool saved = !memoryOnly_;
+  // Demo rounds land in the demo repository; nothing is pending there.
+  bool saved = demoMode_ || !memoryOnly_;
   try {
-    if (repo_) {
-      repo_->saveSession(record);
+    if (auto* repo = activeRepo()) {
+      repo->saveSession(record);
     }
   } catch (const std::exception& ex) {
     saved = false;
@@ -1330,19 +1701,16 @@ void MainWindow::onSessionCompleted(const core::SessionRecord& record) {
 
   // Never drop a finished group: it joins the in-memory history either way, so stats,
   // focus progress and exports include it while the database write is pending.
-  sessions_.push_back(record);
-  sortByStart(sessions_);
+  if (std::none_of(sessions_.begin(), sessions_.end(), [&](const auto& s) { return s.id == record.id; })) {
+    sessions_.push_back(record);
+    sortByStart(sessions_);
+  }
   if (!saved) {
     exportedPendingIds_.erase(record.id);
     pendingUnsaved_.push_back(record);
     updateUnsavedBanner();
   }
-
-  recomputeDerivedStats();
-  refreshDataDialog();
-  updateBackupCountBadge();
-  practiceView_->refreshHistoryContext(sessions_, summaries_, agg_, impact_);
-  refreshStatsView();
+  pushHistoryToViews();
 }
 
 bool MainWindow::retryPendingSaves() {
@@ -1359,7 +1727,7 @@ bool MainWindow::retryPendingSaves() {
   }
   pendingUnsaved_ = std::move(stillPending);
   updateUnsavedBanner();
-  updateBackupCountBadge();
+  updateBackupIndicator();
   return pendingUnsaved_.empty();
 }
 
@@ -1380,19 +1748,22 @@ void MainWindow::updateUnsavedBanner() {
     return;
   }
   const bool backedUp = unbackedPendingIds().empty();
+  const auto n = static_cast<long long>(pendingUnsaved_.size());
   QString text;
   if (memoryOnly_) {
-    text = QStringLiteral("内存模式：%1 组新记录仅保存在内存中，关闭应用后将清除。").arg(pendingUnsaved_.size());
-    text += backedUp ? QStringLiteral("已导出完整备份，可从备份恢复。")
-                     : QStringLiteral("关闭前请导出完整备份。");
+    text = L("In-memory mode: %1 exist only in memory and disappear when you quit. ", "内存模式：%1新记录仅保存在内存中，关闭应用后将清除。")
+               .arg(sessionsText(n));
+    text += backedUp ? L("A full backup was exported and can restore them.", "已导出完整备份，可从备份恢复。")
+                     : L("Export a full backup before quitting.", "关闭前请导出完整备份。");
   } else {
-    text = QStringLiteral("%1 组练习记录未能写入本地数据库，暂存在内存中（统计与导出已包含）。")
-               .arg(pendingUnsaved_.size());
-    text += backedUp ? QStringLiteral("已导出完整备份，可稍后重试写入。")
-                     : QStringLiteral("关闭应用前请重试保存或导出完整备份。");
+    text = L("%1 couldn't be written to the local database and are held in memory (stats and exports include them). ",
+             "%1练习记录未能写入本地数据库，暂存在内存中（统计与导出已包含）。")
+               .arg(sessionsText(n));
+    text += backedUp ? L("A full backup was exported; you can retry later.", "已导出完整备份，可稍后重试写入。")
+                     : L("Retry saving or export a full backup before quitting.", "关闭应用前请重试保存或导出完整备份。");
   }
   if (!lastSaveError_.isEmpty()) {
-    text += QStringLiteral("（%1）").arg(lastSaveError_);
+    text += L(" (%1)", "（%1）").arg(lastSaveError_);
   }
   unsavedLabel_->setText(text);
   unsavedBanner_->show();
@@ -1402,21 +1773,22 @@ void MainWindow::onDeleteSession(const QString& sessionId) {
   const std::string idStd = sessionId.toStdString();
   auto pendingIt = std::find_if(pendingUnsaved_.begin(), pendingUnsaved_.end(),
                                 [&idStd](const core::SessionRecord& s) { return s.id == idStd; });
-  if (pendingIt != pendingUnsaved_.end()) {
+  if (pendingIt != pendingUnsaved_.end() && !demoMode_) {
     if (memoryOnly_ && repo_) repo_->deleteSession(idStd);
     exportedPendingIds_.erase(idStd);
     pendingUnsaved_.erase(pendingIt);
     updateUnsavedBanner();
   } else {
     try {
-      if (repo_) {
-        if (!repo_->deleteSession(idStd)) {
-          setStorageWarning(QStringLiteral("删除记录失败：数据库中未找到该记录。"));
+      if (auto* repo = activeRepo()) {
+        if (!repo->deleteSession(idStd)) {
+          setStorageWarning([] { return L("Couldn't delete the round: it isn't in the database.", "删除记录失败：数据库中未找到该记录。"); });
           return;
         }
       }
     } catch (const std::exception& ex) {
-      setStorageWarning(QStringLiteral("删除记录失败：%1").arg(QString::fromUtf8(ex.what())));
+      const QString err = QString::fromUtf8(ex.what());
+      setStorageWarning([err] { return L("Couldn't delete the round: %1", "删除记录失败：%1").arg(err); });
       return;
     }
   }
@@ -1425,11 +1797,8 @@ void MainWindow::onDeleteSession(const QString& sessionId) {
                                  [&idStd](const core::SessionRecord& s) { return s.id == idStd; }),
                   sessions_.end());
 
-  recomputeDerivedStats();
-  updateBackupCountBadge();
-  practiceView_->refreshHistoryContext(sessions_, summaries_, agg_, impact_);
+  pushHistoryToViews();
   practiceView_->notifySessionDeleted(sessionId);
-  refreshStatsView();
 }
 
 void MainWindow::onToggleManualFocus(bool isLetter, const QString& key, bool allowUndo) {
@@ -1461,15 +1830,26 @@ void MainWindow::undoManualFocus(const QString& key) {
   applyManualFocus();
 }
 
+void MainWindow::clearManualFocus(core::Mode mode) {
+  if (mode == core::Mode::Letter) settings_.manualLetter.clear();
+  else if (mode == core::Mode::Bigram) settings_.manualBigram.clear();
+  else return;
+  applyManualFocus();
+}
+
 void MainWindow::applyManualFocus() {
-  saveSettingsOrWarn(QStringLiteral("保存专练设置"));
+  saveSettingsOrWarn();
+  syncToolbarControls();
   practiceView_->refreshSettings(settings_);
   refreshStatsView();
 }
 
 bool MainWindow::blockDuringTimedTest() {
   if (!practiceView_->isTimedTestRunning()) return false;
-  showNotice(QStringLiteral("60 秒测速仍在进行，请先完成当前测速，或回到练习页按 Esc 重置。"));
+  showNotice([] {
+    return L("The 60s test is still running — finish it first, or press Esc on the practice page to reset.",
+             "60 秒测速仍在进行，请先完成当前测速，或回到练习页按 Esc 重置。");
+  });
   return true;
 }
 
@@ -1480,7 +1860,7 @@ void MainWindow::replayRecord(const QString& sessionId) {
     if (s.id == idStd) {
       const core::SessionRecord rec = s;
       if (rec.events.empty()) {
-        showNotice(QStringLiteral("这组记录没有逐键数据，无法回放"));
+        showNotice([] { return L("This round has no keystroke data to replay.", "这组记录没有逐键数据，无法回放"); });
         return;
       }
       switchToPracticeView();
@@ -1488,6 +1868,47 @@ void MainWindow::replayRecord(const QString& sessionId) {
       return;
     }
   }
+}
+
+void MainWindow::enterDemoMode() {
+  if (demoMode_) return;
+  if (blockDuringTimedTest()) return;
+  realSessions_ = sessions_;
+  realSettings_ = settings_;
+  auto demo = buildDemoSessions(QDateTime::currentMSecsSinceEpoch());
+  sortByStart(demo);
+  demoRepo_ = std::make_unique<storage::InMemorySessionRepository>();
+  demoRepo_->saveSettings(settings_);
+  demoRepo_->insertSessions(demo);
+  demoMode_ = true;
+  sessions_ = std::move(demo);
+  historyCache_.clear();
+  statsView_->setDemoMode(true);
+  demoBanner_->show();
+  retranslateUi();
+  pushHistoryToViews();
+  practiceView_->startFreshSession(false);  // next round adapts to the demo history
+  if (mainStack_->currentIndex() == 1) switchToStatsTab(0);
+}
+
+void MainWindow::exitDemoMode() {
+  if (!demoMode_) return;
+  if (blockDuringTimedTest()) return;
+  demoMode_ = false;
+  sessions_ = std::move(realSessions_);
+  realSessions_.clear();
+  settings_ = realSettings_;  // demo-time tweaks are discarded with the demo
+  demoRepo_.reset();
+  historyCache_.clear();
+  statsView_->setDemoMode(false);
+  demoBanner_->hide();
+  ThemeManager::instance().setThemeMode(settings_.theme);
+  practiceView_->setKeyboardDimmed(keyboardVisual() == 1);
+  syncToolbarControls();
+  retranslateUi();
+  practiceView_->refreshSettings(settings_);
+  pushHistoryToViews();
+  practiceView_->startFreshSession(false);
 }
 
 } // namespace weakkey::ui
