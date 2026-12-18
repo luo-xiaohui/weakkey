@@ -1,21 +1,15 @@
-name: WeakKey Windows x64
-
+name: Build windows-msvc-release
 on:
-  push:
-    paths-ignore: ['presentation/**', 'README.md', '**/*.md']
+  workflow_call:
   workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  release:
-    runs-on: windows-latest
-    timeout-minutes: 35
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
       - uses: jurplel/install-qt-action@v4
@@ -25,25 +19,26 @@ jobs:
           target: desktop
           arch: win64_msvc2022_64
           cache: true
-      - name: Build, CTest, isolated smoke test and 10 native screenshots
+      - name: Build, test and capture both languages from the final package
         shell: pwsh
         run: ./scripts/build-windows.ps1 -CaptureShots
       - uses: actions/upload-artifact@v6
         with:
-          name: WeakKey-1.1.0-windows-x64
+          name: release-windows
           path: |
-            build/artifacts/WeakKey-1.1.0-windows-x64.zip
-            build/artifacts/WeakKey-1.1.0-windows-x64.zip.sha256
+            build/artifacts/WeakKey-*.zip
+            build/artifacts/WeakKey-*.zip.sha256
+          compression-level: 0
           if-no-files-found: error
       - uses: actions/upload-artifact@v6
         with:
-          name: Windows-screenshots
-          path: build/artifacts/screenshots/*.png
+          name: windows-screenshots
+          path: build/artifacts/screenshots/
           if-no-files-found: error
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: Windows-test-logs
+          name: windows-logs
           path: |
             build/artifacts/*.log
             build/windows-msvc-release/Testing/Temporary/*.log

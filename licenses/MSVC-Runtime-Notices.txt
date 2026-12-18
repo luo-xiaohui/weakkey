@@ -1,0 +1,15 @@
+Microsoft Visual C++ runtime for Windows x64
+
+The Windows package includes app-local Microsoft Visual C++ runtime DLLs
+from the Visual Studio 2022 v143 redistributable directory. These may
+include msvcp140*.dll, vcruntime140*.dll and concrt140.dll.
+Copyright Microsoft Corporation. All rights reserved.
+
+The Microsoft Software License Terms applicable to the distributing
+Visual Studio installation govern redistribution of these components.
+The WeakKey MIT license covers WeakKey's own code. Anyone repackaging
+the runtime should check the applicable terms and list of distributable
+files before redistribution.
+
+https://visualstudio.microsoft.com/license-terms/
+https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution

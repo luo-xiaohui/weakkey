@@ -12,7 +12,8 @@ $out = Join-Path $root 'build\artifacts'
 $work = Join-Path $build ([guid]::NewGuid().ToString('N'))
 $stage = Join-Path $work 'package'
 $isolated = Join-Path $work '中文 路径验收'
-$version = '1.1.0'
+$version = (Get-Content -LiteralPath "$root\VERSION" -Raw -Encoding UTF8).Trim()
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid VERSION' }
 $name = "WeakKey-$version-windows-x64"
 
 function Invoke-Checked([string]$Command, [string[]]$Arguments) {
@@ -79,6 +80,15 @@ try {
                                '--no-system-d3d-compiler', '--no-translations', "$stage\WeakKey.exe")
     "[Paths]`r`nPrefix=.`r`nPlugins=." | Set-Content "$stage\qt.conf" -Encoding ASCII
 
+    # Some Qt kits deploy network plugins even for a Widgets-only executable.
+    foreach ($entry in 'Qt6Network.dll', 'tls', 'networkinformation', 'generic') {
+        $path = Join-Path $stage $entry
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+    }
+    if (Get-ChildItem -LiteralPath $stage -Filter 'Qt6Network.dll' -Recurse -Force) {
+        throw 'Qt6Network.dll is forbidden anywhere in the package.'
+    }
+
     $crt = Get-ChildItem -Path "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory |
         Sort-Object FullName -Descending | Select-Object -First 1
     if (-not $crt) { throw 'Missing redistributable MSVC x64 CRT directory.' }
@@ -90,33 +100,51 @@ try {
         if (-not (Test-Path -LiteralPath "$stage\$file" -PathType Leaf)) { throw "Missing package dependency: $file" }
     }
     if ((Get-Item "$stage\WeakKey.exe").VersionInfo.ProductVersion -ne $version) { throw 'Unexpected executable version.' }
-    "WeakKey Native $version`r`nWindows x64 | MSVC 2022 | Release" | Set-Content "$stage\VERSION.txt" -Encoding UTF8
+    Copy-Item -LiteralPath "$root\LICENSE", "$root\THIRD_PARTY_NOTICES.md", "$root\licenses" -Destination $stage -Recurse
+    "WeakKey $version`r`nWindows x64 | MSVC 2022 | Release" | Set-Content "$stage\VERSION.txt" -Encoding UTF8
     @"
-WeakKey $version（Windows x64）
-完整解压后，双击 WeakKey.exe 即可使用。请保留同目录的 DLL 和子文件夹。
-练习数据默认保存在 %LOCALAPPDATA%\WeakKeyNative\WeakKey\weakkey.sqlite3。数据库实际位置可在「导出 / 导入」窗口查看。
-换电脑前请在“导出 / 导入”中导出完整备份 JSON，再在新电脑导入。
-"@ | Set-Content "$stage\使用说明.txt" -Encoding UTF8
+WeakKey $version (Windows x64)
+
+Extract the entire ZIP and run WeakKey.exe. Keep all DLLs and subfolders together.
+Your practice history stays on this PC in %LOCALAPPDATA%\WeakKey\WeakKey\weakkey.sqlite3.
+On first launch, WeakKey automatically migrates the previous WeakKeyNative database
+when the new database is absent. Keep a full JSON backup before upgrading or moving
+to another computer. Check the database path and imported sessions in the app.
+
+请完整解压 ZIP 后运行 WeakKey.exe，保留同目录下的 DLL 和子文件夹。
+练习数据保存在 %LOCALAPPDATA%\WeakKey\WeakKey\weakkey.sqlite3。
+首次启动时，如果新数据库尚未创建，WeakKey 会自动迁移旧版 WeakKeyNative 的数据库。
+升级或换电脑前，请先导出完整 JSON 备份。启动后请核对数据库路径和练习记录。
+"@ | Set-Content "$stage\README-Windows.txt" -Encoding UTF8
 
     $zip = Join-Path $work "$name.zip"
     Compress-Archive -Path "$stage\*" -DestinationPath $zip
     Expand-Archive -LiteralPath $zip -DestinationPath $isolated
-    Invoke-Isolated '--db "练习 数据\记录.sqlite3" --smoke-test'
-    if (-not (Test-Path -LiteralPath "$isolated\练习 数据\记录.sqlite3")) { throw 'Missing UTF-8 database.' }
     if ($CaptureShots) {
         Copy-Item -LiteralPath "$root\tests\fixtures\synthetic_regression.json" -Destination "$isolated\合成回归.json"
-        Invoke-Isolated '--db "练习 数据\记录.sqlite3" --import "合成回归.json" --capture-shots "原生 截图"'
-        $images = @(Get-ChildItem -LiteralPath "$isolated\原生 截图" -Filter '*.png' -File)
-        if ($images.Count -ne 10) { throw "Expected 10 screenshots, found $($images.Count)." }
+    }
+    foreach ($lang in 'en', 'zh-CN') {
+        $short = $lang.Split('-')[0]
+        $database = "练习 数据\$short.sqlite3"
+        $options = '--lang {0} --db "{1}"' -f $lang, $database
+        Invoke-Isolated "$options --smoke-test"
+        if ((Get-Item -LiteralPath "$isolated\$database").Length -eq 0) { throw "Empty database for $lang" }
+        if (-not $CaptureShots) { continue }
+
+        Invoke-Isolated ($options + ' --import "合成回归.json" --capture-shots "' + $short + '"')
+        $images = @(Get-ChildItem -LiteralPath "$isolated\$short" -Filter '*.png' -File)
+        if ($images.Count -ne 10) { throw "Expected 10 screenshots for $lang, found $($images.Count)." }
         foreach ($image in $images) {
             $bytes = [IO.File]::ReadAllBytes($image.FullName)
             if ($bytes.Length -lt 33 -or [BitConverter]::ToString($bytes, 0, 8) -ne '89-50-4E-47-0D-0A-1A-0A') {
                 throw "Invalid screenshot: $($image.Name)"
             }
-            Write-Host "$($image.Name): $($image.Length) bytes"
+            Write-Host "$lang $($image.Name): $($image.Length) bytes"
         }
-        New-Item -ItemType Directory -Force -Path "$out\screenshots" | Out-Null
-        $images | Copy-Item -Destination "$out\screenshots" -Force
+        $dest = Join-Path $out "screenshots\$short"
+        if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+        New-Item -ItemType Directory -Force -Path $dest | Out-Null
+        $images | Copy-Item -Destination $dest
     }
     $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
     Move-Item -LiteralPath $zip -Destination "$out\$name.zip" -Force

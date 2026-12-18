@@ -1,0 +1,25 @@
+WeakKey Desktop uses Qt 6 under the GNU Lesser General Public License,
+version 3. Qt is copyright The Qt Company Ltd. and other contributors.
+The accompanying LGPL-3.0.txt and GPL-3.0.txt contain the license terms.
+Qt is distributed without warranty, to the extent permitted by law.
+
+The desktop releases load Qt Core, Gui, Widgets and platform plugins as
+shared libraries. You may modify Qt, replace it with a compatible build
+and reverse engineer the combined work to debug those modifications.
+
+The release workflows use Qt 6.8.3. Source archives and build instructions
+for that version are available from the Qt Project at
+https://download.qt.io/archive/qt/6.8/6.8.3/submodules/
+https://doc.qt.io/qt-6.8/build-sources.html
+Start with qtbase and match the platform, architecture and plugin ABI.
+See the release tag for the application source and packaging scripts.
+
+On Windows, exit WeakKey and replace the Qt DLLs and matching plugins next
+to WeakKey.exe. On macOS, work on a copy of WeakKey.app. Replace the Qt
+frameworks in Contents/Frameworks and the plugins in Contents/PlugIns, then
+re-sign the modified bundle locally, for example with
+  codesign --force --deep --sign - --timestamp=none WeakKey.app
+Keep a copy of your original installation and export your data first.
+
+Redistributors must make the corresponding Qt source available under the
+applicable license terms, including any changes to the distributed build.

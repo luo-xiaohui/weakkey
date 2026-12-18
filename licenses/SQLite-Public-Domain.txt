@@ -1,0 +1,7 @@
+WeakKey Desktop uses SQLite, including the SQLite amalgamation in
+third_party/sqlite3 for packaged builds. The SQLite authors have dedicated
+the deliverable SQLite code to the public domain. SQLite comes without
+warranty. The original dedication is preserved in the source files.
+
+SQLite copyright and public domain statement
+https://www.sqlite.org/copyright.html

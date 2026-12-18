@@ -1,0 +1,60 @@
+name: Release
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 scripts/verify-release.py --tag "$GITHUB_REF_NAME" --check-core
+
+  macos:
+    needs: version
+    uses: ./.github/workflows/build-macos.yml
+  windows:
+    needs: version
+    uses: ./.github/workflows/build-windows.yml
+  web:
+    needs: version
+    uses: ./.github/workflows/build-web.yml
+
+  release:
+    needs: [macos, windows, web]
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: release-*
+          path: build/release
+          merge-multiple: true
+      - name: Verify the release and mounted DMG
+        run: python3 scripts/verify-release.py --tag "$GITHUB_REF_NAME" --artifacts build/release
+      - name: Publish only the three packages and their checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: build/release
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            "WeakKey-$version-macos-arm64.dmg" \
+            "WeakKey-$version-windows-x64.zip" \
+            "WeakKey-$version-web-offline.html" SHA256SUMS.txt
+
+  # Releases created with GITHUB_TOKEN do not emit a subsequent workflow run.
+  pages:
+    needs: release
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml

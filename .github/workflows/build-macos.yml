@@ -1,0 +1,44 @@
+name: Build macos-arm64-release
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: mac
+          target: desktop
+          arch: clang_64
+          cache: true
+      - name: Build, test and capture both languages from the final package
+        shell: bash
+        run: ./scripts/build-macos.sh --capture-shots
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-macos
+          path: |
+            build/artifacts/WeakKey-*.dmg
+            build/artifacts/WeakKey-*.dmg.sha256
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        with:
+          name: macos-screenshots
+          path: build/artifacts/screenshots/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: macos-logs
+          path: |
+            build/artifacts/*.log
+            build/macos-arm64-release/Testing/Temporary/*.log

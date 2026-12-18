@@ -1,0 +1,109 @@
+# Adaptive training and impact
+
+WeakKey estimates how much time a transition costs over 1,000 words of English. A common pair with a small delay can outrank an infrequent pair with a large delay. The implementation lives in [MetricsEngine](../src/core/metrics_engine.cpp), [AdaptiveEngine](../src/core/adaptive_engine.cpp) and [KeyboardLayout](../src/core/keyboard_layout.cpp).
+
+## Which sessions count?
+
+The five flags in [TrainingPolicy](../src/core/training_policy.hpp) control each calculation separately.
+
+| Record | Impact | Cold-start count | Focus rotation | Auto-Pace | Probe metrics |
+| --- | --- | --- | --- | --- | --- |
+| Letter, bigram or standard test | Yes | Yes | Yes | Yes | Yes |
+| Drill | Yes | No | No | No | No |
+| Custom text | No | No | No | No | No |
+
+Custom text retains its own events, history and session summary. Adding custom records leaves both the observations and the ages of adaptive samples unchanged. Drills supply evidence about transitions while the regular practice schedule advances on ordinary sessions.
+
+## Impact in five steps
+
+### 1. Weight recent observations
+
+Process eligible records in chronological order. For a session with `a` newer eligible sessions, assign every observation weight `w = 2^(-a/8)`. The latest session weighs 1. Eight sessions later it weighs 0.5.
+
+Consider transitions between adjacent lowercase letters within a word. Skip backspaces. For each pair, accumulate effective first attempts `N = Σw` and charged first-attempt errors `E = Σw_error`. A clean, correct transition with latency below 2,000 ms contributes to latency weight `L = Σw_clean` and sum `S = Σ(w_clean × latency_ms)`. Positions with an error go into a separate correction pool. A long pause can therefore affect the attempt count without setting the speed baseline.
+
+### 2. Estimate the cost of correcting an error
+
+Let `M` be the weighted mean clean latency across all pairs, defaulting to 190 ms. For correct events at previously mistyped positions, cap each measured latency at 3,000 ms. Let `R` be their weighted mean and `W` their total weight.
+
+- With `W < 5`, use `C = 450 ms`.
+- Otherwise use `C = max(150 ms, R − M)`.
+
+A correction already includes the normal time to type the character. Subtracting the clean mean isolates the extra time.
+
+### 3. Compare like movements
+
+Classify each pair under the **layout recorded for that session**. The categories are mutually exclusive and evaluated in this order.
+
+| Code | Movement | QWERTY example | Rhythm fallback |
+| --- | --- | --- | --- |
+| `same` | Repeat the same physical key | ll | 0.86 |
+| `finger` | Same finger, different keys | ed | 1.36 |
+| `hand` | Same hand, different fingers | st | 1.12 |
+| `alt` | Alternate hands | th | 0.92 |
+
+For impact, a category with at least 20 clean observations uses its own weighted median latency. Smaller samples use the pooled weighted median, falling back to `M` if empty. The weighted median is the first sorted value whose cumulative weight reaches half the total. A category with effective attempts of at least 20 uses its own error rate. Otherwise it uses `ΣE / max(1, ΣN)`.
+
+A pair can change categories between QWERTY, Colemak, Colemak-DH and Dvorak. The native engine mixes category latency baselines by the pair's clean weights and category error rates by its attempt weights. If clean weights are absent, attempt weights supply the latency mix. Call the resulting expectations `B` in milliseconds and `P` as a probability. The most frequent category by attempt weight supplies the display label.
+
+The rhythm column applies to a separate single-session calculation. With at least six timed in-word transitions and a positive median, divide each latency by its category median, using the overall median times the listed ratio for categories with fewer than five samples. Relative rhythm spread is the interquartile range of those normalized values divided by their median when positive.
+
+### 4. Smooth the estimates and isolate excess time
+
+Use ten prior observations at each baseline. All probabilities are fractions between zero and one.
+
+```text
+smoothed latency   T = (S + 10 × B) / (L + 10)
+smoothed error     Q = (E + 10 × P) / (N + 10)
+latency penalty    D = max(0, T − B)
+error penalty      F = max(0, Q − P) × C
+excess per use     X = D + F
+```
+
+The explanation can show the signed latency difference `T − B`. The ranker clips the penalties separately so a speed gain cannot cancel a reliability problem.
+
+### 5. Convert a penalty to time lost
+
+Use the pair's [frequency](data-sources.md) `f` in occurrences per 1,000 words. An unlisted pair receives 0.05. Internal impact is `I = f × X` milliseconds per 1,000 words. Display `I / 1000` in seconds. A letter receives the sum of all incoming pair impacts. Its excess is that sum divided by the sum of their frequencies.
+
+For example, suppose `B = 180`, `P = 0.02`, `C = 450`, `S = 4000`, `L = 20`, `E = 2` and `N = 22`. Then `T ≈ 193.33` and `Q = 0.06875`. The two penalties total about 35.27 ms. At 40 occurrences per 1,000 words the estimated loss is **1.41 seconds**.
+
+## Physical error attribution
+
+Classify a wrong character using the target text and the recorded layout. The first matching rule wins.
+
+| Code | Rule |
+| --- | --- |
+| `ahead` | The typed character matches the next target. |
+| `repeat` | It matches the previous target. |
+| `samefinger` | The two physical keys use the same finger. |
+| `adjacent` | The keys are neighbors on the same or a neighboring staggered row. |
+| `samehand` | Both keys use the same hand. |
+| `crosshand` | The keys belong to opposite hands. |
+| `other` | The remaining cases include unmapped characters and space mismatches. |
+
+The ANSI maps normalize case and shifted symbols for physical lookup. Colemak-DH uses the Angle Mod assignment on the bottom row. At an in-word position, typing the next letter early charges the outgoing pair. For example, typing `e` at the `h` in `the` charges `he`. Add an attempt if the next position never gets its own first attempt, and suppress a second incoming charge there.
+
+## Selecting and rotating focus
+
+Automatic practice starts with three eligible sessions of probe words. A manual selection takes precedence. After cold start, require at least eight effective attempts, a matching practice word and excess of at least 8 ms. Rank by descending impact, breaking ties alphabetically. Choose up to three letters or four bigrams. The generator aims for 70% targeted words and fills the balance with probes. An empty selection produces a probe session.
+
+For each focus, count the latest consecutive run and the number of eligible same-mode sessions since its last appearance. Compute the starting baseline from history strictly before the run. Evaluate the following rules in order.
+
+1. **Graduate** a previously weak item (starting excess above 10 ms) when impact falls to at most 40% of a positive starting impact or measured excess reaches 10 ms or less. Exclude it while fewer than six sessions have elapsed.
+2. Mark a previously non-weak item **past** once it leaves focus.
+3. **Rest** an item after at least four consecutive sessions if the starting estimate is missing, impact remains above 80% of its initial value, or the run reaches eight sessions. Rest expires after four sessions away.
+4. Other items are **active** on their latest appearance and **past** once absent.
+
+## Auto-Pace
+
+A nonzero pace lock wins. Otherwise use eligible summaries from the requested mode when at least two exist, falling back to all eligible modes. Take the latest five records, retain finite positive speeds, then choose the upper median in words per minute (WPM). Use 40 WPM for an empty sample. Call this base speed `b`.
+
+Start at `round(1.03 × b)`. If a previous paced session in this mode exists, let its pace be `p`. Compare accuracy rounded to one tenth of a percentage point.
+
+1. Below the target, reduce pace to `round(0.95 × p)`.
+2. Otherwise, if `p < round(b)` and achieved speed reaches `b`, return to `round(b)`.
+3. Otherwise, if the last two paced sessions were both within 0.5 WPM of `p` and at least one percentage point above target, raise pace to `round(max(p + 2, 1.05 × p))`.
+4. Otherwise retain `round(p)`.
+
+Clamp the automatic result between `lo = max(15, round(0.92 × b))` and `hi = max(lo, round(1.18 × b))`. Practice speed counts five characters per word and caps each correct latency at two seconds. Standard tests count correct characters over elapsed time with a minimum duration of 60 seconds.

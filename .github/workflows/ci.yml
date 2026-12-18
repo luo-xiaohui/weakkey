@@ -1,0 +1,38 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  headless-cpp:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 scripts/verify-release.py --check-repo --check-core
+      - run: cmake --preset headless-test
+      - run: cmake --build --preset headless-test --parallel
+      - run: ctest --preset headless-test --output-on-failure --no-tests=error
+
+  web-parity:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+      - run: node scripts/build-web.mjs
+      - run: node web/tests/parity.test.mjs
+
+  macos-build:
+    uses: ./.github/workflows/build-macos.yml
+
+  windows-build:
+    uses: ./.github/workflows/build-windows.yml

@@ -1,0 +1,31 @@
+name: Build Web
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+      - run: node scripts/build-web.mjs
+      - run: python3 scripts/verify-release.py --prepare-web
+      - run: node web/tests/parity.test.mjs
+      - uses: actions/upload-artifact@v6
+        with:
+          name: web-dist
+          path: web/dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-web
+          path: |
+            web/dist/WeakKey-*-web-offline.html
+            web/dist/WeakKey-*-web-offline.html.sha256
+          if-no-files-found: error

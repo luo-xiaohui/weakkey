@@ -2,7 +2,7 @@
 #include <windows.h>
 
 101 ICON "@CMAKE_CURRENT_SOURCE_DIR@/resources/windows/AppIcon.ico"
-1 RT_MANIFEST "@CMAKE_CURRENT_SOURCE_DIR@/resources/windows/WeakKey.manifest"
+1 RT_MANIFEST "@CMAKE_CURRENT_BINARY_DIR@/WeakKey.manifest"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
@@ -17,7 +17,7 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "FileDescription", "WeakKey Native\0"
+      VALUE "FileDescription", "WeakKey\0"
       VALUE "FileVersion", "@PROJECT_VERSION@\0"
       VALUE "InternalName", "WeakKey\0"
       VALUE "OriginalFilename", "WeakKey.exe\0"

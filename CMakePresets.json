@@ -14,6 +14,18 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     {
+      "name": "macos-arm64-release",
+      "inherits": "macos-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}",
+        "WEAKKEY_USE_BUNDLED_SQLITE": "ON",
+        "WEAKKEY_BUILD_UI": "ON",
+        "WEAKKEY_BUILD_TESTS": "ON"
+      }
+    },
+    {
       "name": "windows-msvc-release",
       "inherits": "base",
       "generator": "Visual Studio 17 2022",
@@ -28,11 +40,13 @@
   ],
   "buildPresets": [
     { "name": "macos-release", "configurePreset": "macos-release" },
+    { "name": "macos-arm64-release", "configurePreset": "macos-arm64-release" },
     { "name": "windows-msvc-release", "configurePreset": "windows-msvc-release", "configuration": "Release" },
     { "name": "headless-test", "configurePreset": "headless-test", "configuration": "Release" }
   ],
   "testPresets": [
     { "name": "macos-release", "configurePreset": "macos-release", "output": { "outputOnFailure": true } },
+    { "name": "macos-arm64-release", "configurePreset": "macos-arm64-release", "output": { "outputOnFailure": true } },
     { "name": "windows-msvc-release", "configurePreset": "windows-msvc-release", "configuration": "Release", "output": { "outputOnFailure": true } },
     { "name": "headless-test", "configurePreset": "headless-test", "configuration": "Release", "output": { "outputOnFailure": true } }
   ]
