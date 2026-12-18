@@ -1,0 +1,899 @@
+import {
+  COLD_SESSIONS,
+  LAYOUT_IDS,
+  MAX_MANUAL_FOCUS,
+  isAdaptiveSession,
+} from '../core/constants.js';
+import {
+  aggregate,
+  computeImpact,
+  computeSummary,
+} from '../core/metrics_engine.js';
+import { computeAutoPace, rankImpact } from '../core/adaptive_engine.js';
+import {
+  generateCustomSession,
+  generateDrill,
+  generatePractice,
+  generateStandardTest,
+} from '../core/session_gen.js';
+import { TypingEngine } from '../core/typing_engine.js';
+import { IdbRepo } from '../storage/idb_repo.js';
+import { loadSettings, saveSettings } from '../storage/settings.js';
+import { parseBackupJson } from '../storage/backup_codec.js';
+import { getLang, setLanguage, t } from '../i18n/index.js';
+import { KeyboardWidget } from './keyboard_widget.js';
+import { PracticeView } from './practice_view.js';
+import { StatsView } from './stats_view.js';
+import { DetailDialog } from './detail_dialog.js';
+import { DataDialog } from './data_dialog.js';
+import { CustomTextDialog } from './custom_text_dialog.js';
+
+export class WeakKeyApp {
+  constructor() {
+    this.repo = new IdbRepo();
+    this.settings = loadSettings();
+    this.engine = new TypingEngine();
+
+    this.realSessions = [];
+    this.demoMode = false;
+    this.demoSessions = [];
+
+    this.summaries = new Map();
+    this.aggCache = null;
+    this.impactCache = null;
+    this.view = 'practice'; // 'practice' | 'stats'
+    this.tickTimer = null;
+    this.toastTimer = null;
+    this.undoState = null;
+
+    this.dom = this._bindDom();
+    this.keyboard = new KeyboardWidget({
+      wrapEl: this.dom.kbdWrap,
+      gridEl: this.dom.kbdGrid,
+      fingerHintEl: this.dom.fingerHint,
+      legendEl: this.dom.kbdLegend,
+      legendLabelEl: this.dom.kbdLegendLabel,
+      legendHighEl: this.dom.kbdLegendHigh,
+    });
+
+    this.detailDialog = new DetailDialog(this.dom.detailDialog, {
+      getSessions: () => this.activeSessions(),
+      getImpact: () => this.impactCache,
+      getManualList: (mode) =>
+        mode === 'letter' ? this.settings.manualLetter : this.settings.manualBigram,
+      onTogglePin: (mode, key) => {
+        this.toggleManualFocus(mode, key);
+        if (this.view === 'stats') this.statsView.render();
+      },
+    });
+
+    this.dataDialog = new DataDialog(this.dom.dataDialog, {
+      getSessions: () => this.activeSessions(),
+      getSettings: () => this.settings,
+      getSummaries: () => this.summaries,
+      getAggregate: () => this.aggCache,
+      getImpact: () => this.impactCache,
+      getAppVersion: () => window.__WEAKKEY_VERSION__ || '2.0.0',
+      isDemoMode: () => this.demoMode,
+      onImportAtomic: async (records) => {
+        if (this.demoMode) {
+          return { inserted: [], skippedDuplicate: records.length };
+        }
+        const existingIds = new Set(this.realSessions.map((s) => s.id));
+        const res = await this.repo.importSessionsAtomic(records, existingIds);
+        if (res.inserted && res.inserted.length) {
+          this.realSessions.push(...res.inserted);
+          this.realSessions.sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
+          this._rebuildCaches();
+          this._refreshChrome();
+          if (this.view === 'stats') this.statsView.render();
+        }
+        return res;
+      },
+      onBackupCompleted: () => {
+        this._updateSettings({ backupTs: Date.now() });
+        this._refreshChrome();
+      },
+      onClearAll: async () => {
+        if (this.demoMode) return;
+        await this.repo.clearAll();
+        this.realSessions = [];
+        this._updateSettings({ backupTs: 0, coldRevealShown: false });
+        this._rebuildCaches();
+        this._refreshChrome();
+        this.startNewSession();
+        if (this.view === 'stats') this.statsView.render();
+      },
+    });
+
+    this.customDialog = new CustomTextDialog(this.dom.customDialog, {
+      getSettings: () => this.settings,
+      onUpdateSettings: (patch) => this._updateSettings(patch),
+      onStartCustom: (rawText, opts) => {
+        this.startCustomSession(rawText, opts);
+      },
+    });
+
+    this.practiceView = new PracticeView(this.dom, {
+      engine: this.engine,
+      keyboard: this.keyboard,
+      getSettings: () => this.settings,
+      getAdaptiveCount: () => this.activeSessions().filter((s) => isAdaptiveSession(s) && !s.drill).length,
+      onOpenDetail: (isLetter, key) => this.detailDialog.open(isLetter, key),
+      onClearManual: (mode) => this.clearManualFocus(mode),
+      onApplyPending: () => this.startNewSession(),
+      onStartDrill: (rec, sum) => this.startDrillSession(rec, sum),
+      onRestart: () => this.restartCurrentSession(),
+      onNext: () => this.startNewSession(),
+      onDismissColdReveal: () => this._updateSettings({ coldRevealShown: true }),
+      showTip: (ev, text) => this._showTip(ev, text),
+      hideTip: () => this._hideTip(),
+    });
+
+    this.statsView = new StatsView(this.dom.statsView, {
+      getSessions: () => this.activeSessions(),
+      getSummaries: () => this.summaries,
+      getSettings: () => this.settings,
+      isDemoMode: () => this.demoMode,
+      onUpdateSettings: (patch) => this._updateSettings(patch),
+      onTogglePin: (mode, key) => this.toggleManualFocus(mode, key),
+      onClearPins: (mode) => this.clearManualFocus(mode),
+      onOpenDetail: (isLetter, key) => this.detailDialog.open(isLetter, key),
+      onStartDrill: (rec, sum) => {
+        this.setView('practice');
+        this.startDrillSession(rec, sum);
+      },
+      onEnterDemo: () => this.enterDemoMode(),
+      onBackToPractice: () => this.setView('practice'),
+      showTip: (ev, text) => this._showTip(ev, text),
+      hideTip: () => this._hideTip(),
+    });
+  }
+
+  _bindDom() {
+    const $ = (id) => document.getElementById(id);
+    return {
+      demoBanner: $('demoBanner'),
+      demoBannerText: $('demoBannerText'),
+      bExitDemo: $('bExitDemo'),
+      toolbar: $('toolbar'),
+      brandHome: $('brandHome'),
+      selMode: $('selMode'),
+      wrapLen: $('wrapLen'),
+      inpLen: $('inpLen'),
+      selTarget: $('selTarget'),
+      bRestart: $('bRestart'),
+      bNext: $('bNext'),
+      bDisp: $('bDisp'),
+      bLangToggle: $('bLangToggle'),
+      bStats: $('bStats'),
+      bData: $('bData'),
+      dispMenu: $('dispMenu'),
+      practiceView: $('practiceView'),
+      progBar: $('progBar'),
+      statusLeft: $('statusLeft'),
+      liveMetrics: $('liveMetrics'),
+      pendingHintBar: $('pendingHintBar'),
+      storageBanner: $('storageBanner'),
+      imeBanner: $('imeBanner'),
+      coldRevealCard: $('coldRevealCard'),
+      textCanvas: $('textCanvas'),
+      resultPanel: $('resultPanel'),
+      practiceHint: $('practiceHint'),
+      kbdWrap: $('kbdWrap'),
+      kbdGrid: $('kbdGrid'),
+      fingerHint: $('fingerHint'),
+      kbdLegend: $('kbdLegend'),
+      kbdLegendLabel: $('kbdLegendLabel'),
+      kbdLegendHigh: $('kbdLegendHigh'),
+      statsView: $('statsView'),
+      detailDialog: $('detailDialog'),
+      dataDialog: $('dataDialog'),
+      customDialog: $('customDialog'),
+      tooltip: $('tooltip'),
+      toast: $('toast'),
+      appFooter: $('appFooter'),
+    };
+  }
+
+  activeSessions() {
+    return this.demoMode ? this.demoSessions : this.realSessions;
+  }
+
+  async init() {
+    setLanguage(this.settings.lang);
+    this._applyTheme();
+
+    this.repo.onPendingChange = (count) => this._renderStorageBanner(count);
+    try {
+      this.realSessions = await this.repo.loadAllSessions();
+    } catch {
+      this.realSessions = [];
+    }
+
+    this._rebuildCaches();
+    this._bindEvents();
+    this.keyboard.renderLayout(this.settings.layout);
+    this.keyboard.setDisplayMode(this.settings.kbMode);
+    this._refreshChrome();
+    this.startNewSession();
+    this._startTickLoop();
+  }
+
+  _updateSettings(patch) {
+    this.settings = { ...this.settings, ...patch };
+    saveSettings(this.settings);
+  }
+
+  _applyTheme() {
+    const root = document.documentElement;
+    if (this.settings.theme === 'light' || this.settings.theme === 'dark') {
+      root.setAttribute('data-theme', this.settings.theme);
+    } else {
+      root.removeAttribute('data-theme');
+    }
+  }
+
+  _rebuildCaches() {
+    const list = this.activeSessions();
+    this.summaries = new Map();
+    for (const s of list) {
+      this.summaries.set(s.id, computeSummary(s));
+    }
+    this.aggCache = aggregate(list);
+    this.impactCache = computeImpact(list);
+    this._updateKeyboardHeatmap();
+  }
+
+  _updateKeyboardHeatmap() {
+    const focusSet = new Set(
+      this.engine.record && this.engine.record.mode === 'letter' ? this.engine.record.focus || [] : []
+    );
+    this.keyboard.updateHeatmap(this.settings.heatMode, this.aggCache, focusSet);
+  }
+
+  _refreshChrome() {
+    // Demo banner
+    this.dom.demoBanner.hidden = !this.demoMode;
+    this.dom.demoBannerText.textContent = t('demo.banner');
+    this.dom.bExitDemo.textContent = t('demo.exit');
+
+    // Mode select
+    const sel = this.dom.selMode;
+    sel.replaceChildren();
+    for (const m of ['letter', 'bigram', 'test', 'custom']) {
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = t(`mode.${m}`);
+      opt.selected = this.settings.mode === m;
+      sel.appendChild(opt);
+    }
+
+    this.dom.wrapLen.hidden = this.settings.mode === 'test' || this.settings.mode === 'custom';
+    this.dom.inpLen.value = String(this.settings.len);
+    this.dom.selTarget.value = String(this.settings.targetAcc);
+
+    this.dom.bRestart.textContent = t('toolbar.restart');
+    this.dom.bNext.textContent = t('toolbar.next');
+    this.dom.bDisp.textContent = t('nav.display');
+    this.dom.bStats.textContent = this.view === 'stats' ? t('nav.practice') : t('nav.stats');
+    this.dom.bStats.classList.toggle('on', this.view === 'stats');
+
+    const count = this.activeSessions().length;
+    const latest = count ? this.activeSessions()[count - 1].startedAt || 0 : 0;
+    const needsBackup = !this.demoMode && count > 0 && (!this.settings.backupTs || latest > this.settings.backupTs);
+    this.dom.bData.textContent = needsBackup ? `${t('nav.data')} •` : t('nav.data');
+
+    const lang = getLang();
+    this.dom.bLangToggle.textContent = lang === 'zh' ? '中·EN' : 'EN·中';
+
+    // Footer
+    const ver = window.__WEAKKEY_VERSION__ || '2.0.0';
+    this.dom.appFooter.textContent = t('footer.desktop', { ver });
+
+    // Hide/show practice-only toolbar controls
+    const pracEls = this.dom.toolbar.querySelectorAll('[data-prac]');
+    for (const el of pracEls) {
+      el.hidden = this.view !== 'practice' || (el.id === 'wrapLen' && (this.settings.mode === 'test' || this.settings.mode === 'custom'));
+    }
+
+    this._renderDisplayMenu();
+  }
+
+  _renderDisplayMenu() {
+    const menu = this.dom.dispMenu;
+    menu.replaceChildren();
+
+    const addGroup = (labelKey, options, current, onSelect) => {
+      const grp = document.createElement('div');
+      grp.className = 'mgrp';
+      const lbl = document.createElement('div');
+      lbl.className = 'mlbl';
+      lbl.textContent = t(labelKey);
+      grp.appendChild(lbl);
+
+      const btns = document.createElement('div');
+      btns.className = 'btns';
+      for (const [val, txtKey] of options) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `btn btn-sm${current === val ? ' on' : ''}`;
+        b.textContent = t(txtKey);
+        b.addEventListener('click', () => {
+          onSelect(val);
+          this._renderDisplayMenu();
+        });
+        btns.appendChild(b);
+      }
+      grp.appendChild(btns);
+      menu.appendChild(grp);
+    };
+
+    addGroup(
+      'kb.label',
+      [
+        ['show', 'kb.show'],
+        ['dim', 'kb.dim'],
+        ['hide', 'kb.hide'],
+      ],
+      this.settings.kbMode,
+      (v) => {
+        this._updateSettings({ kbMode: v });
+        this.keyboard.setDisplayMode(v);
+      }
+    );
+
+    addGroup(
+      'heat.label',
+      [
+        ['off', 'heat.off'],
+        ['lat', 'heat.lat'],
+        ['err', 'heat.err'],
+      ],
+      this.settings.heatMode,
+      (v) => {
+        this._updateSettings({ heatMode: v });
+        this._updateKeyboardHeatmap();
+      }
+    );
+
+    addGroup(
+      'layout.label',
+      LAYOUT_IDS.map((id) => [id, `layout.${id.replace('-', '_')}`]),
+      this.settings.layout,
+      (v) => {
+        this._updateSettings({ layout: v });
+        this.keyboard.renderLayout(v);
+        this._updateKeyboardHeatmap();
+        if (this.engine.state === 'ready') {
+          this.startNewSession();
+        } else {
+          this.practiceView.setPendingChanges(true);
+        }
+      }
+    );
+
+    addGroup(
+      'theme.label',
+      [
+        ['auto', 'theme.auto'],
+        ['light', 'theme.light'],
+        ['dark', 'theme.dark'],
+      ],
+      this.settings.theme,
+      (v) => {
+        this._updateSettings({ theme: v });
+        this._applyTheme();
+      }
+    );
+
+    addGroup(
+      'lang.label',
+      [
+        ['system', 'lang.system'],
+        ['en', 'lang.en'],
+        ['zh', 'lang.zh'],
+      ],
+      this.settings.lang,
+      (v) => {
+        this._updateSettings({ lang: v });
+        setLanguage(v);
+        this._onLanguageChanged();
+      }
+    );
+
+    const toggles = document.createElement('div');
+    toggles.className = 'mgrp';
+    for (const [key, lblKey] of [
+      ['highlightFocus', 'disp.highlight_focus'],
+      ['lookahead', 'disp.lookahead'],
+      ['paceOn', 'disp.pace'],
+      ['focusFade', 'disp.focus_fade'],
+    ]) {
+      const row = document.createElement('label');
+      row.className = 'chk-row';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = Boolean(this.settings[key]);
+      cb.addEventListener('change', () => {
+        this._updateSettings({ [key]: cb.checked });
+        if (key === 'focusFade' && !cb.checked) {
+          this._setTypingFocusMode(false);
+        }
+        if (key === 'highlightFocus') {
+          this.practiceView._buildTextCanvas();
+        }
+        this.practiceView.updateLive();
+      });
+      const sp = document.createElement('span');
+      sp.textContent = t(lblKey);
+      row.appendChild(cb);
+      row.appendChild(sp);
+      toggles.appendChild(row);
+    }
+    menu.appendChild(toggles);
+  }
+
+  _onLanguageChanged() {
+    this._refreshChrome();
+    this.practiceView.renderStatusHeader();
+    this.practiceView.updateLive();
+    this._updateKeyboardHeatmap();
+    if (this.engine.state === 'done' && this.engine.record) {
+      this.practiceView.renderResult(this.engine.record, this.practiceView.lastSummary);
+    }
+    if (this.view === 'stats') {
+      this.statsView.render();
+    }
+  }
+
+  setView(nextView) {
+    this.view = nextView;
+    this.dom.practiceView.hidden = nextView !== 'practice';
+    this.dom.statsView.hidden = nextView !== 'stats';
+    this.dom.dispMenu.hidden = true;
+    this.dom.bDisp.setAttribute('aria-expanded', 'false');
+    this._setTypingFocusMode(false);
+    this._refreshChrome();
+    if (nextView === 'stats') {
+      this.statsView.render();
+    }
+  }
+
+  startNewSession() {
+    const mode = this.settings.mode;
+    if (mode === 'custom') {
+      this.customDialog.open();
+      return;
+    }
+
+    const sessions = this.activeSessions();
+    let gen;
+    if (mode === 'test') {
+      gen = generateStandardTest();
+    } else {
+      gen = generatePractice(mode, {
+        sessions,
+        settings: this.settings,
+        aggregate: this.aggCache,
+        impact: this.impactCache,
+        lang: getLang(),
+      });
+    }
+
+    const paceWpm =
+      this.settings.paceOn && mode !== 'test'
+        ? computeAutoPace(mode, this.settings, sessions, this.summaries)
+        : null;
+
+    this.engine.startNewSession(gen, paceWpm, this.settings.layout);
+    this._setTypingFocusMode(false);
+    this.practiceView.setPendingChanges(false);
+    this.practiceView.renderSession();
+    this._updateKeyboardHeatmap();
+  }
+
+  startCustomSession(rawText, opts) {
+    const gen = generateCustomSession(rawText, opts);
+    if (!gen.text) return;
+    this.engine.startNewSession(gen, null, this.settings.layout);
+    this._setTypingFocusMode(false);
+    this.practiceView.setPendingChanges(false);
+    this.practiceView.renderSession();
+    this._updateKeyboardHeatmap();
+  }
+
+  startDrillSession(sourceRecord, sourceSummary) {
+    const sessions = this.activeSessions();
+    const gen = generateDrill(sourceRecord, sourceSummary, sourceRecord.mode, {
+      sessions,
+      aggregate: this.aggCache,
+      impact: this.impactCache,
+      lang: getLang(),
+    });
+    this.engine.startNewSession(gen, null, this.settings.layout);
+    this._setTypingFocusMode(false);
+    this.practiceView.setPendingChanges(false);
+    this.practiceView.renderSession();
+    this._updateKeyboardHeatmap();
+  }
+
+  restartCurrentSession() {
+    if (!this.engine.generated) {
+      this.startNewSession();
+      return;
+    }
+    this.engine.restartSameText();
+    this._setTypingFocusMode(false);
+    this.practiceView.setPendingChanges(false);
+    this.practiceView.renderSession();
+  }
+
+  async _onSessionFinished() {
+    this._setTypingFocusMode(false);
+    const rec = this.engine.finalizeRecord();
+    if (!rec) return;
+
+    const shouldSave = rec.mode !== 'custom' || this.settings.customSaveHistory;
+    const summary = computeSummary(rec);
+
+    if (shouldSave) {
+      if (this.demoMode) {
+        this.demoSessions.push(rec);
+      } else {
+        this.realSessions.push(rec);
+        await this.repo.saveSession(rec);
+      }
+      this._rebuildCaches();
+      this._refreshChrome();
+
+      // Cold-start 3rd-session reveal card
+      const adaptiveNormal = this.activeSessions().filter((s) => isAdaptiveSession(s) && !s.drill).length;
+      if (!this.settings.coldRevealShown && adaptiveNormal === COLD_SESSIONS) {
+        const letters = rankImpact('letter', this.impactCache).slice(0, 3);
+        const bigrams = rankImpact('bigram', this.impactCache).slice(0, 3);
+        if (letters.length || bigrams.length) {
+          this.practiceView.setColdReveal({ letters, bigrams });
+        }
+      }
+    }
+
+    this.practiceView.renderResult(rec, summary);
+  }
+
+  enterDemoMode() {
+    const fixture = window.__WEAKKEY_DEMO_FIXTURE__;
+    if (!fixture) return;
+    const parsed = parseBackupJson(typeof fixture === 'string' ? fixture : JSON.stringify(fixture));
+    if (!parsed.ok) return;
+    this.demoMode = true;
+    this.demoSessions = parsed.sessions.slice();
+    this._rebuildCaches();
+    this._refreshChrome();
+    if (this.view === 'stats') {
+      this.statsView.render();
+    } else {
+      this.startNewSession();
+    }
+  }
+
+  exitDemoMode() {
+    if (!this.demoMode) return;
+    this.demoMode = false;
+    this.demoSessions = [];
+    this._rebuildCaches();
+    this._refreshChrome();
+    if (this.view === 'stats') {
+      this.statsView.render();
+    } else {
+      this.startNewSession();
+    }
+  }
+
+  toggleManualFocus(mode, key) {
+    const prop = mode === 'letter' ? 'manualLetter' : 'manualBigram';
+    const prev = this.settings[prop].slice();
+    let next = prev.slice();
+    let msg = '';
+
+    const idx = next.indexOf(key);
+    if (idx >= 0) {
+      next.splice(idx, 1);
+      msg = t('scatter.toast_removed', { k: key });
+    } else if (next.length >= MAX_MANUAL_FOCUS) {
+      const evicted = next.shift();
+      next.push(key);
+      msg = t('scatter.toast_evicted', { k: key, old: evicted });
+    } else {
+      next.push(key);
+      msg = t('scatter.toast_added', { k: key });
+    }
+
+    this._updateSettings({ [prop]: next });
+    this._showToast(msg, () => {
+      this._updateSettings({ [prop]: prev });
+      if (this.view === 'stats') this.statsView.render();
+      else if (this.engine.state === 'ready') this.startNewSession();
+    });
+
+    if (this.engine.state === 'running') {
+      this.practiceView.setPendingChanges(true);
+    } else if (this.view === 'practice') {
+      this.startNewSession();
+    }
+  }
+
+  clearManualFocus(mode) {
+    const prop = mode === 'letter' ? 'manualLetter' : 'manualBigram';
+    const prev = this.settings[prop].slice();
+    if (!prev.length) return;
+    this._updateSettings({ [prop]: [] });
+    if (this.engine.state === 'running') {
+      this.practiceView.setPendingChanges(true);
+    } else if (this.view === 'practice') {
+      this.startNewSession();
+    }
+  }
+
+  _setTypingFocusMode(active) {
+    const on = Boolean(active && this.settings.focusFade && this.view === 'practice');
+    this.dom.toolbar.classList.toggle('faded', on);
+  }
+
+  _renderStorageBanner(pendingCount) {
+    const banner = this.dom.storageBanner;
+    if (!pendingCount || this.demoMode) {
+      banner.hidden = true;
+      return;
+    }
+    banner.hidden = false;
+    banner.replaceChildren();
+    const span = document.createElement('span');
+    span.textContent = t('practice.storage_warn', { n: pendingCount });
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm';
+    btn.textContent = t('practice.retry_save');
+    btn.addEventListener('click', () => this.repo.retryPending());
+    banner.appendChild(span);
+    banner.appendChild(btn);
+  }
+
+  _showImeWarning() {
+    this.dom.imeBanner.hidden = false;
+    this.dom.imeBanner.textContent = t('practice.ime_warn');
+  }
+
+  _hideImeWarning() {
+    this.dom.imeBanner.hidden = true;
+  }
+
+  _showTip(ev, text) {
+    const tip = this.dom.tooltip;
+    tip.textContent = text;
+    tip.hidden = false;
+    const x = Math.min(window.innerWidth - 260, ev.clientX + 12);
+    const y = Math.min(window.innerHeight - 80, ev.clientY + 12);
+    tip.style.left = `${Math.max(8, x)}px`;
+    tip.style.top = `${Math.max(8, y)}px`;
+  }
+
+  _hideTip() {
+    this.dom.tooltip.hidden = true;
+  }
+
+  _showToast(message, onUndo = null) {
+    if (this.toastTimer != null) clearTimeout(this.toastTimer);
+    const el = this.dom.toast;
+    el.replaceChildren();
+    const span = document.createElement('span');
+    span.textContent = message;
+    el.appendChild(span);
+    if (onUndo) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-sm';
+      btn.textContent = t('scatter.undo');
+      btn.addEventListener('click', () => {
+        el.hidden = true;
+        onUndo();
+      });
+      el.appendChild(btn);
+    }
+    el.hidden = false;
+    this.toastTimer = setTimeout(() => {
+      el.hidden = true;
+    }, 2500);
+  }
+
+  _startTickLoop() {
+    if (this.tickTimer != null) clearInterval(this.tickTimer);
+    this.tickTimer = setInterval(() => {
+      if (this.view !== 'practice' || this.engine.state !== 'running') return;
+      if (this.engine.checkTestTimeout()) {
+        this._onSessionFinished();
+        return;
+      }
+      this.practiceView.updateLive();
+    }, 100);
+  }
+
+  _anyDialogOpen() {
+    return (
+      this.dom.detailDialog.open ||
+      this.dom.dataDialog.open ||
+      this.dom.customDialog.open
+    );
+  }
+
+  _bindEvents() {
+    this.dom.brandHome.addEventListener('click', () => this.setView('practice'));
+    this.dom.bExitDemo.addEventListener('click', () => this.exitDemoMode());
+
+    this.dom.selMode.addEventListener('change', () => {
+      const nextMode = this.dom.selMode.value;
+      if (nextMode === 'custom') {
+        this.customDialog.open();
+        this.dom.selMode.value = this.settings.mode;
+        return;
+      }
+      this._updateSettings({ mode: nextMode });
+      this._refreshChrome();
+      this.startNewSession();
+    });
+
+    this.dom.inpLen.addEventListener('change', () => {
+      const val = Math.max(10, Math.min(200, Math.round(Number(this.dom.inpLen.value) || 40)));
+      this._updateSettings({ len: val });
+      this.dom.inpLen.value = String(val);
+      if (this.engine.state === 'running') {
+        this.practiceView.setPendingChanges(true);
+      } else {
+        this.startNewSession();
+      }
+    });
+
+    this.dom.selTarget.addEventListener('change', () => {
+      const val = Math.max(90, Math.min(99, Math.round(Number(this.dom.selTarget.value) || 96)));
+      this._updateSettings({ targetAcc: val });
+      if (this.engine.state === 'done' && this.engine.record) {
+        this.practiceView.renderResult(this.engine.record, this.practiceView.lastSummary);
+      }
+    });
+
+    this.dom.bRestart.addEventListener('click', () => this.restartCurrentSession());
+    this.dom.bNext.addEventListener('click', () => this.startNewSession());
+
+    this.dom.bDisp.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const willOpen = this.dom.dispMenu.hidden;
+      this.dom.dispMenu.hidden = !willOpen;
+      this.dom.bDisp.setAttribute('aria-expanded', String(willOpen));
+      if (willOpen) {
+        const rect = this.dom.bDisp.getBoundingClientRect();
+        this.dom.dispMenu.style.top = `${rect.bottom + 6}px`;
+        this.dom.dispMenu.style.left = `${Math.max(8, Math.min(window.innerWidth - 310, rect.left))}px`;
+      }
+    });
+
+    document.addEventListener('click', (ev) => {
+      if (!this.dom.dispMenu.hidden && !this.dom.dispMenu.contains(ev.target) && ev.target !== this.dom.bDisp) {
+        this.dom.dispMenu.hidden = true;
+        this.dom.bDisp.setAttribute('aria-expanded', 'false');
+      }
+    });
+
+    this.dom.bLangToggle.addEventListener('click', () => {
+      const next = getLang() === 'zh' ? 'en' : 'zh';
+      this._updateSettings({ lang: next });
+      setLanguage(next);
+      this._onLanguageChanged();
+    });
+
+    this.dom.bStats.addEventListener('click', () => {
+      this.setView(this.view === 'stats' ? 'practice' : 'stats');
+    });
+
+    this.dom.bData.addEventListener('click', () => {
+      this.dataDialog.open();
+    });
+
+    window.addEventListener('mousemove', () => {
+      this._setTypingFocusMode(false);
+    });
+
+    window.addEventListener('compositionstart', () => {
+      if (this.view === 'practice' && !this._anyDialogOpen()) {
+        this._showImeWarning();
+      }
+    });
+
+    window.addEventListener('keydown', (ev) => {
+      if (this._anyDialogOpen()) return;
+
+      if (ev.key === 'Escape') {
+        if (!this.dom.dispMenu.hidden) {
+          this.dom.dispMenu.hidden = true;
+          this.dom.bDisp.setAttribute('aria-expanded', 'false');
+          return;
+        }
+        if (this.view === 'practice') {
+          ev.preventDefault();
+          this.restartCurrentSession();
+        }
+        return;
+      }
+
+      if (this.view !== 'practice') return;
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+
+      const tag = ev.target && ev.target.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+      if (ev.key === 'Tab') {
+        ev.preventDefault();
+        this.startNewSession();
+        return;
+      }
+
+      if (ev.key === 'Enter' && this.engine.state === 'done') {
+        if (this.engine.canAdvanceAfterDone()) {
+          ev.preventDefault();
+          this.startNewSession();
+        }
+        return;
+      }
+
+      if (ev.key === 'Backspace') {
+        ev.preventDefault();
+        const out = this.engine.handleBackspace();
+        if (out.finished) {
+          if (out.discardedTooShort) this.restartCurrentSession();
+          else this._onSessionFinished();
+        } else if (out.accepted) {
+          this.practiceView.updateLive();
+        }
+        return;
+      }
+
+      if (ev.isComposing || ev.key === 'Process') {
+        this._showImeWarning();
+        return;
+      }
+
+      if (ev.key.length === 1) {
+        const code = ev.key.charCodeAt(0);
+        if (code > 126) {
+          this._showImeWarning();
+          return;
+        }
+        this._hideImeWarning();
+        ev.preventDefault();
+        const out = this.engine.handlePrintableKey(ev.key);
+        if (out.accepted) {
+          this._setTypingFocusMode(true);
+          this.keyboard.flashKey(ev.key, out.correct);
+          this.practiceView.updateLive();
+        }
+        if (out.finished) {
+          if (out.discardedTooShort) this.restartCurrentSession();
+          else this._onSessionFinished();
+        }
+      }
+    });
+  }
+}
+
+export function bootWeakKey() {
+  const app = new WeakKeyApp();
+  app.init();
+  return app;
+}
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => bootWeakKey());
+  } else {
+    bootWeakKey();
+  }
+}

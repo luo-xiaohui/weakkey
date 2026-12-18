@@ -1,0 +1,247 @@
+import {
+  exportBackupJson,
+  exportKeystrokesCsv,
+  exportSummaryJson,
+  parseBackupJson,
+} from '../storage/backup_codec.js';
+import { t } from '../i18n/index.js';
+
+function triggerDownload(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export class DataDialog {
+  constructor(
+    dialogEl,
+    {
+      getSessions,
+      getSettings,
+      getSummaries,
+      getAggregate,
+      getImpact,
+      getAppVersion,
+      onImportAtomic,
+      onBackupCompleted,
+      onClearAll,
+      isDemoMode,
+    }
+  ) {
+    this.el = dialogEl;
+    this.getSessions = getSessions;
+    this.getSettings = getSettings;
+    this.getSummaries = getSummaries;
+    this.getAggregate = getAggregate;
+    this.getImpact = getImpact;
+    this.getAppVersion = getAppVersion;
+    this.onImportAtomic = onImportAtomic;
+    this.onBackupCompleted = onBackupCompleted;
+    this.onClearAll = onClearAll;
+    this.isDemoMode = isDemoMode;
+    this.clearArmed = false;
+    this.reportText = '';
+    this.reportError = false;
+  }
+
+  open() {
+    this.clearArmed = false;
+    this.reportText = '';
+    this.reportError = false;
+    this._render();
+    if (!this.el.open) this.el.showModal();
+  }
+
+  _needsBackup() {
+    const sessions = this.getSessions();
+    const settings = this.getSettings();
+    if (!sessions.length) return false;
+    const latest = sessions[sessions.length - 1].startedAt || 0;
+    return !settings.backupTs || latest > settings.backupTs;
+  }
+
+  async _handleFile(file) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseBackupJson(text);
+      if (!parsed.ok) {
+        this.reportError = true;
+        this.reportText = parsed.errorMessage;
+        this._render();
+        return;
+      }
+
+      const { inserted, skippedDuplicate } = await this.onImportAtomic(
+        parsed.sessions,
+        parsed.preferences
+      );
+      const totalDup = skippedDuplicate + parsed.duplicatesInFile;
+      this.reportError = false;
+      this.reportText = inserted.length
+        ? t('data.import_ok', {
+            added: inserted.length,
+            dup: totalDup,
+            inv: parsed.invalidSkipped,
+          })
+        : t('data.import_none', { dup: totalDup });
+      this._render();
+    } catch (err) {
+      this.reportError = true;
+      this.reportText = String(err && err.message ? err.message : err);
+      this._render();
+    }
+  }
+
+  _render() {
+    const sessions = this.getSessions();
+    const settings = this.getSettings();
+    const needsBackup = this._needsBackup();
+    const demo = this.isDemoMode();
+
+    this.el.replaceChildren();
+
+    const head = document.createElement('div');
+    head.className = 'row2';
+    head.style.justifyContent = 'space-between';
+    const h2 = document.createElement('h2');
+    h2.textContent = t('data.title');
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn btn-sm';
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', () => this.el.close());
+    head.appendChild(h2);
+    head.appendChild(closeBtn);
+    this.el.appendChild(head);
+
+    const desc = document.createElement('p');
+    desc.textContent = t('data.desc');
+    this.el.appendChild(desc);
+
+    const statusLine = document.createElement('p');
+    statusLine.className = 'sub';
+    statusLine.textContent = settings.backupTs
+      ? t('data.last_backup', { time: new Date(settings.backupTs).toLocaleString() })
+      : t('data.never_backed_up');
+    this.el.appendChild(statusLine);
+
+    // Export actions
+    const expRow = document.createElement('div');
+    expRow.className = 'row2';
+    expRow.style.marginTop = '12px';
+
+    const btnBackup = document.createElement('button');
+    btnBackup.type = 'button';
+    btnBackup.className = `btn${needsBackup ? ' primary' : ''}`;
+    btnBackup.textContent = t('data.export_backup');
+    btnBackup.disabled = !sessions.length;
+    btnBackup.addEventListener('click', () => {
+      const json = exportBackupJson(sessions, settings, this.getAppVersion());
+      const dateStr = new Date().toISOString().slice(0, 10);
+      triggerDownload(`weakkey-backup-${dateStr}.json`, json, 'application/json');
+      if (!demo) this.onBackupCompleted(Date.now());
+      this._render();
+    });
+
+    const btnCsv = document.createElement('button');
+    btnCsv.type = 'button';
+    btnCsv.className = 'btn';
+    btnCsv.textContent = t('data.export_csv');
+    btnCsv.disabled = !sessions.length;
+    btnCsv.addEventListener('click', () => {
+      const csv = exportKeystrokesCsv(sessions);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      triggerDownload(`weakkey-keystrokes-${dateStr}.csv`, csv, 'text/csv;charset=utf-8');
+    });
+
+    const btnSummary = document.createElement('button');
+    btnSummary.type = 'button';
+    btnSummary.className = 'btn';
+    btnSummary.textContent = t('data.export_summary');
+    btnSummary.disabled = !sessions.length;
+    btnSummary.addEventListener('click', () => {
+      const json = exportSummaryJson(
+        settings,
+        sessions,
+        this.getSummaries(),
+        this.getAggregate(),
+        this.getImpact(),
+        this.getAppVersion()
+      );
+      const dateStr = new Date().toISOString().slice(0, 10);
+      triggerDownload(`weakkey-summary-${dateStr}.json`, json, 'application/json');
+    });
+
+    expRow.appendChild(btnBackup);
+    expRow.appendChild(btnCsv);
+    expRow.appendChild(btnSummary);
+    this.el.appendChild(expRow);
+
+    // Drag & drop import zone
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = '.json,application/json';
+    fileInput.hidden = true;
+    fileInput.addEventListener('change', () => {
+      if (fileInput.files && fileInput.files[0]) this._handleFile(fileInput.files[0]);
+      fileInput.value = '';
+    });
+
+    const drop = document.createElement('div');
+    drop.className = 'dropzone';
+    drop.textContent = t('data.import_drop');
+    drop.addEventListener('click', () => fileInput.click());
+    drop.addEventListener('dragover', (ev) => {
+      ev.preventDefault();
+      drop.classList.add('dragover');
+    });
+    drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
+    drop.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      drop.classList.remove('dragover');
+      const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+      if (file) this._handleFile(file);
+    });
+    this.el.appendChild(fileInput);
+    this.el.appendChild(drop);
+
+    if (this.reportText) {
+      const rep = document.createElement('div');
+      rep.className = this.reportError ? 'banner' : 'pending-bar';
+      rep.textContent = this.reportText;
+      this.el.appendChild(rep);
+    }
+
+    // Clear all local data (two-step arming)
+    if (!demo && sessions.length) {
+      const clearRow = document.createElement('div');
+      clearRow.className = 'row2';
+      clearRow.style.marginTop = '16px';
+      clearRow.style.justifyContent = 'flex-end';
+
+      const btnClear = document.createElement('button');
+      btnClear.type = 'button';
+      btnClear.className = `btn danger${this.clearArmed ? ' armed' : ''}`;
+      btnClear.textContent = this.clearArmed ? t('data.clear_confirm') : t('data.clear_all');
+      btnClear.addEventListener('click', async () => {
+        if (!this.clearArmed) {
+          this.clearArmed = true;
+          this._render();
+          return;
+        }
+        await this.onClearAll();
+        this.clearArmed = false;
+        this.el.close();
+      });
+      clearRow.appendChild(btnClear);
+      this.el.appendChild(clearRow);
+    }
+  }
+}

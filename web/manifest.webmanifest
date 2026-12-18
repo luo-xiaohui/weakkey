@@ -1,0 +1,16 @@
+{
+  "name": "WeakKey",
+  "short_name": "WeakKey",
+  "description": "Local-first adaptive English touch-typing trainer focused on weak letters and bigrams.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f2f2f0",
+  "theme_color": "#e8892f",
+  "icons": [
+    {
+      "src": "./assets/og-cover.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
