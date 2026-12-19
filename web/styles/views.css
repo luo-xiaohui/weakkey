@@ -169,8 +169,8 @@ main.practice-wrap {
 /* Typing Text Canvas */
 .text {
   font: 26px/1.85 "SF Mono", ui-monospace, Menlo, Consolas, monospace;
-  height: calc(1.85em * 4 + 0.36em);
-  padding-top: 0.36em;
+  height: calc(1.85em * 4 + 0.44em);
+  padding-top: 0.44em;
   overflow: hidden;
   position: relative;
   margin-top: 6px;
@@ -193,6 +193,16 @@ main.practice-wrap {
 .ch.focus {
   background: var(--focus-soft);
   box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+.ch.focus.focus-join-l {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.ch.focus.focus-join-r {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
 }
 
 .ch.ok {
@@ -221,18 +231,25 @@ main.practice-wrap {
 .ch.cur.wrong {
   background: var(--err-soft);
   color: var(--err);
+  box-shadow: none;
+  border-radius: 3px;
+}
+
+.ch.cur.wrong::after {
+  background: var(--err);
 }
 
 .ch.cur.wrong::before {
   content: attr(data-typed);
   position: absolute;
   left: 50%;
-  top: -1.12em;
+  bottom: calc(100% + 3px);
   transform: translateX(-50%);
   font-size: 0.46em;
   line-height: 1;
   color: var(--err);
-  font-weight: 700;
+  font-weight: 600;
+  white-space: nowrap;
   pointer-events: none;
 }
 

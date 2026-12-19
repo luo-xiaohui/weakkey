@@ -337,25 +337,51 @@ export class PracticeView {
     const isBigram = rec.mode === 'bigram';
     const highlightFocus = Boolean(settings.highlightFocus && focusSet.size);
 
-    const frag = document.createDocumentFragment();
-    for (let i = 0; i < text.length; i++) {
-      const span = document.createElement('span');
-      span.className = 'ch';
-      span.textContent = text[i];
-
-      if (highlightFocus) {
+    const focusMask = new Array(text.length).fill(false);
+    if (highlightFocus) {
+      for (let i = 0; i < text.length; i++) {
+        if (text[i] === ' ') continue;
         if (isLetter && focusSet.has(text[i])) {
-          span.classList.add('focus');
+          focusMask[i] = true;
         } else if (isBigram) {
           const prevBg = i > 0 ? text.slice(i - 1, i + 1) : '';
           const nextBg = i + 1 < text.length ? text.slice(i, i + 2) : '';
           if (focusSet.has(prevBg) || focusSet.has(nextBg)) {
-            span.classList.add('focus');
+            focusMask[i] = true;
           }
         }
       }
+    }
+
+    const frag = document.createDocumentFragment();
+    let wordEl = null;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (!wordEl) {
+        wordEl = document.createElement('span');
+        wordEl.className = 'w';
+        frag.appendChild(wordEl);
+      }
+      const span = document.createElement('span');
+      span.className = 'ch';
+      span.textContent = ch === ' ' ? '\u00a0' : ch;
+
+      if (focusMask[i]) {
+        span.classList.add('focus');
+        if (i > 0 && focusMask[i - 1] && text[i - 1] !== ' ') {
+          span.classList.add('focus-join-l');
+        }
+        if (i + 1 < text.length && focusMask[i + 1] && text[i + 1] !== ' ') {
+          span.classList.add('focus-join-r');
+        }
+      }
       this.charEls.push(span);
-      frag.appendChild(span);
+      wordEl.appendChild(span);
+
+      if (ch === ' ') {
+        wordEl = null;
+        frag.appendChild(document.createElement('wbr'));
+      }
     }
     canvas.replaceChildren(frag);
     this._syncCursorAndLookahead();
