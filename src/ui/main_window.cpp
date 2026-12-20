@@ -680,6 +680,8 @@ void MainWindow::setupActionsAndMenus() {
       showFullScreen();
     }
   });
+  fullScreenAct_->setShortcutContext(Qt::ApplicationShortcut);
+  addAction(fullScreenAct_);
   githubAct_ = makeAction(QKeySequence(), []() { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kRepoUrl))); });
   issuesAct_ = makeAction(QKeySequence(),
                           []() { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kRepoUrl) + QStringLiteral("/issues"))); });
@@ -768,7 +770,7 @@ void MainWindow::setupActionsAndMenus() {
   helpMenu_->addAction(issuesAct_);
 #else
   // Windows keeps a clean chrome without a menu bar; shortcuts stay active on the window.
-  for (QAction* a : {practiceAct_, statsAct_, dataAct_, displayAct_, fullScreenAct_}) {
+  for (QAction* a : {practiceAct_, statsAct_, dataAct_, displayAct_}) {
     addAction(a);
   }
   for (QAction* a : tabActs_) {
