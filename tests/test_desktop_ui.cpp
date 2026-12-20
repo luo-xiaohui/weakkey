@@ -167,6 +167,12 @@ void checkHintPainting() {
   // Force a wrap after a row of descenders.
   const std::string word(18, 'g');
   canvas.setSessionData(word + " " + word, {}, weakkey::core::Mode::Letter, {}, false);
+  const QFontMetricsF fm(ThemeManager::monoFont(26, QFont::Normal));
+  const double lineHeight = 48.0;
+  const double baselineOff = (lineHeight + fm.ascent() - fm.descent()) / 2.0;
+  const double boxTop = baselineOff - fm.ascent();
+  const double boxBottom = baselineOff + fm.descent();
+  const double cellWidth = fm.horizontalAdvance(QChar('g'));
   for (const int pos : {0, 19}) {
     const auto render = [&](const QString& hint) {
       canvas.updateProgress(pos, {}, true, hint, false, true);
@@ -174,13 +180,15 @@ void checkHintPainting() {
     };
     const auto off = render({});
     const auto on = render(QStringLiteral("j"));
-    const int lineTop = 10 + (pos == 0 ? 0 : 48);
+    const double lineTop = 10.0 + (pos == 0 ? 0.0 : lineHeight);
+    const double safeTop = pos == 0 ? 6.0 : (10.0 + boxBottom);
+    const double safeBottom = lineTop + boxTop;
     const auto dpr = on.devicePixelRatio();
     int changed = 0;
     for (int y = 0; y < on.height(); ++y) {
       for (int x = 0; x < on.width(); ++x) {
         if (off.pixel(x, y) == on.pixel(x, y)) continue;
-        require(y >= (lineTop - 6) * dpr && y < (lineTop + 11) * dpr && x < 20 * dpr,
+        require(y >= (safeTop - 1.0) * dpr && y <= (safeBottom + 1.0) * dpr && x < (cellWidth + 8.0) * dpr,
                 "hint fits above target, clear of previous descenders");
         if (qRed(on.pixel(x, y)) > qGreen(on.pixel(x, y))) ++changed;
       }
