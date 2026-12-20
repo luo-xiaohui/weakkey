@@ -10,6 +10,7 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QListWidget>
 #include <QNativeGestureEvent>
 #include <QPointingDevice>
 #include <QPushButton>
@@ -182,6 +183,20 @@ void checkRecords(MainWindow& window) {
   require(model.rowCount() == 10000 && model.rowForId(QStringLiteral("oldest")) == 9999, "large history");
 }
 
+void checkWideStatsLayout(MainWindow& window) {
+  window.resize(1920, 900);
+  window.switchToStatsTab(2);
+  settle();
+  auto* brand = window.findChild<QPushButton*>(QStringLiteral("brandBtn"));
+  auto* nav = window.findChild<QListWidget*>(QStringLiteral("statsNav"));
+  auto* plot = visibleChild<ScatterPlotWidget>(window);
+  require(brand && nav && plot, "wide stats widgets");
+  const int brandX = brand->mapTo(&window, QPoint(0, 0)).x();
+  const int navX = nav->mapTo(&window, QPoint(0, 0)).x();
+  require(std::abs(navX - brandX) <= 6, "stats sidebar stays flush-left aligned with brand on wide windows");
+  require(plot->width() > 1400, "stats content expands fluidly beyond 1280px");
+}
+
 }
 
 int main(int argc, char** argv) try {
@@ -207,6 +222,7 @@ int main(int argc, char** argv) try {
     }
   }
   checkTrend(window);
+  checkWideStatsLayout(window);
   checkRecords(window);
   window.exitDemoMode();
   require(!window.hasHistory(), "demo isolation");

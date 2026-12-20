@@ -796,24 +796,16 @@ void StatsView::emitFilterChanges() {
 
 void StatsView::setupUi() {
   auto* outer = new QHBoxLayout(this);
-  outer->setContentsMargins(14, 12, 20, 16);
+  outer->setContentsMargins(14, 12, 16, 16);
   outer->setSpacing(0);
 
   rootStack_ = new QStackedWidget(this);
   outer->addWidget(rootStack_, 1);
 
   auto* pageHost = new QWidget(rootStack_);
-  auto* pageOuter = new QHBoxLayout(pageHost);
-  pageOuter->setContentsMargins(0, 0, 0, 0);
-  auto* col = new QWidget(pageHost);
-  col->setMaximumWidth(tokens::kStatsMaxWidth);
-  col->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-  auto* body = new QHBoxLayout(col);
+  auto* body = new QHBoxLayout(pageHost);
   body->setContentsMargins(0, 0, 0, 0);
   body->setSpacing(16);
-  pageOuter->addStretch(1);
-  pageOuter->addWidget(col, 100);
-  pageOuter->addStretch(1);
   rootStack_->addWidget(pageHost);
 
   // Unified first-run page: no history at all -> no empty tabs, one clear next step.
@@ -864,7 +856,7 @@ void StatsView::setupUi() {
   auto* navCol = new QVBoxLayout();
   navCol->setContentsMargins(0, 0, 0, 0);
   navCol->setSpacing(0);
-  statsNav_ = new QListWidget(col);
+  statsNav_ = new QListWidget(pageHost);
   statsNav_->setObjectName(QStringLiteral("statsNav"));
   statsNav_->setFrameShape(QFrame::NoFrame);
   statsNav_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -880,7 +872,7 @@ void StatsView::setupUi() {
   statsNav_->setFixedHeight(kTabCount * (kNavItemH + 2) + 4);
   navCol->addWidget(statsNav_);
   navCol->addStretch(1);
-  navHint_ = new QLabel(col);
+  navHint_ = new QLabel(pageHost);
   navHint_->setTextFormat(Qt::RichText);
   navHint_->setProperty("role", QStringLiteral("faint"));
   navHint_->setWordWrap(true);
@@ -895,7 +887,7 @@ void StatsView::setupUi() {
   right->setSpacing(8);
   body->addLayout(right, 1);
 
-  auto* filterBar = new QWidget(col);
+  auto* filterBar = new QWidget(pageHost);
   filterBar->setFixedHeight(kFilterBarH);
   auto* filterRow = new QHBoxLayout(filterBar);
   filterRow->setContentsMargins(0, 0, 0, 0);
@@ -925,7 +917,7 @@ void StatsView::setupUi() {
   filterRow->addWidget(resetFilterBtn_);
   right->addWidget(filterBar);
 
-  pages_ = new QStackedWidget(col);
+  pages_ = new QStackedWidget(pageHost);
   right->addWidget(pages_, 1);
   pages_->addWidget(buildOverviewPage());
   pages_->addWidget(buildTrendPage());
