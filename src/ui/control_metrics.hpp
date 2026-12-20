@@ -40,8 +40,14 @@ class SpinOptionProbe final : public QSpinBox {
 
 inline qreal measureTextExtent(const QFontMetricsF& fm, const QString& text) {
   if (text.isEmpty()) return 0.0;
+  const qreal advance = fm.horizontalAdvance(text);
   const QRectF ink = fm.boundingRect(text);
-  return std::max(fm.horizontalAdvance(text), ink.right()) - std::min(0.0, ink.left());
+  const qreal allowance = std::max<qreal>(1.0, fm.height());
+  if (!ink.isValid() || !std::isfinite(ink.left()) || !std::isfinite(ink.right()) ||
+      ink.left() < -allowance || ink.right() > advance + allowance) {
+    return advance;
+  }
+  return std::max(advance, ink.right()) - std::min<qreal>(0.0, ink.left());
 }
 
 inline void fitEditField(QWidget* widget, QStyleOptionComplex& opt, QStyle::ComplexControl control,

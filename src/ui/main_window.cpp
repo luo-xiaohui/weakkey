@@ -332,6 +332,7 @@ void MainWindow::setupUi() {
   pracLayout->setSpacing(8);
 
   modeCombo_ = new QComboBox(practiceToolbarGroup_);
+  modeCombo_->setObjectName(QStringLiteral("modeCombo"));
   modeCombo_->setFocusPolicy(Qt::NoFocus);
   modeCombo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
   for (core::Mode m : {core::Mode::Letter, core::Mode::Bigram, core::Mode::Test, core::Mode::Custom}) {
@@ -339,6 +340,7 @@ void MainWindow::setupUi() {
   }
 
   lenSpin_ = new QSpinBox(practiceToolbarGroup_);
+  lenSpin_->setObjectName(QStringLiteral("lenSpin"));
   lenSpin_->setRange(10, 200);
   lenSpin_->setSingleStep(5);
   lenSpin_->setValue(40);
@@ -347,6 +349,7 @@ void MainWindow::setupUi() {
   lenSpin_->installEventFilter(this);
 
   targetAccCombo_ = new QComboBox(practiceToolbarGroup_);
+  targetAccCombo_->setObjectName(QStringLiteral("targetAccCombo"));
   targetAccCombo_->setFocusPolicy(Qt::NoFocus);
   targetAccCombo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
   for (int pct = 90; pct <= 99; ++pct) {

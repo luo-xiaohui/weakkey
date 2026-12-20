@@ -230,6 +230,9 @@ QString ThemeManager::monoCss() {
 
 void ThemeManager::syncNativeTitleBar(QWidget* window) {
 #ifdef Q_OS_WIN
+  if (QGuiApplication::platformName() != QLatin1String("windows")) {
+    return;
+  }
   if (window == nullptr || !window->isWindow() || !window->testAttribute(Qt::WA_WState_Created)) {
     return;
   }

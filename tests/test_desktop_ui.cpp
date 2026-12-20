@@ -1,5 +1,6 @@
 #include "test_support.hpp"
 #include "ui/demo_data.hpp"
+#include "ui/dialogs/about_dialog.hpp"
 #include "ui/dialogs/detail_dialog.hpp"
 #include "ui/i18n.hpp"
 #include "ui/main_window.hpp"
@@ -13,7 +14,10 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QFontDatabase>
+#include <QFontInfo>
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QLabel>
@@ -32,6 +36,8 @@
 #include <QWheelEvent>
 
 #include <array>
+#include <cmath>
+#include <cstdio>
 #include <iostream>
 
 namespace {
@@ -100,7 +106,12 @@ void checkToolbar(MainWindow& window) {
     require(next->text() == (width < 1080 ? QStringLiteral("Tab") : L("Next Tab", "换组 Tab")), "next");
     for (auto* button : {restart, next}) {
       require(button->sizeHint().width() <= button->width(), "keycap clipping");
-      require(button->fontMetrics().horizontalAdvance(button->text()) + 12 <= button->width(), "button clipping");
+      const QString key = button == restart ? QStringLiteral("Esc") : QStringLiteral("Tab");
+      const QString label = button->text().chopped(key.size()).trimmed();
+      const QFontMetrics km(ThemeManager::monoFont(11, QFont::Medium), button);
+      const int need = km.horizontalAdvance(key) + 8 + 12 +
+                       (label.isEmpty() ? 0 : button->fontMetrics().horizontalAdvance(label) + 5);
+      require(need <= button->width(), "button clipping");
     }
   }
 }
@@ -268,15 +279,27 @@ void checkDetailClick(QWidget* viewport, const QPoint& pos, const QString& expec
   send(QEvent::MouseMove, Qt::NoButton, Qt::NoButton);
   require(viewport->cursor().shape() == Qt::PointingHandCursor, "expected letter link cursor");
   QString title;
-  QObject scope;
-  QTimer::singleShot(0, &scope, [&title] {
+  bool timedOut = false;
+  QElapsedTimer elapsed;
+  elapsed.start();
+  QTimer closer;
+  closer.setInterval(10);
+  QObject::connect(&closer, &QTimer::timeout, [&] {
     if (auto* dialog = qobject_cast<DetailDialog*>(QApplication::activeModalWidget())) {
       title = dialog->windowTitle();
+      closer.stop();
       dialog->reject();
+    } else if (elapsed.elapsed() > 3000) {
+      timedOut = true;
+      closer.stop();
+      if (auto* modal = QApplication::activeModalWidget()) modal->close();
     }
   });
+  closer.start();
   send(QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton);
   send(QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton);
+  closer.stop();
+  require(!timedOut, "detail dialog timeout");
   require(title == L("Letter · %1", "字母详情 · %1").arg(expected), "opens expected letter detail");
 }
 
@@ -288,7 +311,9 @@ void checkErrors(MainWindow& window) {
   auto* count = stats->findChild<QLabel*>(QStringLiteral("filterCount"));
   require(range && count && count->text() == L("26 sessions", "26 组"), "full count");
   const auto setRange = [range](weakkey::core::StatsRange value) {
-    range->setCurrentIndex(range->findData(static_cast<int>(value)));
+    const int idx = range->findData(static_cast<int>(value));
+    require(idx >= 0, "missing stats range item");
+    range->setCurrentIndex(idx);
     settle();
   };
   setRange(weakkey::core::StatsRange::Last10Sessions);
@@ -301,6 +326,7 @@ void checkErrors(MainWindow& window) {
     QString key;
     for (; row < table->rowCount(); ++row) {
       const auto* item = table == matrix ? table->verticalHeaderItem(row) : table->item(row, 0);
+      require(item != nullptr, "missing error item");
       key = item->text().section(QStringLiteral(" → "), 0, 0);
       if (key.size() == 1 && key.front().isLetter()) break;
     }
@@ -310,7 +336,11 @@ void checkErrors(MainWindow& window) {
       const int y = header->sectionViewportPosition(row) + header->sectionSize(row) / 2;
       checkDetailClick(header->viewport(), QPoint(header->width() / 2, y), key);
     } else {
-      checkDetailClick(table->viewport(), table->visualItemRect(table->item(row, 1)).center(), key);
+      auto* cell = table->item(row, 1);
+      require(cell != nullptr, "missing pair cell");
+      table->scrollToItem(cell);
+      settle();
+      checkDetailClick(table->viewport(), table->visualItemRect(cell).center(), key);
     }
     require(stats->currentTab() == 4 && count->text() == L("10 / 26 sessions", "10 / 26 组"),
             "detail preserves errors tab and filters");
@@ -394,12 +424,16 @@ void checkWideStatsLayout(MainWindow& window) {
 }
 
 int main(int argc, char** argv) try {
+  QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
   QApplication app(argc, argv);
   QTemporaryDir settings;
   require(settings.isValid(), "isolated settings");
   QSettings::setDefaultFormat(QSettings::IniFormat);
   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
   QApplication::setOrganizationName(QStringLiteral("WeakKeyTest"));
+  I18n::instance().setLanguage(Language::English, false);
+  I18n::applyPlatformFont();
+  app.setWindowIcon(appIcon());
   checkDemo();
   auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
   auto& storage = *repo;

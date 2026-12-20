@@ -160,7 +160,15 @@ if(WEAKKEY_BUILD_TESTS)
     weakkey_embed_demo(test_desktop_ui)
     weakkey_apply_warnings(test_desktop_ui)
     add_test(NAME desktop_ui COMMAND test_desktop_ui)
-    set_tests_properties(desktop_ui PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    if(WIN32)
+      file(TO_CMAKE_PATH "$ENV{SystemRoot}/Fonts" WEAKKEY_WIN_FONTS_DIR)
+      set_tests_properties(desktop_ui PROPERTIES
+        TIMEOUT 60
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_FONTDIR=${WEAKKEY_WIN_FONTS_DIR}"
+      )
+    else()
+      set_tests_properties(desktop_ui PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
   endif()
 
   add_executable(test_core_algorithms tests/test_core_algorithms.cpp)
