@@ -163,10 +163,6 @@ void checkMistakes(MainWindow& window, weakkey::storage::ISessionRepository& rep
 
 void checkHintPainting() {
   TypingCanvasWidget canvas([] { return 0.0; }, nullptr);
-  canvas.resize(360, canvas.sizeHint().height());
-  // Force a wrap after a row of descenders.
-  const std::string word(18, 'g');
-  canvas.setSessionData(word + " " + word, {}, weakkey::core::Mode::Letter, {}, false);
   QFont typingFont = ThemeManager::monoFont(26, QFont::Normal);
   typingFont.setLetterSpacing(QFont::PercentageSpacing, 101.0);
   const QFontMetricsF fm(typingFont);
@@ -174,7 +170,12 @@ void checkHintPainting() {
   const double baselineOff = (lineHeight + fm.ascent() - fm.descent()) / 2.0;
   const double boxTop = baselineOff - fm.ascent();
   const double boxBottom = baselineOff + fm.descent();
-  const double cellWidth = fm.horizontalAdvance(QLatin1Char('M'));
+  const double cellWidth = std::max(1.0, fm.horizontalAdvance(QLatin1Char('M')));
+  // Size the canvas to 22 columns regardless of platform font advance so an 18-char word fits on
+  // line 0 and the second 18-char word wraps cleanly to line 1 (pos == 19).
+  canvas.resize(static_cast<int>(std::ceil(cellWidth * 22.0)), canvas.sizeHint().height());
+  const std::string word(18, 'g');
+  canvas.setSessionData(word + " " + word, {}, weakkey::core::Mode::Letter, {}, false);
   for (const int pos : {0, 19}) {
     const auto render = [&](const QString& hint) {
       canvas.updateProgress(pos, {}, true, hint, false, true);
@@ -190,11 +191,8 @@ void checkHintPainting() {
     for (int y = 0; y < on.height(); ++y) {
       for (int x = 0; x < on.width(); ++x) {
         if (off.pixel(x, y) == on.pixel(x, y)) continue;
-        if (!(y >= (safeTop - 1.0) * dpr && y <= (safeBottom + 1.0) * dpr && x < (cellWidth + 8.0) * dpr)) {
-          std::fprintf(stderr, "hint pixel out of bounds: pos=%d x=%d y=%d dpr=%.2f safe=[%.2f,%.2f] cw=%.2f\n",
-                       pos, x, y, dpr, safeTop, safeBottom, cellWidth);
-          require(false, "hint fits above target, clear of previous descenders");
-        }
+        require(y >= (safeTop - 1.0) * dpr && y <= (safeBottom + 1.0) * dpr && x < (cellWidth + 8.0) * dpr,
+                "hint fits above target, clear of previous descenders");
         if (qRed(on.pixel(x, y)) > qGreen(on.pixel(x, y))) ++changed;
       }
     }
