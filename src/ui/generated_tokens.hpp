@@ -9,7 +9,7 @@ namespace weakkey::ui::tokens {
 inline constexpr int kToolbarHeight = 50;
 inline constexpr int kControlHeight = 30;
 inline constexpr int kCompactControlHeight = 26;
-inline constexpr int kPracticeMaxWidth = 1000;
+inline constexpr int kPracticeMaxWidth = 1080;
 inline constexpr int kStatsMaxWidth = 1280;
 inline constexpr int kStatsNavWidth = 146;
 inline constexpr int kCardRadius = 12;

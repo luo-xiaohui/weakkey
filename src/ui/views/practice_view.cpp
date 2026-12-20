@@ -377,7 +377,7 @@ void PracticeView::setupUi() {
   outer->setContentsMargins(16, 14, 16, 16);
   outer->setSpacing(0);
 
-  // Centered main column, max 1000px wide
+  // Centered main column, max 1080px wide
   auto* col = new QWidget(this);
   col->setObjectName(QStringLiteral("practiceColumn"));
   col->setMaximumWidth(tokens::kPracticeMaxWidth);

@@ -1,6 +1,7 @@
 #include "ui/widgets/keyboard_heatmap.hpp"
 
 #include "ui/display_formatter.hpp"
+#include "ui/generated_tokens.hpp"
 #include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
 
@@ -24,7 +25,7 @@ namespace {
 constexpr int kFlashFrames = 11;  // ≈180 ms key-press flash
 constexpr double kMaxKeyH = 48.0;
 constexpr double kLegendH = 26.0;
-constexpr double kMaxBoardW = 1000.0;
+constexpr double kMaxBoardW = static_cast<double>(tokens::kPracticeMaxWidth);
 
 QColor mix(const QColor& a, const QColor& b, double t) {
   t = std::clamp(t, 0.0, 1.0);
