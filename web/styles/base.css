@@ -70,7 +70,7 @@ button.lnk {
   margin: 0;
   border-radius: 0;
   border-bottom: 1px solid color-mix(in srgb, var(--err) 28%, transparent);
-  padding: 8px max(16px, calc((100% - 1280px) / 2));
+  padding: 8px 16px;
 }
 
 /* Demo Mode Banner */
@@ -116,7 +116,7 @@ button.lnk {
   flex-wrap: wrap;
   gap: 8px 10px;
   align-items: center;
-  padding: 9px max(16px, calc((100% - 1040px) / 2));
+  padding: 9px 16px;
   transition: opacity 0.25s ease;
 }
 
