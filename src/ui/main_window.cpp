@@ -116,6 +116,51 @@ void repolish(QWidget* w) {
   w->update();
 }
 
+// Keep the full button text accessible even though the shortcut is painted separately.
+class RoundButton final : public QPushButton {
+ public:
+  RoundButton(const QString& key, QWidget* parent) : QPushButton(key, parent), key_(key) {}
+
+  QSize sizeHint() const override {
+    ensurePolished();
+    return {contentWidth() + 16, tokens::kControlHeight};
+  }
+
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    QStyleOptionButton opt;
+    initStyleOption(&opt);
+    opt.text.clear();
+    QPainter p(this);
+    style()->drawControl(QStyle::CE_PushButton, &opt, &p, this);
+    const auto& pal = ThemeManager::instance().palette();
+    const int start = (width() - contentWidth()) / 2;
+    const int keyX = width() - start - keyWidth();
+    if (!label().isEmpty()) {
+      p.setPen(pal.text);
+      p.drawText(QRect(start, 0, keyX - start - kGap, height()), Qt::AlignCenter, label());
+    }
+    const QRect cap(keyX, (height() - 18) / 2, keyWidth(), 18);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(pal.border);
+    p.setBrush(pal.surfaceAlt);
+    p.drawRoundedRect(QRectF(cap).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4);
+    p.setFont(keyFont());
+    p.setPen(pal.textMuted);
+    p.drawText(cap, Qt::AlignCenter, key_);
+  }
+
+ private:
+  static constexpr int kGap = 6;
+  const QString key_;
+  QString label() const { return text().chopped(key_.size()).trimmed(); }
+  QFont keyFont() const { return ThemeManager::monoFont(11, QFont::Medium); }
+  int keyWidth() const { return QFontMetrics(keyFont(), this).horizontalAdvance(key_) + 10; }
+  int contentWidth() const {
+    return keyWidth() + (label().isEmpty() ? 0 : fontMetrics().horizontalAdvance(label()) + kGap);
+  }
+};
+
 // Compact iOS/macOS-style slider switch. Plain QAbstractButton subclass (no Q_OBJECT needed).
 class SwitchButton : public QAbstractButton {
  public:
@@ -272,6 +317,7 @@ void MainWindow::setupUi() {
 
   brandBtn_ = new QPushButton(QStringLiteral(" WeakKey"), topBar);
   brandBtn_->setObjectName(QStringLiteral("brandBtn"));
+  brandBtn_->setFixedHeight(tokens::kControlHeight);
   brandBtn_->setIcon(QApplication::windowIcon());
   brandBtn_->setIconSize(QSize(24, 24));
   brandBtn_->setCursor(Qt::PointingHandCursor);
@@ -309,14 +355,16 @@ void MainWindow::setupUi() {
 
   auto* grpBox = new QFrame(practiceToolbarGroup_);
   grpBox->setObjectName(QStringLiteral("tbSegPair"));
+  grpBox->setFixedHeight(tokens::kControlHeight);
   auto* grpLay = new QHBoxLayout(grpBox);
   grpLay->setContentsMargins(0, 0, 0, 0);
   grpLay->setSpacing(0);
-  retryTbBtn_ = new QPushButton(QStringLiteral("Esc"), grpBox);
+  retryTbBtn_ = new RoundButton(QStringLiteral("Esc"), grpBox);
   retryTbBtn_->setObjectName(QStringLiteral("tbSegLeft"));
-  nextTbBtn_ = new QPushButton(QStringLiteral("Tab"), grpBox);
+  nextTbBtn_ = new RoundButton(QStringLiteral("Tab"), grpBox);
   nextTbBtn_->setObjectName(QStringLiteral("tbSegRight"));
   for (QPushButton* b : {retryTbBtn_, nextTbBtn_}) {
+    b->setFixedHeight(tokens::kControlHeight);
     b->setCursor(Qt::PointingHandCursor);
     b->setFocusPolicy(Qt::NoFocus);
     grpLay->addWidget(b);
@@ -332,6 +380,7 @@ void MainWindow::setupUi() {
   // [Practice | Stats] segmented navigation
   auto* navSeg = new QFrame(topBar);
   navSeg->setObjectName(QStringLiteral("navSeg"));
+  navSeg->setFixedHeight(tokens::kControlHeight);
   auto* navLay = new QHBoxLayout(navSeg);
   navLay->setContentsMargins(2, 2, 2, 2);
   navLay->setSpacing(2);
@@ -341,6 +390,7 @@ void MainWindow::setupUi() {
   navGroup->setExclusive(true);
   for (QPushButton* b : {practiceNavBtn_, statsNavBtn_}) {
     b->setProperty("navSegBtn", true);
+    b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
     b->setCheckable(true);
     b->setCursor(Qt::PointingHandCursor);
     b->setFocusPolicy(Qt::NoFocus);
@@ -458,31 +508,27 @@ void MainWindow::setupUi() {
     const auto& pal = ThemeManager::instance().palette();
     const QColor tbBg = pal.toolbar;
     const QColor pill = pal.pill;
-    const QColor segOn = pal.dark ? QColor("#3a3b40") : QColor("#ffffff");
+    const QColor segOn = pal.navSelected;
     topBar->setStyleSheet(
         QStringLiteral(
             "QFrame#topToolbar { background: %1; border-bottom: 1px solid %2; }"
-            "QPushButton#brandBtn { border: none; border-radius: 8px; padding: 4px 8px 4px 4px;"
+            "QPushButton#brandBtn { border: none; border-radius: 8px; padding: 0px 8px 0px 4px;"
             "  background: transparent; color: %6; font-size: 18px; font-weight: 700; }"
             "QPushButton#brandBtn:hover { background: %5; }"
             "QPushButton#brandBtn:pressed { background: %2; }"
-            "QFrame#tbSegPair { background: %4; border: 1px solid %2; border-radius: 8px; }"
-            "QPushButton#tbSegLeft { border: none; border-right: 1px solid %2; border-top-left-radius: 7px;"
-            "  border-bottom-left-radius: 7px; border-top-right-radius: 0px; border-bottom-right-radius: 0px;"
-            "  padding: 0px 10px; min-height: 30px; max-height: 30px; background: transparent; font-size: 12px; }"
-            "QPushButton#tbSegRight { border: none; border-top-right-radius: 7px; border-bottom-right-radius: 7px;"
-            "  border-top-left-radius: 0px; border-bottom-left-radius: 0px;"
-            "  padding: 0px 10px; min-height: 30px; max-height: 30px; background: transparent; font-size: 12px; }"
+            "QPushButton#tbSegLeft, QPushButton#tbSegRight { background: %4; border: 1px solid %2;"
+            "  border-radius: 8px; padding: 0px; font-size: 12px; }"
+            "QPushButton#tbSegLeft { border-top-right-radius: 0px; border-bottom-right-radius: 0px; }"
+            "QPushButton#tbSegRight { border-left: none; border-top-left-radius: 0px; border-bottom-left-radius: 0px; }"
             "QPushButton#tbSegLeft:hover, QPushButton#tbSegRight:hover { background: %5; }"
             "QPushButton#tbSegLeft:pressed, QPushButton#tbSegRight:pressed { background: %7; }"
-            "QPushButton#displayBtn, QPushButton#dataBtn { padding: 0px 12px; min-height: 30px; max-height: 30px; }"
+            "QPushButton#displayBtn, QPushButton#dataBtn { padding: 0px 12px; }"
             "QPushButton#displayBtn:hover, QPushButton#dataBtn:hover { background: %5; border-color: %2; }"
             "QPushButton#displayBtn:pressed, QPushButton#dataBtn:pressed,"
             "QPushButton#displayBtn[popupOpen='true'] { background: %7; border-color: %2; }"
-            "QFrame#topToolbar QComboBox, QFrame#topToolbar QSpinBox { min-height: 22px; max-height: 22px; }"
-            "QFrame#navSeg { background: %7; border: 1px solid %2; border-radius: 8px; min-height: 30px; max-height: 30px; }"
+            "QFrame#navSeg { background: %7; border: 1px solid %2; border-radius: 8px; }"
             "QPushButton[navSegBtn='true'] { border: none; border-radius: 6px; background: transparent;"
-            "  color: %3; padding: 0px 10px; min-height: 24px; max-height: 24px; }"
+            "  color: %3; padding: 0px 10px; }"
             "QPushButton[navSegBtn='true']:hover:!checked { color: %6; }"
             "QPushButton[navSegBtn='true']:checked { background: %8; color: %6; font-weight: 600;"
             "  border: 1px solid %2; }")
@@ -868,7 +914,7 @@ void MainWindow::retranslateUi() {
 
 void MainWindow::fitToolbarControls() {
   if (!dataBtn_) return;
-  constexpr int height = 32;
+  constexpr int height = tokens::kControlHeight;
   fitComboBoxWidth(modeCombo_, height);
   fitComboBoxWidth(targetAccCombo_, height);
   fitSpinBoxWidth(lenSpin_, QString::number(lenSpin_->maximum()), height);
@@ -894,7 +940,9 @@ void MainWindow::fitToolbarControls() {
     left->setFixedWidth(width);
     right->setFixedWidth(width);
   };
-  fitPair(retryTbBtn_, nextTbBtn_);
+  const int roundWidth = std::max(retryTbBtn_->sizeHint().width(), nextTbBtn_->sizeHint().width());
+  retryTbBtn_->setFixedWidth(roundWidth);
+  nextTbBtn_->setFixedWidth(roundWidth);
   fitPair(practiceNavBtn_, statsNavBtn_);
   fitPair(displayBtn_, dataBtn_, 68);
   displayBtn_->setFixedHeight(height);
@@ -1117,7 +1165,7 @@ void MainWindow::syncToolbarControls() {
       aIdx = 0;
       while (aIdx < targetAccCombo_->count() && targetAccCombo_->itemData(aIdx).toInt() < target) ++aIdx;
       targetAccCombo_->insertItem(aIdx, QStringLiteral("%1%").arg(target), target);
-      fitComboBoxWidth(targetAccCombo_, 32);
+      fitComboBoxWidth(targetAccCombo_, tokens::kControlHeight);
     }
     targetAccCombo_->setCurrentIndex(aIdx);
   }
@@ -1519,6 +1567,16 @@ void MainWindow::openDisplayMenu() {
                settings_.lookahead = on;
                saveAndSync();
              });
+  addSep();
+
+  auto* mistakeRow = makeRow([] { return L("Show typed mistake", "显示错打字符"); },
+                             [] { return L("Show the wrong key pressed above the current character",
+                                           "按错时在字符上方显示实际按下的键"); });
+  auto* mistakeSwitch = makeSwitch(mistakeRow, settings_.wrongCharHint, [this, saveAndSync](bool on) {
+    settings_.wrongCharHint = on;
+    saveAndSync();
+  });
+  mistakeSwitch->setObjectName(QStringLiteral("wrongCharHint"));
   addSep();
 
   // 3. Pacer switch + speed control + optional ghost caret switch

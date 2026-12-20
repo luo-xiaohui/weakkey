@@ -191,6 +191,7 @@ AppSettings sampleSettings() {
   settings.minBigramN = 20;
   settings.basis = "all";
   settings.lookahead = false;
+  settings.wrongCharHint = false;
   settings.paceOn = false;
   settings.paceLock = 89;
   settings.theme = ThemeMode::Dark;
@@ -207,6 +208,7 @@ void checkSettings(const AppSettings& actual, const AppSettings& expected) {
         actual.statsMode == expected.statsMode && actual.statsTab == expected.statsTab &&
         actual.minBigramN == expected.minBigramN && actual.basis == expected.basis &&
         actual.lookahead == expected.lookahead && actual.paceOn == expected.paceOn &&
+        actual.wrongCharHint == expected.wrongCharHint &&
         actual.paceLock == expected.paceLock && actual.theme == expected.theme &&
         actual.backupTsMs == expected.backupTsMs, "all settings fields roundtrip");
 }
@@ -265,6 +267,7 @@ void testStorage() {
   const std::string path(bytes.begin(), bytes.end());
   {
     SqliteSessionRepository sqlite(path);
+    check(sqlite.loadSettings().wrongCharHint, "new databases show typed mistakes by default");
     check(sqlite.dbPath() == path, "repository retains the requested path");
     testRepository(sqlite);
   }
@@ -303,6 +306,8 @@ void testStorage() {
     check(recordPayload(startup.loadAllSessions()) == history, "bad settings preserve every session and keystroke");
   };
   AppSettings expected;
+  check(expected.wrongCharHint, "missing wrongCharHint defaults to enabled");
+  checkDamagedSettings(R"({"look":true,"paceCaret":false})", expected);
   expected.len = 60;
   expected.layout = KeyboardLayoutId::Dvorak;
   checkDamagedSettings(R"({"mode":"unknown","layout":"dvorak","len":60})", expected);

@@ -1,12 +1,102 @@
 import { buildItemDetail } from '../core/metrics_engine.js';
-import { visibleChar } from '../core/keyboard_layout.js';
+import { computeFocusStatus } from '../core/adaptive_engine.js';
+import { fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
 import { getLang, t } from '../i18n/index.js';
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svgEl(tag, attrs = {}) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+function buildSparklineSvg(values, { color, baseline = null, minFloor = 0, formatVal }) {
+  const W = 220;
+  const H = 68;
+  const padL = 6;
+  const padR = 6;
+  const padT = 8;
+  const padB = 10;
+  const innerW = W - padL - padR;
+  const innerH = H - padT - padB;
+
+  const svg = svgEl('svg', {
+    class: 'detail-spark-svg',
+    viewBox: `0 0 ${W} ${H}`,
+    preserveAspectRatio: 'none',
+    role: 'img',
+  });
+
+  if (values.length < 2) return null;
+
+  let lo = Math.min(...values);
+  let hi = Math.max(...values);
+  if (baseline != null && Number.isFinite(baseline)) {
+    lo = Math.min(lo, baseline);
+    hi = Math.max(hi, baseline);
+  }
+  const span = Math.max(hi - lo, 1);
+  lo = Math.max(minFloor, lo - span * 0.14);
+  hi = hi + span * 0.14;
+  const ySpan = Math.max(1e-6, hi - lo);
+
+  const xOf = (i) => padL + (i / (values.length - 1)) * innerW;
+  const yOf = (v) => padT + innerH - ((v - lo) / ySpan) * innerH;
+
+  if (baseline != null && Number.isFinite(baseline)) {
+    const by = yOf(baseline);
+    svg.appendChild(
+      svgEl('line', {
+        class: 'detail-spark-baseline',
+        x1: padL,
+        x2: W - padR,
+        y1: by.toFixed(1),
+        y2: by.toFixed(1),
+        stroke: 'var(--ok)',
+        'stroke-width': 1.2,
+        'stroke-dasharray': '4 3',
+        opacity: 0.85,
+      })
+    );
+  }
+
+  const pts = values.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
+  svg.appendChild(
+    svgEl('polyline', {
+      points: pts,
+      fill: 'none',
+      stroke: color,
+      'stroke-width': 1.8,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    })
+  );
+
+  const lastIdx = values.length - 1;
+  const lastDot = svgEl('circle', {
+    cx: xOf(lastIdx).toFixed(1),
+    cy: yOf(values[lastIdx]).toFixed(1),
+    r: 2.8,
+    fill: color,
+  });
+  if (formatVal) {
+    const titleEl = svgEl('title');
+    titleEl.textContent = formatVal(values[lastIdx]);
+    lastDot.appendChild(titleEl);
+  }
+  svg.appendChild(lastDot);
+  return svg;
+}
+
 export class DetailDialog {
-  constructor(dialogEl, { getSessions, getImpact, getManualList, onTogglePin }) {
+  constructor(dialogEl, { getSessions, getImpact, getLayout, getManualList, onTogglePin }) {
     this.el = dialogEl;
     this.getSessions = getSessions;
     this.getImpact = getImpact;
+    this.getLayout = getLayout || (() => 'qwerty');
     this.getManualList = getManualList;
     this.onTogglePin = onTogglePin;
     this.stack = [];
@@ -82,12 +172,33 @@ export class DetailDialog {
     keyBadge.textContent = key;
     left.appendChild(keyBadge);
 
-    if (!isLetter && impItem) {
+    const badges = document.createElement('div');
+    badges.className = 'detail-badges';
+    if (isLetter) {
+      const fInfo = fingerInfoOf(key, this.getLayout());
+      if (fInfo) {
+        const fBadge = document.createElement('span');
+        fBadge.className = 'detail-badge';
+        fBadge.textContent = t(`finger.${fInfo.finger}`);
+        badges.appendChild(fBadge);
+      }
+    } else if (impItem) {
       const catSpan = document.createElement('span');
-      catSpan.className = 'pill mid';
+      catSpan.className = 'detail-badge';
       catSpan.textContent = t(`cat.${impItem.cat}`);
-      left.appendChild(catSpan);
+      badges.appendChild(catSpan);
     }
+    const allSessions = this.getSessions();
+    const allImpact = this.getImpact();
+    const focusMap = computeFocusStatus(isLetter ? 'letter' : 'bigram', allSessions, allImpact);
+    const focusSt = focusMap && focusMap[key];
+    if (focusSt && focusSt.status) {
+      const stBadge = document.createElement('span');
+      stBadge.className = `detail-badge ${focusSt.status}`;
+      stBadge.textContent = t(`focus.${focusSt.status}`);
+      badges.appendChild(stBadge);
+    }
+    if (badges.children.length) left.appendChild(badges);
 
     const right = document.createElement('div');
     right.className = 'row2';
@@ -151,6 +262,76 @@ export class DetailDialog {
       grid.appendChild(dm);
     }
     this.el.appendChild(grid);
+
+    // Dual side-by-side pure-SVG Sparklines (historical in-word latency + error rate)
+    const sparksWrap = document.createElement('div');
+    sparksWrap.className = 'detail-sparks';
+
+    const latVals = detail.history
+      .map((h) => h.meanLat)
+      .filter((v) => v != null && Number.isFinite(v));
+    const latBaseline = impItem && impItem.exp != null && Number.isFinite(impItem.exp) ? impItem.exp : null;
+    const latCard = document.createElement('div');
+    latCard.className = 'detail-spark-card';
+    const latHead = document.createElement('div');
+    latHead.className = 'detail-spark-head';
+    const latTitle = document.createElement('span');
+    latTitle.textContent = t('detail.spark_lat');
+    latHead.appendChild(latTitle);
+    if (latBaseline != null) {
+      const baseLbl = document.createElement('span');
+      baseLbl.className = 'sub tnum';
+      baseLbl.textContent = t('detail.spark_baseline', { ms: Math.round(latBaseline) });
+      latHead.appendChild(baseLbl);
+    }
+    latCard.appendChild(latHead);
+    const latSvg = buildSparklineSvg(latVals, {
+      color: 'var(--series)',
+      baseline: latBaseline,
+      minFloor: 0,
+      formatVal: (v) => `${Math.round(v)} ms`,
+    });
+    if (latSvg) {
+      latCard.appendChild(latSvg);
+    } else {
+      const ph = document.createElement('div');
+      ph.className = 'sub';
+      ph.textContent = t('detail.spark_need_more');
+      latCard.appendChild(ph);
+    }
+    sparksWrap.appendChild(latCard);
+
+    const errVals = detail.history.map((h) => (Number.isFinite(h.errRate) ? h.errRate * 100 : 0));
+    const errCard = document.createElement('div');
+    errCard.className = 'detail-spark-card';
+    const errHead = document.createElement('div');
+    errHead.className = 'detail-spark-head';
+    const errTitle = document.createElement('span');
+    errTitle.textContent = t('detail.spark_err');
+    errHead.appendChild(errTitle);
+    if (errVals.length) {
+      const latestErr = document.createElement('span');
+      latestErr.className = 'sub tnum';
+      latestErr.textContent = `${errVals[errVals.length - 1].toFixed(1)}%`;
+      errHead.appendChild(latestErr);
+    }
+    errCard.appendChild(errHead);
+    const errSvg = buildSparklineSvg(errVals, {
+      color: 'var(--err)',
+      baseline: null,
+      minFloor: 0,
+      formatVal: (v) => `${v.toFixed(1)}%`,
+    });
+    if (errSvg) {
+      errCard.appendChild(errSvg);
+    } else {
+      const ph = document.createElement('div');
+      ph.className = 'sub';
+      ph.textContent = t('detail.spark_need_more');
+      errCard.appendChild(ph);
+    }
+    sparksWrap.appendChild(errCard);
+    this.el.appendChild(sparksWrap);
 
     // Letter-only: slowest incoming bigrams (clickable to drill down on stack)
     if (isLetter && detail.topSlowBigrams.length) {

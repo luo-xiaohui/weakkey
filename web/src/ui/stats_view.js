@@ -1,4 +1,4 @@
-import { STATS_RANGES } from '../core/constants.js';
+import { STATS_RANGES, isAdaptiveSession, isAccOk, MAX_MANUAL_FOCUS } from '../core/constants.js';
 import {
   aggregate,
   computeImpact,
@@ -6,7 +6,7 @@ import {
   filterSessions,
 } from '../core/metrics_engine.js';
 import { computeFocusStatus } from '../core/adaptive_engine.js';
-import { visibleChar } from '../core/keyboard_layout.js';
+import { visibleChar, bigramCategory, relationKind } from '../core/keyboard_layout.js';
 import { getLang, t } from '../i18n/index.js';
 import { renderTrendView } from './trend_chart.js';
 import { renderScatterSection } from './scatter_plot.js';
@@ -18,7 +18,6 @@ const REPLAY_SPEEDS = [0.5, 1, 2, 4];
 const LETTER_MIN_N = 10;
 const TABLE_COLLAPSE_LIMIT = 60;
 const BIGRAM_SCATTER_TOP = 40;
-const RECORD_ROW_H = 32;
 const RECORD_OVERSCAN = 8;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -91,9 +90,44 @@ function makeInlineBarCell(text, ratio) {
   const pct = Math.max(0, Math.min(100, (Number.isFinite(ratio) ? ratio : 0) * 100));
   bar.style.width = `${pct.toFixed(1)}%`;
   track.appendChild(bar);
-  wrap.appendChild(val);
   wrap.appendChild(track);
+  wrap.appendChild(val);
   return wrap;
+}
+
+export function probeProgress(sessions, summaries) {
+  const probes = sessions.filter(s => isAdaptiveSession(s) && !s.drill)
+    .map(s => summaries.get(s.id))
+    .filter(m => m?.probeChars >= 20 && Number.isFinite(m.probeWpm) && Number.isFinite(m.probeAcc));
+  if (probes.length < 4) return null;
+  const k = Math.min(5, Math.floor(probes.length / 2));
+  const mean = (items, key) => items.reduce((sum, m) => sum + m[key], 0) / k;
+  const delta = key => mean(probes.slice(-k), key) - mean(probes.slice(0, k), key);
+  return { k, wpmDelta: delta('probeWpm'), accDelta: delta('probeAcc') * 100 };
+}
+
+// Descriptive columns use observed samples. Only comparisons and ranking use the weighted model.
+export function tableRows(isLetter, agg, imp, minN, trends, layout) {
+  const raw = isLetter ? agg.letters : agg.bigrams;
+  const model = isLetter ? imp.letters : imp.bigrams;
+  const rows = [];
+  for (const [key, stat] of Object.entries(raw)) {
+    if (stat.n < minN || (isLetter ? !/^[a-z]$/.test(key) : key.length !== 2)) continue;
+    const item = model[key];
+    const trend = trends.get(key);
+    rows.push({
+      key, n: stat.n,
+      lat: stat.latN ? stat.latSum / stat.latN : null,
+      wordStart: stat.sLatN >= 3 ? stat.sLatSum / stat.sLatN : null,
+      y: 100 * stat.err / stat.n,
+      x: item?.latN > 0 && Number.isFinite(item.exLatSigned) ? item.exLatSigned : null,
+      impact: item?.impact ?? 0,
+      cat: isLetter ? null : item?.cat ?? bigramCategory(key[0], key[1], layout),
+      trend: trend?.change ?? null,
+      deltaMs: trend?.deltaMs,
+    });
+  }
+  return rows;
 }
 
 export class StatsView {
@@ -104,6 +138,7 @@ export class StatsView {
       getSummaries,
       getSettings,
       getActiveFocus,
+      getGlobalImpact,
       isDemoMode,
       onUpdateSettings,
       onTogglePin,
@@ -118,6 +153,8 @@ export class StatsView {
     }
   ) {
     this.root = rootEl;
+    this.getGlobalImpact = getGlobalImpact;
+    this.recordRowHeight = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--record-row-h'));
     this.getSessions = getSessions;
     this.getSummaries = getSummaries;
     this.getSettings = getSettings;
@@ -377,6 +414,7 @@ export class StatsView {
         sessions: filtered,
         summaries,
         basis: settings.basis,
+        targetAcc: settings.targetAcc,
         state: this.trendState,
         onBasisChange: (nextBasis) => {
           this.onUpdateSettings({ basis: nextBasis });
@@ -418,13 +456,6 @@ export class StatsView {
   }
 
   _renderOverview(container, sessions, summaries, agg, imp, detailSnapshot) {
-    const getSumLat = (sum) => {
-      if (!sum) return 0;
-      if (sum.inLat != null && Number.isFinite(sum.inLat)) return sum.inLat;
-      if (sum.meanLat != null && Number.isFinite(sum.meanLat)) return sum.meanLat;
-      return 0;
-    };
-
     let wpmSum = 0;
     let wpmCount = 0;
     let bestWpm = 0;
@@ -432,10 +463,6 @@ export class StatsView {
     let totalFirstTryOk = 0;
     let totalDurMs = 0;
     let totalHes = 0;
-    let latSum = 0;
-    let latCount = 0;
-    let startDeltaSum = 0;
-    let startDeltaCount = 0;
     let iqrSum = 0;
     let iqrCount = 0;
 
@@ -460,15 +487,6 @@ export class StatsView {
           totalFirstTryOk += sum.acc * nKeys;
         }
       }
-      const latVal = getSumLat(sum);
-      if (latVal > 0) {
-        latSum += latVal;
-        latCount++;
-      }
-      if (sum.startLat != null && sum.inLat != null && Number.isFinite(sum.startLat - sum.inLat)) {
-        startDeltaSum += sum.startLat - sum.inLat;
-        startDeltaCount++;
-      }
       if (sum.rhythmIqr > 0 && Number.isFinite(sum.rhythmIqr)) {
         iqrSum += sum.rhythmIqr;
         iqrCount++;
@@ -478,13 +496,16 @@ export class StatsView {
     const n = sessions.length;
     const avgWpm = wpmCount ? wpmSum / wpmCount : 0;
     const avgAcc = totalKeystrokes > 0 ? (totalFirstTryOk / totalKeystrokes) * 100 : 0;
-    const avgLat = latCount ? latSum / latCount : 0;
     const avgIqrPct = iqrCount ? Math.round((iqrSum / iqrCount) * 100) : 0;
-    const targetAcc = this.getSettings().target || 96;
-    const accOk = avgAcc >= targetAcc - 0.05;
+    const targetAcc = this.getSettings().targetAcc;
+    const accOk = isAccOk(avgAcc / 100, targetAcc);
     const totalMin = Math.max(1, Math.round(totalDurMs / 60000));
     const avgHes = n ? (totalHes / n).toFixed(1) : '0.0';
-    const avgStartDelta = startDeltaCount ? Math.max(0, Math.round(startDeltaSum / startDeltaCount)) : 0;
+    const meanLatText = agg && agg.meanLat > 0 ? `${Math.round(agg.meanLat)} ms` : '\u2014';
+    const startDeltaText =
+      agg && agg.startLat > 0 && agg.meanLat > 0
+        ? t('overview.word_start_delta', { ms: Math.max(0, Math.round(agg.startLat - agg.meanLat)) })
+        : '';
 
     // Single white card with 5 KPIs matching Desktop Overview (value on top, label + subtitle below)
     const kpiBox = document.createElement('div');
@@ -514,55 +535,17 @@ export class StatsView {
     addKpi(t('overview.avg_acc'), `${avgAcc.toFixed(1)}%`, t('overview.target_acc', { pct: targetAcc }), accOk ? 'good' : '');
     addKpi(t('overview.sessions'), String(n), t('overview.total_min', { min: totalMin }));
     addKpi(t('overview.rhythm_iqr'), iqrCount ? `${avgIqrPct}%` : '\u2014', t('overview.avg_hes', { n: avgHes }));
-    addKpi(t('overview.inword_lat'), `${Math.round(avgLat)} ms`, startDeltaCount ? t('overview.word_start_delta', { ms: avgStartDelta }) : '');
+    addKpi(t('overview.inword_lat'), meanLatText, startDeltaText);
     kpiBox.appendChild(kpiRow);
     container.appendChild(kpiBox);
 
-    // Recent vs Earlier Progress card
-    if (sessions.length >= 2) {
-      const half = Math.floor(sessions.length / 2);
-      const earlier = sessions.slice(0, half);
-      const recent = sessions.slice(half);
-      const avgOf = (list, fn) => {
-        let s = 0;
-        let c = 0;
-        for (const item of list) {
-          const sum = summaries.get(item.id);
-          if (!sum) continue;
-          const v = fn(sum);
-          if (Number.isFinite(v)) {
-            s += v;
-            c++;
-          }
-        }
-        return c ? s / c : 0;
-      };
-      const weightedAccOf = (list) => {
-        let ok = 0;
-        let tot = 0;
-        for (const item of list) {
-          const sum = summaries.get(item.id);
-          if (!sum || !Number.isFinite(sum.acc)) continue;
-          const k = Number.isFinite(sum.keys) && sum.keys > 0
-            ? sum.keys
-            : Array.isArray(item.events)
-              ? item.events.filter((e) => e && e.ft && !e.bs).length
-              : 0;
-          if (k > 0) {
-            ok += sum.acc * k;
-            tot += k;
-          }
-        }
-        return tot > 0 ? ok / tot : 0;
-      };
-      const wpmDelta = avgOf(recent, (s) => s.wpm) - avgOf(earlier, (s) => s.wpm);
-      const accDelta = (weightedAccOf(recent) - weightedAccOf(earlier)) * 100;
-      const latDelta = avgOf(recent, getSumLat) - avgOf(earlier, getSumLat);
-
+    const progress = probeProgress(sessions, summaries);
+    if (progress) {
+      const { k, wpmDelta, accDelta } = progress;
       const progBox = document.createElement('div');
       progBox.className = 'box';
       const h = document.createElement('h4');
-      h.textContent = t('overview.progress');
+      h.textContent = t('overview.probe_window', { k });
       progBox.appendChild(h);
 
       const row = document.createElement('div');
@@ -585,8 +568,7 @@ export class StatsView {
       };
 
       row.appendChild(makeDelta(t('metric.wpm'), wpmDelta, '', true));
-      row.appendChild(makeDelta(t('metric.acc'), accDelta, '%', true));
-      row.appendChild(makeDelta(t('overview.inword_lat'), latDelta, 'ms', false));
+      row.appendChild(makeDelta(t('metric.acc'), accDelta, t('overview.points'), true));
       progBox.appendChild(row);
       container.appendChild(progBox);
     }
@@ -600,6 +582,13 @@ export class StatsView {
 
     const fGrid = document.createElement('div');
     fGrid.className = 'focus-status-grid';
+    const history = this.getSessions();
+    const globalImpact = this.getGlobalImpact?.() ?? computeImpact(history);
+    const globalSnapshot = { sessions: history, impact: globalImpact };
+    const focusMaps = {
+      letter: computeFocusStatus('letter', history, globalImpact),
+      bigram: computeFocusStatus('bigram', history, globalImpact),
+    };
 
     for (const mode of ['letter', 'bigram']) {
       const isLetter = mode === 'letter';
@@ -610,61 +599,60 @@ export class StatsView {
       colTitle.textContent = isLetter ? t('stats.tab.letters') : t('stats.tab.bigrams');
       col.appendChild(colTitle);
 
-      const statusMap = computeFocusStatus(mode, sessions, imp);
-      const activeKeys = [];
-      const doneKeys = [];
-      const restKeys = [];
-      for (const st of Object.values(statusMap || {})) {
-        if (st.status === 'active') activeKeys.push(st.key);
-        else if (st.status === 'done') doneKeys.push(st.key);
-        else if (st.status === 'rest') restKeys.push(st.key);
-      }
-
-      const addStatusRow = (labelKey, keys, isActiveRow) => {
-        const r = document.createElement('div');
-        r.className = 'focus-status-row';
-        const lbl = document.createElement('span');
-        lbl.className = 'focus-status-lbl';
-        lbl.textContent = t(labelKey);
-        r.appendChild(lbl);
-        if (!keys.length) {
-          const none = document.createElement('span');
-          none.className = 'sub';
-          none.textContent = t('result.none_short');
-          r.appendChild(none);
-        } else {
-          for (const k of keys.slice(0, 6)) {
-            const chip = document.createElement('button');
-            chip.type = 'button';
-            chip.className = `focus-chip${isActiveRow ? ' on' : ''}`;
-            chip.textContent = k;
-            chip.addEventListener('click', () => this.onOpenDetail(isLetter, k, detailSnapshot));
-            r.appendChild(chip);
-          }
-        }
-        col.appendChild(r);
-      };
-
-      if (!activeKeys.length && !doneKeys.length && !restKeys.length) {
+      const items = Object.values(focusMaps[mode]);
+      if (!items.length) {
         const empty = document.createElement('div');
         empty.className = 'sub';
         empty.textContent = t('overview.focus_none');
         col.appendChild(empty);
       } else {
-        addStatusRow('overview.focus_active', activeKeys, true);
-        addStatusRow('overview.focus_mastered', doneKeys, false);
-        addStatusRow('overview.focus_resting', restKeys, false);
+        for (const state of ['active', 'done', 'rest', 'past']) {
+          const row = document.createElement('div');
+          row.className = 'focus-status-row';
+          const lbl = document.createElement('span');
+          lbl.className = 'focus-status-lbl';
+          lbl.textContent = t(`focus.${state}`);
+          row.appendChild(lbl);
+          const group = items.filter(st => st.status === state);
+          if (!group.length) row.appendChild(document.createTextNode('—'));
+          for (const st of group.slice(0, 6)) {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = state === 'active' ? 'focus-chip on' : 'focus-chip';
+            const before = st.startExcess == null ? '' : Math.round(st.startExcess) + ' → ';
+            chip.textContent = st.key + ' ' + before + Math.round(st.excess) + ' ms';
+            chip.addEventListener('click', () => this.onOpenDetail(isLetter, st.key, globalSnapshot));
+            row.appendChild(chip);
+          }
+          col.appendChild(row);
+        }
       }
       fGrid.appendChild(col);
     }
     focusBox.appendChild(fGrid);
     container.appendChild(focusBox);
 
-    // 3-column Top Bottlenecks: Letters | Bigrams | Error kinds
+    // 3-column Top Bottlenecks: Letters | Bigrams | Error kinds (Top 5 + status pill + quick jump)
     const grid = document.createElement('div');
     grid.className = 'ov-three';
 
-    const buildTopBox = (titleKey, isLetter, map, rawMap) => {
+    const appendJumpFooter = (box, labelKey, targetTab) => {
+      const foot = document.createElement('div');
+      foot.className = 'ov-col-foot';
+      const lnk = document.createElement('button');
+      lnk.type = 'button';
+      lnk.className = 'ov-jump-lnk';
+      lnk.dataset.jumpTab = targetTab;
+      lnk.textContent = t(labelKey);
+      lnk.addEventListener('click', () => {
+        this.onUpdateSettings({ statsTab: targetTab });
+        this.render();
+      });
+      foot.appendChild(lnk);
+      box.appendChild(foot);
+    };
+
+    const buildTopBox = (titleKey, isLetter, map, rawMap, focusMap, jumpKey, targetTab) => {
       const box = document.createElement('div');
       box.className = 'box';
       const h = document.createElement('h4');
@@ -675,13 +663,14 @@ export class StatsView {
         .map(([key, item]) => ({ key, ...item }))
         .filter((x) => x.impact > 0)
         .sort((a, b) => b.impact - a.impact)
-        .slice(0, 6);
+        .slice(0, 5);
 
       if (!ranked.length) {
         const empty = document.createElement('div');
         empty.className = 'sub';
         empty.textContent = t('detail.no_data');
         box.appendChild(empty);
+        appendJumpFooter(box, jumpKey, targetTab);
         return box;
       }
 
@@ -697,6 +686,14 @@ export class StatsView {
         chip.className = 'focus-chip';
         chip.textContent = item.key;
         tdKey.appendChild(chip);
+
+        const st = focusMap && focusMap[item.key];
+        if (st && st.status) {
+          const pill = document.createElement('span');
+          pill.className = `ov-status-pill ${st.status}`;
+          pill.textContent = t(`focus.${st.status}`);
+          tdKey.appendChild(pill);
+        }
 
         const raw = rawMap && rawMap[item.key];
         const errRate =
@@ -726,6 +723,7 @@ export class StatsView {
         tbl.appendChild(tr);
       }
       box.appendChild(tbl);
+      appendJumpFooter(box, jumpKey, targetTab);
       return box;
     };
 
@@ -741,13 +739,14 @@ export class StatsView {
       const sorted = ERROR_KINDS.map((k) => ({ kind: k, count: kinds[k] || 0 }))
         .filter((x) => x.count > 0)
         .sort((a, b) => b.count - a.count)
-        .slice(0, 6);
+        .slice(0, 5);
 
       if (!sorted.length || !totalErrs) {
         const empty = document.createElement('div');
         empty.className = 'sub';
         empty.textContent = t('detail.no_data');
         box.appendChild(empty);
+        appendJumpFooter(box, 'overview.all_errors', 'errors');
         return box;
       }
 
@@ -766,30 +765,36 @@ export class StatsView {
         tbl.appendChild(tr);
       }
       box.appendChild(tbl);
+      appendJumpFooter(box, 'overview.all_errors', 'errors');
       return box;
     };
 
-    grid.appendChild(buildTopBox('overview.weakest_letters', true, imp.letters, agg.letters));
-    grid.appendChild(buildTopBox('overview.weakest_bigrams', false, imp.bigrams, agg.bigrams));
+    grid.appendChild(
+      buildTopBox('overview.weakest_letters', true, imp.letters, agg.letters, focusMaps.letter, 'overview.all_letters', 'letters')
+    );
+    grid.appendChild(
+      buildTopBox('overview.weakest_bigrams', false, imp.bigrams, agg.bigrams, focusMaps.bigram, 'overview.all_bigrams', 'bigrams')
+    );
     grid.appendChild(buildTopErrorsBox());
     container.appendChild(grid);
   }
 
   _computeTrendMap(sessions, isLetter) {
     const map = new Map();
-    if (!sessions || sessions.length < 4) return map;
-    const half = Math.floor(sessions.length / 2);
-    const earlyAgg = aggregate(sessions.slice(0, half));
-    const recentAgg = aggregate(sessions.slice(half));
+    const eligible = sessions.filter(isAdaptiveSession);
+    if (eligible.length < 8) return map;
+    const earlyAgg = aggregate(eligible.slice(0, -5));
+    const recentAgg = aggregate(eligible.slice(-5));
     const eSrc = isLetter ? earlyAgg.letters : earlyAgg.bigrams;
     const rSrc = isLetter ? recentAgg.letters : recentAgg.bigrams;
     for (const [k, rItem] of Object.entries(rSrc || {})) {
       const eItem = eSrc && eSrc[k];
-      if (!eItem || !eItem.latN || !rItem.latN || eItem.latN < 2 || rItem.latN < 2) continue;
-      const eAvg = eItem.latSum / eItem.latN;
-      const rAvg = rItem.latSum / rItem.latN;
-      if (Number.isFinite(eAvg) && Number.isFinite(rAvg)) {
-        map.set(k, rAvg - eAvg);
+      if (!eItem || eItem.latN < 8 || rItem.latN < 5) continue;
+      const earlier = eItem.latSum / eItem.latN;
+      const recent = rItem.latSum / rItem.latN;
+      const change = recent / earlier - 1;
+      if (earlier > 0 && Number.isFinite(change) && Math.abs(change) >= 0.05) {
+        map.set(k, { change, deltaMs: recent - earlier });
       }
     }
     return map;
@@ -797,39 +802,9 @@ export class StatsView {
 
   _renderScatterAndTable(container, isLetter, sessions, agg, imp, manualList, minN, detailSnapshot) {
     const mode = isLetter ? 'letter' : 'bigram';
-    const impMap = isLetter ? imp.letters : imp.bigrams;
-    const aggMap = isLetter ? agg.letters : agg.bigrams;
     const activeFocusList = this.getActiveFocus(mode) || [];
     const trendMap = this._computeTrendMap(sessions, isLetter);
-
-    const allItems = Object.entries(impMap || {})
-      .map(([key, item]) => {
-        const raw = aggMap[key];
-        const n = raw ? raw.n : Math.round(item.n || 0);
-        const latN = raw ? raw.latN || 0 : item.lat != null ? n : 0;
-        const errRate =
-          raw && raw.n > 0
-            ? raw.err / raw.n
-            : item.n > 0 && Number.isFinite(item.err)
-              ? item.err / item.n
-              : 0;
-        const hasSignedLat = latN > 0 && item.exLatSigned != null && Number.isFinite(item.exLatSigned);
-        const wordStart = raw && raw.sLatN > 0 ? raw.sLatSum / raw.sLatN : null;
-        return {
-          key,
-          x: hasSignedLat ? item.exLatSigned : null,
-          y: Number.isFinite(errRate) ? errRate * 100 : 0,
-          impact: Number.isFinite(item.impact) ? item.impact : 0,
-          n,
-          latN,
-          lat: item.lat != null && Number.isFinite(item.lat) ? item.lat : null,
-          wordStart,
-          cat: !isLetter && item.cat ? item.cat : null,
-          trend: trendMap.has(key) ? trendMap.get(key) : null,
-        };
-      })
-      .filter((x) => x.n >= minN)
-      .sort((a, b) => b.impact - a.impact);
+    const allItems = tableRows(isLetter, agg, imp, minN, trendMap, this.getSettings().layout);
 
     // Scatter points strictly require valid latency samples (exLatSigned != null)
     const scatterItems = allItems.filter((x) => x.x != null);
@@ -876,7 +851,7 @@ export class StatsView {
       maxVisible: isLetter ? Infinity : BIGRAM_SCATTER_TOP,
       manualList,
       activeFocusList,
-      maxPins: isLetter ? 3 : 4,
+      maxPins: MAX_MANUAL_FOCUS,
       headerExtraEl,
       onTogglePin: (key) => {
         this.onTogglePin(mode, key);
@@ -907,7 +882,7 @@ export class StatsView {
     });
 
     const maxLat = Math.max(1, ...allItems.map((x) => x.lat || 0));
-    const maxErr = Math.max(1, ...allItems.map((x) => x.y || 0));
+    const maxErr = Math.max(...allItems.map(x => x.y)) || 1;
     const maxImp = Math.max(1, ...allItems.map((x) => x.impact || 0));
 
     const tblBox = document.createElement('div');
@@ -918,15 +893,14 @@ export class StatsView {
     tbl.className = 'tbl';
 
     const columns = [
-      { id: 'key', label: isLetter ? t('mode.letter') : t('mode.bigram'), sortable: true },
-      { id: 'n', label: t('metric.samples'), sortable: true },
+      { id: 'key', label: isLetter ? t('mode.letter') : t('col.bigram'), sortable: true },
+      ...(!isLetter ? [{ id: 'cat', label: t('col.type'), sortable: true }] : []),
+      { id: 'n', label: isLetter ? t('metric.samples') : t('col.count'), sortable: true },
       { id: 'lat', label: t('overview.inword_lat'), sortable: true },
-      { id: 'x', label: t('metric.excess_lat'), sortable: true },
+      { id: 'x', label: isLetter ? t('metric.excess_lat') : t('col.vs_cat'), sortable: true },
       { id: 'y', label: t('metric.err_rate'), sortable: true },
-      isLetter
-        ? { id: 'wordStart', label: t('col.word_start'), sortable: true }
-        : { id: 'cat', label: t('col.category'), sortable: true },
-      { id: 'impact', label: t('metric.impact'), sortable: true },
+      ...(isLetter ? [{ id: 'wordStart', label: t('col.word_start'), sortable: true }] : []),
+      { id: 'impact', label: isLetter ? t('metric.impact') : t('col.sec_per_1k'), sortable: true },
       { id: 'trend', label: t('col.trend'), sortable: true },
       { id: 'focus', label: t('col.focus_btn'), sortable: false },
     ];
@@ -975,7 +949,14 @@ export class StatsView {
       tdKey.appendChild(chip);
       tr.appendChild(tdKey);
 
-      // 2. Count
+      if (!isLetter) {
+        const category = document.createElement('td');
+        category.className = 'sub';
+        category.textContent = t(`cat.${item.cat}`);
+        tr.appendChild(category);
+      }
+
+      // Count
       const tdN = document.createElement('td');
       tdN.className = 'tnum';
       tdN.textContent = String(item.n);
@@ -1008,16 +989,12 @@ export class StatsView {
       tdErr.appendChild(makeInlineBarCell(`${item.y.toFixed(1)}%`, item.y / maxErr));
       tr.appendChild(tdErr);
 
-      // 6. Word start (letters) / Category (bigrams)
-      const tdCol6 = document.createElement('td');
       if (isLetter) {
-        tdCol6.className = 'tnum sub';
-        tdCol6.textContent = item.wordStart != null ? `${Math.round(item.wordStart)}ms` : '\u2014';
-      } else {
-        tdCol6.className = 'sub';
-        tdCol6.textContent = item.cat ? t(`cat.${item.cat}`) : '\u2014';
+        const wordStart = document.createElement('td');
+        wordStart.className = 'tnum sub';
+        wordStart.textContent = item.wordStart != null ? Math.round(item.wordStart) + 'ms' : '—';
+        tr.appendChild(wordStart);
       }
-      tr.appendChild(tdCol6);
 
       // 7. Time lost / 1k + inline bar
       const tdImp = document.createElement('td');
@@ -1029,10 +1006,12 @@ export class StatsView {
       // 8. Trend
       const tdTrend = document.createElement('td');
       tdTrend.className = 'tnum';
-      if (item.trend != null && Math.abs(item.trend) >= 2) {
+      if (item.trend != null) {
         const improved = item.trend < 0;
         tdTrend.classList.add(improved ? 'good' : 'bad');
-        tdTrend.textContent = `${improved ? '\u2193' : '\u2191'} ${improved ? '' : '+'}${Math.round(item.trend)}ms`;
+        const n = Math.round(Math.abs(item.trend) * 100);
+        tdTrend.textContent = improved ? t('col.faster', { n }) : t('col.slower', { n });
+        tdTrend.title = (item.deltaMs >= 0 ? '+' : '') + Math.round(item.deltaMs) + ' ms';
       } else {
         tdTrend.className = 'sub';
         tdTrend.textContent = '\u2014';
@@ -1108,11 +1087,13 @@ export class StatsView {
       .filter((x) => x.count > 0)
       .sort((a, b) => b.count - a.count);
 
-    // Single-row 4-column grid: Error type | bar | count · pct% | concise tip
+    // Single-row 4-column grid: Error type | bar | count · pct% | concise tip (hover shows concrete examples)
+    const errLang = getLang();
     for (const item of sortedKinds) {
       const pct = (item.count / totalErrs) * 100;
       const row = document.createElement('div');
       row.className = 'err-grid-row';
+      row.dataset.errKind = item.kind;
 
       const name = document.createElement('strong');
       name.textContent = t(`err.${item.kind}`);
@@ -1132,6 +1113,25 @@ export class StatsView {
       tip.className = 'err-grid-tip';
       tip.textContent = t(`err.tip.${item.kind}`);
       tip.title = tip.textContent;
+
+      const examples = (agg.errorExamples && agg.errorExamples[item.kind]) || [];
+      if (examples.length && this.showTip) {
+        const exText = examples
+          .slice(0, 6)
+          .map((ex) => {
+            if (ex && ex.target != null && ex.typed != null) {
+              const pair = `${visibleChar(ex.target, errLang)}\u2192${visibleChar(ex.typed, errLang)}`;
+              return ex.word ? `${ex.word} (${pair})` : pair;
+            }
+            return ex?.text || '';
+          })
+          .filter(Boolean)
+          .join(' \u00b7 ');
+        const hoverTip = `${t('errors.examples_prefix')} ${exText}`;
+        row.addEventListener('mouseenter', (ev) => this.showTip(ev, hoverTip));
+        row.addEventListener('mousemove', (ev) => this.showTip(ev, hoverTip));
+        row.addEventListener('mouseleave', () => this.hideTip?.());
+      }
 
       row.appendChild(name);
       row.appendChild(track);
@@ -1177,6 +1177,18 @@ export class StatsView {
         .map(([k]) => k);
 
       if (topRows.length && topCols.length) {
+        const topColSet = new Set(topCols);
+        const otherByRow = new Map();
+        for (const rk of topRows) {
+          let otherSum = 0;
+          for (const c of allConfs) {
+            if (c.expected === rk && !topColSet.has(c.typed)) {
+              otherSum += c.count;
+            }
+          }
+          otherByRow.set(rk, otherSum);
+        }
+
         const mBox = document.createElement('div');
         mBox.className = 'box';
         const mh = document.createElement('h4');
@@ -1204,6 +1216,10 @@ export class StatsView {
           th.textContent = visibleChar(col, lang);
           htr.appendChild(th);
         }
+        const otherTh = document.createElement('th');
+        otherTh.className = 'cm-other';
+        otherTh.textContent = t('errors.other_col');
+        htr.appendChild(otherTh);
         thead.appendChild(htr);
         tbl.appendChild(thead);
 
@@ -1229,7 +1245,7 @@ export class StatsView {
             const cnt = cellMap.get(`${rk}\u0000${ck}`) || 0;
             if (cnt > 0) {
               const alpha = Math.min(0.55, 0.12 + (cnt / maxCell) * 0.43);
-              td.style.background = `rgba(217, 79, 61, ${alpha.toFixed(2)})`;
+              td.style.background = `color-mix(in srgb, var(--err) ${(alpha * 100).toFixed(1)}%, var(--card))`;
               td.classList.add('has-val');
               td.textContent = String(cnt);
             } else {
@@ -1238,6 +1254,21 @@ export class StatsView {
             }
             tr.appendChild(td);
           }
+
+          const otherTd = document.createElement('td');
+          otherTd.className = 'tnum cm-other';
+          const otherCnt = otherByRow.get(rk) || 0;
+          if (otherCnt > 0) {
+            const alpha = Math.min(0.55, 0.12 + (otherCnt / maxCell) * 0.43);
+            otherTd.style.background = `color-mix(in srgb, var(--err) ${(alpha * 100).toFixed(1)}%, var(--card))`;
+            otherTd.classList.add('has-val');
+            otherTd.textContent = String(otherCnt);
+          } else {
+            otherTd.textContent = '\u00b7';
+            otherTd.classList.add('empty-cell');
+          }
+          tr.appendChild(otherTd);
+
           tbody.appendChild(tr);
         }
         tbl.appendChild(tbody);
@@ -1252,8 +1283,25 @@ export class StatsView {
       ch.textContent = t('detail.common_errors');
       cBox.appendChild(ch);
 
+      const layoutId = this.getSettings().layout || 'qwerty';
       const cTbl = document.createElement('table');
       cTbl.className = 'tbl';
+      const cHead = document.createElement('thead');
+      const cHtr = document.createElement('tr');
+      for (const [label, align] of [
+        [t('errors.matrix_axis'), 'left'],
+        [t('col.relation'), 'left'],
+        [t('col.count'), 'right'],
+      ]) {
+        const th = document.createElement('th');
+        th.textContent = label;
+        if (align === 'right') th.style.textAlign = 'right';
+        cHtr.appendChild(th);
+      }
+      cHead.appendChild(cHtr);
+      cTbl.appendChild(cHead);
+
+      const cBody = document.createElement('tbody');
       for (const c of allConfs.slice(0, 14)) {
         const tr = document.createElement('tr');
         const clickable = c.expected && c.expected.length === 1 && /^[a-z]$/.test(c.expected);
@@ -1263,14 +1311,23 @@ export class StatsView {
         }
         const tdPair = document.createElement('td');
         tdPair.textContent = `${visibleChar(c.expected, lang)} \u2192 ${visibleChar(c.typed, lang)}`;
+
+        const rel = relationKind(c.expected, c.typed, agg.confMeta && agg.confMeta[c.pair], layoutId);
+        const relBase = rel && rel.primary ? t(`rel.${rel.primary}`) : t('rel.other');
+        const tdRel = document.createElement('td');
+        tdRel.className = 'sub';
+        tdRel.textContent = rel && rel.aheadHeavy ? `${relBase} \u00b7 ${t('rel.ahead_heavy')}` : relBase;
+
         const tdCnt = document.createElement('td');
         tdCnt.className = 'tnum sub';
         tdCnt.style.textAlign = 'right';
         tdCnt.textContent = String(c.count);
         tr.appendChild(tdPair);
+        tr.appendChild(tdRel);
         tr.appendChild(tdCnt);
-        cTbl.appendChild(tr);
+        cBody.appendChild(tr);
       }
+      cTbl.appendChild(cBody);
       cBox.appendChild(cTbl);
       lowerGrid.appendChild(cBox);
       container.appendChild(lowerGrid);
@@ -1454,8 +1511,8 @@ export class StatsView {
       const total = list.length;
       const scrollTop = vscroll.scrollTop || 0;
       const viewH = vscroll.clientHeight || 420;
-      const startIdx = Math.max(0, Math.floor(scrollTop / RECORD_ROW_H) - RECORD_OVERSCAN);
-      const endIdx = Math.min(total, Math.ceil((scrollTop + viewH) / RECORD_ROW_H) + RECORD_OVERSCAN);
+      const startIdx = Math.max(0, Math.floor(scrollTop / this.recordRowHeight) - RECORD_OVERSCAN);
+      const endIdx = Math.min(total, Math.ceil((scrollTop + viewH) / this.recordRowHeight) + RECORD_OVERSCAN);
 
       const frag = document.createDocumentFragment();
       if (startIdx > 0) {
@@ -1463,7 +1520,7 @@ export class StatsView {
         topTr.className = 'rec-spacer';
         const topTd = document.createElement('td');
         topTd.colSpan = 7;
-        topTd.style.height = `${startIdx * RECORD_ROW_H}px`;
+        topTd.style.height = `${startIdx * this.recordRowHeight}px`;
         topTr.appendChild(topTd);
         frag.appendChild(topTr);
       }
@@ -1535,7 +1592,7 @@ export class StatsView {
         botTr.className = 'rec-spacer';
         const botTd = document.createElement('td');
         botTd.colSpan = 7;
-        botTd.style.height = `${(total - endIdx) * RECORD_ROW_H}px`;
+        botTd.style.height = `${(total - endIdx) * this.recordRowHeight}px`;
         botTr.appendChild(botTd);
         frag.appendChild(botTr);
       }

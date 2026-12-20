@@ -346,7 +346,7 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
   const QFontMetricsF fm(small);
   const QColor series = pal.series;
   const QColor seriesSoft = pal.seriesSoft;
-  const QColor grid = pal.dark ? QColor(QStringLiteral("#2f3036")) : QColor(QStringLiteral("#e6e6ea"));
+  const QColor grid = pal.trendGrid;
   const QColor axis = pal.axis;
   const QColor good = pal.ok;
   const QColor halo = pal.surface;

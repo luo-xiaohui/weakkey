@@ -195,6 +195,13 @@ LiveMetrics TypingController::liveMetrics() const {
   return metrics;
 }
 
+double TypingController::paceVisualPosition() const {
+  if (!hasStart_ || !record_.pace) return 0.0;
+  const auto now = state_ == SessionState::Done ? doneAt_ : nowFn_();
+  const double pending = std::clamp(milliseconds(now - lastEventTime_), 0.0, kLatencyCapMs);
+  return std::min(static_cast<double>(record_.text.size()), (activeMs_ + pending) * *record_.pace * 5.0 / 60000.0);
+}
+
 int TypingController::paceTargetPos() const {
   if (!hasStart_ || !record_.pace) return 0;
   const auto now = state_ == SessionState::Done ? doneAt_ : nowFn_();

@@ -4,6 +4,7 @@
 
 #include <QString>
 #include <QWidget>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -16,7 +17,7 @@ class TypingCanvasWidget : public QWidget {
   Q_OBJECT
 
  public:
-  explicit TypingCanvasWidget(QWidget* parent = nullptr);
+  explicit TypingCanvasWidget(std::function<double()> pacePosition, QWidget* parent);
 
   void setSessionData(const std::string& text,
                       const std::string& parts,
@@ -26,9 +27,10 @@ class TypingCanvasWidget : public QWidget {
   void updateProgress(int cursorPos,
                       const std::vector<std::optional<bool>>& firstTryMarks,
                       bool lastKeyWrong,
-                      int paceTargetPos,
+                      const QString& wrongCharHint,
                       bool paceEnabled,
                       bool running);
+  const QString& wrongCharHint() const { return wrongCharHint_; }
   void setHighlightFocus(bool enabled);
   void setLookaheadEnabled(bool enabled);
   void setCapsLockWarning(bool active);
@@ -64,7 +66,9 @@ class TypingCanvasWidget : public QWidget {
 
   int cursorPos_ = 0;
   bool lastKeyWrong_ = false;
-  int paceTargetPos_ = 0;
+  QString wrongCharHint_;
+  std::function<double()> pacePosition_;
+  double visualPace_ = 0.0;
   bool paceEnabled_ = false;
   bool running_ = false;
   bool capsWarning_ = false;
@@ -76,8 +80,6 @@ class TypingCanvasWidget : public QWidget {
   double targetScrollY_ = 0.0;
   double smoothCaretX_ = 0.0;
   double smoothCaretY_ = 0.0;
-  double smoothPaceX_ = 0.0;
-  double smoothPaceY_ = 0.0;
   bool caretInitialized_ = false;
   double shakeOffset_ = 0.0;
   int shakeTicks_ = 0;

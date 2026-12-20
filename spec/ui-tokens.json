@@ -59,7 +59,10 @@
     "tooltipBg": "#1d1d1f",
     "tooltipText": "#ffffff",
     "sel": "#fff6ec",
-    "shadow": "0 10px 30px rgba(0, 0, 0, 0.12)"
+    "shadow": "0 10px 30px rgba(0, 0, 0, 0.12)",
+    "typingDone": "#a8a8ae",
+    "navSelected": "#ffffff",
+    "trendGrid": "#e6e6ea"
   },
   "dark": {
     "bg": "#161719",
@@ -103,6 +106,9 @@
     "tooltipBg": "#ececee",
     "tooltipText": "#1a1a1a",
     "sel": "#33291d",
-    "shadow": "0 12px 32px rgba(0, 0, 0, 0.45)"
+    "shadow": "0 12px 32px rgba(0, 0, 0, 0.45)",
+    "typingDone": "#7a7b80",
+    "navSelected": "#3a3b40",
+    "trendGrid": "#2f3036"
   }
 }

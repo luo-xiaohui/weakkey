@@ -8,6 +8,7 @@ import {
   aggregate,
   computeImpact,
   computeSummary,
+  roundStats,
 } from '../core/metrics_engine.js';
 import { computeAutoPace, rankImpact, selectAutoFocus } from '../core/adaptive_engine.js';
 import {
@@ -38,8 +39,9 @@ export class WeakKeyApp {
     this.demoMode = false;
     this.demoSessions = [];
     this.realSettingsSnapshot = null;
+    this.realCustomSnapshot = null;
     this.currentSessionOrigin = 'real';
-    this.currentCustomSaveHistory = false;
+    this.customSession = null;
 
     this.summaries = new Map();
     this.aggCache = null;
@@ -57,11 +59,14 @@ export class WeakKeyApp {
       legendEl: this.dom.kbdLegend,
       legendLabelEl: this.dom.kbdLegendLabel,
       legendHighEl: this.dom.kbdLegendHigh,
+      showTip: (ev, text) => this._showTip(ev, text),
+      hideTip: () => this._hideTip(),
     });
 
     this.detailDialog = new DetailDialog(this.dom.detailDialog, {
       getSessions: () => this.activeSessions(),
       getImpact: () => this.impactCache,
+      getLayout: () => this.settings.layout,
       getManualList: (mode) =>
         mode === 'letter' ? this.settings.manualLetter : this.settings.manualBigram,
       onTogglePin: (mode, key) => {
@@ -75,7 +80,7 @@ export class WeakKeyApp {
       getSummaries: () => this.summaries,
       getAggregate: () => this.aggCache,
       getImpact: () => this.impactCache,
-      getAppVersion: () => window.__WEAKKEY_VERSION__ || '2.0.2',
+      getAppVersion: () => window.__WEAKKEY_VERSION__ || '2.1.0',
       getPendingCount: () => this.repo.getPendingCount(),
       isDemoMode: () => this.demoMode,
       onImportAtomic: async (records) => {
@@ -134,6 +139,8 @@ export class WeakKeyApp {
       onRestart: () => this.restartCurrentSession(),
       onNext: () => this.startNewSession(),
       onDismissColdReveal: () => this._updateSettings({ coldRevealShown: true }),
+      onSaveCustom: (rec) => this._saveCustom(rec),
+      onEditCustom: () => this.customDialog.open(),
       onToggleSessionHeatmap: (rec) => this._updateSessionHeatmap(rec),
       showTip: (ev, text) => this._showTip(ev, text),
       hideTip: () => this._hideTip(),
@@ -143,6 +150,7 @@ export class WeakKeyApp {
       getSessions: () => this.activeSessions(),
       getSummaries: () => this.summaries,
       getSettings: () => this.settings,
+      getGlobalImpact: () => this.impactCache,
       getActiveFocus: (mode) => this._getActiveFocus(mode),
       isDemoMode: () => this.demoMode,
       onUpdateSettings: (patch) => this._updateSettings(patch),
@@ -262,6 +270,10 @@ export class WeakKeyApp {
     const focusSet = new Set(
       this.engine.record && this.engine.record.mode === 'letter' ? this.engine.record.focus || [] : []
     );
+    if (this.practiceView.sessionHeatmapOpen && this.engine.state === 'done') {
+      this._updateSessionHeatmap(this.engine.record);
+      return;
+    }
     this.keyboard.updateHeatmap(this.settings.heatMode, this.aggCache, focusSet);
   }
 
@@ -270,9 +282,8 @@ export class WeakKeyApp {
       this._updateKeyboardHeatmap();
       return;
     }
-    const mode = this.settings.heatMode === 'off' ? 'lat' : this.settings.heatMode;
     const focusSet = new Set(record.mode === 'letter' ? record.focus || [] : []);
-    this.keyboard.updateHeatmap(mode, aggregate([record]), focusSet);
+    this.keyboard.updateHeatmap('err', roundStats(record), focusSet, true);
   }
 
   _getActiveFocus(mode) {
@@ -357,11 +368,25 @@ export class WeakKeyApp {
     const menu = this.dom.dispMenu;
     menu.replaceChildren();
 
-    const addSwitch = (lblKey, checked, onToggle) => {
+    const addSwitch = (lblKey, checked, onToggle, descKey = null) => {
       const row = document.createElement('div');
       row.className = 'mrow';
-      const lbl = document.createElement('span');
-      lbl.textContent = t(lblKey);
+      if (descKey) {
+        const textWrap = document.createElement('div');
+        textWrap.className = 'mrow-text';
+        const lbl = document.createElement('span');
+        lbl.textContent = t(lblKey);
+        const sub = document.createElement('span');
+        sub.className = 'mrow-sub';
+        sub.textContent = t(descKey);
+        textWrap.appendChild(lbl);
+        textWrap.appendChild(sub);
+        row.appendChild(textWrap);
+      } else {
+        const lbl = document.createElement('span');
+        lbl.textContent = t(lblKey);
+        row.appendChild(lbl);
+      }
       const sw = document.createElement('button');
       sw.type = 'button';
       sw.className = `switch${checked ? ' on' : ''}`;
@@ -374,7 +399,6 @@ export class WeakKeyApp {
         onToggle(!checked);
         this._renderDisplayMenu();
       });
-      row.appendChild(lbl);
       row.appendChild(sw);
       menu.appendChild(row);
     };
@@ -407,8 +431,7 @@ export class WeakKeyApp {
     // 1. Highlight focus
     addSwitch('disp.highlight_focus', this.settings.highlightFocus, (next) => {
       this._updateSettings({ highlightFocus: next });
-      this.practiceView._buildTextCanvas();
-      this.practiceView.updateLive();
+      this.practiceView.refreshCanvas();
     });
 
     // 2. Lookahead
@@ -520,13 +543,8 @@ export class WeakKeyApp {
       this.settings.layout,
       (v) => {
         this._updateSettings({ layout: v });
-        this.keyboard.renderLayout(v);
-        this._updateKeyboardHeatmap();
-        if (this.engine.state === 'ready') {
-          this.startNewSession();
-        } else {
-          this.practiceView.setPendingChanges(true);
-        }
+        this._applyNextSettings();
+        if (this.view === 'stats') this.statsView.render();
       }
     );
 
@@ -582,6 +600,28 @@ export class WeakKeyApp {
       this._updateSettings({ focusFade: next });
       if (!next) this._setTypingFocusMode(false);
     });
+
+    // 10. Wrong typed char hint
+    addSwitch(
+      'disp.wrong_char_hint',
+      this.settings.wrongCharHint !== false,
+      (next) => {
+        this._updateSettings({ wrongCharHint: next });
+        this.practiceView.applyWrongCharHint(next);
+      },
+      'disp.wrong_char_hint_desc'
+    );
+
+    // Popover footer: shortcuts & version
+    const foot = document.createElement('div');
+    foot.className = 'mfoot';
+    const shortcuts = document.createElement('span');
+    shortcuts.textContent = t('disp.shortcuts_hint');
+    const verEl = document.createElement('span');
+    verEl.textContent = t('disp.version', { ver: (typeof window !== 'undefined' && window.__WEAKKEY_VERSION__) || '2.1.0' });
+    foot.appendChild(shortcuts);
+    foot.appendChild(verEl);
+    menu.appendChild(foot);
   }
 
   _onLanguageChanged() {
@@ -609,15 +649,29 @@ export class WeakKeyApp {
     this.dom.bDisp.setAttribute('aria-expanded', 'false');
     this._setTypingFocusMode(false);
     this._refreshChrome();
-    if (nextView === 'stats') {
-      this.statsView.render();
-    }
+    if (prevView !== nextView) this.practiceView.setVisible(nextView === 'practice');
+    if (nextView === 'stats') this.statsView.render();
+  }
+
+  _applyNextSettings() {
+    if (this.engine.state === 'running') this.practiceView.setPendingChanges(true);
+    else this.startNewSession();
+  }
+
+  _beginSession(gen, pace, layout = this.settings.layout, pending = false) {
+    this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
+    this.engine.startNewSession(gen, pace, layout);
+    if (this.keyboard.layoutId !== layout) this.keyboard.renderLayout(layout);
+    this._setTypingFocusMode(false);
+    this.practiceView.setPendingChanges(pending);
+    this.practiceView.renderSession();
   }
 
   startNewSession() {
     const mode = this.settings.mode;
     if (mode === 'custom') {
-      this.customDialog.open();
+      if (this.customSession) this._beginSession(this.customSession, null);
+      else this.customDialog.open();
       return;
     }
 
@@ -640,25 +694,16 @@ export class WeakKeyApp {
         ? computeAutoPace(mode, this.settings, sessions, this.summaries)
         : null;
 
-    this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
-    this.currentCustomSaveHistory = false;
-    this.engine.startNewSession(gen, paceWpm, this.settings.layout);
-    this._setTypingFocusMode(false);
-    this.practiceView.setPendingChanges(false);
-    this.practiceView.renderSession();
-    this._updateKeyboardHeatmap();
+    this._beginSession(gen, paceWpm);
   }
 
   startCustomSession(rawText, opts) {
     const gen = generateCustomSession(rawText, opts);
-    if (!gen.text) return;
-    this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
-    this.currentCustomSaveHistory = Boolean(opts && opts.saveHistory);
-    this.engine.startNewSession(gen, null, this.settings.layout);
-    this._setTypingFocusMode(false);
-    this.practiceView.setPendingChanges(false);
-    this.practiceView.renderSession();
-    this._updateKeyboardHeatmap();
+    if (gen.text.length < 10) return;
+    this.customSession = gen;
+    this._updateSettings({ mode: 'custom' });
+    this._refreshChrome();
+    this._applyNextSettings();
   }
 
   startDrillSession(sourceRecord, sourceSummary) {
@@ -669,13 +714,7 @@ export class WeakKeyApp {
       impact: this.impactCache,
       lang: getLang(),
     });
-    this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
-    this.currentCustomSaveHistory = false;
-    this.engine.startNewSession(gen, null, this.settings.layout);
-    this._setTypingFocusMode(false);
-    this.practiceView.setPendingChanges(false);
-    this.practiceView.renderSession();
-    this._updateKeyboardHeatmap();
+    this._beginSession(gen, null);
   }
 
   restartCurrentSession() {
@@ -683,17 +722,23 @@ export class WeakKeyApp {
       this.startNewSession();
       return;
     }
-    this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
-    const gen = this.engine.generated;
-    const pace =
-      this.settings.paceOn && gen.mode !== 'test' && gen.mode !== 'custom' && !gen.drill
-        ? computeAutoPace(gen.mode, this.settings, this.activeSessions(), this.summaries)
-        : null;
-    const layout = (this.engine.record && this.engine.record.layout) || this.settings.layout;
-    this.engine.startNewSession(gen, pace, layout);
-    this._setTypingFocusMode(false);
-    this.practiceView.setPendingChanges(false);
-    this.practiceView.renderSession();
+    const { layout, pace } = this.engine.record;
+    this._beginSession(this.engine.generated, pace, layout, this.practiceView.hasPendingChanges);
+  }
+
+  _addRecord(rec) {
+    this.activeSessions().push(rec);
+    this._rebuildCaches();
+    this._refreshChrome();
+    if (this.currentSessionOrigin === 'real') return this.repo.saveSession(rec);
+  }
+
+  _saveCustom(rec) {
+    if (this.engine.state !== 'done' || this.engine.record !== rec || rec.mode !== 'custom' ||
+        this.activeSessions().some(s => s.id === rec.id)) return false;
+    // Failed writes remain in the repository retry queue with a visible storage banner.
+    this._addRecord(rec);
+    return true;
   }
 
   async _onSessionFinished() {
@@ -701,55 +746,25 @@ export class WeakKeyApp {
     if (this.engine.state !== 'done') return;
     const rec = this.engine.finalizeRecord();
     if (!rec) return;
+    this.practiceView.renderResult(rec, computeSummary(rec));
+    if (rec.mode === 'custom') return;
 
-    const origin = this.currentSessionOrigin;
-    const shouldSave = rec.mode !== 'custom' || this.currentCustomSaveHistory;
-    const summary = computeSummary(rec);
-
-    if (shouldSave) {
-      if (origin === 'demo') {
-        if (this.demoMode) {
-          this.demoSessions.push(rec);
-        }
-      } else if (origin === 'real') {
-        this.realSessions.push(rec);
-        await this.repo.saveSession(rec);
-      }
-      this._rebuildCaches();
-      this._refreshChrome();
-
-      // Cold-start 3rd-session reveal card
-      const adaptiveNormal = this.activeSessions().filter((s) => isAdaptiveSession(s) && !s.drill).length;
-      if (!this.settings.coldRevealShown && adaptiveNormal === COLD_SESSIONS) {
-        const letters = rankImpact('letter', this.impactCache).slice(0, 3);
-        const bigrams = rankImpact('bigram', this.impactCache).slice(0, 3);
-        if (letters.length || bigrams.length) {
-          this.practiceView.setColdReveal({ letters, bigrams });
-        }
-      }
+    // New sessions can use the updated history even when storage is still busy.
+    const id = rec.id;
+    await this._addRecord(rec);
+    if (this.engine.record?.id !== id || this.engine.state !== 'done') return;
+    const adaptiveNormal = this.activeSessions().filter(s => isAdaptiveSession(s) && !s.drill).length;
+    if (!rec.drill && !this.settings.coldRevealShown && adaptiveNormal === COLD_SESSIONS) {
+      const letters = rankImpact('letter', this.impactCache).slice(0, 3);
+      const bigrams = rankImpact('bigram', this.impactCache).slice(0, 3);
+      if (letters.length || bigrams.length) this.practiceView.setColdReveal({ letters, bigrams });
     }
-
-    this.practiceView.renderResult(rec, summary);
   }
 
   _rebuildEngineForModeSwitch() {
     this.engine = new TypingEngine();
     this.practiceView.engine = this.engine;
-    this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
-    this.currentCustomSaveHistory = false;
-    if (this.settings.mode === 'custom' && this.view === 'stats') {
-      const gen = generatePractice('letter', {
-        sessions: this.activeSessions(),
-        settings: this.settings,
-        aggregate: this.aggCache,
-        impact: this.impactCache,
-        lang: getLang(),
-      });
-      this.engine.startNewSession(gen, null, this.settings.layout);
-      this.practiceView.renderSession();
-    } else {
-      this.startNewSession();
-    }
+    this.startNewSession();
   }
 
   enterDemoMode() {
@@ -760,8 +775,12 @@ export class WeakKeyApp {
     this._clearToast();
     if (!this.demoMode) {
       this.realSettingsSnapshot = JSON.parse(JSON.stringify(this.settings));
+      this.realCustomSnapshot = { session: this.customSession, draft: this.customDialog.draftText };
+      this.customSession = null;
+      this.customDialog.draftText = '';
     }
     this.demoMode = true;
+    if (this.settings.mode === 'custom') this.settings = { ...this.settings, mode: 'letter' };
     const cloned = parsed.sessions.map((s) => ({ ...s }));
     if (cloned.length) {
       let maxEnd = 0;
@@ -797,6 +816,9 @@ export class WeakKeyApp {
     if (this.realSettingsSnapshot) {
       this.settings = this.realSettingsSnapshot;
       this.realSettingsSnapshot = null;
+      this.customSession = this.realCustomSnapshot.session;
+      this.customDialog.draftText = this.realCustomSnapshot.draft;
+      this.realCustomSnapshot = null;
       setLanguage(this.settings.lang);
       this._applyTheme();
       this.keyboard.renderLayout(this.settings.layout);
@@ -879,7 +901,7 @@ export class WeakKeyApp {
   _exportQuickBackup() {
     const sessions = this.activeSessions();
     if (!sessions.length) return;
-    const json = exportBackupJson(sessions, this.settings, window.__WEAKKEY_VERSION__ || '2.0.2');
+    const json = exportBackupJson(sessions, this.settings, window.__WEAKKEY_VERSION__ || '2.1.0');
     const dateStr = new Date().toISOString().slice(0, 10);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -931,7 +953,7 @@ export class WeakKeyApp {
   }
 
   _hideImeWarning() {
-    this.dom.imeBanner.hidden = true;
+    if (!this.dom.imeBanner.hidden) this.dom.imeBanner.hidden = true;
   }
 
   _showTip(ev, text) {
@@ -996,7 +1018,7 @@ export class WeakKeyApp {
         }
         return;
       }
-      this.practiceView.updateLive();
+      this.practiceView.tickMetrics();
     }, 100);
   }
 
@@ -1015,8 +1037,18 @@ export class WeakKeyApp {
     });
     this.dom.bExitDemo.addEventListener('click', () => this.exitDemoMode());
 
+    this.dom.customDialog.addEventListener('close', () => {
+      // On reload the mode persists but the private text does not. Cancel returns to practice.
+      if (!this.engine.record && this.settings.mode === 'custom') {
+        this._updateSettings({ mode: 'letter' });
+        this._refreshChrome();
+        this.startNewSession();
+      }
+    });
+
     this.dom.selMode.addEventListener('change', () => {
       const nextMode = this.dom.selMode.value;
+      this.dom.selMode.blur();
       if (nextMode === 'custom') {
         this.customDialog.open();
         this.dom.selMode.value = this.settings.mode;
@@ -1024,18 +1056,14 @@ export class WeakKeyApp {
       }
       this._updateSettings({ mode: nextMode });
       this._refreshChrome();
-      this.startNewSession();
+      this._applyNextSettings();
     });
 
     this.dom.inpLen.addEventListener('change', () => {
       const val = Math.max(10, Math.min(200, Math.round(Number(this.dom.inpLen.value) || 40)));
       this._updateSettings({ len: val });
       this.dom.inpLen.value = String(val);
-      if (this.engine.state === 'running') {
-        this.practiceView.setPendingChanges(true);
-      } else {
-        this.startNewSession();
-      }
+      this._applyNextSettings();
     });
 
     this.dom.selTarget.addEventListener('change', () => {
@@ -1049,16 +1077,30 @@ export class WeakKeyApp {
     this.dom.bRestart.addEventListener('click', () => this.restartCurrentSession());
     this.dom.bNext.addEventListener('click', () => this.startNewSession());
 
+    const positionDisplayMenu = () => {
+      const rect = this.dom.bDisp.getBoundingClientRect();
+      const menuW = this.dom.dispMenu.offsetWidth || 340;
+      const topPx = Math.max(8, Math.round(rect.bottom + 6));
+      const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1280;
+      const vhUnit = typeof CSS !== 'undefined' && CSS.supports && CSS.supports('max-height', '100dvh') ? '100dvh' : '100vh';
+      this.dom.dispMenu.style.top = `${topPx}px`;
+      this.dom.dispMenu.style.left = `${Math.max(8, Math.min(vw - menuW - 8, rect.left))}px`;
+      this.dom.dispMenu.style.maxHeight = `calc(${vhUnit} - ${topPx}px - 8px)`;
+    };
+
     this.dom.bDisp.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const willOpen = this.dom.dispMenu.hidden;
       this.dom.dispMenu.hidden = !willOpen;
       this.dom.bDisp.setAttribute('aria-expanded', String(willOpen));
       if (willOpen) {
-        const rect = this.dom.bDisp.getBoundingClientRect();
-        const menuW = this.dom.dispMenu.offsetWidth || 340;
-        this.dom.dispMenu.style.top = `${rect.bottom + 6}px`;
-        this.dom.dispMenu.style.left = `${Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.left))}px`;
+        positionDisplayMenu();
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      if (!this.dom.dispMenu.hidden) {
+        positionDisplayMenu();
       }
     });
 
@@ -1098,6 +1140,17 @@ export class WeakKeyApp {
 
     window.addEventListener('keydown', (ev) => {
       if (this._anyDialogOpen()) return;
+      const tag = ev.target?.tagName;
+      const editing = ['INPUT', 'SELECT', 'TEXTAREA'].includes(tag) || ev.target?.isContentEditable;
+      if (ev.isComposing || ev.keyCode === 229 || ev.key === 'Process') {
+        if (!editing && this.view === 'practice') this._showImeWarning();
+        return;
+      }
+      if (ev.repeat && !editing && this.view === 'practice' &&
+          (ev.key.length === 1 || ev.key === 'Escape' || ev.key === 'Enter')) {
+        ev.preventDefault();
+        return;
+      }
 
       if (ev.key === 'Escape') {
         if (!this.dom.dispMenu.hidden) {
@@ -1120,8 +1173,9 @@ export class WeakKeyApp {
       if (this.view !== 'practice') return;
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
 
-      const tag = ev.target && ev.target.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (editing || ev.defaultPrevented) return;
+      const control = ev.target?.closest?.('button, a, [role="switch"], [role="button"]');
+      if ((control || ['BUTTON', 'A'].includes(tag)) && ['Tab', 'Enter', ' '].includes(ev.key)) return;
 
       if (ev.key === 'Tab') {
         ev.preventDefault();
@@ -1154,11 +1208,6 @@ export class WeakKeyApp {
         return;
       }
 
-      if (ev.isComposing || ev.key === 'Process') {
-        this._showImeWarning();
-        return;
-      }
-
       if (ev.key.length === 1) {
         const code = ev.key.charCodeAt(0);
         if (code > 126) {
@@ -1169,9 +1218,10 @@ export class WeakKeyApp {
         ev.preventDefault();
         const out = this.engine.handlePrintableKey(ev.key);
         if (out.accepted) {
+          if (control) this.dom.textCanvas.focus({ preventScroll: true });
           this._setTypingFocusMode(true);
           this.keyboard.flashKey(ev.key, out.correct);
-          this.practiceView.updateLive();
+          if (!out.finished) this.practiceView.updateLive(!out.correct);
         }
         if (out.finished) {
           if (out.discardedTooShort) {

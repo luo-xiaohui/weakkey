@@ -354,6 +354,7 @@ struct AppSettings {
   int minBigramN = 10;
   std::string basis = "probe";     // "probe" or "all"
   bool lookahead = true;
+  bool wrongCharHint = true;
   bool paceOn = true;
   bool paceCaret = false;
   std::optional<int> paceLock;

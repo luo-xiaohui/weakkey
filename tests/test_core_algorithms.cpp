@@ -543,7 +543,11 @@ void testTimeoutAndActiveCap() {
   test.mode = Mode::Letter;
   practice.startNewSession(test, 100);
   practice.handlePrintableKey('a');
-  now += 2100ms;
+  now += 60ms;
+  check(near(practice.paceVisualPosition(), 0.5) && practice.paceTargetPos() == 0,
+        "visual pacer moves between statistical ticks");
+  now += 2040ms;
+  check(near(practice.paceVisualPosition(), 100.0 / 6.0), "visual pacer freezes at the active cap");
   check(near(validRun.liveMetrics().wpm, 120000.0 / 2100.0), "test WPM counts only successful keys over wall time");
   check(practice.paceTargetPos() == 16, "pending pace time stops at the 2-second cap");
   practice.handlePrintableKey('a');

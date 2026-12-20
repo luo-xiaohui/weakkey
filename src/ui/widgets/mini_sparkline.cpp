@@ -77,7 +77,7 @@ void MiniSparklineWidget::paintEvent(QPaintEvent* /*event*/) {
   p.setRenderHint(QPainter::Antialiasing);
   p.setRenderHint(QPainter::TextAntialiasing);
 
-  const QColor series = pal.dark ? QColor("#f0953a") : QColor("#d9772a");  // --series
+  const QColor series = pal.series;  // --series
   const QColor stroke = strokeColor_.isValid() ? strokeColor_ : series;
 
   // Soft card

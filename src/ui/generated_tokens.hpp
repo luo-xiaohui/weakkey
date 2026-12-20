@@ -63,6 +63,9 @@ struct TokenColors {
   QColor tooltipBg;
   QColor tooltipText;
   QColor sel;
+  QColor typingDone;
+  QColor navSelected;
+  QColor trendGrid;
 };
 
 inline TokenColors light() {
@@ -108,6 +111,9 @@ inline TokenColors light() {
   t.tooltipBg = QColor(QStringLiteral("#1d1d1f"));
   t.tooltipText = QColor(QStringLiteral("#ffffff"));
   t.sel = QColor(QStringLiteral("#fff6ec"));
+  t.typingDone = QColor(QStringLiteral("#a8a8ae"));
+  t.navSelected = QColor(QStringLiteral("#ffffff"));
+  t.trendGrid = QColor(QStringLiteral("#e6e6ea"));
   return t;
 }
 
@@ -154,6 +160,9 @@ inline TokenColors dark() {
   t.tooltipBg = QColor(QStringLiteral("#ececee"));
   t.tooltipText = QColor(QStringLiteral("#1a1a1a"));
   t.sel = QColor(QStringLiteral("#33291d"));
+  t.typingDone = QColor(QStringLiteral("#7a7b80"));
+  t.navSelected = QColor(QStringLiteral("#3a3b40"));
+  t.trendGrid = QColor(QStringLiteral("#2f3036"));
   return t;
 }
 

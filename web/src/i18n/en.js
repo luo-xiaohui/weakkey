@@ -232,6 +232,10 @@ export const EN = {
   'detail.no_data': 'Not enough samples yet.',
 
   // Trend & Overview
+  'overview.probe_window': 'Probe words · first {k} vs latest {k} rounds',
+  'overview.points': ' pp',
+  'col.faster': '{n}% faster',
+  'col.slower': '{n}% slower',
   'overview.progress': 'Recent vs Earlier Progress',
   'overview.sessions': 'Sessions',
   'overview.avg_wpm': 'Avg WPM',
@@ -264,11 +268,13 @@ export const EN = {
 
   // Custom Text Dialog
   'custom.title': 'Custom Text Practice',
-  'custom.desc': 'Paste any English passage. Custom sessions are isolated from adaptive weak-key modeling.',
+  'custom.desc': 'Enter at least 10 characters. Custom rounds stay in memory until you save them after practice. They do not affect weak-key analysis.',
+  'custom.edit': 'Edit text',
+  'custom.saved': 'Added to history ✓',
   'custom.placeholder': 'Paste or type your custom English text here...',
   'custom.keep_case': 'Keep uppercase / case sensitivity',
   'custom.keep_punct': 'Keep numbers & punctuation',
-  'custom.save_history': 'Save to local history (isolated from adaptive model)',
+  'custom.save_history': 'Save to history',
   'custom.preview': 'Preview ({words} words, {chars} chars)',
   'custom.start': 'Start Custom Session',
   'custom.cancel': 'Cancel',
@@ -297,7 +303,7 @@ export const EN = {
   'data.about_privacy': 'WeakKey v{ver} · 100% local & offline in your browser (zero telemetry). Also available as native macOS & Windows desktop apps.',
   'overview.rhythm_iqr': 'Rhythm IQR',
   'overview.inword_lat': 'In-word Latency',
-  'overview.focus_status': 'Focus Training Status',
+  'overview.focus_status': 'Focus status · All history',
   'overview.focus_letters': 'Letters',
   'overview.focus_bigrams': 'Bigrams',
   'overview.focus_active': 'Active',
@@ -317,7 +323,7 @@ export const EN = {
   'col.rhythm': 'Rhythm / Hesit.',
   'scatter.auto_focus': 'Auto focus · {items}',
   'scatter.auto_hint': 'Click to pin/unpin focus · Hold or right-click for details',
-  'scatter.pinned_count': 'Pinned {n}/4',
+  'scatter.pinned_count': 'Pinned {n}/{max}',
   'scatter.legend_line': 'Next-round focus · Redder = more time lost / 1k words',
   'scatter.q_tl': 'Fast & accurate',
   'scatter.q_tr': 'Slow, accurate',
@@ -343,4 +349,45 @@ export const EN = {
   'overview.word_start_delta': 'Word start +{ms} ms',
 
   'footer.desktop': 'WeakKey v{ver} · 100% Local & Offline · Also available as native macOS & Windows desktop apps',
+
+  // Phase 2 additions
+  'disp.wrong_char_hint': 'Show typed mistake',
+  'disp.wrong_char_hint_desc': 'Show the wrong key pressed above the current character',
+  'disp.shortcuts_hint': 'Esc Restart · Tab Next',
+  'disp.version': 'WeakKey v{ver}',
+
+  'kbd.tip_no_data': '{key} ({finger}) · No samples yet',
+  'kbd.tip_stats': '{key} ({finger}) · {n} samples · {lat} · {err}% err',
+
+  'trend.target_line': 'Target {pct}%',
+  'trend.legend_drill': 'Drill',
+  'trend.legend_target': 'Target {pct}%',
+  'trend.card_focus': 'Focus: {items}',
+  'trend.card_wpm_acc': 'WPM {wpm} · Acc {acc}%',
+  'trend.kbd_hint': '←/→ Select · +/- Zoom · Home Reset',
+
+  'detail.spark_lat': 'In-Word Latency Trend',
+  'detail.spark_err': 'Error Rate Trend',
+  'detail.spark_baseline': 'Baseline {ms} ms',
+  'detail.spark_need_more': 'Need 2+ rounds',
+
+  'overview.all_letters': 'All letters →',
+  'overview.all_bigrams': 'All bigrams →',
+  'overview.all_errors': 'All errors →',
+
+  'col.bigram': 'Bigram',
+  'col.type': 'Type',
+  'col.count': 'Count',
+  'col.vs_cat': 'vs Class',
+  'col.sec_per_1k': 's/1k words',
+  'col.relation': 'Relation',
+
+  'errors.other_col': 'Other',
+  'errors.examples_prefix': 'Recent examples',
+  'rel.samefinger': 'Same finger',
+  'rel.samehand': 'Same hand',
+  'rel.crosshand': 'Cross hand',
+  'rel.space': 'Space',
+  'rel.ahead_heavy': 'Often ahead',
+  'rel.other': 'Other',
 };

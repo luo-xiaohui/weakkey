@@ -32,6 +32,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
@@ -515,10 +516,11 @@ QString trendText(double change) {
       .arg(std::round(std::abs(change) * 100.0), 0, 'f', 0);
 }
 
-QTableWidgetItem* trendItem(double change) {
+QTableWidgetItem* trendItem(const LatencyTrend& trend) {
+  const double change = trend.change;
   if (change == 0.0) return new NumericTableItem(QStringLiteral("—"), 0, true);
   auto* item = new NumericTableItem(trendText(change), change);
-  item->setToolTip(item->text());
+  item->setToolTip(item->text() + QStringLiteral(" · ") + fmtSignedMs(trend.deltaMs));
   item->setData(kCompactTextRole, QStringLiteral("%1 %2%").arg(change < 0 ? QStringLiteral("↑") : QStringLiteral("↓"))
                                      .arg(std::round(std::abs(change) * 100.0), 0, 'f', 0));
   return item;
@@ -536,14 +538,19 @@ QTableWidgetItem* categoryItem(core::BigramCategory category) {
   return item;
 }
 
-std::map<std::string, double> computeTrendMap(const std::vector<core::SessionRecord>& filtered,
-                                               bool isLetter) {
-  std::map<std::string, double> out;
-  if (filtered.size() < 8) {
-    return out;
+std::map<std::string, LatencyTrend> computeTrendMap(const std::vector<core::SessionRecord>& filtered,
+                                                    bool isLetter) {
+  std::map<std::string, LatencyTrend> out;
+  const auto eligible = [](const auto& s) { return core::trainingPolicy(s).contributesImpact; };
+  const auto count = std::count_if(filtered.begin(), filtered.end(), eligible);
+  if (count < 8) return out;
+  std::vector<core::SessionRecord> earlier, recent;
+  const auto split = static_cast<size_t>(count - 5);
+  earlier.reserve(split);
+  recent.reserve(5);
+  for (const auto& s : filtered) {
+    if (eligible(s)) (earlier.size() < split ? earlier : recent).push_back(s);
   }
-  std::vector<core::SessionRecord> earlier(filtered.begin(), filtered.end() - 5);
-  std::vector<core::SessionRecord> recent(filtered.end() - 5, filtered.end());
   const auto aggA = core::MetricsEngine::aggregate(earlier);
   const auto aggB = core::MetricsEngine::aggregate(recent);
 
@@ -559,7 +566,7 @@ std::map<std::string, double> computeTrendMap(const std::vector<core::SessionRec
       const double d = meanB / meanA - 1.0;
       if (!std::isfinite(d)) continue;
       if (std::abs(d) >= 0.05) {
-        out[std::string(1, ch)] = d;
+        out[std::string(1, ch)] = {d, meanB - meanA};
       }
     }
   } else {
@@ -574,7 +581,7 @@ std::map<std::string, double> computeTrendMap(const std::vector<core::SessionRec
       const double d = meanB / meanA - 1.0;
       if (!std::isfinite(d)) continue;
       if (std::abs(d) >= 0.05) {
-        out[bk] = d;
+        out[bk] = {d, meanB - meanA};
       }
     }
   }
@@ -893,6 +900,7 @@ void StatsView::setupUi() {
   filterRow->setContentsMargins(0, 0, 0, 0);
   filterRow->setSpacing(8);
   rangeCombo_ = new QComboBox(filterBar);
+  rangeCombo_->setObjectName(QStringLiteral("statsRange"));
   for (auto r : {core::StatsRange::All, core::StatsRange::Today, core::StatsRange::Last7Days,
                  core::StatsRange::Last30Days, core::StatsRange::Last10Sessions, core::StatsRange::Last30Sessions}) {
     rangeCombo_->addItem(QString(), static_cast<int>(r));
@@ -905,6 +913,7 @@ void StatsView::setupUi() {
   filterRow->addWidget(modeCombo_);
   filterRow->addStretch(1);
   filterCountLabel_ = new QLabel(filterBar);
+  filterCountLabel_->setObjectName(QStringLiteral("filterCount"));
   filterCountLabel_->setProperty("role", QStringLiteral("muted"));
   repolishWidget(filterCountLabel_);
   filterRow->addWidget(filterCountLabel_);
@@ -1388,12 +1397,26 @@ QWidget* StatsView::buildErrorsPage() {
   matrixTitle_->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px; background: transparent;"));
   mxLayout->addWidget(matrixTitle_);
   confusionMatrixTable_ = new QTableWidget(mxBox);
+  confusionMatrixTable_->setObjectName(QStringLiteral("confusionMatrix"));
   configureDataTable(confusionMatrixTable_);
   configureExpandedTable(confusionMatrixTable_);
   confusionMatrixTable_->horizontalHeader()->setStretchLastSection(false);
   confusionMatrixTable_->setShowGrid(true);
   confusionMatrixTable_->setItemDelegate(new MatrixCellDelegate(confusionMatrixTable_));
-  confusionMatrixTable_->verticalHeader()->setMinimumWidth(48);
+  auto* expectedHeader = confusionMatrixTable_->verticalHeader();
+  expectedHeader->setMinimumWidth(48);
+  expectedHeader->setSectionsClickable(true);
+  expectedHeader->setSectionResizeMode(QHeaderView::Fixed);
+  expectedHeader->viewport()->setMouseTracking(true);
+  expectedHeader->viewport()->installEventFilter(this);
+  const auto openExpected = [this](const QTableWidgetItem* item) {
+    if (!item) return;
+    const QString key = item->data(kKeyIdRole).toString();
+    if (!key.isEmpty()) emit openDetailRequested(true, key, {});
+  };
+  connect(expectedHeader, &QHeaderView::sectionClicked, this, [this, openExpected](int row) {
+    openExpected(confusionMatrixTable_->verticalHeaderItem(row));
+  });
   confusionMatrixTable_->horizontalHeader()->setMinimumHeight(36);
   confusionMatrixTable_->installEventFilter(this);
   matrixCornerLabel_ = new QLabel(confusionMatrixTable_);
@@ -1411,8 +1434,15 @@ QWidget* StatsView::buildErrorsPage() {
   pairsTitle_->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px; background: transparent;"));
   pairLayout->addWidget(pairsTitle_);
   confusionPairsTable_ = new QTableWidget(pairBox);
+  confusionPairsTable_->setObjectName(QStringLiteral("confusionPairs"));
   configureDataTable(confusionPairsTable_);
   configureExpandedTable(confusionPairsTable_);
+  confusionPairsTable_->setProperty("clickableRows", true);
+  confusionPairsTable_->setMouseTracking(true);
+  repolishWidget(confusionPairsTable_);
+  connect(confusionPairsTable_, &QTableWidget::cellClicked, this, [this, openExpected](int row, int) {
+    openExpected(confusionPairsTable_->item(row, 0));
+  });
   confusionPairsTable_->installEventFilter(this);
   forwardWheelToOuterScroll(confusionPairsTable_, errorsScroll_);
   pairLayout->addWidget(confusionPairsTable_);
@@ -1603,7 +1633,11 @@ void StatsView::repopulateViews() {
   }
   rootStack_->setCurrentIndex(0);
   if (filterCountLabel_) {
-    filterCountLabel_->setText(sessionsText(static_cast<long long>(cachedFiltered_.size())));
+    const auto count = static_cast<long long>(cachedFiltered_.size());
+    const auto total = static_cast<long long>(allSessions_.size());
+    filterCountLabel_->setText(count < total
+        ? L("%1 / %2 sessions", "%1 / %2 组").arg(groupedNumber(count), groupedNumber(total))
+        : sessionsText(count));
   }
   if (resetFilterBtn_) {
     resetFilterBtn_->setVisible(settings_.statsRange != core::StatsRange::All || settings_.statsMode != "all");
@@ -1642,6 +1676,9 @@ void StatsView::populateTab(int index) {
 
 void StatsView::restyleForTheme() {
   const auto& pal = ThemeManager::instance().palette();
+  confusionMatrixTable_->verticalHeader()->setStyleSheet(
+      QStringLiteral("QHeaderView::section:hover { background: %1; color: %2; }")
+          .arg(ThemeManager::blendOver(pal.accentSoft, pal.surface).name(), pal.accentText.name()));
   if (statsNav_) {
     statsNav_->setStyleSheet(
         QStringLiteral("QListWidget#statsNav { background: transparent; border: none; padding: 0px; }"
@@ -1704,6 +1741,17 @@ void StatsView::positionMatrixCorner() {
 }
 
 bool StatsView::eventFilter(QObject* watched, QEvent* event) {
+  if (event->type() == QEvent::MouseMove && confusionMatrixTable_ && confusionPairsTable_) {
+    auto* header = confusionMatrixTable_->verticalHeader();
+    const bool onHeader = watched == header->viewport();
+    if (onHeader || watched == confusionPairsTable_->viewport()) {
+      const int y = static_cast<QMouseEvent*>(event)->position().toPoint().y();
+      const auto* item = onHeader ? confusionMatrixTable_->verticalHeaderItem(header->logicalIndexAt(y))
+                                  : confusionPairsTable_->item(confusionPairsTable_->rowAt(y), 0);
+      const bool clickable = item && item->data(kKeyIdRole).isValid();
+      static_cast<QWidget*>(watched)->setCursor(clickable ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    }
+  }
   // Expanded tables inside a scroll page: vertical wheel scrolls the page, not the table.
   if (event->type() == QEvent::Wheel) {
     if (QVariant target = watched->property(kWheelTargetProp); target.isValid()) {
@@ -1865,6 +1913,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   int totalKeys = 0;
   int totalOk = 0;
   double sumRhy = 0.0;
+  int rhyCount = 0;
   double sumHes = 0.0;
   int count = 0;
   std::vector<const core::SessionSummary*> probes;  // chronological probe rounds
@@ -1878,7 +1927,10 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     totalDurMs += m.durationMs;
     totalKeys += m.keys;
     totalOk += m.ok;
-    sumRhy += m.rhythmIqr;
+    if (m.rhythmIqr > 0.0) {
+      sumRhy += m.rhythmIqr;
+      ++rhyCount;
+    }
     sumHes += static_cast<double>(m.hesitations);
     ++count;
     if (core::trainingPolicy(s).contributesProbe && m.probeWpm && m.probeAcc && m.probeChars >= 20) probes.push_back(&m);
@@ -1886,7 +1938,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
 
   const double avgWpm = count > 0 ? sumWpm / count : 0.0;
   const double avgAcc = totalKeys > 0 ? static_cast<double>(totalOk) / totalKeys : 0.0;
-  const double avgRhy = count > 0 ? sumRhy / count : 0.0;
+  const double avgRhy = rhyCount > 0 ? sumRhy / rhyCount : 0.0;
   const double avgHes = count > 0 ? sumHes / count : 0.0;
   const QString startGapStr = (agg.startLat > 0.0 && agg.meanLat > 0.0)
                                   ? QStringLiteral("+%1 ms").arg(std::round(agg.startLat - agg.meanLat), 0, 'f', 0)
@@ -2023,7 +2075,8 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   overviewTiles_[1]->setSubtitle(L("target %1%", "目标 %1%").arg(settings_.targetAcc));
   overviewTiles_[2]->setValue(QString::number(filtered.size()));
   overviewTiles_[2]->setSubtitle(fmtDuration(totalDurMs));
-  overviewTiles_[3]->setValue(QStringLiteral("%1%").arg(std::round(avgRhy * 100.0), 0, 'f', 0));
+  overviewTiles_[3]->setValue(rhyCount > 0 ? QStringLiteral("%1%").arg(std::round(avgRhy * 100.0), 0, 'f', 0)
+                                           : QStringLiteral("—"));
   overviewTiles_[3]->setSubtitle(L("%1 hesitations / round", "平均卡顿 %1 处/组").arg(avgHes, 0, 'f', 1));
   overviewTiles_[4]->setValue(agg.meanLat > 0.0 ? QStringLiteral("%1 ms").arg(std::round(agg.meanLat), 0, 'f', 0)
                                                 : QStringLiteral("—"));
@@ -2130,7 +2183,7 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
     double err;
     std::optional<double> sLat;
     double impSec;
-    double trend = 0.0;
+    LatencyTrend trend;
     bool manual;
   };
   std::vector<RowData> rows;
@@ -2169,7 +2222,7 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
       sd.errPenaltyMs = exErr;
       sd.categoryLabel = fmt::fingerForKey(static_cast<unsigned char>(ch), settings_.layout);
       // Samples / error rate / impact are already in the plot's own tooltip; only add the trend.
-      sd.detailHint = trendText(rd.trend);
+      sd.detailHint = trendText(rd.trend.change);
       scatterData.push_back(std::move(sd));
     }
   }
@@ -2254,7 +2307,7 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
     double exErr;
     double err;
     double impSec;
-    double trend = 0.0;
+    LatencyTrend trend;
     bool manual;
   };
   std::vector<RowData> rows;
@@ -2307,7 +2360,7 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
     sd.isManual = rd.manual;
     sd.errPenaltyMs = rd.exErr;
     sd.categoryLabel = fmt::category(rd.cat);
-    sd.detailHint = trendText(rd.trend);
+    sd.detailHint = trendText(rd.trend.change);
     scatterData.push_back(std::move(sd));
   }
   markTopImpact(scatterData, 4);
@@ -2484,19 +2537,28 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
   confusionMatrixTable_->setRowCount(static_cast<int>(targetVec.size()));
   confusionMatrixTable_->setColumnCount(static_cast<int>(topCols.size()) + (hasOther ? 1 : 0));
 
-  QStringList rowHeaders;
-  for (const auto& [ch, _] : targetVec) rowHeaders.push_back(glyph(static_cast<unsigned char>(ch)));
+  // Preserve the raw expected key separately from localized labels (e.g. Space).
+  const auto expectedItem = [&pal](char target, const QString& label) {
+    auto* item = new QTableWidgetItem(label);
+    if (core::isLowerLetter(target)) {
+      const QString key = QString(QChar::fromLatin1(target));
+      item->setData(kKeyIdRole, key);
+      item->setForeground(pal.accentText);
+      item->setToolTip(L("View letter details · %1", "查看字母详情 · %1").arg(key));
+    }
+    return item;
+  };
   QStringList colHeaders;
   for (char32_t ch : topCols) colHeaders.push_back(glyph(ch));
   if (hasOther) colHeaders.push_back(L("Other", "其他"));
 
   confusionMatrixTable_->verticalHeader()->setVisible(true);
-  confusionMatrixTable_->setVerticalHeaderLabels(rowHeaders);
   confusionMatrixTable_->setHorizontalHeaderLabels(colHeaders);
 
   for (int r = 0; r < static_cast<int>(targetVec.size()); ++r) {
     const char targetCh = targetVec[static_cast<size_t>(r)].first;
     const char32_t target32 = static_cast<unsigned char>(targetCh);
+    confusionMatrixTable_->setVerticalHeaderItem(r, expectedItem(targetCh, glyph(target32)));
     for (int c = 0; c < static_cast<int>(topCols.size()); ++c) {
       const char32_t typedCh = topCols[static_cast<size_t>(c)];
       const auto it = std::find_if(confList.begin(), confList.end(), [&](const ConfEntry& ce) {
@@ -2562,7 +2624,7 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
     const auto& ce = confList[static_cast<size_t>(i)];
     const char32_t target32 = static_cast<unsigned char>(ce.target);
     const QString pairTxt = QStringLiteral("%1 → %2").arg(fmt::visibleChar(target32), fmt::visibleChar(ce.typed));
-    confusionPairsTable_->setItem(i, 0, new QTableWidgetItem(pairTxt));
+    confusionPairsTable_->setItem(i, 0, expectedItem(ce.target, pairTxt));
     confusionPairsTable_->setItem(i, 1, new QTableWidgetItem(QString::number(ce.count)));
     confusionPairsTable_->setItem(i, 2, new QTableWidgetItem(fmt::relationForPair(target32, ce.typed, layoutId, ce.meta)));
   }

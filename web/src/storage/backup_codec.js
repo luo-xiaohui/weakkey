@@ -367,7 +367,7 @@ function serializeSession(session) {
   };
 }
 
-export function exportBackupJson(sessions, settings = null, appVersion = '2.0.2') {
+export function exportBackupJson(sessions, settings = null, appVersion = '2.1.0') {
   const adaptiveSessions = [];
   const customSessions = [];
   for (const s of sessions) {
@@ -475,7 +475,7 @@ export function exportSummaryJson(
   summaries,
   aggregateStats,
   impact,
-  appVersion = '2.0.2'
+  appVersion = '2.1.0'
 ) {
   const sessionRows = sessions.map((s) => {
     const sum =

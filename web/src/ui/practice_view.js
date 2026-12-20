@@ -1,27 +1,13 @@
 import { COLD_SESSIONS, isAccOk } from '../core/constants.js';
 import { visibleChar } from '../core/keyboard_layout.js';
-import { aggregate, computeSummary, extractDrillWords } from '../core/metrics_engine.js';
+import { computeSummary, extractDrillWords, roundStats } from '../core/metrics_engine.js';
+import { TypingMotion } from './typing_motion.js';
 import { getLang, t } from '../i18n/index.js';
 
 const REPLAY_SPEEDS = [0.5, 1, 2, 4];
 
-function findWordBounds(text, pos) {
-  let start = pos;
-  while (start > 0 && text[start - 1] !== ' ') start--;
-  let end = pos;
-  while (end < text.length && text[end] !== ' ') end++;
-  return [start, end];
-}
-
-function findNextWordBounds(text, pos) {
-  const [, curEnd] = findWordBounds(text, pos);
-  if (curEnd >= text.length) return [-1, -1];
-  let start = curEnd + 1;
-  while (start < text.length && text[start] === ' ') start++;
-  if (start >= text.length) return [-1, -1];
-  let end = start;
-  while (end < text.length && text[end] !== ' ') end++;
-  return [start, end];
+function setText(el, value) {
+  if (el.textContent !== value) el.textContent = value;
 }
 
 export class PracticeView {
@@ -40,6 +26,8 @@ export class PracticeView {
       onNext,
       onDismissColdReveal,
       onToggleSessionHeatmap,
+      onSaveCustom,
+      onEditCustom,
       showTip,
       hideTip,
     }
@@ -54,6 +42,8 @@ export class PracticeView {
     this.onApplyPending = onApplyPending;
     this.onStartDrill = onStartDrill;
     this.onRestart = onRestart;
+    this.onSaveCustom = onSaveCustom;
+    this.onEditCustom = onEditCustom;
     this.onNext = onNext;
     this.onDismissColdReveal = onDismissColdReveal;
     this.onToggleSessionHeatmap = onToggleSessionHeatmap || (() => {});
@@ -62,7 +52,9 @@ export class PracticeView {
 
     this.charEls = [];
     this.lastRenderedPos = -1;
-    this.lastPacePos = -1;
+    this.motion = new TypingMotion(dom.textCanvas);
+    this.metricSlots = new Map();
+    this.savedCustomId = null;
     this.lastSummary = null;
     this.hasPendingChanges = false;
     this.coldRevealData = null;
@@ -79,23 +71,34 @@ export class PracticeView {
       record: null,
     };
 
-    // Adaptive keyboard collapse on done state via ResizeObserver
+    // Adaptive keyboard collapse on done state via ResizeObserver + window.resize (RAF-coalesced)
     this._kbdResizeObserver = null;
-    if (typeof ResizeObserver !== 'undefined' && this.dom.practiceView) {
-      this._kbdResizeObserver = new ResizeObserver(() => {
+    this._kbdResizeRaf = null;
+    this._scheduleDoneKbdSync = () => {
+      if (this.engine.state !== 'done' || this._kbdResizeRaf != null) return;
+      const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => fn();
+      this._kbdResizeRaf = raf(() => {
+        this._kbdResizeRaf = null;
         if (this.engine.state === 'done') {
           this._syncDoneKeyboardVisibility();
         }
       });
+    };
+    if (typeof ResizeObserver !== 'undefined' && this.dom.practiceView) {
+      this._kbdResizeObserver = new ResizeObserver(() => this._scheduleDoneKbdSync());
       this._kbdResizeObserver.observe(this.dom.practiceView);
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', this._scheduleDoneKbdSync);
     }
   }
 
   _setKeyboardCollapsed(collapsed) {
+    this._kbdCollapsed = Boolean(collapsed);
     const kbdFoot = this.dom.kbdWrap && this.dom.kbdWrap.nextElementSibling;
-    if (this.dom.kbdWrap) this.dom.kbdWrap.classList.toggle('collapsed', collapsed);
+    if (this.dom.kbdWrap) this.dom.kbdWrap.classList.toggle('collapsed', this._kbdCollapsed);
     if (kbdFoot && kbdFoot.classList.contains('kbdfoot')) {
-      kbdFoot.classList.toggle('collapsed', collapsed);
+      kbdFoot.classList.toggle('collapsed', this._kbdCollapsed);
     }
   }
 
@@ -104,9 +107,38 @@ export class PracticeView {
       this._setKeyboardCollapsed(false);
       return;
     }
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
-    const compact = vh < 880;
-    this._setKeyboardCollapsed(compact);
+    const MIN_KBD_H = 246;
+    const HYSTERESIS_PX = 12;
+    const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 900;
+    const bottomOf = (el) => {
+      if (!el || el.hidden || typeof el.getBoundingClientRect !== 'function') return 0;
+      const r = el.getBoundingClientRect();
+      return r && Number.isFinite(r.bottom) && r.bottom > 0 ? r.bottom : 0;
+    };
+    const resBottom = bottomOf(this.dom.resultPanel);
+    const hintBottom = bottomOf(this.dom.practiceHint);
+    const anchorBottom = Math.max(resBottom, hintBottom);
+    const kbdFoot = this.dom.kbdWrap && this.dom.kbdWrap.nextElementSibling;
+    const footH =
+      kbdFoot && kbdFoot.classList?.contains('kbdfoot') && !kbdFoot.hidden && Number.isFinite(kbdFoot.offsetHeight) && kbdFoot.offsetHeight > 0
+        ? kbdFoot.offsetHeight
+        : 22;
+    const kbdMarginTop = 16;
+    const bottomPad = 16;
+    let avail;
+    if (anchorBottom > 0) {
+      avail = vh - anchorBottom - kbdMarginTop - footH - bottomPad;
+    } else {
+      avail = vh - 580 - kbdMarginTop - footH - bottomPad;
+    }
+    const threshold = this._kbdCollapsed ? MIN_KBD_H + HYSTERESIS_PX : MIN_KBD_H - HYSTERESIS_PX;
+    this._setKeyboardCollapsed(avail < threshold);
+  }
+
+  applyWrongCharHint(enabled) {
+    if (this.dom.textCanvas) {
+      this.dom.textCanvas.classList.toggle('no-wrong-hint', !enabled);
+    }
   }
 
   stopReplay() {
@@ -118,6 +150,8 @@ export class PracticeView {
     this.replay.active = false;
     this.replay.index = 0;
     this.replay.record = null;
+    this.replay.host = null;
+    this.replay.progress = null;
   }
 
   setPendingChanges(flag) {
@@ -132,7 +166,11 @@ export class PracticeView {
 
   _renderPendingBar() {
     const bar = this.dom.pendingHintBar;
-    if (!this.hasPendingChanges || this.engine.state !== 'running') {
+    const visible = this.hasPendingChanges && this.engine.state === 'running';
+    const state = visible ? getLang() : 'hidden';
+    if (this.pendingState === state) return;
+    this.pendingState = state;
+    if (!visible) {
       bar.hidden = true;
       return;
     }
@@ -145,8 +183,7 @@ export class PracticeView {
     btn.className = 'btn btn-sm';
     btn.textContent = t('focus.apply_now');
     btn.addEventListener('click', () => {
-      this.hasPendingChanges = false;
-      bar.hidden = true;
+      this.setPendingChanges(false);
       this.onApplyPending();
     });
     bar.appendChild(span);
@@ -218,12 +255,9 @@ export class PracticeView {
     this.dom.textCanvas.hidden = false;
     this.dom.resultPanel.hidden = true;
     this.dom.resultPanel.replaceChildren();
-    this._renderPendingBar();
     this._renderColdReveal();
     this.renderStatusHeader();
-    this._buildTextCanvas();
-    this.updateLive();
-    this.dom.practiceHint.textContent = t('practice.start_hint');
+    this.refreshCanvas();
   }
 
   renderStatusHeader() {
@@ -238,6 +272,12 @@ export class PracticeView {
       badge.className = 'tag';
       badge.textContent = t('mode.custom');
       left.appendChild(badge);
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'btn btn-sm';
+      edit.textContent = t('custom.edit');
+      edit.addEventListener('click', this.onEditCustom);
+      left.appendChild(edit);
       return;
     }
 
@@ -257,7 +297,7 @@ export class PracticeView {
     }
 
     if (gen.cold) {
-      const count = Math.min(COLD_SESSIONS, this.getAdaptiveCount());
+      const count = Math.min(COLD_SESSIONS, this.getAdaptiveCount() + 1);
       const dots = document.createElement('span');
       dots.className = 'cold-dots';
       for (let i = 0; i < COLD_SESSIONS; i++) {
@@ -319,13 +359,41 @@ export class PracticeView {
     }
   }
 
+  refreshCanvas() {
+    this._buildTextCanvas();
+    if (this.replay.active) this._applyReplayFrame(this.replay.index);
+    else this.updateLive();
+  }
+
+  setVisible(visible) {
+    if (!visible) {
+      this.motion.hide();
+      if (this.replay.timerId != null) {
+        clearTimeout(this.replay.timerId);
+        this.replay.timerId = null;
+        this.replay.playing = false;
+      }
+      return;
+    }
+    this.motion.invalidate();
+    if (this.replay.active) {
+      this._applyReplayFrame(this.replay.index);
+      this._renderReplayBar(this.replay.host);
+    } else {
+      this.updateLive();
+    }
+  }
+
   _buildTextCanvas() {
     const canvas = this.dom.textCanvas;
     const rec = this.engine.record;
     const settings = this.getSettings();
     this.charEls = [];
-    this.lastRenderedPos = -1;
-    this.lastPacePos = -1;
+    this.lastRenderedPos = 0;
+    this.cursorEl = null;
+    this.nextWord = null;
+    this.words = [];
+    this.wordAt = [];
     if (!rec) {
       canvas.replaceChildren();
       return;
@@ -340,13 +408,14 @@ export class PracticeView {
     const focusMask = new Array(text.length).fill(false);
     if (highlightFocus) {
       for (let i = 0; i < text.length; i++) {
-        if (text[i] === ' ') continue;
+        if (text[i] === ' ' || rec.parts?.[i] !== 't') continue;
         if (isLetter && focusSet.has(text[i])) {
           focusMask[i] = true;
         } else if (isBigram) {
           const prevBg = i > 0 ? text.slice(i - 1, i + 1) : '';
           const nextBg = i + 1 < text.length ? text.slice(i, i + 2) : '';
-          if (focusSet.has(prevBg) || focusSet.has(nextBg)) {
+          if ((rec.parts[i - 1] === 't' && focusSet.has(prevBg)) ||
+              (rec.parts[i + 1] === 't' && focusSet.has(nextBg))) {
             focusMask[i] = true;
           }
         }
@@ -361,7 +430,10 @@ export class PracticeView {
         wordEl = document.createElement('span');
         wordEl.className = 'w';
         frag.appendChild(wordEl);
+        this.words.push({ el: wordEl, start: i, end: text.length, index: this.words.length });
       }
+      const word = this.words.at(-1);
+      this.wordAt.push(word);
       const span = document.createElement('span');
       span.className = 'ch';
       span.textContent = ch === ' ' ? '\u00a0' : ch;
@@ -379,115 +451,128 @@ export class PracticeView {
       wordEl.appendChild(span);
 
       if (ch === ' ') {
+        word.end = i;
         wordEl = null;
         frag.appendChild(document.createElement('wbr'));
       }
     }
-    canvas.replaceChildren(frag);
-    this._syncCursorAndLookahead();
+    this.motion.mount(frag, this.charEls);
   }
 
-  _syncCursorAndLookahead() {
-    const rec = this.engine.record;
-    if (!rec) return;
-    const settings = this.getSettings();
-    const pos = this.engine.pos;
-    const text = rec.text;
-
-    const [nextStart, nextEnd] =
-      settings.lookahead && this.engine.state !== 'done'
-        ? findNextWordBounds(text, pos)
-        : [-1, -1];
-
-    const pacePos =
-      settings.paceOn && settings.paceCaret && rec.pace != null && this.engine.state === 'running'
-        ? this.engine.paceTargetPos()
-        : -1;
-
-    for (let i = 0; i < this.charEls.length; i++) {
-      const el = this.charEls[i];
-      const isCur = i === pos && this.engine.state !== 'done';
-      const isWrong = isCur && this.engine.lastKeyWrong;
-      el.classList.toggle('cur', isCur);
-      el.classList.toggle('wrong', isWrong);
-      if (isWrong && this.engine.lastWrongChar) {
-        el.dataset.typed = this.engine.lastWrongChar === ' ' ? '␣' : this.engine.lastWrongChar;
-      } else {
-        delete el.dataset.typed;
-      }
-      el.classList.toggle('pace', i === pacePos && pacePos !== pos);
-      el.classList.toggle('next-word', i >= nextStart && i < nextEnd);
-      if (i < pos) {
-        const ft = this.engine.firstTry[i];
-        el.classList.toggle('ok', ft === true);
-        el.classList.toggle('err', ft === false);
-      } else {
-        el.classList.remove('ok', 'err');
-      }
+  // Normal input advances at most one cell. Only replay seeks can cross a longer range.
+  _paintProgress(pos, marks, wrongChar, live, shake = false) {
+    for (let i = this.lastRenderedPos; i < pos; i++) {
+      this.charEls[i].classList.add(marks[i] ? 'ok' : 'err');
     }
-
-    if (pos < this.charEls.length && this.engine.state !== 'done') {
-      const curEl = this.charEls[pos];
-      if (curEl && typeof curEl.scrollIntoView === 'function') {
-        curEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      }
-      this.keyboard.highlightNext(text[pos]);
-    } else {
-      this.keyboard.highlightNext('');
+    for (let i = pos; i < this.lastRenderedPos; i++) {
+      this.charEls[i].classList.remove('ok', 'err');
     }
     this.lastRenderedPos = pos;
-    this.lastPacePos = pacePos;
+    const cur = this.charEls[pos] || null;
+    if (cur !== this.cursorEl) {
+      if (this.cursorEl) {
+        this.cursorEl.classList.remove('cur', 'wrong');
+        if (this.cursorEl.dataset.typed != null) delete this.cursorEl.dataset.typed;
+      }
+      this.cursorEl = cur;
+      cur?.classList.add('cur');
+    }
+    if (cur) {
+      const typed = wrongChar === ' ' ? '␣' : wrongChar;
+      if (typed && typed !== cur.dataset.typed) {
+        cur.dataset.typed = typed;
+        cur.classList.add('wrong');
+      } else if (!typed && cur.dataset.typed != null) {
+        delete cur.dataset.typed;
+        cur.classList.remove('wrong');
+      }
+    }
+    const settings = this.getSettings();
+    const word = this.wordAt[pos];
+    const next = live && settings.lookahead && word &&
+      pos - word.start >= Math.floor((word.end - word.start) / 2)
+      ? this.words[word.index + 1]?.el : null;
+    if (this.nextWord !== next) {
+      this.nextWord?.classList.remove('next-word');
+      next?.classList.add('next-word');
+      this.nextWord = next;
+    }
+    const pacer = live && settings.paceOn && settings.paceCaret &&
+      this.engine.state === 'running' && this.engine.record.pace != null ? this.engine : null;
+    this.motion.target(pos, Boolean(wrongChar), pacer, shake);
+    this.keyboard.highlightNext(this.engine.record.text[pos] || '');
   }
 
-  updateLive() {
-    const rec = this.engine.record;
-    if (!rec) return;
-    this._syncCursorAndLookahead();
-    this._renderPendingBar();
-
-    const m = this.engine.liveMetrics();
-    if (this.engine.state === 'running') {
-      this.dom.practiceHint.textContent = t('practice.typing_hint');
-    } else if (this.engine.state === 'ready') {
-      this.dom.practiceHint.textContent = t('practice.start_hint');
-    }
-
-    const settings = this.getSettings();
-    const host = this.dom.liveMetrics;
-    host.replaceChildren();
-
-    const addMetric = (label, value, cls = '') => {
-      const box = document.createElement('span');
-      box.className = `lm ${cls}`.trim();
-      const valEl = document.createElement('b');
-      valEl.textContent = value;
-      box.appendChild(valEl);
-      if (label) {
-        const lblEl = document.createElement('small');
-        lblEl.textContent = label;
-        box.appendChild(lblEl);
+  updateLive(shake = false) {
+    const engine = this.engine;
+    if (!engine.record) return;
+    this.applyWrongCharHint(this.getSettings().wrongCharHint !== false);
+    if (engine.state !== this.lastHintState || getLang() !== this.hintLanguage) {
+      this.lastHintState = engine.state;
+      this.hintLanguage = getLang();
+      this._renderPendingBar();
+      if (engine.state !== 'done') {
+        setText(this.dom.practiceHint, engine.state === 'running' ? t('practice.typing_hint') : t('practice.start_hint'));
       }
-      host.appendChild(box);
+    }
+    if (engine.state === 'done') {
+      if (!this.replay.active) {
+        this.motion.hide();
+        this.keyboard.highlightNext('');
+      }
+      this.dom.liveMetrics.hidden = true;
+      return;
+    }
+    this._paintProgress(engine.pos, engine.firstTry, engine.lastWrongChar, true, shake);
+    this.updateMetrics();
+  }
+
+  tickMetrics() {
+    const engine = this.engine;
+    if (engine.record.mode === 'test' || (this.getSettings().paceOn && engine.record.pace != null &&
+        engine.pos - engine.paceTargetPos() !== this.lastMetricPace)) {
+      this.updateMetrics();
+    }
+  }
+
+  updateMetrics() {
+    const host = this.dom.liveMetrics;
+    if (!this.metricSlots.size) {
+      for (const key of ['time', 'wpm', 'acc', 'streak', 'pacer']) {
+        const box = document.createElement('span');
+        const value = document.createElement('b');
+        const label = document.createElement('small');
+        box.appendChild(value);
+        if (key !== 'time') box.appendChild(label);
+        host.appendChild(box);
+        this.metricSlots.set(key, { box, value, label });
+      }
+    }
+    if (host.hidden) host.hidden = false;
+    const m = this.engine.liveMetrics();
+    this.lastMetricPace = m.paceDeltaChars;
+    const show = (key, text, cls = '') => {
+      const { box, value, label } = this.metricSlots.get(key);
+      if (box.hidden !== (text == null)) box.hidden = text == null;
+      if (text == null) return;
+      const name = cls ? 'lm ' + cls : 'lm';
+      if (box.className !== name) box.className = name;
+      setText(value, text);
+      if (key !== 'time') setText(label, t(`metric.${key}`));
     };
-
-    if (rec.mode === 'test') {
-      const sec = m.remainingSec != null ? m.remainingSec : 60;
-      addMetric('', `${sec}s`, sec <= 10 ? 'warn' : '');
-    }
-    addMetric(t('metric.wpm'), m.wpm > 0 ? m.wpm.toFixed(0) : '0');
-    addMetric(t('metric.acc'), `${(m.acc * 100).toFixed(1)}%`);
-    addMetric(t('metric.streak'), String(m.streak));
-
-    if (settings.paceOn && m.paceDeltaChars != null) {
-      const txt =
-        m.paceDeltaChars >= 0
-          ? t('result.pace_ahead', { n: m.paceDeltaChars })
-          : t('result.pace_behind', { n: m.paceDeltaChars });
-      addMetric(t('metric.pacer'), txt, m.paceDeltaChars >= 0 ? 'good' : 'bad');
-    }
+    const sec = m.remainingSec ?? 60;
+    show('time', this.engine.record.mode === 'test' ? sec + 's' : null, sec <= 10 ? 'warn' : '');
+    show('wpm', m.wpm.toFixed(0));
+    show('acc', (m.acc * 100).toFixed(1) + '%');
+    show('streak', String(m.streak));
+    const delta = this.getSettings().paceOn ? m.paceDeltaChars : null;
+    show('pacer', delta == null ? null : delta >= 0
+      ? t('result.pace_ahead', { n: delta }) : t('result.pace_behind', { n: -delta }),
+      delta >= 0 ? 'good' : 'bad');
   }
 
   renderResult(record, summary) {
+    this.stopReplay();
     this.lastSummary = summary || computeSummary(record);
     this.updateLive();
     this.dom.textCanvas.hidden = true;
@@ -496,8 +581,7 @@ export class PracticeView {
     this._syncDoneKeyboardVisibility();
   }
 
-  _buildSessionWeakItems(record) {
-    const agg = aggregate([record]);
+  _buildSessionWeakItems(record, agg) {
     const isBigram = record.mode === 'bigram';
     const src = isBigram ? agg.bigrams : agg.letters;
     return Object.entries(src || {})
@@ -588,8 +672,8 @@ export class PracticeView {
     body.appendChild(note);
 
     // 3. 3 concise borderless advice cards
-    const agg = aggregate([record]);
-    const weakItems = this._buildSessionWeakItems(record);
+    const agg = roundStats(record);
+    const weakItems = this._buildSessionWeakItems(record, agg);
     const topWeak = weakItems[0] || null;
     const adviceGrid = document.createElement('div');
     adviceGrid.className = 'res-advice-grid';
@@ -768,6 +852,24 @@ export class PracticeView {
       actions.appendChild(drillBtn);
     }
 
+    if (record.mode === 'custom') {
+      const save = document.createElement('button');
+      save.type = 'button';
+      save.className = 'btn';
+      const refresh = () => {
+        save.disabled = this.savedCustomId === record.id;
+        save.textContent = save.disabled ? t('custom.saved') : t('custom.save_history');
+      };
+      refresh();
+      save.addEventListener('click', () => {
+        if (this.onSaveCustom(record)) {
+          this.savedCustomId = record.id;
+          refresh();
+        }
+      });
+      actions.appendChild(save);
+    }
+
     const heatBtn = document.createElement('button');
     heatBtn.type = 'button';
     heatBtn.className = `btn${this.sessionHeatmapOpen ? ' on' : ''}`;
@@ -813,14 +915,16 @@ export class PracticeView {
       if (this.engine.state === 'done') {
         this.dom.textCanvas.hidden = true;
       }
-      this._syncCursorAndLookahead();
+      this.updateLive();
       return;
     }
     this.dom.textCanvas.hidden = false;
+    this.motion.invalidate();
     this.replay.active = true;
     this.replay.playing = false;
     this.replay.index = 0;
     this.replay.record = record;
+    this.replay.host = host;
     this._renderReplayBar(host);
     this._applyReplayFrame(0);
     this._playReplay(host);
@@ -921,7 +1025,7 @@ export class PracticeView {
       if (this.engine.state === 'done') {
         this.dom.textCanvas.hidden = true;
       }
-      this._syncCursorAndLookahead();
+      this.updateLive();
     });
     bar.appendChild(closeBtn);
 
@@ -979,48 +1083,18 @@ export class PracticeView {
   _applyReplayFrame(eventCount) {
     const rec = this.replay.record;
     if (!rec) return;
-    const firstTry = new Array(rec.text.length).fill(null);
-    let pos = 0;
-    let lastWrong = false;
-    let lastWrongChar = '';
-    for (let i = 0; i < eventCount && i < rec.events.length; i++) {
-      const ev = rec.events[i];
+    let state = this.replay.progress;
+    if (!state || state.record !== rec || eventCount < state.count) {
+      state = { record: rec, count: 0, marks: [], pos: 0, wrongChar: '' };
+      this.replay.progress = state;
+    }
+    while (state.count < eventCount && state.count < rec.events.length) {
+      const ev = rec.events[state.count++];
       if (ev.bs) continue;
-      if (ev.p >= 0 && ev.p < firstTry.length && firstTry[ev.p] === null) {
-        firstTry[ev.p] = Boolean(ev.ok);
-      }
-      if (ev.ok) {
-        pos = Math.max(pos, ev.p + 1);
-        lastWrong = false;
-        lastWrongChar = '';
-      } else {
-        lastWrong = true;
-        lastWrongChar = ev.k || '';
-      }
+      state.marks[ev.p] ??= Boolean(ev.ok);
+      if (ev.ok) state.pos = Math.max(state.pos, ev.p + 1);
+      state.wrongChar = ev.ok ? '' : ev.k;
     }
-
-    for (let i = 0; i < this.charEls.length; i++) {
-      const el = this.charEls[i];
-      const isCur = i === pos && pos < rec.text.length;
-      const isWrong = isCur && lastWrong;
-      el.classList.toggle('cur', isCur);
-      el.classList.toggle('wrong', isWrong);
-      if (isWrong && lastWrongChar) {
-        el.dataset.typed = lastWrongChar === ' ' ? '␣' : lastWrongChar;
-      } else {
-        delete el.dataset.typed;
-      }
-      el.classList.remove('pace', 'next-word');
-      if (i < pos) {
-        el.classList.toggle('ok', firstTry[i] === true);
-        el.classList.toggle('err', firstTry[i] === false);
-      } else {
-        el.classList.remove('ok', 'err');
-      }
-    }
-    if (pos < this.charEls.length) {
-      this.charEls[pos].scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      this.keyboard.highlightNext(rec.text[pos]);
-    }
+    this._paintProgress(state.pos, state.marks, state.wrongChar, false);
   }
 }

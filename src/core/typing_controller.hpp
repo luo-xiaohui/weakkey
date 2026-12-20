@@ -61,6 +61,7 @@ class TypingController {
 
   LiveMetrics liveMetrics() const;
   int paceTargetPos() const;
+  double paceVisualPosition() const;
   SessionRecord finalizeRecord() const;
 
  private:

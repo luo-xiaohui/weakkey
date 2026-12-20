@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <utility>
 
 namespace weakkey::ui {
 
@@ -112,7 +113,8 @@ void drawPill(QPainter& p, const QRectF& r, const QColor& bg, const QColor& fg, 
 
 } // namespace
 
-TypingCanvasWidget::TypingCanvasWidget(QWidget* parent) : QWidget(parent) {
+TypingCanvasWidget::TypingCanvasWidget(std::function<double()> pacePosition, QWidget* parent)
+    : QWidget(parent), pacePosition_(std::move(pacePosition)) {
   setAttribute(Qt::WA_OpaquePaintEvent, false);
   setFocusPolicy(Qt::NoFocus);
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -136,7 +138,7 @@ TypingCanvasWidget::TypingCanvasWidget(QWidget* parent) : QWidget(parent) {
     const QPointF caret = caretPosForIndex(cells_, cursorPos_);
     const double cx = caret.x();
     const double cy = caret.y();
-    if (!caretInitialized_) {
+    if (!caretInitialized_ || cy != smoothCaretY_) {
       smoothCaretX_ = cx;
       smoothCaretY_ = cy;
       caretInitialized_ = true;
@@ -145,19 +147,11 @@ TypingCanvasWidget::TypingCanvasWidget(QWidget* parent) : QWidget(parent) {
     smoothCaretY_ = approach(smoothCaretY_, cy, 0.42);
     busy |= smoothCaretX_ != cx || smoothCaretY_ != cy;
 
-    // Pace caret target
-    if (paceEnabled_ && running_ && !cells_.empty()) {
-      const QPointF pace = caretPosForIndex(cells_, paceTargetPos_);
-      const double px = pace.x();
-      const double py = pace.y();
-      if (std::abs(py - smoothPaceY_) > lineHeight_ * 0.5) {
-        // Line change: jump vertically, keep horizontal glide short
-        smoothPaceY_ = py;
-        smoothPaceX_ = px;
-      }
-      smoothPaceX_ = approach(smoothPaceX_, px, 0.18);
-      smoothPaceY_ = approach(smoothPaceY_, py, 0.18);
-      busy |= smoothPaceX_ != px || smoothPaceY_ != py;
+    // Sample the same capped clock as scoring, without rounding it to a cell.
+    if (paceEnabled_ && running_) {
+      const double next = pacePosition_();
+      busy |= next != visualPace_ && next < static_cast<double>(cells_.size());
+      visualPace_ = next;
     }
 
     // Error shake: damped sine
@@ -198,7 +192,8 @@ void TypingCanvasWidget::setSessionData(const std::string& text,
   firstTry_.assign(text_.size(), std::nullopt);
   cursorPos_ = 0;
   lastKeyWrong_ = false;
-  paceTargetPos_ = 0;
+  wrongCharHint_.clear();
+  visualPace_ = 0.0;
   running_ = false;
   shakeTicks_ = 0;
   shakeOffset_ = 0.0;
@@ -212,8 +207,6 @@ void TypingCanvasWidget::setSessionData(const std::string& text,
   const QPointF caret = caretPosForIndex(cells_, cursorPos_);
   smoothCaretX_ = caret.x();
   smoothCaretY_ = caret.y();
-  smoothPaceX_ = caret.x();
-  smoothPaceY_ = caret.y();
   caretInitialized_ = true;
   animTimer_->start();
   update();
@@ -222,7 +215,7 @@ void TypingCanvasWidget::setSessionData(const std::string& text,
 void TypingCanvasWidget::updateProgress(int cursorPos,
                                         const std::vector<std::optional<bool>>& firstTryMarks,
                                         bool lastKeyWrong,
-                                        int paceTargetPos,
+                                        const QString& wrongCharHint,
                                         bool paceEnabled,
                                         bool running) {
   const int n = static_cast<int>(text_.size());
@@ -232,14 +225,14 @@ void TypingCanvasWidget::updateProgress(int cursorPos,
     firstTry_.resize(text_.size(), std::nullopt);
   }
   lastKeyWrong_ = lastKeyWrong;
-  const bool paceWasVisible = paceEnabled_ && running_;
-  paceTargetPos_ = std::clamp(paceTargetPos, 0, n);
+  wrongCharHint_ = lastKeyWrong ? wrongCharHint : QString();
   paceEnabled_ = paceEnabled;
   running_ = running;
-  if (!paceWasVisible && paceEnabled_ && running_) {
-    const QPointF pace = caretPosForIndex(cells_, paceTargetPos_);
-    smoothPaceX_ = pace.x();
-    smoothPaceY_ = pace.y();
+  if (paceEnabled_ && running_) visualPace_ = pacePosition_();
+  const auto target = caretPosForIndex(cells_, cursorPos_);
+  if (target.y() != smoothCaretY_) {
+    smoothCaretX_ = target.x();
+    smoothCaretY_ = target.y();
   }
   ensureCursorVisible();
   if (!animTimer_->isActive()) {
@@ -306,9 +299,6 @@ void TypingCanvasWidget::resizeEvent(QResizeEvent* event) {
   const QPointF caret = caretPosForIndex(cells_, cursorPos_);
   smoothCaretX_ = caret.x();
   smoothCaretY_ = caret.y();
-  const QPointF pace = caretPosForIndex(cells_, paceTargetPos_);
-  smoothPaceX_ = pace.x();
-  smoothPaceY_ = pace.y();
   caretInitialized_ = true;
   if (!animTimer_->isActive()) {
     animTimer_->start();
@@ -435,7 +425,8 @@ void TypingCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
     p.drawText(textArea, Qt::AlignCenter, L("Preparing…", "准备中…"));
   } else {
     p.save();
-    p.setClipRect(textArea.adjusted(0, -4, 0, 4));
+    const QRectF clipArea = textArea.adjusted(0, -4, 0, 4);
+    p.setClipRect(clipArea);
     const double yBase = kTextTop - scrollOffsetY_;
     const int n = static_cast<int>(cells_.size());
     const double cw = cells_.front().rect.width();
@@ -492,14 +483,33 @@ void TypingCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
       p.setPen(Qt::NoPen);
       p.setBrush(pal.errSoft);
       p.drawRoundedRect(QRectF(c.left(), c.top() + boxTop, c.width(), boxBottom - boxTop), 3.0, 3.0);
+
+      if (!wrongCharHint_.isEmpty()) {
+        // Fit the actual ink (including descenders and fallback glyphs) between the
+        // previous line's descent and this line's ascent, even during scrolling.
+        const double top = std::max(clipArea.top(), c.top() - lineHeight_ + boxBottom) + 1.0;
+        const double bottom = c.top() + boxTop - 1.0;
+        const QFont hintFont = ThemeManager::monoFont(12, QFont::DemiBold);
+        const QRectF ink = QFontMetricsF(hintFont).tightBoundingRect(wrongCharHint_);
+        if (bottom > top && !ink.isEmpty() && clipArea.width() >= ink.width()) {
+          const double scale = std::min(1.0, (bottom - top) / ink.height());
+          const double halfWidth = ink.width() * scale / 2.0;
+          const double x = std::clamp(c.center().x(), halfWidth, clipArea.right() - halfWidth);
+          p.save();
+          p.translate(x, bottom - ink.height() * scale / 2.0);
+          p.scale(scale, scale);
+          p.setFont(hintFont);
+          p.setPen(pal.err);
+          p.drawText(-ink.center(), wrongCharHint_);
+          p.restore();
+        }
+      }
     }
 
     // 3) Glyphs
     QFont monoBold = mono;
     monoBold.setWeight(QFont::Bold);  // .c.look { font-weight: 700 } — monospace keeps advance width
-    // Typed-correct (.c.d) uses --done in light mode. In dark mode --done (#5b5c61) is only
-    // ~2.4:1 on the card, so a slightly lifted neutral (#7a7b80, ~3.8:1) keeps it readable.
-    const QColor doneColor = pal.dark ? QColor("#7a7b80") : pal.textFaint;
+    const QColor doneColor = pal.typingDone;
     int lookFrom = -1;
     int lookTo = -1;
     if (lookaheadEnabled_) {
@@ -536,9 +546,12 @@ void TypingCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
     }
 
     // 4) Optional ghost pacer caret (2px subtle underline gliding smoothly at the target WPM)
-    if (paceEnabled_ && running_ && paceTargetPos_ < n && paceTargetPos_ != cursorPos_) {
-      const double py = kTextTop - scrollOffsetY_ + smoothPaceY_ + underlineTop + 0.5;
-      const double px = smoothPaceX_ + 1.0;
+    const int paceCell = static_cast<int>(visualPace_);
+    if (paceEnabled_ && running_ && paceCell < n && paceCell != cursorPos_) {
+      // Travel to this cell's right edge before snapping to the next line.
+      const QRectF r = cellRect(paceCell);
+      const double py = r.top() + underlineTop + 0.5;
+      const double px = r.left() + (visualPace_ - paceCell) * cw + 1.0;
       p.setPen(Qt::NoPen);
       p.setBrush(pal.paceCaret);
       p.drawRoundedRect(QRectF(px, py, cw - 2.0, 2.0), 1.0, 1.0);

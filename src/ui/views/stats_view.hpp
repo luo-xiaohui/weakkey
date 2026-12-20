@@ -35,6 +35,11 @@ class RecordsTableModel;
 class ScatterPlotWidget;
 class TrendChartWidget;
 
+struct LatencyTrend {
+  double change = 0.0;
+  double deltaMs = 0.0;
+};
+
 class StatsView : public QWidget {
   Q_OBJECT
 
@@ -136,8 +141,8 @@ class StatsView : public QWidget {
   std::vector<core::SessionRecord> cachedFiltered_;
   core::AggregateStats cachedAgg_;
   core::ImpactModel cachedImp_;
-  std::map<std::string, double> letterTrends_;
-  std::map<std::string, double> bigramTrends_;
+  std::map<std::string, LatencyTrend> letterTrends_;
+  std::map<std::string, LatencyTrend> bigramTrends_;
   std::array<bool, kTabCount> tabDirty_{};
 
   bool resetRecordScroll_ = false;

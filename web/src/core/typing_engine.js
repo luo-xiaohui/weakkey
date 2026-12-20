@@ -264,6 +264,13 @@ export class TypingEngine {
     return this.state === 'done' && this.nowFn() - this.doneAt >= DONE_GUARD_MS;
   }
 
+  paceVisualPosition(now = this.nowFn()) {
+    if (!this.hasStart || this.record?.pace == null) return 0;
+    const time = this.state === 'done' ? this.doneAt : now;
+    const pending = Math.max(0, Math.min(time - this.lastEventTime, LATENCY_CAP_MS));
+    return Math.min(this.record.text.length, (this.activeMs + pending) * this.record.pace * 5 / 60000);
+  }
+
   paceTargetPos() {
     if (!this.hasStart || !this.record || this.record.pace == null) return 0;
     const now = this.state === 'done' ? this.doneAt : this.nowFn();

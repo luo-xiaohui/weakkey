@@ -87,6 +87,27 @@ function makeRawStat() {
   return { n: 0, err: 0, latSum: 0, latN: 0, sLatSum: 0, sLatN: 0 };
 }
 
+// Inspect a custom round in isolation, without feeding it into adaptive history.
+export function roundStats(record) {
+  if (record.mode !== 'custom') return aggregate([record]);
+  const letters = Object.create(null);
+  for (const ev of record.events) {
+    if (ev.bs) continue;
+    const key = ev.t.toLowerCase();
+    if (!isLowerLetter(key)) continue;
+    const stat = letters[key] ??= makeRawStat();
+    if (ev.ft) {
+      stat.n++;
+      if (!ev.ok) stat.err++;
+    }
+    if (ev.ok && ev.lat != null && ev.lat < LATENCY_CAP_MS) {
+      stat.latSum += ev.lat;
+      stat.latN++;
+    }
+  }
+  return { letters };
+}
+
 export function aggregate(sessions) {
   const result = {
     letters: Object.create(null),

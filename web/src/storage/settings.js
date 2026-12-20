@@ -24,9 +24,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   theme: 'auto', // 'auto' | 'light' | 'dark'
   lang: 'system', // 'system' | 'en' | 'zh'
   focusFade: true,
+  wrongCharHint: true,
   customKeepCase: true,
   customKeepPunct: true,
-  customSaveHistory: false,
+  customSaveHistory: false, // Legacy preference. Each result now requires explicit saving.
   backupTs: 0,
   coldRevealShown: false,
 });
@@ -55,6 +56,7 @@ export function migrateSettings(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const merged = { ...DEFAULT_SETTINGS, ...src };
 
+  merged.customSaveHistory = false;
   merged.mode = normalizeMode(merged.mode);
   merged.len = Math.max(10, Math.min(200, Math.round(Number(merged.len) || 40)));
   merged.targetAcc = Math.max(90, Math.min(99, Math.round(Number(merged.targetAcc) || 96)));
@@ -86,6 +88,7 @@ export function migrateSettings(raw) {
   if (!Array.isArray(merged.manualBigram)) merged.manualBigram = [];
 
   merged.paceCaret = Boolean(merged.paceCaret);
+  merged.wrongCharHint = src.wrongCharHint === undefined ? true : Boolean(src.wrongCharHint);
   merged.paceLock =
     merged.paceLock != null && Number(merged.paceLock) > 0 ? Math.round(Number(merged.paceLock)) : null;
   merged.backupTs = Number(merged.backupTs) > 0 ? Number(merged.backupTs) : 0;

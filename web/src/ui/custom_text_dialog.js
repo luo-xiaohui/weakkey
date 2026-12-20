@@ -54,11 +54,9 @@ export class CustomTextDialog {
 
     const cCase = makeCheck('customKeepCase', 'custom.keep_case', settings.customKeepCase);
     const cPunct = makeCheck('customKeepPunct', 'custom.keep_punct', settings.customKeepPunct);
-    const cSave = makeCheck('customSaveHistory', 'custom.save_history', settings.customSaveHistory);
 
     optsWrap.appendChild(cCase.lbl);
     optsWrap.appendChild(cPunct.lbl);
-    optsWrap.appendChild(cSave.lbl);
     this.el.appendChild(optsWrap);
 
     const previewHeader = document.createElement('div');
@@ -98,7 +96,7 @@ export class CustomTextDialog {
       const chars = normalized.length;
       previewHeader.textContent = t('custom.preview', { words, chars });
       previewBox.textContent = normalized || '—';
-      startBtn.disabled = chars < 5;
+      startBtn.disabled = chars < 10;
     };
 
     textarea.addEventListener('input', updatePreview);
@@ -110,12 +108,12 @@ export class CustomTextDialog {
         keepCase: cCase.inp.checked,
         keepPunct: cPunct.inp.checked,
       });
-      if (normalized.length < 5) return;
+      if (normalized.length < 10) return;
+      this.onUpdateSettings({ customKeepCase: cCase.inp.checked, customKeepPunct: cPunct.inp.checked });
       this.el.close();
       this.onStartCustom(this.draftText, {
         keepCase: cCase.inp.checked,
         keepPunct: cPunct.inp.checked,
-        saveHistory: cSave.inp.checked,
       });
     });
 

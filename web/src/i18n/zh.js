@@ -232,6 +232,10 @@ export const ZH = {
   'detail.no_data': '样本量尚不足。',
 
   // Trend & Overview
+  'overview.probe_window': '随机词 · 最早 {k} 组与最近 {k} 组',
+  'overview.points': ' 个百分点',
+  'col.faster': '快了 {n}%',
+  'col.slower': '慢了 {n}%',
   'overview.progress': '近期 vs 早期进步对比',
   'overview.sessions': '总组数',
   'overview.avg_wpm': '平均速度',
@@ -264,11 +268,13 @@ export const ZH = {
 
   // Custom Text Dialog
   'custom.title': '自定义文本练习',
-  'custom.desc': '粘贴任意英文段落。自定义练习与自适应弱点模型完全隔离，不干扰弱点权重。',
+  'custom.desc': '至少输入 10 个字符。练习默认只留在内存中，完成后可主动保存到本地记录。自定义练习不参与弱键分析。',
+  'custom.edit': '编辑文本',
+  'custom.saved': '已加入记录 ✓',
   'custom.placeholder': '在此粘贴或输入自定义英文文本...',
   'custom.keep_case': '保留大小写敏感',
   'custom.keep_punct': '保留数字与标点符号',
-  'custom.save_history': '保存到本地记录（与自适应模型隔离）',
+  'custom.save_history': '保存到本地记录',
   'custom.preview': '预览（{words} 词，{chars} 字符）',
   'custom.start': '开始自定义练习',
   'custom.cancel': '取消',
@@ -297,7 +303,7 @@ export const ZH = {
   'data.about_privacy': 'WeakKey v{ver} · 100% 本地离线运行（零遥测上传）。同步提供原生 macOS / Windows 桌面端。',
   'overview.rhythm_iqr': '节奏波动',
   'overview.inword_lat': '词内间隔',
-  'overview.focus_status': '专练状态',
+  'overview.focus_status': '专练状态 · 全部历史',
   'overview.focus_letters': '字母',
   'overview.focus_bigrams': '双字母',
   'overview.focus_active': '在练',
@@ -317,7 +323,7 @@ export const ZH = {
   'col.rhythm': '节奏 / 停顿',
   'scatter.auto_focus': '自动专练 · {items}',
   'scatter.auto_hint': '单击点切专练 · 长按或右键看详情',
-  'scatter.pinned_count': '已钉选 {n}/4',
+  'scatter.pinned_count': '已钉选 {n}/{max}',
   'scatter.legend_line': '下轮专练 · 越红 = 每千词失时越多',
   'scatter.q_tl': '又快又准',
   'scatter.q_tr': '偏慢但准',
@@ -343,4 +349,45 @@ export const ZH = {
   'overview.word_start_delta': '词首多停 +{ms} ms',
 
   'footer.desktop': 'WeakKey v{ver} · 100% 本地离线运行 · 同步提供原生 macOS / Windows 桌面端',
+
+  // Phase 2 additions
+  'disp.wrong_char_hint': '显示错打字符',
+  'disp.wrong_char_hint_desc': '按错时在字符上方显示实际按下的键',
+  'disp.shortcuts_hint': 'Esc 重来 · Tab 下一组',
+  'disp.version': 'WeakKey v{ver}',
+
+  'kbd.tip_no_data': '{key}（{finger}）· 暂无样本',
+  'kbd.tip_stats': '{key}（{finger}）· {n} 次 · 词内 {lat} · 错率 {err}%',
+
+  'trend.target_line': '目标 {pct}%',
+  'trend.legend_drill': '专练',
+  'trend.legend_target': '目标 {pct}%',
+  'trend.card_focus': '重点：{items}',
+  'trend.card_wpm_acc': 'WPM {wpm} · 准确率 {acc}%',
+  'trend.kbd_hint': '←/→ 选点 · +/- 缩放 · Home 重置',
+
+  'detail.spark_lat': '词内耗时趋势',
+  'detail.spark_err': '出错率趋势',
+  'detail.spark_baseline': '基线 {ms} ms',
+  'detail.spark_need_more': '至少需 2 组数据',
+
+  'overview.all_letters': '全部字母 →',
+  'overview.all_bigrams': '全部组合 →',
+  'overview.all_errors': '全部错误 →',
+
+  'col.bigram': '组合',
+  'col.type': '类型',
+  'col.count': '次数',
+  'col.vs_cat': '比同类',
+  'col.sec_per_1k': '秒/千词',
+  'col.relation': '键位关系',
+
+  'errors.other_col': '其他',
+  'errors.examples_prefix': '近期样例',
+  'rel.samefinger': '同指',
+  'rel.samehand': '同手',
+  'rel.crosshand': '异手',
+  'rel.space': '空格',
+  'rel.ahead_heavy': '常抢打',
+  'rel.other': '其他',
 };

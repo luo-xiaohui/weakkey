@@ -95,7 +95,7 @@ function formatDateShort(ms) {
 
 export function renderTrendView(
   container,
-  { sessions, summaries, basis, state, onBasisChange, showTip, hideTip }
+  { sessions, summaries, basis, targetAcc = 96, state, onBasisChange, showTip, hideTip }
 ) {
   let disposed = false;
   let ro = null;
@@ -116,12 +116,10 @@ export function renderTrendView(
   if (trendState.lastTotal === undefined) trendState.lastTotal = null;
 
   const headerRow = document.createElement('div');
-  headerRow.className = 'row2';
-  headerRow.style.justifyContent = 'space-between';
-  headerRow.style.marginBottom = '8px';
+  headerRow.className = 'trend-ctrl-bar';
 
   const metricBtns = document.createElement('div');
-  metricBtns.className = 'btns';
+  metricBtns.className = 'btns trend-ctrl-left';
   const metrics = [
     ['wpm', t('metric.wpm'), t('trend.tip.wpm')],
     ['acc', t('metric.acc'), t('trend.tip.acc')],
@@ -130,8 +128,7 @@ export function renderTrendView(
   ];
 
   const rightControls = document.createElement('div');
-  rightControls.className = 'row2';
-  rightControls.style.gap = '8px';
+  rightControls.className = 'trend-ctrl-right';
 
   const zoomInfo = document.createElement('span');
   zoomInfo.className = 'sub tnum';
@@ -164,14 +161,20 @@ export function renderTrendView(
   headerRow.appendChild(rightControls);
   box.appendChild(headerRow);
 
+  const legendEl = document.createElement('div');
+  legendEl.className = 'trend-legend';
+  legendEl.hidden = true;
+  box.appendChild(legendEl);
+
   const hint = document.createElement('p');
   hint.className = 'desc';
-  hint.textContent = t('trend.zoom_hint');
+  hint.textContent = `${t('trend.zoom_hint')} · ${t('trend.kbd_hint')}`;
   box.appendChild(hint);
 
-  // Full viewport height responsive container with floating pin card
+  // Full viewport height responsive container with floating structured card & keyboard nav
   const chartWrap = document.createElement('div');
   chartWrap.className = 'chart trend-chart-wrap';
+  chartWrap.tabIndex = 0;
   box.appendChild(chartWrap);
 
   const emptyMsg = document.createElement('div');
@@ -186,14 +189,6 @@ export function renderTrendView(
   const pinCard = document.createElement('div');
   pinCard.className = 'trend-pin-card';
   pinCard.hidden = true;
-  const pinText = document.createElement('span');
-  const pinClose = document.createElement('button');
-  pinClose.type = 'button';
-  pinClose.className = 'trend-pin-close';
-  pinClose.textContent = '\u00d7';
-  pinClose.setAttribute('aria-label', t('replay.close'));
-  pinCard.appendChild(pinText);
-  pinCard.appendChild(pinClose);
   chartWrap.appendChild(pinCard);
 
   let chartW = 820;
@@ -254,24 +249,112 @@ export function renderTrendView(
     return `${v >= 0 ? '+' : ''}${Math.round(v)} ms`;
   };
 
-  const updatePinCard = (allPts) => {
-    if (trendState.pinnedIdx == null) {
+  const activeMetricLabel = () => {
+    const found = metrics.find(([k]) => k === trendState.activeMetric);
+    return found ? found[1] : trendState.activeMetric.toUpperCase();
+  };
+
+  const sessionModeLabel = (session) => {
+    if (!session) return '';
+    if (session.drill) return t('trend.legend_drill');
+    const modeKey = session.mode ? `mode.${session.mode}` : 'mode.letter';
+    return t(modeKey);
+  };
+
+  const renderInfoCard = (pt, coord, isPinned) => {
+    if (!pt) {
       pinCard.hidden = true;
       return;
     }
-    const found = allPts[trendState.pinnedIdx];
-    if (!found) {
-      pinCard.hidden = true;
-      return;
+    pinCard.replaceChildren();
+    pinCard.classList.toggle('hover-only', !isPinned);
+
+    const head = document.createElement('div');
+    head.className = 'trend-card-head';
+    const meta = document.createElement('span');
+    meta.textContent = `#${pt.idx + 1} · ${formatDateShort(pt.session.startedAt)} · ${sessionModeLabel(pt.session)}`;
+    head.appendChild(meta);
+    if (isPinned) {
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'trend-pin-close';
+      closeBtn.textContent = '\u00d7';
+      closeBtn.setAttribute('aria-label', t('replay.close'));
+      closeBtn.addEventListener('click', () => {
+        trendState.pinnedIdx = null;
+        pinCard.hidden = true;
+        scheduleDraw();
+      });
+      head.appendChild(closeBtn);
     }
-    pinText.textContent = `#${trendState.pinnedIdx + 1} \u00b7 ${formatDateShort(found.session.startedAt)} \u00b7 ${formatMetricVal(found.val)} \u00b7 ${found.summary.wpm.toFixed(1)} WPM \u00b7 ${(found.summary.acc * 100).toFixed(1)}%`;
+    pinCard.appendChild(head);
+
+    const mainMetric = document.createElement('div');
+    mainMetric.className = 'trend-card-metric';
+    mainMetric.textContent = `${activeMetricLabel()}: ${formatMetricVal(pt.val)}`;
+    pinCard.appendChild(mainMetric);
+
+    const subLine = document.createElement('div');
+    subLine.className = 'trend-card-sub';
+    subLine.textContent = t('trend.card_wpm_acc', {
+      wpm: pt.summary.wpm.toFixed(1),
+      acc: (pt.summary.acc * 100).toFixed(1),
+    });
+    pinCard.appendChild(subLine);
+
+    if (Array.isArray(pt.session.focus) && pt.session.focus.length) {
+      const focusLine = document.createElement('div');
+      focusLine.className = 'trend-card-focus';
+      focusLine.textContent = t('trend.card_focus', { items: pt.session.focus.join(' ') });
+      pinCard.appendChild(focusLine);
+    }
+
     pinCard.hidden = false;
+
+    // Container edge overflow protection using real container pixels + SVG-to-container scaling
+    const svgW = Math.max(240, Math.round(chartW));
+    const svgH = Math.max(240, Math.round(chartH));
+    const wrapW = (chartWrap.clientWidth && chartWrap.clientWidth > 0) ? chartWrap.clientWidth : svgW;
+    const wrapH = (chartWrap.clientHeight && chartWrap.clientHeight > 0) ? chartWrap.clientHeight : svgH;
+    const margin = 8;
+    const cardW = Math.min(pinCard.offsetWidth || 200, Math.max(120, wrapW - margin * 2));
+    const cardH = Math.min(pinCard.offsetHeight || 88, Math.max(60, wrapH - margin * 2));
+    if (coord && Number.isFinite(coord.x) && Number.isFinite(coord.y)) {
+      const svgRect = typeof svg.getBoundingClientRect === 'function' ? svg.getBoundingClientRect() : null;
+      const wrapRect = typeof chartWrap.getBoundingClientRect === 'function' ? chartWrap.getBoundingClientRect() : null;
+      const scaleX = svgRect && svgRect.width > 0 ? svgRect.width / svgW : wrapW / svgW;
+      const scaleY = svgRect && svgRect.height > 0 ? svgRect.height / svgH : wrapH / svgH;
+      const offsetX =
+        svgRect && wrapRect && Number.isFinite(svgRect.left) && Number.isFinite(wrapRect.left)
+          ? svgRect.left - wrapRect.left
+          : 0;
+      const offsetY =
+        svgRect && wrapRect && Number.isFinite(svgRect.top) && Number.isFinite(wrapRect.top)
+          ? svgRect.top - wrapRect.top
+          : 0;
+      const px = offsetX + coord.x * scaleX;
+      const py = offsetY + coord.y * scaleY;
+      let left = px + 14;
+      if (left + cardW > wrapW - margin) {
+        left = px - cardW - 14;
+      }
+      left = Math.max(margin, Math.min(left, Math.max(margin, wrapW - cardW - margin)));
+      let top = py - cardH / 2;
+      top = Math.max(margin, Math.min(top, Math.max(margin, wrapH - cardH - margin)));
+      pinCard.style.left = `${Math.round(left)}px`;
+      pinCard.style.top = `${Math.round(top)}px`;
+      pinCard.style.right = 'auto';
+    } else {
+      pinCard.style.left = 'auto';
+      pinCard.style.right = `${margin}px`;
+      pinCard.style.top = `${margin}px`;
+    }
   };
 
   const updateZoomBadge = (allPts, visibleCount) => {
-    const total = Math.max(1, allPts.length - 1);
+    const total = Math.max(1, sessions.length - 1);
     const span = (trendState.zoomEnd ?? total) - (trendState.zoomStart ?? 0);
-    const isZoomed = allPts.length > 2 && span < total - 0.05;
+    const isZoomed = sessions.length > 2 && span < total - 0.05;
     if (isZoomed) {
       zoomInfo.textContent = t('trend.zoom_badge', { n: visibleCount, total: allPts.length });
       zoomInfo.hidden = false;
@@ -282,6 +365,38 @@ export function renderTrendView(
     }
   };
 
+  const updateLegend = (visibleCoords, showTargetLine) => {
+    const hasDrill = visibleCoords.some((c) => Boolean(c.pt.session && c.pt.session.drill));
+    legendEl.replaceChildren();
+    if (!hasDrill && !showTargetLine) {
+      legendEl.hidden = true;
+      return;
+    }
+    if (hasDrill) {
+      const item = document.createElement('span');
+      item.className = 'trend-leg-item';
+      const sw = document.createElement('span');
+      sw.className = 'trend-leg-diamond';
+      const lbl = document.createElement('span');
+      lbl.textContent = t('trend.legend_drill');
+      item.appendChild(sw);
+      item.appendChild(lbl);
+      legendEl.appendChild(item);
+    }
+    if (showTargetLine) {
+      const item = document.createElement('span');
+      item.className = 'trend-leg-item';
+      const sw = document.createElement('span');
+      sw.className = 'trend-leg-dash';
+      const lbl = document.createElement('span');
+      lbl.textContent = t('trend.legend_target', { pct: targetAcc });
+      item.appendChild(sw);
+      item.appendChild(lbl);
+      legendEl.appendChild(item);
+    }
+    legendEl.hidden = false;
+  };
+
   const drawChart = () => {
     rafScheduled = false;
     if (disposed) return;
@@ -289,8 +404,8 @@ export function renderTrendView(
     currentPts = allPts;
     svg.replaceChildren();
 
-    const W = Math.max(360, Math.round(chartW));
-    const H = Math.max(260, Math.round(chartH));
+    const W = Math.max(240, Math.round(chartW));
+    const H = Math.max(240, Math.round(chartH));
     const innerW = Math.max(60, W - padL - padR);
     const innerH = Math.max(60, H - padT - padB);
     svg.setAttribute('width', String(W));
@@ -301,6 +416,7 @@ export function renderTrendView(
       svg.style.display = 'none';
       emptyMsg.hidden = false;
       pinCard.hidden = true;
+      legendEl.hidden = true;
       zoomInfo.hidden = true;
       resetZoomBtn.hidden = true;
       return;
@@ -308,7 +424,7 @@ export function renderTrendView(
     svg.style.display = 'block';
     emptyMsg.hidden = true;
 
-    const total = Math.max(1, allPts.length - 1);
+    const total = Math.max(1, sessions.length - 1);
     if (
       trendState.zoomStart == null ||
       trendState.zoomEnd == null ||
@@ -322,21 +438,29 @@ export function renderTrendView(
     trendState.lastTotal = total;
     trendState.zoomStart = Math.max(0, Math.min(trendState.zoomStart, total));
     trendState.zoomEnd = Math.max(trendState.zoomStart, Math.min(trendState.zoomEnd, total));
-    if (trendState.zoomEnd - trendState.zoomStart < 1 && allPts.length > 1) {
+    if (trendState.zoomEnd - trendState.zoomStart < 1 && sessions.length > 1) {
       trendState.zoomStart = 0;
       trendState.zoomEnd = total;
       trendState.isFullRange = true;
     }
 
     const visible = allPts.filter(
-      (_, i) => i >= Math.floor(trendState.zoomStart) && i <= Math.ceil(trendState.zoomEnd)
+      (p) => p.idx >= Math.floor(trendState.zoomStart) && p.idx <= Math.ceil(trendState.zoomEnd)
     );
+    const rangePts = visible.length ? visible : allPts;
+
+    const showTargetLine = trendState.activeMetric === 'acc' && Number.isFinite(Number(targetAcc));
+    const targetVal = Number(targetAcc);
 
     let lo = Infinity;
     let hi = -Infinity;
-    for (const p of visible) {
+    for (const p of rangePts) {
       if (p.val < lo) lo = p.val;
       if (p.val > hi) hi = p.val;
+    }
+    if (showTargetLine) {
+      if (targetVal < lo) lo = targetVal;
+      if (targetVal > hi) hi = targetVal;
     }
     const minPad = trendState.activeMetric === 'acc' ? 1.0 : trendState.activeMetric === 'wpm' ? 3.0 : 2.0;
     const pad = Math.max((hi - lo) * 0.12, minPad);
@@ -359,9 +483,10 @@ export function renderTrendView(
     const minY = lo;
     const maxY = hi;
 
-    const xOf = (i) => {
+    const xOf = (slotIdx) => {
+      if (sessions.length <= 1) return padL + innerW / 2;
       const span = Math.max(1, trendState.zoomEnd - trendState.zoomStart);
-      return padL + ((i - trendState.zoomStart) / span) * innerW;
+      return padL + ((slotIdx - trendState.zoomStart) / span) * innerW;
     };
     const yOf = (v) => padT + innerH - ((v - minY) / Math.max(1e-6, maxY - minY)) * innerH;
 
@@ -406,31 +531,65 @@ export function renderTrendView(
       })
     );
 
-    // Spline coords include 1 neighbor on each side (clipped to plot rect);
-    // visible dots & X-axis ticks strictly fall inside [zoomStart, zoomEnd]
+    // Target accuracy green dashed line + stroked label
+    if (showTargetLine) {
+      const ty = yOf(targetVal);
+      svg.appendChild(
+        svgEl('line', {
+          class: 'trend-target-line',
+          x1: padL,
+          x2: W - padR,
+          y1: ty,
+          y2: ty,
+          stroke: 'var(--ok)',
+          'stroke-width': 1.5,
+          'stroke-dasharray': '5 4',
+          opacity: 0.9,
+        })
+      );
+      const targetLbl = svgEl('text', {
+        class: 'trend-target-label',
+        x: W - padR - 4,
+        y: Math.max(padT + 11, ty - 5),
+        'text-anchor': 'end',
+        fill: 'var(--ok)',
+        stroke: 'var(--card)',
+        'stroke-width': 3,
+        'paint-order': 'stroke',
+        'font-size': 11,
+        'font-weight': 600,
+      });
+      targetLbl.textContent = t('trend.target_line', { pct: targetVal });
+      svg.appendChild(targetLbl);
+    }
+
+    // Preserve original session index positioning (sessions lacking metric keep their X slot)
     const splineCoords = [];
     const visibleCoords = [];
-    const loIdx = Math.max(0, Math.floor(trendState.zoomStart));
-    const hiIdx = Math.min(allPts.length - 1, Math.ceil(trendState.zoomEnd));
-    for (let i = loIdx; i <= hiIdx; i++) {
-      const c = { x: xOf(i), y: yOf(allPts[i].val), pt: allPts[i], globalI: i };
+    let firstVisArr = -1;
+    let lastVisArr = -1;
+    for (let i = 0; i < allPts.length; i++) {
+      const slot = allPts[i].idx;
+      if (slot >= trendState.zoomStart - 1e-6 && slot <= trendState.zoomEnd + 1e-6) {
+        if (firstVisArr === -1) firstVisArr = i;
+        lastVisArr = i;
+      }
+    }
+    const loArr = firstVisArr === -1 ? 0 : Math.max(0, firstVisArr - 1);
+    const hiArr = lastVisArr === -1 ? allPts.length - 1 : Math.min(allPts.length - 1, lastVisArr + 1);
+    for (let i = loArr; i <= hiArr; i++) {
+      const pt = allPts[i];
+      const c = { x: xOf(pt.idx), y: yOf(pt.val), pt, globalI: pt.idx };
       splineCoords.push(c);
-      if (i >= trendState.zoomStart - 1e-6 && i <= trendState.zoomEnd + 1e-6) {
+      if (pt.idx >= trendState.zoomStart - 1e-6 && pt.idx <= trendState.zoomEnd + 1e-6) {
         visibleCoords.push(c);
       }
     }
 
-    // X-axis date / session tick labels
+    updateLegend(visibleCoords, showTargetLine);
+
+    // X-axis date / session tick labels (pixel-clearance filtered to prevent overlap on sparse indices)
     if (visibleCoords.length) {
-      const tickCount = Math.min(6, visibleCoords.length);
-      const tickIndices = new Set();
-      if (tickCount === 1) {
-        tickIndices.add(0);
-      } else {
-        for (let k = 0; k < tickCount; k++) {
-          tickIndices.add(Math.round((k * (visibleCoords.length - 1)) / (tickCount - 1)));
-        }
-      }
       const formatTick = (c) => {
         const ts = c.pt && c.pt.session ? c.pt.session.startedAt : 0;
         if (ts > 0) {
@@ -438,20 +597,56 @@ export function renderTrendView(
           if (!Number.isNaN(d.getTime())) {
             const mm = String(d.getMonth() + 1).padStart(2, '0');
             const dd = String(d.getDate()).padStart(2, '0');
-            return `#${c.globalI + 1} ${mm}-${dd}`;
+            return `#${c.pt.idx + 1} ${mm}-${dd}`;
           }
         }
-        return `#${c.globalI + 1}`;
+        return `#${c.pt.idx + 1}`;
       };
-      const sortedTicks = Array.from(tickIndices).sort((a, b) => a - b);
-      for (let ti = 0; ti < sortedTicks.length; ti++) {
-        const c = visibleCoords[sortedTicks[ti]];
-        const anchor =
-          sortedTicks.length > 1 && ti === 0
-            ? 'start'
-            : sortedTicks.length > 1 && ti === sortedTicks.length - 1
-              ? 'end'
-              : 'middle';
+      const estLabelWidth = (txt) => txt.length * 6.5 + 8;
+      const MIN_GAP = 8;
+
+      const selected = [];
+      if (visibleCoords.length === 1) {
+        selected.push({ idx: 0, anchor: 'start', label: formatTick(visibleCoords[0]) });
+      } else {
+        const firstIdx = 0;
+        const lastIdx = visibleCoords.length - 1;
+        const firstC = visibleCoords[firstIdx];
+        const lastC = visibleCoords[lastIdx];
+        const firstLabel = formatTick(firstC);
+        const lastLabel = formatTick(lastC);
+        const firstRight = firstC.x + estLabelWidth(firstLabel);
+        const lastLeft = lastC.x - estLabelWidth(lastLabel);
+
+        selected.push({ idx: firstIdx, anchor: 'start', label: firstLabel });
+
+        const tickCount = Math.min(6, visibleCoords.length);
+        const candidateSet = new Set();
+        for (let k = 1; k < tickCount - 1; k++) {
+          const ci = Math.round((k * (visibleCoords.length - 1)) / (tickCount - 1));
+          if (ci > firstIdx && ci < lastIdx) candidateSet.add(ci);
+        }
+        const candidates = Array.from(candidateSet).sort((a, b) => a - b);
+        let prevRight = firstRight;
+        for (const ci of candidates) {
+          const c = visibleCoords[ci];
+          const lbl = formatTick(c);
+          const halfW = estLabelWidth(lbl) / 2;
+          const leftEdge = c.x - halfW;
+          const rightEdge = c.x + halfW;
+          if (leftEdge >= prevRight + MIN_GAP && rightEdge <= lastLeft - MIN_GAP) {
+            selected.push({ idx: ci, anchor: 'middle', label: lbl });
+            prevRight = rightEdge;
+          }
+        }
+
+        if (lastLeft >= prevRight + MIN_GAP || selected.length === 1) {
+          selected.push({ idx: lastIdx, anchor: 'end', label: lastLabel });
+        }
+      }
+
+      for (const item of selected) {
+        const c = visibleCoords[item.idx];
         svg.appendChild(
           svgEl('line', {
             x1: c.x,
@@ -466,9 +661,9 @@ export function renderTrendView(
           class: 'axis-text',
           x: c.x,
           y: H - 6,
-          'text-anchor': anchor,
+          'text-anchor': item.anchor,
         });
-        tickLbl.textContent = formatTick(c);
+        tickLbl.textContent = item.label;
         svg.appendChild(tickLbl);
       }
     }
@@ -573,36 +768,57 @@ export function renderTrendView(
       trendState.pinnedIdx != null
         ? visibleCoords.find((c) => c.globalI === trendState.pinnedIdx) || null
         : null;
+    const pinnedPt =
+      trendState.pinnedIdx != null
+        ? allPts.find((p) => p.idx === trendState.pinnedIdx) || null
+        : null;
 
-    // Points (strictly within visible zoom window)
+    // Points (strictly within visible zoom window; drill sessions rendered as diamonds)
     for (const c of visibleCoords) {
       const isPinned = trendState.pinnedIdx === c.globalI;
+      const isDrill = Boolean(c.pt.session && c.pt.session.drill);
       const g = svgEl('g', { class: 'pt' });
-      const circle = svgEl('circle', {
-        cx: c.x,
-        cy: c.y,
-        r: isPinned ? 5.5 : 3.8,
-        fill: isPinned ? 'var(--accent)' : 'var(--card)',
-        stroke: isPinned ? 'var(--accent)' : 'var(--series)',
-        'stroke-width': isPinned ? 2.5 : 2,
-      });
-      g.appendChild(circle);
+      if (isDrill) {
+        const r = isPinned ? 6.5 : 4.8;
+        const ptsAttr = `${c.x.toFixed(1)},${(c.y - r).toFixed(1)} ${(c.x + r).toFixed(1)},${c.y.toFixed(1)} ${c.x.toFixed(1)},${(c.y + r).toFixed(1)} ${(c.x - r).toFixed(1)},${c.y.toFixed(1)}`;
+        const diamond = svgEl('polygon', {
+          class: 'pt-drill',
+          points: ptsAttr,
+          fill: isPinned ? 'var(--accent)' : 'var(--card)',
+          stroke: 'var(--accent)',
+          'stroke-width': isPinned ? 2.4 : 2,
+        });
+        g.appendChild(diamond);
+      } else {
+        const circle = svgEl('circle', {
+          cx: c.x,
+          cy: c.y,
+          r: isPinned ? 5.5 : 3.8,
+          fill: isPinned ? 'var(--accent)' : 'var(--card)',
+          stroke: isPinned ? 'var(--accent)' : 'var(--series)',
+          'stroke-width': isPinned ? 2.5 : 2,
+        });
+        g.appendChild(circle);
+      }
 
-      g.addEventListener('mouseenter', (ev) => {
+      g.addEventListener('mouseenter', () => {
+        hideTip?.();
         renderCrosshair(c);
-        showTip(
-          ev,
-          `${formatDateShort(c.pt.session.startedAt)} \u00b7 ${formatMetricVal(c.pt.val)} \u00b7 #${c.globalI + 1}`
-        );
+        renderInfoCard(c.pt, c, isPinned);
       });
       g.addEventListener('mouseleave', () => {
-        hideTip();
         renderCrosshair(pinnedCoord);
+        if (pinnedPt) renderInfoCard(pinnedPt, pinnedCoord, true);
+        else pinCard.hidden = true;
       });
       g.addEventListener('click', (ev) => {
         ev.stopPropagation();
         trendState.pinnedIdx = trendState.pinnedIdx === c.globalI ? null : c.globalI;
-        updatePinCard(allPts);
+        if (trendState.pinnedIdx != null) {
+          renderInfoCard(c.pt, c, true);
+        } else {
+          pinCard.hidden = true;
+        }
         scheduleDraw();
       });
       svg.appendChild(g);
@@ -611,8 +827,12 @@ export function renderTrendView(
     if (pinnedCoord) {
       renderCrosshair(pinnedCoord);
     }
+    if (pinnedPt) {
+      renderInfoCard(pinnedPt, pinnedCoord, true);
+    } else {
+      pinCard.hidden = true;
+    }
 
-    updatePinCard(allPts);
     updateZoomBadge(allPts, visibleCoords.length);
   };
 
@@ -627,9 +847,9 @@ export function renderTrendView(
   };
 
   const applyZoomAroundRatio = (factor, ratio) => {
-    const total = currentPts.length - 1;
+    const total = sessions.length - 1;
     if (total <= 1) return;
-    const minSpan = Math.min(total, currentPts.length >= 5 ? 4 : 2);
+    const minSpan = Math.min(total, sessions.length >= 5 ? 4 : 2);
     const curStart = trendState.zoomStart ?? 0;
     const curEnd = trendState.zoomEnd ?? total;
     const curSpan = curEnd - curStart;
@@ -653,7 +873,7 @@ export function renderTrendView(
   };
 
   const applyPanByPixels = (dxPx) => {
-    const total = currentPts.length - 1;
+    const total = sessions.length - 1;
     if (total <= 1) return;
     const span = trendState.zoomEnd - trendState.zoomStart;
     if (span >= total - 0.01) return;
@@ -676,25 +896,62 @@ export function renderTrendView(
 
   const resetZoom = () => {
     trendState.zoomStart = 0;
-    trendState.zoomEnd = Math.max(1, currentPts.length - 1);
+    trendState.zoomEnd = Math.max(1, sessions.length - 1);
     trendState.isFullRange = true;
     scheduleDraw();
   };
 
   resetZoomBtn.addEventListener('click', resetZoom);
-  pinClose.addEventListener('click', () => {
-    trendState.pinnedIdx = null;
-    pinCard.hidden = true;
-    scheduleDraw();
+
+  // Keyboard navigation: ArrowLeft/ArrowRight select point, +/- zoom, Home reset
+  chartWrap.addEventListener('keydown', (ev) => {
+    if (ev.defaultPrevented || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    if (disposed || !currentPts.length) return;
+    if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
+      ev.preventDefault();
+      const dir = ev.key === 'ArrowRight' ? 1 : -1;
+      let curArrIdx =
+        trendState.pinnedIdx != null
+          ? currentPts.findIndex((p) => p.idx === trendState.pinnedIdx)
+          : -1;
+      if (curArrIdx === -1) {
+        curArrIdx = dir > 0 ? 0 : currentPts.length - 1;
+      } else {
+        curArrIdx = Math.max(0, Math.min(currentPts.length - 1, curArrIdx + dir));
+      }
+      const nextSlot = currentPts[curArrIdx].idx;
+      trendState.pinnedIdx = nextSlot;
+      const total = Math.max(1, sessions.length - 1);
+      const span = (trendState.zoomEnd ?? total) - (trendState.zoomStart ?? 0);
+      if (nextSlot < trendState.zoomStart) {
+        trendState.zoomStart = nextSlot;
+        trendState.zoomEnd = Math.min(total, nextSlot + span);
+      } else if (nextSlot > trendState.zoomEnd) {
+        trendState.zoomEnd = nextSlot;
+        trendState.zoomStart = Math.max(0, nextSlot - span);
+      }
+      drawChart();
+    } else if (ev.key === '+' || ev.key === '=') {
+      ev.preventDefault();
+      applyZoomAroundRatio(0.75, 0.5);
+    } else if (ev.key === '-' || ev.key === '_') {
+      ev.preventDefault();
+      applyZoomAroundRatio(1.33, 0.5);
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      trendState.pinnedIdx = null;
+      pinCard.hidden = true;
+      resetZoom();
+    }
   });
 
   // Continuous wheel / trackpad pinch zoom + horizontal pan
   svg.addEventListener(
     'wheel',
     (ev) => {
-      if (disposed || currentPts.length <= 2) return;
+      if (disposed || sessions.length <= 2) return;
       ev.preventDefault();
-      const total = currentPts.length - 1;
+      const total = sessions.length - 1;
       const span = trendState.zoomEnd - trendState.zoomStart;
       const isZoomed = span < total - 0.05;
 
@@ -723,7 +980,7 @@ export function renderTrendView(
 
   // Safari trackpad pinch gesture fallback (source-locked against ctrlKey wheel)
   svg.addEventListener('gesturestart', (ev) => {
-    if (disposed || currentPts.length <= 2) return;
+    if (disposed || sessions.length <= 2) return;
     ev.preventDefault();
     const now = performance.now();
     if (activeGestureSource === 'wheel' && now - lastGestureAt < 120) return;
@@ -735,11 +992,11 @@ export function renderTrendView(
     gestureBaseSpan = [trendState.zoomStart, trendState.zoomEnd];
   });
   svg.addEventListener('gesturechange', (ev) => {
-    if (disposed || activeGestureSource !== 'safari' || !gestureBaseSpan || currentPts.length <= 2) return;
+    if (disposed || activeGestureSource !== 'safari' || !gestureBaseSpan || sessions.length <= 2) return;
     ev.preventDefault();
     lastGestureAt = performance.now();
-    const total = currentPts.length - 1;
-    const minSpan = Math.min(total, currentPts.length >= 5 ? 4 : 2);
+    const total = sessions.length - 1;
+    const minSpan = Math.min(total, sessions.length >= 5 ? 4 : 2);
     const baseSpan = gestureBaseSpan[1] - gestureBaseSpan[0];
     const nextSpan = Math.max(minSpan, Math.min(total, baseSpan / Math.max(0.2, ev.scale || 1)));
     const anchorIdx = gestureBaseSpan[0] + baseSpan * gestureAnchorRatio;
@@ -765,7 +1022,7 @@ export function renderTrendView(
 
   // Pointer drag pan (capture deferred until >4px movement so dot clicks still fire)
   svg.addEventListener('pointerdown', (ev) => {
-    if (disposed || ev.button !== 0 || currentPts.length <= 2) return;
+    if (disposed || ev.button !== 0 || sessions.length <= 2) return;
     pointerDown = true;
     dragging = false;
     activePointerId = ev.pointerId;
@@ -788,6 +1045,7 @@ export function renderTrendView(
       }
     }
     const rect = svg.getBoundingClientRect();
+    const total = sessions.length - 1;
     const span = dragStartSpan[1] - dragStartSpan[0];
     const deltaIdx = -(dxPx / Math.max(1, rect.width - padL - padR)) * span;
     let ns = dragStartSpan[0] + deltaIdx;
@@ -796,12 +1054,12 @@ export function renderTrendView(
       ne -= ns;
       ns = 0;
     }
-    if (ne > currentPts.length - 1) {
-      ns -= ne - (currentPts.length - 1);
-      ne = currentPts.length - 1;
+    if (ne > total) {
+      ns -= ne - total;
+      ne = total;
     }
     trendState.zoomStart = Math.max(0, ns);
-    trendState.zoomEnd = Math.min(currentPts.length - 1, ne);
+    trendState.zoomEnd = Math.min(total, ne);
     scheduleDraw();
   });
 

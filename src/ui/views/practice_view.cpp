@@ -484,7 +484,7 @@ void PracticeView::setupUi() {
   typingLayout->setContentsMargins(0, 0, 0, 0);
   typingLayout->setSpacing(0);
 
-  canvas_ = new TypingCanvasWidget(typingPage);
+  canvas_ = new TypingCanvasWidget([this]() { return controller_.paceVisualPosition(); }, typingPage);
   canvas_->setMinimumHeight(248);
   canvas_->installEventFilter(this);
   typingLayout->addWidget(canvas_, 0, Qt::AlignTop);
@@ -1154,6 +1154,7 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
   const bool lookChanged = settings_.lookahead != settings.lookahead;
   const bool paceChanged = settings_.paceOn != settings.paceOn || settings_.paceLock != settings.paceLock;
   const bool paceCaretChanged = settings_.paceCaret != settings.paceCaret;
+  const bool wrongCharHintChanged = settings_.wrongCharHint != settings.wrongCharHint;
   const bool manualLetterChanged = settings_.manualLetter != settings.manualLetter;
   const bool manualBigramChanged = settings_.manualBigram != settings.manualBigram;
   const bool kbChanged = settings_.kbMode != settings.kbMode;
@@ -1207,7 +1208,7 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
     } else if (manualAffectsCurrent && !gen.drill) {
       showPendingSettingsHint([] { return L("Pinned focus updated — starts with the next round", "手动专练已更新，将从下一组生效"); });
     }
-    if (paceCaretChanged || paceChanged) {
+    if (paceCaretChanged || paceChanged || wrongCharHintChanged) {
       syncTypingUi();
     } else {
       updateLiveBar();
@@ -1454,6 +1455,7 @@ bool PracticeView::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void PracticeView::completeSession() {
+  syncTypingUi();  // The final key bypasses the normal per-keystroke refresh.
   const auto rec = controller_.finalizeRecord();
   const auto sum = core::MetricsEngine::computeSummary(rec);
   lastCompletedRecord_ = rec;
@@ -1684,12 +1686,21 @@ void PracticeView::inputMethodEvent(QInputMethodEvent* event) {
 void PracticeView::syncTypingUi() {
   const auto& gen = controller_.generated();
   const bool running = (controller_.state() == core::SessionState::Running);
-  const bool paceEnabled = settings_.paceOn && settings_.paceCaret && controller_.currentRecord().pace.has_value();
+  const auto& record = controller_.currentRecord();
+  const bool paceEnabled = settings_.paceOn && settings_.paceCaret && record.pace.has_value();
+  // Backspace preserves the scored mistake, but dismisses the typed glyph. Reading the
+  // latest event also restores the hint immediately when it is re-enabled mid-round.
+  QString mistake;
+  if (running && settings_.wrongCharHint && controller_.lastKeyWrong() &&
+      !record.events.empty() && !record.events.back().isBackspace) {
+    const auto typed = record.events.back().typed;
+    mistake = typed == U' ' ? QStringLiteral("␣") : fmt::visibleChar(typed);
+  }
 
   canvas_->updateProgress(controller_.cursorPos(),
                           controller_.firstTryMarks(),
                           controller_.lastKeyWrong(),
-                          controller_.paceTargetPos(),
+                          mistake,
                           paceEnabled,
                           running);
 

@@ -1,24 +1,34 @@
 #include "test_support.hpp"
 #include "ui/demo_data.hpp"
+#include "ui/dialogs/detail_dialog.hpp"
 #include "ui/i18n.hpp"
 #include "ui/main_window.hpp"
 #include "ui/records_table_model.hpp"
 #include "ui/theme_manager.hpp"
+#include "ui/views/practice_view.hpp"
 #include "ui/views/stats_view.hpp"
 #include "ui/widgets/scatter_plot.hpp"
 #include "ui/widgets/trend_chart.hpp"
+#include "ui/widgets/typing_canvas.hpp"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QFile>
+#include <QHeaderView>
+#include <QKeyEvent>
+#include <QLabel>
 #include <QListWidget>
+#include <QMouseEvent>
 #include <QNativeGestureEvent>
 #include <QPointingDevice>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
+#include <QSpinBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QWheelEvent>
 
 #include <array>
@@ -56,18 +66,126 @@ void checkDemo() {
 }
 
 void checkToolbar(MainWindow& window) {
+  auto* bar = window.findChild<QFrame*>(QStringLiteral("topToolbar"));
+  auto* nav = window.findChild<QFrame*>(QStringLiteral("navSeg"));
   auto* restart = window.findChild<QPushButton*>(QStringLiteral("tbSegLeft"));
   auto* next = window.findChild<QPushButton*>(QStringLiteral("tbSegRight"));
-  require(restart && next, "toolbar buttons");
-  for (const int width : {1280, 900, 1280}) {
+  require(bar && nav && restart && next, "toolbar buttons");
+  for (const int width : {1280, 1000, 999, 900, 1280}) {
     window.resize(width, 820);
     settle();
     require(window.width() == width, "toolbar minimum width");
-    require(restart->text() == (width == 900 ? QStringLiteral("Esc") : L("Restart Esc", "重来 Esc")), "restart");
-    require(next->text() == (width == 900 ? QStringLiteral("Tab") : L("Next Tab", "换组 Tab")), "next");
+    require(bar->height() == 50 && tokens::kControlHeight == 30, "toolbar dimensions");
+    auto checkControl = [bar](QWidget* control) {
+      require(control && control->height() == tokens::kControlHeight, "toolbar control height");
+      const QRect bounds(control->mapTo(bar, QPoint()), control->size());
+      require(bar->rect().contains(bounds) && std::abs(bounds.center().y() - bar->rect().center().y()) <= 1,
+              "toolbar alignment");
+    };
+    for (auto* combo : bar->findChildren<QComboBox*>()) checkControl(combo);
+    checkControl(bar->findChild<QSpinBox*>());
+    checkControl(nav);
+    checkControl(restart->parentWidget());
+    for (auto* button : bar->findChildren<QPushButton*>()) {
+      if (!button->property("navSegBtn").toBool()) checkControl(button);
+    }
+    const auto segments = nav->findChildren<QPushButton*>();
+    require(segments.size() == 2 && segments.first()->width() == segments.last()->width(), "equal navigation");
+    require(restart->text() == (width < 1000 ? QStringLiteral("Esc") : L("Restart Esc", "重来 Esc")), "restart");
+    require(next->text() == (width < 1000 ? QStringLiteral("Tab") : L("Next Tab", "换组 Tab")), "next");
     for (auto* button : {restart, next}) {
+      require(button->sizeHint().width() <= button->width(), "keycap clipping");
       require(button->fontMetrics().horizontalAdvance(button->text()) + 16 <= button->width(), "button clipping");
     }
+  }
+}
+
+void checkMistakes(MainWindow& window, weakkey::storage::ISessionRepository& repo) {
+  I18n::instance().setLanguage(Language::English, false);
+  settle();
+  auto* practice = visibleChild<PracticeView>(window);
+  auto* canvas = visibleChild<TypingCanvasWidget>(*practice);
+  const auto key = [practice](int code, const QString& text = {}) {
+    QKeyEvent press(QEvent::KeyPress, code, Qt::NoModifier, text);
+    QApplication::sendEvent(practice, &press);
+  };
+  key(Qt::Key_Slash, QStringLiteral("/"));
+  require(canvas->wrongCharHint() == QStringLiteral("/"), "printable mistake");
+  key(Qt::Key_Space, QStringLiteral(" "));
+  require(canvas->wrongCharHint() == QStringLiteral("␣"), "latest mistake is a visible space");
+  auto* display = window.findChild<QPushButton*>(QStringLiteral("displayBtn"));
+  require(display, "display button");
+  display->click();
+  settle();
+  auto* card = window.findChild<QFrame*>(QStringLiteral("displayPopoverCard"));
+  require(card && card->isVisible(), "display popover");
+  auto* toggle = card->findChild<QAbstractButton*>(QStringLiteral("wrongCharHint"));
+  require(toggle && toggle->isChecked(), "typed mistake switch defaults on");
+  for (auto lang : {Language::English, Language::Chinese}) {
+    I18n::instance().setLanguage(lang, false);
+    settle();
+    QStringList labels;
+    for (auto* label : card->findChildren<QLabel*>()) labels << label->text();
+    require(toggle->isVisible() && labels.contains(L("Show typed mistake", "显示错打字符")) &&
+            labels.contains(L("Show the wrong key pressed above the current character",
+                              "按错时在字符上方显示实际按下的键")), "live switch translation");
+  }
+  toggle->click();
+  require(!repo.loadSettings().wrongCharHint && canvas->wrongCharHint().isEmpty(), "hide and save mid-round");
+  toggle->click();
+  require(repo.loadSettings().wrongCharHint && canvas->wrongCharHint() == QStringLiteral("␣"),
+          "restore current mistake without restarting");
+  card->window()->close();
+  settle();
+  key(Qt::Key_Backspace);
+  require(canvas->wrongCharHint().isEmpty(), "backspace dismisses mistake");
+  for (auto code : {Qt::Key_Escape, Qt::Key_Tab}) {
+    key(Qt::Key_Slash, QStringLiteral("/"));
+    require(!canvas->wrongCharHint().isEmpty(), "mistake before restart or next");
+    key(code);
+    require(canvas->wrongCharHint().isEmpty(), "restart and next clear mistake");
+  }
+  auto custom = repo.loadSettings();
+  custom.mode = weakkey::core::Mode::Custom;
+  practice->setCustomTextRequest({"abcdefghijkl"});
+  practice->refreshSettings(custom);
+  key(Qt::Key_X, QStringLiteral("x"));
+  require(canvas->wrongCharHint() == QStringLiteral("x"), "custom text mistake");
+  key(Qt::Key_A, QStringLiteral("a"));
+  require(canvas->wrongCharHint().isEmpty(), "correct retry clears mistake");
+  for (const auto ch : QStringLiteral("bcdefghijk")) key(ch.toUpper().unicode(), QString(ch));
+  key(Qt::Key_X, QStringLiteral("x"));
+  require(canvas->wrongCharHint() == QStringLiteral("x"), "last target mistake");
+  key(Qt::Key_L, QStringLiteral("l"));
+  require(canvas->wrongCharHint().isEmpty(), "last correct retry clears mistake on completion");
+  practice->refreshSettings(repo.loadSettings());
+}
+
+void checkHintPainting() {
+  TypingCanvasWidget canvas([] { return 0.0; }, nullptr);
+  canvas.resize(360, canvas.sizeHint().height());
+  // Force a wrap after a row of descenders.
+  const std::string word(18, 'g');
+  canvas.setSessionData(word + " " + word, {}, weakkey::core::Mode::Letter, {}, false);
+  for (const int pos : {0, 19}) {
+    const auto render = [&](const QString& hint) {
+      canvas.updateProgress(pos, {}, true, hint, false, true);
+      return canvas.grab().toImage();
+    };
+    const auto off = render({});
+    const auto on = render(QStringLiteral("j"));
+    const int lineTop = 10 + (pos == 0 ? 0 : 48);
+    const auto dpr = on.devicePixelRatio();
+    int changed = 0;
+    for (int y = 0; y < on.height(); ++y) {
+      for (int x = 0; x < on.width(); ++x) {
+        if (off.pixel(x, y) == on.pixel(x, y)) continue;
+        require(y >= (lineTop - 6) * dpr && y < (lineTop + 11) * dpr && x < 20 * dpr,
+                "hint fits above target, clear of previous descenders");
+        if (qRed(on.pixel(x, y)) > qGreen(on.pixel(x, y))) ++changed;
+      }
+    }
+    require(changed > 3, "superscript paints visible red ink");
   }
 }
 
@@ -124,6 +242,66 @@ void checkFocus(MainWindow& window, int tab) {
     }
   }
   throw std::runtime_error("missing clear button");
+}
+
+void checkDetailClick(QWidget* viewport, const QPoint& pos, const QString& expected) {
+  const auto send = [&](QEvent::Type type, Qt::MouseButton button, Qt::MouseButtons buttons) {
+    QMouseEvent event(type, pos, viewport->mapToGlobal(pos), button, buttons, Qt::NoModifier);
+    QApplication::sendEvent(viewport, &event);
+  };
+  send(QEvent::MouseMove, Qt::NoButton, Qt::NoButton);
+  require(viewport->cursor().shape() == Qt::PointingHandCursor, "expected letter link cursor");
+  QString title;
+  QObject scope;
+  QTimer::singleShot(0, &scope, [&title] {
+    if (auto* dialog = qobject_cast<DetailDialog*>(QApplication::activeModalWidget())) {
+      title = dialog->windowTitle();
+      dialog->reject();
+    }
+  });
+  send(QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton);
+  send(QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton);
+  require(title == L("Letter · %1", "字母详情 · %1").arg(expected), "opens expected letter detail");
+}
+
+void checkErrors(MainWindow& window) {
+  window.switchToStatsTab(4);
+  settle();
+  auto* stats = visibleChild<StatsView>(window);
+  auto* range = stats->findChild<QComboBox*>(QStringLiteral("statsRange"));
+  auto* count = stats->findChild<QLabel*>(QStringLiteral("filterCount"));
+  require(range && count && count->text() == L("26 sessions", "26 组"), "full count");
+  const auto setRange = [range](weakkey::core::StatsRange value) {
+    range->setCurrentIndex(range->findData(static_cast<int>(value)));
+    settle();
+  };
+  setRange(weakkey::core::StatsRange::Last10Sessions);
+  require(count->text() == L("10 / 26 sessions", "10 / 26 组"), "filtered count");
+  auto* matrix = stats->findChild<QTableWidget*>(QStringLiteral("confusionMatrix"));
+  auto* pairs = stats->findChild<QTableWidget*>(QStringLiteral("confusionPairs"));
+  require(matrix && pairs && matrix->isVisible() && pairs->isVisible(), "errors tables");
+  for (auto* table : {matrix, pairs}) {
+    int row = 0;
+    QString key;
+    for (; row < table->rowCount(); ++row) {
+      const auto* item = table == matrix ? table->verticalHeaderItem(row) : table->item(row, 0);
+      key = item->text().section(QStringLiteral(" → "), 0, 0);
+      if (key.size() == 1 && key.front().isLetter()) break;
+    }
+    require(row < table->rowCount(), "demo includes expected letters");
+    if (table == matrix) {
+      auto* header = table->verticalHeader();
+      const int y = header->sectionViewportPosition(row) + header->sectionSize(row) / 2;
+      checkDetailClick(header->viewport(), QPoint(header->width() / 2, y), key);
+    } else {
+      checkDetailClick(table->viewport(), table->visualItemRect(table->item(row, 1)).center(), key);
+    }
+    require(stats->currentTab() == 4 && count->text() == L("10 / 26 sessions", "10 / 26 组"),
+            "detail preserves errors tab and filters");
+  }
+  setRange(weakkey::core::StatsRange::Last30Sessions);
+  require(count->text() == L("26 sessions", "26 组"), "filter covering all sessions keeps simple count");
+  setRange(weakkey::core::StatsRange::All);
 }
 
 void checkTrend(MainWindow& window) {
@@ -207,14 +385,19 @@ int main(int argc, char** argv) try {
   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
   QApplication::setOrganizationName(QStringLiteral("WeakKeyTest"));
   checkDemo();
-  MainWindow window(std::make_unique<weakkey::storage::InMemorySessionRepository>(), {});
+  auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+  auto& storage = *repo;
+  MainWindow window(std::move(repo), {});
   window.show();
+  checkMistakes(window, storage);
+  checkHintPainting();
   window.enterDemoMode();
   checkFilteredFocus();
   for (const auto language : {Language::English, Language::Chinese}) {
     I18n::instance().setLanguage(language, false);
     window.switchToPracticeView();
     checkToolbar(window);
+    checkErrors(window);
     for (const int width : {900, 1280}) {
       window.resize(width, 820);
       checkFocus(window, 2);

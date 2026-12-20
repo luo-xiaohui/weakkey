@@ -23,46 +23,17 @@ function parseColorToCpp(val) {
 }
 
 function cssBlock(t, indent) {
-  const p = indent;
-  return [
-    `${p}--bg: ${t.bg};`,
-    `${p}--card: ${t.surface};`,
-    `${p}--text: ${t.text};`,
-    `${p}--text2: ${t.text2};`,
-    `${p}--muted: ${t.textMuted};`,
-    `${p}--done: ${t.textFaint};`,
-    `${p}--border: ${t.border};`,
-    `${p}--hair: ${t.hair};`,
-    `${p}--soft: ${t.surfaceAlt};`,
-    `${p}--pill: ${t.pill};`,
-    `${p}--key: ${t.keyBg};`,
-    `${p}--key-border: ${t.keyBorder};`,
-    `${p}--key-ink: ${t.keyInk};`,
-    `${p}--accent: ${t.accent};`,
-    `${p}--accent-ink: ${t.accentInk};`,
-    `${p}--accent-text: ${t.accentText};`,
-    `${p}--accent-hover: ${t.accentHover};`,
-    `${p}--accent-pressed: ${t.accentPressed};`,
-    `${p}--accent-soft: ${t.accentSoft};`,
-    `${p}--err: ${t.err};`,
-    `${p}--err-soft: ${t.errSoft};`,
-    `${p}--focus-soft: ${t.focusSoft};`,
-    `${p}--heat: ${t.heat};`,
-    `${p}--good: ${t.ok};`,
-    `${p}--good-soft: ${t.okSoft};`,
-    `${p}--toolbar: ${t.toolbar};`,
-    `${p}--grid: ${t.grid};`,
-    `${p}--axis: ${t.axis};`,
-    `${p}--dot: ${t.dot};`,
-    `${p}--series: ${t.series};`,
-    `${p}--series-soft: ${t.seriesSoft};`,
-    `${p}--bar: ${t.bar};`,
-    `${p}--bar-track: ${t.barTrack};`,
-    `${p}--tip: ${t.tooltipBg};`,
-    `${p}--tip-ink: ${t.tooltipText};`,
-    `${p}--sel: ${t.sel};`,
-    `${p}--shadow: ${t.shadow};`,
-  ].join('\n');
+  // Always emit every palette entry. Keep the original short CSS names for existing consumers.
+  const aliases = {
+    surface: 'card', surfaceAlt: 'soft', textMuted: 'muted', textFaint: 'done',
+    keyBg: 'key', ok: 'good', okSoft: 'good-soft', tooltipBg: 'tip', tooltipText: 'tip-ink',
+  };
+  return Object.entries(t).flatMap(([key, value]) => {
+    const name = key.replace(/[A-Z]/g, ch => '-' + ch.toLowerCase());
+    const lines = [`${indent}--${name}: ${value};`];
+    if (aliases[key]) lines.push(`${indent}--${aliases[key]}: var(--${name});`);
+    return lines;
+  }).join('\n');
 }
 
 function generateWebCss(spec) {

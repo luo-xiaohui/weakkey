@@ -9,11 +9,14 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
+import { withApp } from './ui_harness.mjs';
+import { StatsView, probeProgress, tableRows } from '../src/ui/stats_view.js';
 import { EN } from '../src/i18n/en.js';
 import { ZH } from '../src/i18n/zh.js';
 
 import {
   COLD_SESSIONS,
+  MAX_MANUAL_FOCUS,
   WORD_CAP,
   isAdaptiveSession,
 } from '../src/core/constants.js';
@@ -77,6 +80,17 @@ function test(name, fn) {
     failed++;
     console.error(`  [FAIL] ${name}`);
     console.error(`         ${err.message}`);
+  }
+}
+
+async function uiTest(name, fn) {
+  try {
+    await withApp(fn);
+    passed++;
+    console.log('  [PASS] ' + name);
+  } catch (err) {
+    failed++;
+    console.error('  [FAIL] ' + name, err);
   }
 }
 
@@ -727,6 +741,521 @@ test('8c. P1 regressions: i18n placeholder parity, scatter quadrants, replay ts 
   assert.equal(clampMinN('250'), 200);
   assert.equal(clampMinN(''), 10);
   assert.equal(clampMinN('abc'), 10);
+});
+
+test('9a. Visual pace is fractional, bounded and does not change scoring', () => {
+  let now = 0;
+  const engine = new TypingEngine(() => now);
+  engine.startNewSession({ mode: 'letter', text: 'a'.repeat(50) }, 60);
+  assert.equal(engine.paceVisualPosition(250), 0);
+  engine.handlePrintableKey('a');
+  now = 350;
+  assert.equal(engine.paceVisualPosition(), 1.75);
+  assert.equal(engine.paceTargetPos(), 1);
+  assert.equal(engine.paceVisualPosition(5000), 10);
+  assert.equal(engine.activeMs, 0);
+  assert.equal(engine.record.events.length, 1);
+});
+
+await uiTest('9b. Bounded character access, no layout reads or scrolling on key/tick', ({ app, view, key, tick, frame, frames }) => {
+  app.startCustomSession('abcd '.repeat(1999) + 'abcde', {});
+  assert.equal(view.charEls.length, 10000);
+  frame(0);
+  let accesses = 0;
+  const guard = new Proxy(view.charEls, {
+    get(chars, prop) {
+      if (++accesses > 30) assert.fail('scanned character array');
+      return chars[prop];
+    },
+  });
+  for (const el of view.charEls) el.getBoundingClientRect = () => assert.fail('layout read');
+  view.charEls = view.motion.chars = guard;
+  const metric = app.dom.liveMetrics.children[1];
+  key('a');
+  assert.equal(view.nextWord, null);
+  key('b');
+  assert.ok(view.words[1].el.classList.contains('next-word'));
+  key(' ');
+  assert.equal(guard[2].dataset.typed, '␣');
+  const reads = accesses;
+  tick();
+  assert.equal(accesses, reads);
+  key('c');
+  assert.equal(guard[2].dataset.typed, undefined);
+  assert.ok(guard[2].classList.contains('err'));
+  frame(16);
+  assert.equal(frames.size, 0);
+  assert.equal(metric, app.dom.liveMetrics.children[1]);
+  assert.ok(accesses < 30);
+});
+
+await uiTest('9c. Only targeted letters and complete targeted bigrams are highlighted', ({ app, view }) => {
+  for (const [mode, focus] of [['letter', ['a']], ['bigram', ['ab']]]) {
+    app._beginSession({ mode, text: 'ab ab ab', parts: 'tttppptp', focus }, null);
+    const highlighted = view.charEls.map(el => el.classList.contains('focus'));
+    assert.deepEqual(highlighted, mode === 'letter'
+      ? [true, false, false, false, false, false, true, false]
+      : [true, true, false, false, false, false, false, false]);
+  }
+});
+
+await uiTest('9d. Main and pace wrap horizontally, scroll clamps and reduced motion snaps', ({ app, view, frame, frames, key }) => {
+  let now = 0;
+  app.engine.nowFn = () => now;
+  app.settings.paceCaret = true;
+  app._beginSession({ mode: 'letter', text: 'a'.repeat(16) }, 60);
+  view.charEls.forEach((el, i) => {
+    const top = Math.floor(i / 2) * 48;
+    el.getBoundingClientRect = () => ({ left: (i % 2) * 15, top, bottom: top + 30, width: 15 });
+  });
+  const m = view.motion;
+  frame(0);
+  key('a');
+  frame(8);
+  assert.ok(m.x > 1 && m.x < 16);
+  key('a');
+  frame(16);
+  assert.equal(m.x, 1);
+  assert.equal(m.line, 1);
+  frame(300);
+  assert.match(m.pace.style.transform, /translate3d\(23.5px,/);
+  frame(400);
+  assert.equal(m.pace.hidden, true);
+  frame(2000);
+  assert.equal(frames.size, 0);
+  now = 2100;
+  m.reduce = { matches: true };
+  for (let i = 0; i < 10; i++) key('a');
+  key('z');
+  frame(now);
+  assert.equal(m.scroll, 4 * 48);
+  assert.equal(m.shaking, false);
+  assert.ok(app.dom.textCanvas.classList.contains('fade-top'));
+  assert.ok(!app.dom.textCanvas.classList.contains('fade-bottom'));
+  frame(4200);
+  assert.equal(frames.size, 0);
+});
+
+await uiTest('9e. Heatmap zero, sample thresholds, error scale and isolated custom round', ({ app }) => {
+  const keyboard = app.keyboard;
+  const bg = k => keyboard.keyEls.get(k).style.background;
+  keyboard.updateHeatmap('err', { letters: { a: { n: 5, err: 0 }, b: { n: 4, err: 4 } } });
+  assert.equal(bg('a'), '');
+  assert.equal(bg('b'), '');
+  keyboard.updateHeatmap('err', { letters: { a: { n: 10, err: 1 }, b: { n: 10, err: 5 } } });
+  assert.match(bg('a'), /13%/);
+  assert.match(bg('b'), /65%/);
+  const rec = { mode: 'custom', events: [{ t: 'A', ft: 1, ok: 0 }, { t: 'A', ft: 0, ok: 1 }] };
+  app._updateSessionHeatmap(rec);
+  assert.match(bg('a'), /65%/);
+  assert.equal(aggregate([rec]).letters.a, undefined);
+});
+
+await uiTest('9f. IME, repeat, controls and settings snapshots', ({ app, key, view }) => {
+  app._beginSession({ mode: 'letter', text: 'ab cd ef gh' }, null);
+  key('a');
+  key('b', { repeat: true });
+  key('Backspace', { isComposing: true });
+  key('Backspace', { keyCode: 229 });
+  assert.equal(key('Tab', { target: { tagName: 'BUTTON', closest: () => true } }), false);
+  assert.equal(app.engine.record.events.length, 1);
+  const record = app.engine.record;
+  app.dom.selMode.value = 'test';
+  app.dom.selMode.onchange();
+  app.dom.dispMenu.find(el => el.textContent === 'Colemak').onclick();
+  const pending = app.dom.pendingHintBar.children[1];
+  key('b');
+  assert.equal(app.dom.pendingHintBar.children[1], pending);
+  assert.equal(app.engine.record, record);
+  assert.equal(app.keyboard.layoutId, 'qwerty');
+  assert.equal(view.hasPendingChanges, true);
+  pending.onclick();
+  assert.equal(app.keyboard.layoutId, 'colemak');
+  assert.equal(app.engine.record.mode, 'test');
+  assert.equal(app.engine.record.layout, 'colemak');
+});
+
+await uiTest('9g. Manual pins hold four letters and evict the oldest', ({ app }) => {
+  assert.equal(MAX_MANUAL_FOCUS, 4);
+  app.view = 'stats';
+  app.statsView.refreshFocusState = () => {};
+  for (const ch of 'abcde') app.toggleManualFocus('letter', ch);
+  assert.deepEqual(app.settings.manualLetter, ['b', 'c', 'd', 'e']);
+  assert.equal(app.statsView.recordRowHeight, 37);
+});
+
+await uiTest('9h. Custom text requires 10 characters and explicit one-shot saving', ({ app, key }) => {
+  let writes = 0;
+  app.repo.saveSession = async () => { writes++; return true; };
+  app.startCustomSession('123456789', {});
+  assert.equal(app.engine.record, null);
+  app.startCustomSession('abcdefghij', { saveHistory: true });
+  for (const ch of 'abcdefghij') key(ch);
+  assert.equal(app.settings.mode, 'custom');
+  assert.equal(writes, 0);
+  assert.equal(app.activeSessions().length, 0);
+  const save = app.dom.resultPanel.find(el => el.textContent === EN['custom.save_history']);
+  save.onclick();
+  save.onclick();
+  assert.ok(save.disabled);
+  assert.equal(writes, 1);
+  assert.equal(app.activeSessions().length, 1);
+  app.startNewSession();
+  assert.equal(app.engine.record.mode, 'custom');
+  assert.equal(app.engine.record.text, 'abcdefghij');
+});
+
+await uiTest('9i. Late IndexedDB completion cannot replace a restarted round', async ({ app, key }) => {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  app.repo.saveSession = () => promise;
+  app._beginSession({ mode: 'letter', text: 'ab', parts: 'tt' }, null);
+  key('a');
+  app.engine.handlePrintableKey('b');
+  const old = app._onSessionFinished();
+  key('Escape');
+  const current = app.engine.record.id;
+  resolve(true);
+  await old;
+  assert.equal(app.engine.record.id, current);
+  assert.equal(app.engine.state, 'ready');
+  assert.ok(!app.dom.textCanvas.hidden && app.dom.resultPanel.hidden);
+});
+
+test('9j. Raw observed table means and recent five trend exclude custom rows before splitting', () => {
+  const round = (lat, n) => ({
+    mode: 'letter', text: 'ab '.repeat(n),
+    events: Array.from({ length: n }, (_, i) => ({ p: i * 3 + 1, t: 'b', k: 'b', ok: 1, ft: 1, lat })),
+  });
+  const sessions = [round(200, 3), round(200, 3), round(200, 2), ...Array(5).fill(round(150, 1))];
+  const history = sessions.concat(Array(5).fill({ mode: 'custom', events: [] }));
+  for (const isLetter of [true, false]) {
+    const trends = StatsView.prototype._computeTrendMap(history, isLetter);
+    const key = isLetter ? 'b' : 'ab';
+    assert.deepEqual(trends.get(key), { change: -0.25, deltaMs: -50 });
+    assert.equal(StatsView.prototype._computeTrendMap(history.slice(1), isLetter).size, 0);
+    const agg = aggregate(history);
+    const imp = computeImpact(history);
+    const row = tableRows(isLetter, agg, imp, 1, trends, 'qwerty').find(x => x.key === key);
+    assert.equal(row.lat, 2350 / 13);
+    assert.equal(row.n, 13);
+    assert.notEqual(row.lat, (isLetter ? imp.letters : imp.bigrams)[key].lat);
+    const stable = [...sessions.slice(0, 3), ...Array(5).fill(round(198, 1))];
+    assert.equal(StatsView.prototype._computeTrendMap(stable, isLetter).size, 0);
+  }
+});
+
+test('9k. Overview uses first/last k qualifying probe rounds', () => {
+  const sessions = Array.from({ length: 14 }, (_, id) => ({ id, mode: 'letter' }));
+  const sums = new Map(sessions.map(({ id }) => [id, { probeChars: 20, probeWpm: 30 + id, probeAcc: 0.9 }]));
+  sessions[0].mode = 'custom';
+  sessions[1].drill = true;
+  sums.get(2).probeChars = 19;
+  assert.equal(probeProgress(sessions.slice(0, 6), sums), null);
+  assert.deepEqual(probeProgress(sessions.slice(0, 7), sums), { k: 2, wpmDelta: 2, accDelta: 0 });
+  assert.deepEqual(probeProgress(sessions, sums), { k: 5, wpmDelta: 6, accDelta: 0 });
+});
+
+await uiTest('9l. Demo statistics, four-pin labels, bar order, trend details and global focus', ({ app }) => {
+  window.__WEAKKEY_DEMO_FIXTURE__ = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/ui_demo.json')));
+  app.enterDemoMode();
+  app.settings.manualLetter = ['a', 'b', 'c', 'd'];
+  const root = app.dom.statsView;
+  for (const tab of ['overview', 'letters', 'bigrams', 'errors', 'trend', 'records']) {
+    app.settings.statsTab = tab;
+    app.setView('stats');
+    if (tab === 'overview') {
+      const status = root.find(el => el.className === 'focus-status-grid');
+      assert.ok(status.find(el => el.textContent === EN['focus.past']));
+      const chip = status.find(el => el.textContent?.includes(' → '));
+      assert.ok(chip);
+      app.settings.statsRange = 'last_10_sessions';
+      app.statsView.render();
+      assert.ok(root.find(el => el.textContent === chip.textContent));
+      app.settings.statsRange = 'all';
+    }
+    if (tab === 'letters') assert.ok(root.find(el => el.textContent === 'Pinned 4/4'));
+    if (tab === 'letters' || tab === 'bigrams') {
+      const bar = root.find(el => el.className === 'tbl-bar-cell');
+      assert.deepEqual(bar.children.map(el => el.className), ['bar-track', 'tnum']);
+      assert.ok(root.find(el => el.title?.match(/^[+-]\d+ ms$/) && el.textContent.includes('%')));
+    }
+  }
+});
+
+await uiTest('9m. Offline classic script boots and responds to input without a module loader', async ({ frame }) => {
+  const dom = new Map();
+  const makeElement = document.getElementById;
+  document.getElementById = id => {
+    if (!dom.has(id)) dom.set(id, makeElement());
+    return dom.get(id);
+  };
+  const html = fs.readFileSync(path.join(ROOT, 'web/dist/index.html'), 'utf8');
+  const bundle = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
+  vm.runInNewContext(bundle, {
+    document, window, performance, getComputedStyle, setInterval, setTimeout,
+    requestAnimationFrame, cancelAnimationFrame,
+  });
+  await new Promise(done => setImmediate(done));
+  frame(performance.now());
+  const viewport = dom.get('textCanvas');
+  const current = viewport.find(el => el.classList.contains('cur'));
+  const caret = viewport.find(el => el.className === 'caret-main');
+  assert.ok(current && caret && !caret.hidden);
+  window.onkeydown({ key: current.textContent, target: viewport, preventDefault() {} });
+  frame(performance.now());
+  assert.ok(current.classList.contains('ok'));
+  assert.equal(viewport.find(el => el.className === 'caret-main'), caret);
+});
+
+await uiTest('10a. Wrong typed char superscript toggle applies immediately without restarting', ({ app, key }) => {
+  assert.equal(app.settings.wrongCharHint, true);
+  app._beginSession({ mode: 'letter', text: 'ab cd ef gh ij' }, null);
+  const rec = app.engine.record;
+  key('a');
+  key('x'); // wrong char on 'b'
+  assert.equal(app.dom.textCanvas.classList.contains('no-wrong-hint'), false);
+  const findWrongHintSwitch = () => {
+    app._renderDisplayMenu();
+    return app.dom.dispMenu
+      .find(el => el.className?.includes('mrow') && el.find(c => c.textContent === EN['disp.wrong_char_hint']))
+      ?.find(c => c.tagName === 'BUTTON');
+  };
+  const sw1 = findWrongHintSwitch();
+  assert.ok(sw1, 'wrongCharHint switch should exist in Display popover');
+  sw1.onclick();
+  assert.equal(app.settings.wrongCharHint, false);
+  assert.equal(app.dom.textCanvas.classList.contains('no-wrong-hint'), true);
+  assert.equal(app.engine.record, rec, 'toggling wrongCharHint must not restart session');
+  const sw2 = findWrongHintSwitch();
+  sw2.onclick();
+  assert.equal(app.settings.wrongCharHint, true);
+  assert.equal(app.dom.textCanvas.classList.contains('no-wrong-hint'), false);
+  const viewsCss = fs.readFileSync(path.join(ROOT, 'web/styles/views.css'), 'utf8');
+  assert.match(viewsCss, /\.text\.no-wrong-hint\s+\.ch\.cur\.wrong::before\s*\{\s*display:\s*none;/);
+});
+
+await uiTest('10b. Single-row 50px toolbar stepped CSS & Display popover scroll/footer', ({ app }) => {
+  const baseCss = fs.readFileSync(path.join(ROOT, 'web/styles/base.css'), 'utf8');
+  assert.match(baseCss, /\.toolbar\s*\{[^}]*height:\s*var\(--toolbar-h,\s*50px\);/);
+  assert.match(baseCss, /@media\s*\(max-width:\s*1000px\)/);
+  assert.match(baseCss, /@media\s*\(max-width:\s*940px\)/);
+  assert.match(baseCss, /@media\s*\(max-width:\s*860px\)/);
+  assert.match(baseCss, /@media\s*\(max-width:\s*719px\)/);
+  assert.match(baseCss, /\.btns\.nav-seg\s*\{[^}]*grid-template-columns:\s*1fr\s+1fr;/);
+  assert.match(baseCss, /\.menu\s*\{[^}]*overflow-y:\s*auto;/);
+  assert.match(baseCss, /\.menu\s*\{[^}]*overscroll-behavior:\s*contain;/);
+  app._renderDisplayMenu();
+  const foot = app.dom.dispMenu.find(el => el.className === 'mfoot');
+  assert.ok(foot, 'Display popover should render .mfoot footer');
+  assert.ok(foot.find(el => el.textContent === EN['disp.shortcuts_hint']));
+  assert.ok(foot.find(el => el.textContent?.includes('v2.')));
+
+  // Opening Display popover sets dynamic maxHeight from actual top
+  app.dom.bDisp.getBoundingClientRect = () => ({ left: 200, top: 10, bottom: 40, width: 80 });
+  app.dom.dispMenu.hidden = true;
+  app.dom.bDisp.onclick({ stopPropagation() {} });
+  assert.equal(app.dom.dispMenu.hidden, false);
+  assert.equal(app.dom.dispMenu.style.top, '46px');
+  assert.match(app.dom.dispMenu.style.maxHeight, /calc\(100d?vh - 46px - 8px\)/);
+});
+
+await uiTest('10c. Keyboard selective dim CSS, hover tooltip & container-height collapse hysteresis', ({ app, view, frame }) => {
+  const viewsCss = fs.readFileSync(path.join(ROOT, 'web/styles/views.css'), 'utf8');
+  assert.match(viewsCss, /\.kbdwrap\.dim\s+\.key\.next[\s\S]*?opacity:\s*1;/);
+  assert.match(viewsCss, /\.kbdwrap\.dim\s+\.key\.flash-err[\s\S]*?opacity:\s*1;/);
+
+  let lastTip = null;
+  let hideCount = 0;
+  app.keyboard.showTip = (_ev, txt) => { lastTip = txt; };
+  app.keyboard.hideTip = () => { hideCount++; lastTip = null; };
+  const sampleSession = {
+    id: 's1', mode: 'letter', text: 'aaa',
+    events: [
+      { p: 0, t: 'a', k: 'a', ok: 1, ft: 1, lat: 120 },
+      { p: 1, t: 'a', k: 'a', ok: 1, ft: 1, lat: 140 },
+      { p: 2, t: 'a', k: 's', ok: 0, ft: 1, lat: 180 },
+    ],
+  };
+  app.keyboard.updateHeatmap('lat', aggregate([sampleSession]));
+  const keyA = app.keyboard.keyEls.get('a');
+  assert.ok(keyA && keyA.onmouseenter, 'keycap should bind mouseenter tooltip');
+  keyA.onmouseenter({ clientX: 10, clientY: 10 });
+  assert.ok(lastTip && lastTip.includes('A') && lastTip.includes('140'), `tooltip should include key and latency: ${lastTip}`);
+  app.keyboard.flashKey('a', true);
+  assert.equal(hideCount, 1, 'flashKey should immediately hide keycap tooltip');
+
+  // Container remaining-height measurement (accounting for hint + kbd margin + kbdfoot) + 12px hysteresis
+  app.dom.resultPanel.hidden = false;
+  app.dom.textCanvas.hidden = true;
+  app.dom.practiceHint.hidden = false;
+  window.innerHeight = 760;
+  let anchorBottom = 480; // avail = 760 - 480 - 16 - 22 - 16 = 226 < 234 => collapse
+  app.dom.resultPanel.getBoundingClientRect = () => ({ left: 0, top: 80, bottom: anchorBottom - 20, width: 800 });
+  app.dom.practiceHint.getBoundingClientRect = () => ({ left: 0, top: anchorBottom - 18, bottom: anchorBottom, width: 800 });
+  view._syncDoneKeyboardVisibility();
+  assert.equal(view._kbdCollapsed, true);
+  anchorBottom = 460; // avail = 246 < 246+12=258 => hysteresis keeps collapsed
+  view._syncDoneKeyboardVisibility();
+  assert.equal(view._kbdCollapsed, true);
+  anchorBottom = 440; // avail = 266 >= 258 => expands
+  view._syncDoneKeyboardVisibility();
+  assert.equal(view._kbdCollapsed, false);
+
+  // window.resize coalesces via RAF when done
+  app.engine.state = 'done';
+  anchorBottom = 485;
+  view._scheduleDoneKbdSync();
+  assert.equal(view._kbdCollapsed, false, 'resize sync should wait for RAF');
+  frame(performance.now());
+  assert.equal(view._kbdCollapsed, true, 'RAF callback should re-measure and collapse');
+});
+
+await uiTest('10d. Trend chart target line, drill diamond, zoom/modifier guard & narrow pinCard', ({ app }) => {
+  const fixture = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/ui_demo.json')));
+  const lastSess = fixture.sessions[fixture.sessions.length - 1];
+  fixture.sessions.push({ ...lastSess, id: 'demo_drill_1', drill: true, startedAt: (lastSess.startedAt || Date.now()) + 1000 });
+  window.__WEAKKEY_DEMO_FIXTURE__ = fixture;
+  app.enterDemoMode();
+  app.settings.statsTab = 'trend';
+  app.settings.basis = 'all';
+  app.settings.targetAcc = 96;
+  app.setView('stats');
+  const root = app.dom.statsView;
+
+  // Verify wrapping control bar & target accuracy exact label
+  const viewsCss = fs.readFileSync(path.join(ROOT, 'web/styles/views.css'), 'utf8');
+  assert.match(viewsCss, /\.trend-ctrl-bar\s*\{[^}]*flex-wrap:\s*wrap;/);
+  assert.ok(root.find(el => el.className === 'trend-ctrl-bar'));
+  app.statsView.trendState.activeMetric = 'acc';
+  app.statsView.render();
+  assert.ok(root.find(el => el.class === 'trend-target-line'), 'accuracy chart should render target dashed line');
+  const targetLbl = root.find(el => el.class === 'trend-target-label');
+  assert.equal(targetLbl?.textContent, 'Target 96%', 'accuracy chart should render exact Target 96% label');
+
+  // Drill session renders diamond polygon (.pt-drill)
+  assert.ok(root.find(el => el.class === 'pt-drill'), 'drill session should render diamond node in all basis');
+
+  // Keyboard navigation: modifier keys must NOT be intercepted
+  const chartWrap = root.find(el => el.classList?.contains('trend-chart-wrap'));
+  assert.ok(chartWrap && chartWrap.onkeydown, 'trend chart wrap should handle keydown');
+  let preventedMod = false;
+  chartWrap.onkeydown({ key: '+', ctrlKey: true, preventDefault() { preventedMod = true; } });
+  assert.equal(preventedMod, false, 'Ctrl++ must not be intercepted by trend chart');
+  chartWrap.onkeydown({ key: 'ArrowRight', metaKey: true, preventDefault() { preventedMod = true; } });
+  assert.equal(preventedMod, false, 'Meta+ArrowRight must not be intercepted');
+  assert.equal(app.statsView.trendState.pinnedIdx, null);
+
+  // '+' zooms in and shrinks visible span; ArrowRight pins card; Home resets
+  const initialSpan = app.statsView.trendState.zoomEnd - app.statsView.trendState.zoomStart;
+  chartWrap.onkeydown({ key: '+', shiftKey: true, preventDefault() {} });
+  const zoomedSpan = app.statsView.trendState.zoomEnd - app.statsView.trendState.zoomStart;
+  assert.ok(zoomedSpan < initialSpan, `pressing '+' should shrink zoom span (${zoomedSpan} < ${initialSpan})`);
+
+  // Narrow viewport pinCard clamping stays inside container
+  chartWrap.clientWidth = 320;
+  chartWrap.clientHeight = 260;
+  chartWrap.onkeydown({ key: 'ArrowRight', preventDefault() {} });
+  assert.notEqual(app.statsView.trendState.pinnedIdx, null);
+  const pinCard = root.find(el => el.className === 'trend-pin-card');
+  assert.ok(pinCard && !pinCard.hidden, 'ArrowRight should show structured info card');
+  const leftPx = parseInt(pinCard.style.left, 10);
+  assert.ok(leftPx >= 8 && leftPx + 200 <= 320, `narrow pinCard left=${leftPx} must stay inside 320px container`);
+
+  chartWrap.onkeydown({ key: 'Home', preventDefault() {} });
+  assert.equal(app.statsView.trendState.pinnedIdx, null);
+  assert.equal(app.statsView.trendState.isFullRange, true);
+});
+
+await uiTest('10e. DetailDialog dual SVG sparklines, finger & focus badges, and raw table', ({ app }) => {
+  window.__WEAKKEY_DEMO_FIXTURE__ = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/ui_demo.json')));
+  app.enterDemoMode();
+  const history = app.activeSessions();
+  const imp = computeImpact(history);
+  const targetLetter = Object.keys(imp.letters)[0] || 'e';
+  app.detailDialog.open(true, targetLetter, { sessions: history, impact: imp });
+  const body = app.detailDialog.el;
+  assert.ok(body.find(el => el.className === 'detail-badges'), 'DetailDialog should render badge row');
+  const fingerBadge = body.find(el => el.classList?.contains('detail-badge') && el.textContent === EN[`finger.${fingerInfoOf(targetLetter, 'qwerty').finger}`]);
+  assert.ok(fingerBadge, 'Letter DetailDialog should render finger badge');
+  const sparks = body.find(el => el.className === 'detail-sparks');
+  assert.ok(sparks && sparks.children.length === 2, 'DetailDialog should render dual side-by-side sparklines');
+  assert.ok(sparks.find(el => el.tagName === 'SVG'), 'Sparklines should be pure SVG');
+  assert.ok(body.find(el => el.className === 'tbl'), 'DetailDialog should keep bottom raw last-8-rounds table');
+});
+
+await uiTest('10f. Overview Top 5 + pills + jump links, Bigrams columns, Errors Other/Relation/examples', ({ app }) => {
+  window.__WEAKKEY_DEMO_FIXTURE__ = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/ui_demo.json')));
+  app.enterDemoMode();
+  const root = app.dom.statsView;
+
+  // Overview: Top 5 cap + status pill + 3 footer jump links
+  app.settings.statsTab = 'overview';
+  app.setView('stats');
+  const ovThree = root.find(el => el.className === 'ov-three');
+  assert.ok(ovThree && ovThree.children.length === 3);
+  for (const colBox of ovThree.children) {
+    const tbl = colBox.find(el => el.tagName === 'TABLE');
+    if (tbl) assert.ok(tbl.children.length <= 5, `Overview bottleneck column must cap at Top 5, got ${tbl.children.length}`);
+    assert.ok(colBox.find(el => el.className === 'ov-jump-lnk'), 'Each Overview column should have a quick-jump footer link');
+  }
+  const jumpBigram = ovThree.find(el => el.dataset?.jumpTab === 'bigrams');
+  assert.ok(jumpBigram);
+  jumpBigram.onclick();
+  assert.equal(app.settings.statsTab, 'bigrams', 'Overview jump link should navigate to Bigrams tab');
+
+  // Bigrams: desktop-aligned 9 columns
+  const bigramHeaders = [];
+  const bHead = root.find(el => el.tagName === 'THEAD');
+  assert.ok(bHead);
+  for (const th of bHead.children[0].children) bigramHeaders.push(th.textContent.replace(/\s*[▴▾]$/, ''));
+  assert.deepEqual(bigramHeaders, [
+    EN['col.bigram'], EN['col.type'], EN['col.count'], EN['overview.inword_lat'],
+    EN['col.vs_cat'], EN['metric.err_rate'], EN['col.sec_per_1k'], EN['col.trend'], EN['col.focus_btn'],
+  ]);
+
+  // Errors: Other summary column, Relation column, and errorExamples hover tooltip
+  let errTip = null;
+  app.statsView.showTip = (_ev, txt) => { errTip = txt; };
+  app.settings.statsTab = 'errors';
+  app.statsView.render();
+  assert.ok(root.find(el => el.tagName === 'TH' && el.className === 'cm-other' && el.textContent === EN['errors.other_col']),
+    'Confusion matrix should include Other summary column');
+  assert.ok(root.find(el => el.tagName === 'TH' && el.textContent === EN['col.relation']),
+    'Top confusion pairs should include Relation column');
+  const errRow = root.find(el => el.className === 'err-grid-row' && el.onmouseenter);
+  assert.ok(errRow, 'Error kind row with examples should bind hover tooltip');
+  errRow.onmouseenter({ clientX: 20, clientY: 20 });
+  assert.ok(errTip && errTip.includes(EN['errors.examples_prefix']), `Error hover tip should show examples: ${errTip}`);
+
+  // English space error example must never leak hardcoded Chinese '空格'
+  const spaceErrSession = {
+    id: 'sp_err_1', mode: 'letter', text: 'ab cd', startedAt: Date.now(),
+    events: [
+      { p: 0, t: 'a', k: 'a', ok: 1, ft: 1, lat: 100 },
+      { p: 1, t: 'b', k: 'b', ok: 1, ft: 1, lat: 100 },
+      { p: 2, t: ' ', k: 'n', ok: 0, ft: 1, lat: 120 },
+      { p: 2, t: ' ', k: ' ', ok: 1, ft: 0, lat: 90 },
+    ],
+  };
+  app.demoSessions = [spaceErrSession];
+  app.statsView.render();
+  errTip = null;
+  const spRow = root.find(el => el.className === 'err-grid-row' && el.onmouseenter);
+  assert.ok(spRow);
+  spRow.onmouseenter({ clientX: 20, clientY: 20 });
+  assert.ok(errTip && !errTip.includes('空格'), `English error example must not contain Chinese 空格: ${errTip}`);
+
+  // Switching keyboard layout while in stats view immediately re-renders StatsView
+  let statsRenders = 0;
+  const origRender = app.statsView.render.bind(app.statsView);
+  app.statsView.render = () => { statsRenders++; origRender(); };
+  app._renderDisplayMenu();
+  const colemakBtn = app.dom.dispMenu.find(el => el.textContent === 'Colemak');
+  assert.ok(colemakBtn);
+  colemakBtn.onclick();
+  assert.equal(app.settings.layout, 'colemak');
+  assert.ok(statsRenders >= 1, 'switching layout in stats view should immediately re-render stats');
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
