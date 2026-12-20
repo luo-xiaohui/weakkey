@@ -485,22 +485,27 @@ void TypingCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
       p.drawRoundedRect(QRectF(c.left(), c.top() + boxTop, c.width(), boxBottom - boxTop), 3.0, 3.0);
 
       if (!wrongCharHint_.isEmpty()) {
-        // Fit the actual ink (including descenders and fallback glyphs) between the
-        // previous line's descent and this line's ascent, even during scrolling.
+        // Fit the actual glyph outline (including descenders and fallback glyphs) between the
+        // previous line's descent and this line's ascent using exact vector path bounds so
+        // DirectWrite/CoreText hinting differences never spill past the safe corridor.
         const double top = std::max(clipArea.top(), c.top() - lineHeight_ + boxBottom) + 1.0;
         const double bottom = c.top() + boxTop - 1.0;
         const QFont hintFont = ThemeManager::monoFont(12, QFont::DemiBold);
-        const QRectF ink = QFontMetricsF(hintFont).tightBoundingRect(wrongCharHint_);
+        QPainterPath glyph;
+        glyph.addText(0.0, 0.0, hintFont, wrongCharHint_);
+        const QRectF ink = glyph.boundingRect();
         if (bottom > top && !ink.isEmpty() && clipArea.width() >= ink.width()) {
           const double scale = std::min(1.0, (bottom - top) / ink.height());
           const double halfWidth = ink.width() * scale / 2.0;
           const double x = std::clamp(c.center().x(), halfWidth, clipArea.right() - halfWidth);
           p.save();
+          p.setClipRect(QRectF(clipArea.left(), top, clipArea.width(), bottom - top), Qt::IntersectClip);
           p.translate(x, bottom - ink.height() * scale / 2.0);
           p.scale(scale, scale);
-          p.setFont(hintFont);
-          p.setPen(pal.err);
-          p.drawText(-ink.center(), wrongCharHint_);
+          p.translate(-ink.center());
+          p.setPen(Qt::NoPen);
+          p.setBrush(pal.err);
+          p.drawPath(glyph);
           p.restore();
         }
       }
