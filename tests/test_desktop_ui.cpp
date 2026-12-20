@@ -71,16 +71,21 @@ void checkToolbar(MainWindow& window) {
   auto* restart = window.findChild<QPushButton*>(QStringLiteral("tbSegLeft"));
   auto* next = window.findChild<QPushButton*>(QStringLiteral("tbSegRight"));
   require(bar && nav && restart && next, "toolbar buttons");
-  for (const int width : {1280, 1000, 999, 900, 1280}) {
+  for (const int width : {1280, 1080, 1079, 900, 1280}) {
     window.resize(width, 820);
     settle();
     require(window.width() == width, "toolbar minimum width");
     require(bar->height() == 50 && tokens::kControlHeight == 30, "toolbar dimensions");
-    auto checkControl = [bar](QWidget* control) {
+    auto checkControl = [bar, width](QWidget* control) {
       require(control && control->height() == tokens::kControlHeight, "toolbar control height");
       const QRect bounds(control->mapTo(bar, QPoint()), control->size());
-      require(bar->rect().contains(bounds) && std::abs(bounds.center().y() - bar->rect().center().y()) <= 1,
-              "toolbar alignment");
+      if (!(bar->rect().contains(bounds) && std::abs(bounds.center().y() - bar->rect().center().y()) <= 1)) {
+        std::fprintf(stderr, "toolbar misalignment: winW=%d ctrl=%s bounds=(%d,%d %dx%d) bar=(%d,%d %dx%d)\n",
+                     width, control->objectName().toUtf8().constData(),
+                     bounds.x(), bounds.y(), bounds.width(), bounds.height(),
+                     bar->rect().x(), bar->rect().y(), bar->rect().width(), bar->rect().height());
+        require(false, "toolbar alignment");
+      }
     };
     for (auto* combo : bar->findChildren<QComboBox*>()) checkControl(combo);
     checkControl(bar->findChild<QSpinBox*>());
@@ -91,11 +96,11 @@ void checkToolbar(MainWindow& window) {
     }
     const auto segments = nav->findChildren<QPushButton*>();
     require(segments.size() == 2 && segments.first()->width() == segments.last()->width(), "equal navigation");
-    require(restart->text() == (width < 1000 ? QStringLiteral("Esc") : L("Restart Esc", "重来 Esc")), "restart");
-    require(next->text() == (width < 1000 ? QStringLiteral("Tab") : L("Next Tab", "换组 Tab")), "next");
+    require(restart->text() == (width < 1080 ? QStringLiteral("Esc") : L("Restart Esc", "重来 Esc")), "restart");
+    require(next->text() == (width < 1080 ? QStringLiteral("Tab") : L("Next Tab", "换组 Tab")), "next");
     for (auto* button : {restart, next}) {
       require(button->sizeHint().width() <= button->width(), "keycap clipping");
-      require(button->fontMetrics().horizontalAdvance(button->text()) + 16 <= button->width(), "button clipping");
+      require(button->fontMetrics().horizontalAdvance(button->text()) + 12 <= button->width(), "button clipping");
     }
   }
 }

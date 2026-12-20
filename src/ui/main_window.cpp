@@ -123,7 +123,7 @@ class RoundButton final : public QPushButton {
 
   QSize sizeHint() const override {
     ensurePolished();
-    return {contentWidth() + 16, tokens::kControlHeight};
+    return {contentWidth() + 12, tokens::kControlHeight};
   }
 
  protected:
@@ -151,11 +151,11 @@ class RoundButton final : public QPushButton {
   }
 
  private:
-  static constexpr int kGap = 6;
+  static constexpr int kGap = 5;
   const QString key_;
   QString label() const { return text().chopped(key_.size()).trimmed(); }
   QFont keyFont() const { return ThemeManager::monoFont(11, QFont::Medium); }
-  int keyWidth() const { return QFontMetrics(keyFont(), this).horizontalAdvance(key_) + 10; }
+  int keyWidth() const { return QFontMetrics(keyFont(), this).horizontalAdvance(key_) + 8; }
   int contentWidth() const {
     return keyWidth() + (label().isEmpty() ? 0 : fontMetrics().horizontalAdvance(label()) + kGap);
   }
@@ -1005,7 +1005,7 @@ void MainWindow::updateCompactToolbar() {
   row->setSpacing(narrow ? 4 : 8);
   practiceToolbarGroup_->layout()->setSpacing(narrow ? 4 : 8);
   const bool practice = mainStack_->currentIndex() == 0;
-  const bool shortcutsOnly = practice && width() < 1000;
+  const bool shortcutsOnly = practice && width() < 1080;
   const QString restart = shortcutsOnly ? QStringLiteral("Esc") : L("Restart Esc", "重来 Esc");
   const QString next = shortcutsOnly ? QStringLiteral("Tab") : L("Next Tab", "换组 Tab");
   if (retryTbBtn_->text() != restart || nextTbBtn_->text() != next) {
