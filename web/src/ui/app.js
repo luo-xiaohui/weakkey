@@ -75,7 +75,7 @@ export class WeakKeyApp {
       getSummaries: () => this.summaries,
       getAggregate: () => this.aggCache,
       getImpact: () => this.impactCache,
-      getAppVersion: () => window.__WEAKKEY_VERSION__ || '2.0.1',
+      getAppVersion: () => window.__WEAKKEY_VERSION__ || '2.0.2',
       getPendingCount: () => this.repo.getPendingCount(),
       isDemoMode: () => this.demoMode,
       onImportAtomic: async (records) => {
@@ -879,7 +879,7 @@ export class WeakKeyApp {
   _exportQuickBackup() {
     const sessions = this.activeSessions();
     if (!sessions.length) return;
-    const json = exportBackupJson(sessions, this.settings, window.__WEAKKEY_VERSION__ || '2.0.1');
+    const json = exportBackupJson(sessions, this.settings, window.__WEAKKEY_VERSION__ || '2.0.2');
     const dateStr = new Date().toISOString().slice(0, 10);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
