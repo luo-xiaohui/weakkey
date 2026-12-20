@@ -186,6 +186,9 @@ MainWindow::MainWindow(std::unique_ptr<storage::ISessionRepository> repo,
                   dbPath.isEmpty()),
       dbPath_(dbPath) {
   setWindowTitle(QStringLiteral("WeakKey"));
+#ifdef Q_OS_MACOS
+  setWindowFlag(Qt::WindowFullscreenButtonHint, true);
+#endif
 
   setupUi();
   setupActionsAndMenus();
@@ -670,6 +673,13 @@ void MainWindow::setupActionsAndMenus() {
   selectAllAct_ = editAction(QKeySequence::SelectAll, "selectAll");
   minimizeAct_ = makeAction(QKeySequence(Qt::CTRL | Qt::Key_M), [this]() { showMinimized(); });
   zoomAct_ = makeAction(QKeySequence(), [this]() { isMaximized() ? showNormal() : showMaximized(); });
+  fullScreenAct_ = makeAction(QKeySequence::FullScreen, [this]() {
+    if (isFullScreen()) {
+      setWindowState(windowState() & ~Qt::WindowFullScreen);
+    } else {
+      showFullScreen();
+    }
+  });
   githubAct_ = makeAction(QKeySequence(), []() { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kRepoUrl))); });
   issuesAct_ = makeAction(QKeySequence(),
                           []() { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kRepoUrl) + QStringLiteral("/issues"))); });
@@ -744,6 +754,8 @@ void MainWindow::setupActionsAndMenus() {
   for (QAction* a : langActs_) languageMenu_->addAction(a);
   themeMenu_ = viewMenu_->addMenu(QString());
   for (QAction* a : themeActs_) themeMenu_->addAction(a);
+  viewMenu_->addSeparator();
+  viewMenu_->addAction(fullScreenAct_);
   dataMenu_ = mb->addMenu(QString());
   dataMenu_->addAction(dataAct_);
   dataMenu_->addSeparator();
@@ -756,7 +768,7 @@ void MainWindow::setupActionsAndMenus() {
   helpMenu_->addAction(issuesAct_);
 #else
   // Windows keeps a clean chrome without a menu bar; shortcuts stay active on the window.
-  for (QAction* a : {practiceAct_, statsAct_, dataAct_, displayAct_}) {
+  for (QAction* a : {practiceAct_, statsAct_, dataAct_, displayAct_, fullScreenAct_}) {
     addAction(a);
   }
   for (QAction* a : tabActs_) {
@@ -805,6 +817,9 @@ void MainWindow::retranslateUi() {
   selectAllAct_->setText(L("Select All", "全选"));
   minimizeAct_->setText(L("Minimize", "最小化"));
   zoomAct_->setText(L("Zoom", "缩放"));
+  if (fullScreenAct_) {
+    fullScreenAct_->setText(isFullScreen() ? L("Exit Full Screen", "退出全屏") : L("Enter Full Screen", "进入全屏"));
+  }
   githubAct_->setText(L("WeakKey on GitHub", "WeakKey GitHub 主页"));
   issuesAct_->setText(L("Report an Issue…", "反馈问题…"));
   for (QAction* a : modeActs_) a->setText(modeText(static_cast<core::Mode>(a->data().toInt())));
@@ -897,6 +912,11 @@ void MainWindow::changeEvent(QEvent* event) {
   if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) {
     // Let the new font/style propagate to child widgets before measuring.
     QTimer::singleShot(0, this, &MainWindow::fitToolbarControls);
+  } else if (event->type() == QEvent::WindowStateChange) {
+    if (fullScreenAct_) {
+      fullScreenAct_->setText(isFullScreen() ? L("Exit Full Screen", "退出全屏") : L("Enter Full Screen", "进入全屏"));
+    }
+    updateCompactToolbar();
   }
 }
 

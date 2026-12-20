@@ -183,6 +183,7 @@ class MainWindow : public QMainWindow {
   QAction* selectAllAct_ = nullptr;
   QAction* minimizeAct_ = nullptr;
   QAction* zoomAct_ = nullptr;
+  QAction* fullScreenAct_ = nullptr;
   QAction* githubAct_ = nullptr;
   QAction* issuesAct_ = nullptr;
   QActionGroup* modeActGroup_ = nullptr;
