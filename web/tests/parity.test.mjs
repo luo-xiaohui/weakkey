@@ -2721,5 +2721,169 @@ await uiTest('S6.7. DataDialog enables export with 0 sessions + custom decks and
   assert.notEqual(app.dataDialog.reportText, EN['data.import_none'].replace('{dup}', '0'));
 });
 
-console.log('Including S5+S6: '+passed+' passed, '+failed+' failed.');
+function collectText(node) {
+  if (!node) return '';
+  let out = typeof node.textContent === 'string' ? node.textContent : '';
+  for (const c of (node.children || [])) out += ' ' + collectText(c);
+  return out;
+}
+
+await uiTest('B2B.1. DeckPicker 3-segment switcher, SVG trigger & P0-18 Esc closes popover without restarting session', ({ app, key }) => {
+  app._refreshChrome();
+  app.startNewSession();
+  const chev = findAll(app.dom.bDeck, (el) => el.classList?.contains('deck-btn-chev'));
+  assert.ok(chev.length === 1, 'DeckPicker trigger should render SVG chevron');
+  assert.ok(!collectText(app.dom.bDeck).includes('▾'), 'DeckPicker trigger must not contain unicode triangle');
+
+  app.deckPicker.open();
+  assert.equal(app.deckPicker.isOpen(), true);
+  const segs = findAll(app.dom.deckMenu, (el) => Boolean(el.dataset?.trackCat));
+  assert.equal(segs.length, 3, 'DeckPicker must render 3-segment EN/ZH/Code switcher');
+
+  // Switch to Code segment and verify 5 language chips
+  segs[2].onclick({ stopPropagation() {} });
+  const codeChips = findAll(app.dom.deckMenu, (el) => el.classList?.contains('deck-chip'));
+  assert.equal(codeChips.length, 5, 'Code segment must render 5 language chips');
+
+  // Start typing so session is running, open DeckPicker, press Escape -> closes popover WITHOUT restarting
+  app.deckPicker.close();
+  const firstChar = app.engine.record.text[0];
+  key(firstChar);
+  assert.equal(app.engine.state, 'running');
+  const posBefore = app.engine.pos;
+
+  app.deckPicker.open();
+  assert.equal(app.deckPicker.isOpen(), true);
+  key('Escape');
+  assert.equal(app.deckPicker.isOpen(), false, 'Esc must close open DeckPicker');
+  assert.equal(app.engine.state, 'running', 'P0-18: Esc closing DeckPicker must NOT restart running session');
+  assert.equal(app.engine.pos, posBefore, 'P0-18: Session cursor position must be preserved');
+});
+
+await uiTest('B2B.2. 3-mode independent DisplayPopover (EN / ZH / Code) & kbMode preservation across track switch', ({ app }) => {
+  // EN mode: no Ruby/Hint, no Code toggles
+  app.selectTrack('en');
+  const enText = collectText(app.dom.dispMenu);
+  assert.ok(!enText.includes(EN['disp.ruby_layout']), 'EN DisplayPopover must hide Ruby layout');
+  assert.ok(!enText.includes(EN['disp.code_shift_guide']), 'EN DisplayPopover must hide Code toggles');
+
+  // ZH Shuangpin mode: Ruby + Hint + Shuangpin keycap hint, no Code toggles
+  app.selectTrack('zh-shuangpin');
+  const zhText = collectText(app.dom.dispMenu);
+  assert.ok(zhText.includes(EN['disp.ruby_layout']), 'ZH DisplayPopover must show Ruby layout');
+  assert.ok(zhText.includes(EN['disp.sp_keycap_hint']), 'Shuangpin DisplayPopover must show keycap hint toggle');
+  assert.ok(!zhText.includes(EN['disp.code_shift_guide']), 'ZH DisplayPopover must hide Code toggles');
+
+  // Code mode: Code toggles only, no Ruby/Hint
+  app.selectTrack('code');
+  const codeText = collectText(app.dom.dispMenu);
+  assert.ok(codeText.includes(EN['disp.code_shift_guide']), 'Code DisplayPopover must show Shift guide toggle');
+  assert.ok(codeText.includes(EN['disp.code_same_hand_warn']), 'Code DisplayPopover must show same-hand Shift warn toggle');
+  assert.ok(codeText.includes(EN['disp.code_auto_skip_indent']), 'Code DisplayPopover must show auto-skip indent toggle');
+  assert.ok(!codeText.includes(EN['disp.ruby_layout']), 'Code DisplayPopover must hide Ruby layout');
+
+  // kbMode preserved independently per track
+  app._updateSettings({ kbMode: 'dim' });
+  app.selectTrack('en');
+  app._updateSettings({ kbMode: 'show' });
+  app.selectTrack('code');
+  assert.equal(app.settings.kbMode, 'dim', 'Track-scoped kbMode must be preserved across track switches');
+});
+
+await uiTest('B2B.3. KeyboardWidget unshift physical key mapping & Code opposite-hand Shift dual-key guide', ({ app }) => {
+  app.selectTrack('code');
+  app.keyboard.setCodeShiftGuide(true);
+  // '(' is right-hand key '9' on QWERTY -> requires Left Shift
+  app.keyboard.highlightNext('(');
+  const key9 = app.keyboard.keyEls.get('9');
+  assert.ok(key9 && key9.classList.contains('next'), 'Shifted "(" must highlight physical key "9"');
+  assert.ok(key9.classList.contains('shifted-next'), 'Code Shift guide must mark physical key as shifted-next');
+  assert.ok(app.keyboard.shiftL?.classList.contains('shift-guide'), 'Right-hand "(" must highlight Left Shift');
+  assert.ok(!app.keyboard.shiftR?.classList.contains('shift-guide'), 'Right Shift must not highlight for right-hand "("');
+
+  // '!' is left-hand key '1' -> requires Right Shift
+  app.keyboard.highlightNext('!');
+  const key1 = app.keyboard.keyEls.get('1');
+  assert.ok(key1 && key1.classList.contains('next'), 'Shifted "!" must highlight physical key "1"');
+  assert.ok(app.keyboard.shiftR?.classList.contains('shift-guide'), 'Left-hand "!" must highlight Right Shift');
+});
+
+await uiTest('B2B.4. StatsView Focus Viewfinder SVG, Code error breakdown & Records speed units', ({ app }) => {
+  const codeSess = {
+    id: 'code-b2b-1',
+    v: 3,
+    track: 'code',
+    schemeId: 'code_symbols',
+    layout: 'qwerty',
+    mode: 'letter',
+    startedAt: Date.now() - 5000,
+    endedAt: Date.now(),
+    text: 'a(b)',
+    parts: 'cccc',
+    focus: [],
+    events: [
+      { t: 'a', k: 'a', dt: 150, ts: 150, ok: 1, p: 0 },
+      { t: '(', k: '9', dt: 220, ts: 370, ok: 0, p: 1 },
+      { t: '(', k: '(', dt: 180, ts: 550, ok: 1, p: 1, sh: 'R' },
+      { t: 'b', k: 'b', dt: 140, ts: 690, ok: 1, p: 2 },
+      { t: ')', k: ')', dt: 160, ts: 850, ok: 1, p: 3, sh: 'L' },
+    ],
+  };
+  app.realSessions = [codeSess];
+  app._rebuildCaches();
+  app.statsView.scopeTrack = 'code';
+  app._updateSettings({ statsTab: 'errors' });
+  app.setView('stats');
+
+  // Focus Viewfinder SVG on weakness nav button (4 corner paths + 1 center circle)
+  const weakBtn = findAll(app.dom.statsView, (el) => el.dataset?.tab === 'weakness')[0];
+  assert.ok(weakBtn, 'Weakness sidebar button must exist');
+  const paths = findAll(weakBtn, (el) => el.tagName === 'path' || el.tagName === 'PATH');
+  const circles = findAll(weakBtn, (el) => el.tagName === 'circle' || el.tagName === 'CIRCLE');
+  assert.equal(paths.length, 4, 'Weakness nav icon must be 4-corner Focus Viewfinder');
+  assert.equal(circles.length, 1, 'Weakness nav icon must have 1 center dot');
+
+  // Code error breakdown card
+  const codeErrCard = findAll(app.dom.statsView, (el) => el.classList?.contains('code-error-card'))[0];
+  assert.ok(codeErrCard, 'Code Errors tab must render code-error-card');
+  const codeRows = findAll(codeErrCard, (el) => Boolean(el.dataset?.codeErr));
+  assert.equal(codeRows.length, 4, 'Code error card must show 4 error categories');
+
+  // Records tab shows Code speed unit & track tag
+  app._updateSettings({ statsTab: 'records' });
+  app.statsView.render();
+  const recText = collectText(app.dom.statsView);
+  assert.ok(recText.includes(EN['metric.cpm_chars']), 'Code record row must display chars/min unit');
+  assert.ok(recText.includes(EN['track.code']), 'Code record row must display Code track tag');
+});
+
+await uiTest('B2B.5. DataDialog split clear sessions vs reset all & backupDirty reminder', async ({ app }) => {
+  const deck = parseBankV3('alpha\\nbeta\\ngamma\\n', { name: 'Keep Me', lang: 'en' }).wordBankRecord;
+  let clearedSessionsOnly = false;
+  app.repo.clearSessions = async () => { clearedSessionsOnly = true; return true; };
+  app.repo.writeWordBanks = async () => true;
+  await app._saveCustomDeck(deck);
+  assert.equal(app.settings.backupDirty, true, 'Saving custom deck must set backupDirty');
+
+  app.realSessions = [{ id: 's1', v: 3, track: 'en', mode: 'letter', startedAt: Date.now(), text: 'ab', parts: 'cc', events: [{ t: 'a', k: 'a', dt: 120, ts: 120, ok: 1, p: 0 }, { t: 'b', k: 'b', dt: 120, ts: 240, ok: 1, p: 1 }] }];
+  app._rebuildCaches();
+
+  app.dataDialog.open();
+  const dlgText = collectText(app.dom.dataDialog);
+  assert.ok(dlgText.includes(EN['data.backup_dirty']), 'DataDialog must show backupDirty reminder');
+  assert.ok(dlgText.includes(EN['data.clear_sessions']), 'DataDialog must show Clear Practice History button');
+  assert.ok(dlgText.includes(EN['data.reset_all']), 'DataDialog must show Reset All Local Data button');
+
+  // Clear sessions only keeps customDecks
+  await app.dataDialog.onClearSessions();
+  assert.equal(clearedSessionsOnly, true);
+  assert.equal(app.realSessions.length, 0);
+  assert.equal(app.customDecks.length, 1, 'Clear Practice History must preserve custom decks');
+
+  // Mark backed up clears backupDirty
+  app.dataDialog.onMarkBackedUp();
+  assert.equal(app.settings.backupDirty, false, 'Backup completion must clear backupDirty');
+});
+
+console.log('Including S5+S6+B2B: '+passed+' passed, '+failed+' failed.');
 if(failed) process.exit(1);

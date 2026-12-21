@@ -101,7 +101,24 @@ export function renderTrendView(
   let disposed = false;
   let ro = null;
   let rafId = null;
-  const isZh = Boolean(capabilities(track).isChinese || capabilities(track).isCode);
+  const caps = capabilities(track);
+  const speedUnit = caps.speedUnit || 'Wpm';
+  const isNonWpm = speedUnit !== 'Wpm';
+  const speedLabel = speedUnit === 'CpmHanzi'
+    ? t('metric.cpm')
+    : speedUnit === 'CpmChars'
+      ? t('metric.cpm_chars')
+      : t('metric.wpm');
+  const speedTip = speedUnit === 'CpmHanzi'
+    ? t('trend.tip.cpm')
+    : speedUnit === 'CpmChars'
+      ? t('trend.tip.cpm_chars')
+      : t('trend.tip.wpm');
+  const speedUnitSuffix = speedUnit === 'CpmHanzi'
+    ? t('metric.cpm')
+    : speedUnit === 'CpmChars'
+      ? t('metric.cpm_chars')
+      : 'WPM';
 
   const box = document.createElement('div');
   box.className = 'box';
@@ -123,7 +140,7 @@ export function renderTrendView(
   const metricBtns = document.createElement('div');
   metricBtns.className = 'btns trend-ctrl-left';
   const metrics = [
-    ['wpm', isZh ? t('metric.cpm') : t('metric.wpm'), isZh ? t('trend.tip.cpm') : t('trend.tip.wpm')],
+    ['wpm', speedLabel, speedTip],
     ['acc', t('metric.acc'), t('trend.tip.acc')],
     ['rhythm', t('metric.rhythm_iqr'), t('trend.tip.rhythm')],
     ['start', t('metric.word_initial'), t('trend.tip.start')],
@@ -223,7 +240,7 @@ export function renderTrendView(
       if (!sum) continue;
       let val = null;
       if (trendState.activeMetric === 'wpm') {
-        val = isZh ? sessionCpm(s, sum) : (basis === 'probe' ? sum.probeWpm : sum.wpm);
+        val = isNonWpm ? sessionCpm(s, sum) : (basis === 'probe' ? sum.probeWpm : sum.wpm);
       } else if (trendState.activeMetric === 'acc') {
         const a = basis === 'probe' ? sum.probeAcc : sum.acc;
         val = a != null ? a * 100 : null;
@@ -240,7 +257,7 @@ export function renderTrendView(
   };
 
   const formatMetricVal = (v) => {
-    if (trendState.activeMetric === 'wpm') return `${v.toFixed(1)} ${isZh ? t('metric.cpm') : 'WPM'}`;
+    if (trendState.activeMetric === 'wpm') return `${v.toFixed(1)} ${speedUnitSuffix}`;
     if (trendState.activeMetric === 'acc') return `${v.toFixed(1)}%`;
     if (trendState.activeMetric === 'rhythm') return `${Math.round(v)}%`;
     return `${v >= 0 ? '+' : ''}${Math.round(v)} ms`;
@@ -300,7 +317,10 @@ export function renderTrendView(
 
     const subLine = document.createElement('div');
     subLine.className = 'trend-card-sub';
-    if (isZh) {
+    if (speedUnit === 'CpmChars') {
+      const cpm = sessionCpm(pt.session, pt.summary) ?? 0;
+      subLine.textContent = `${cpm.toFixed(1)} ${speedUnitSuffix} · ${(pt.summary.acc * 100).toFixed(1)}%`;
+    } else if (isNonWpm) {
       const cpm = sessionCpm(pt.session, pt.summary) ?? 0;
       subLine.textContent = t('trend.card_cpm_acc', {
         cpm: cpm.toFixed(1),

@@ -1,166 +1,323 @@
-import { SHUANGPIN_SCHEME_IDS, TRACKS, VALID_TRACK_SCHEMES, capabilities } from '../core/canonical_v3.js';
-import { schemeUsesSemicolon } from '../core/pinyin_tables.js';
-import { t } from '../i18n/index.js';
+import { SHUANGPIN_SCHEMES } from '../core/pinyin_tables.js';
+import { CODE_PACKS } from '../core/code_packs.js';
+import { WORDS } from '../core/word_bank.js';
+import { ZH_WORDS } from '../core/zh_word_bank.js';
+import { capabilities } from '../core/canonical_v3.js';
+import { t, getLang } from '../i18n/index.js';
 
-const el = (tag, cls, txt) => {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (txt !== undefined) n.textContent = txt;
-  return n;
-};
-const btn = (cls, txt, fn) => {
-  const b = el('button', cls, txt);
-  b.type = 'button';
-  if (fn) b.addEventListener('click', fn);
-  return b;
-};
-const layoutLbl = (id) => (id === 'colemak' ? t('layout.colemak') : id === 'colemak-dh' ? t('layout.colemak_dh') : id === 'dvorak' ? t('layout.dvorak') : t('layout.qwerty'));
-const trackShort = (tr) => (tr==='code'?t('track.code'):tr === 'zh-quanpin' ? t('deck.short.zh-quanpin') : tr === 'zh-shuangpin' ? t('deck.short.zh-shuangpin') : t('deck.short.en'));
-const trackFull = (tr) => (tr==='code'?t('track.code'):tr === 'zh-quanpin' ? t('track.zh-quanpin') : tr === 'zh-shuangpin' ? t('track.zh-shuangpin') : t('track.en'));
-const schemeLbl = (s) => (s === 'ziranma' ? t('scheme.ziranma') : s === 'microsoft' ? t('scheme.microsoft') : s === 'sogou' ? t('scheme.sogou') : s === 'abc' ? t('scheme.abc') : t('scheme.xiaohe'));
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SCHEME_ORDER = ['xiaohe', 'ziranma', 'microsoft', 'sogou', 'abc'];
+const CODE_SCHEMES = [
+  ['code_symbols', 'deck.code_symbols'],
+  ['code_cpp', 'deck.code_cpp'],
+  ['code_python', 'deck.code_python'],
+  ['code_jsts', 'deck.code_jsts'],
+  ['code_java', 'deck.code_java'],
+];
 
-export function formatDeckTriggerLabel(state) {
-  const tr = state?.track || 'en';
-  if(tr==='code') return {trackBadge:t('track.code'),deckName:(state.schemeId||'code_symbols').slice(5),isSandbox:false};
-  const lang = capabilities(tr).isChinese?'zh':'en';
-  const id = state?.activeBankId || '';
-  const deck = id && Array.isArray(state?.customDecks) ? state.customDecks.find((d) => d.id === id) : null;
-  const deckName = deck ? deck.name : (lang === 'zh' ? t('deck.builtin_zh_name') : t('deck.builtin_en_name'));
-  return { trackBadge: trackShort(tr), deckName, isSandbox: Boolean(state?.sandboxActive || deck?.sandbox) };
+function svgIcon(w, h, d, strokeWidth = 1.6) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', String(w));
+  svg.setAttribute('height', String(h));
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(SVG_NS, 'path');
+  p.setAttribute('d', d);
+  p.setAttribute('stroke', 'currentColor');
+  p.setAttribute('stroke-width', String(strokeWidth));
+  p.setAttribute('stroke-linecap', 'round');
+  p.setAttribute('stroke-linejoin', 'round');
+  svg.appendChild(p);
+  return svg;
+}
+
+export function schemeLabel(schemeId) {
+  if (schemeId === 'quanpin') return t('track.zh-quanpin');
+  const codePair = CODE_SCHEMES.find(([id]) => id === schemeId);
+  if (codePair) return t(codePair[1]);
+  const sc = SHUANGPIN_SCHEMES[schemeId];
+  if (sc) return getLang() === 'en' ? sc.nameEn : sc.nameZh;
+  return schemeId || '';
 }
 
 export class DeckPicker {
-  constructor(opts = {}) {
-    this.btnEl = opts.btnEl;
-    this.menuEl = opts.menuEl;
-    this.onSelectTrack = opts.onSelectTrack || (() => {});
-    this.onSelectScheme = opts.onSelectScheme || (() => {});
-    this.onSelectDeck = opts.onSelectDeck || (() => {});
-    this.onOpenLexicon = opts.onOpenLexicon || (() => {});
-    this.state = { track: 'en', schemeId: 'none', activeBankId: '', layout: 'qwerty', customDecks: [], sandboxActive: false };
-
-    this._onBtn = (e) => { e?.stopPropagation?.(); this.toggle(); };
-    this._onDoc = (e) => {
-      if (this.menuEl.hidden) return;
-      if (e?.target && (this.menuEl.contains?.(e.target) || this.btnEl.contains?.(e.target))) return;
+  constructor(opts, callbacks = null) {
+    const cfg = callbacks ? { ...callbacks, btnEl: opts.bDeck || opts.btnEl, menuEl: opts.deckMenu || opts.menuEl } : opts;
+    this.btn = cfg.btnEl || cfg.bDeck;
+    this.menu = cfg.menuEl || cfg.deckMenu;
+    this.onSelectTrack = cfg.onSelectTrack || (() => {});
+    this.onSelectScheme = cfg.onSelectScheme || (() => {});
+    this.onSelectDeck = cfg.onSelectDeck || (() => {});
+    this.onOpenLexicon = cfg.onOpenLexicon || (() => {});
+    this._state = {
+      track: 'en', schemeId: 'none', activeBankId: '', customDecks: [], demoMode: false,
+    };
+    this.getState = cfg.getState || (() => this._state);
+    this._cat = null; // 'en' | 'zh' | 'code'
+    this._outsideBound = false;
+    this._onDocClick = (e) => {
+      if (!this.isOpen()) return;
+      if (this.menu.contains(e.target) || this.btn.contains(e.target)) return;
       this.close();
     };
     this._onKey = (e) => {
-      if (e.key === 'Escape' && !this.menuEl.hidden) { e.preventDefault?.(); this.close(); this.btnEl.focus?.(); }
+      if (e.key === 'Escape' && this.isOpen()) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        this.close();
+      }
     };
-    this.btnEl?.addEventListener('click', this._onBtn);
-    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('click', this._onDoc);
-      document.addEventListener('keydown', this._onKey);
-    }
-    this._renderTrigger();
-  }
-
-  destroy() {
-    this.btnEl?.removeEventListener('click', this._onBtn);
-    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-      document.removeEventListener('click', this._onDoc);
-      document.removeEventListener('keydown', this._onKey);
+    this._onResize = () => { if (this.isOpen()) this._position(); };
+    if (this.btn) {
+      this.btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.isOpen()) this.close();
+        else this.open();
+      });
     }
   }
 
   updateState(next) {
-    this.state = { ...this.state, ...(next || {}) };
-    this._renderTrigger();
-    if (!this.menuEl.hidden) this._renderPopover();
+    if (next && typeof next === 'object') {
+      this._state = { ...this._state, ...next };
+    }
+    this.renderTrigger();
+    if (this.isOpen()) this.renderMenu();
   }
 
-  isOpen() { return !this.menuEl.hidden; }
-  toggle() { if (this.isOpen()) this.close(); else this.open(); }
+  isOpen() { return Boolean(this.menu && !this.menu.hidden); }
+
+  _catOf(track) {
+    if (track === 'code') return 'code';
+    return capabilities(track).isChinese ? 'zh' : 'en';
+  }
+
+  _position() {
+    if (!this.menu || !this.btn) return;
+    const rect = this.btn.getBoundingClientRect();
+    const menuW = Math.min(340, (window.innerWidth || 1200) - 16);
+    const left = Math.max(8, Math.min(rect.left, (window.innerWidth || 1200) - menuW - 8));
+    const top = Math.round(rect.bottom + 6);
+    this.menu.style.left = `${left}px`;
+    this.menu.style.top = `${top}px`;
+    this.menu.style.maxHeight = `calc(100vh - ${top}px - 8px)`;
+  }
 
   open() {
-    this._renderPopover();
-    this.menuEl.hidden = false;
-    this.btnEl?.setAttribute('aria-expanded', 'true');
-    const r = this.btnEl?.getBoundingClientRect?.();
-    if (r) {
-      const top = Math.round(r.bottom + 6);
-      const vw = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1200;
-      this.menuEl.style.top = `${top}px`;
-      this.menuEl.style.left = `${Math.max(8, Math.min(Math.round(r.left), Math.max(8, vw - 348)))}px`;
-      this.menuEl.style.maxHeight = `calc(100dvh - ${top}px - 8px)`;
+    if (!this.menu || !this.btn) return;
+    this._cat = this._catOf(this.getState().track || 'en');
+    this.renderMenu();
+    this.menu.hidden = false;
+    this.btn.setAttribute('aria-expanded', 'true');
+    this._position();
+    if (!this._outsideBound) {
+      this._outsideBound = true;
+      document.addEventListener('click', this._onDocClick);
+      document.addEventListener('keydown', this._onKey, true);
+      window.addEventListener('resize', this._onResize);
     }
   }
 
   close() {
-    if (this.menuEl.hidden) return;
-    this.menuEl.hidden = true;
-    this.btnEl?.setAttribute('aria-expanded', 'false');
+    if (!this.menu || !this.btn) return;
+    this.menu.hidden = true;
+    this.btn.setAttribute('aria-expanded', 'false');
+    if (this._outsideBound) {
+      this._outsideBound = false;
+      document.removeEventListener('click', this._onDocClick);
+      document.removeEventListener('keydown', this._onKey, true);
+      window.removeEventListener('resize', this._onResize);
+    }
   }
 
-  _renderTrigger() {
-    if (!this.btnEl) return;
-    const { trackBadge, deckName, isSandbox } = formatDeckTriggerLabel(this.state);
-    const f = document.createDocumentFragment();
-    f.append(el('span', 'deck-track-badge', trackBadge), el('span', 'deck-name', deckName));
-    if (isSandbox) f.appendChild(el('span', 'deck-sandbox-dot', t('deck.sandbox_tag')));
-    f.appendChild(el('span', 'caret', '▾'));
-    this.btnEl.replaceChildren(f);
-    this.btnEl.title = `${trackFull(this.state.track)} · ${deckName}`;
+  toggle() { if (this.isOpen()) this.close(); else this.open(); }
+
+  renderTrigger() {
+    if (!this.btn) return;
+    const { track, schemeId, activeBankId, customDecks } = this.getState();
+    const deck = activeBankId ? (customDecks || []).find((d) => d.id === activeBankId) : null;
+    let label = t('deck.builtin_en');
+    if (track === 'code') {
+      label = `${t('track.code')} · ${schemeLabel(schemeId || 'code_symbols')}`;
+    } else if (track === 'zh-quanpin') {
+      label = deck ? `${t('track.zh-quanpin')} · ${deck.name}` : t('track.zh-quanpin');
+    } else if (track === 'zh-shuangpin') {
+      const sc = schemeLabel(schemeId || 'xiaohe');
+      label = deck ? `${t('track.zh-shuangpin')} · ${sc} · ${deck.name}` : `${t('track.zh-shuangpin')} · ${sc}`;
+    } else if (deck) {
+      label = `${t('deck.cat_en')} · ${deck.name}`;
+    }
+    this.btn.replaceChildren();
+    const text = document.createElement('span');
+    text.className = 'deck-btn-label';
+    text.textContent = label;
+    const chev = svgIcon(10, 10, 'M2 3.5 L5 6.5 L8 3.5', 1.4);
+    chev.classList.add('deck-btn-chev');
+    this.btn.append(text, chev);
+    this.btn.title = label;
   }
 
-  _renderPopover() {
-    const { track, schemeId, activeBankId, layout, customDecks } = this.state;
-    const lang = capabilities(track).isChinese?'zh':track;
-    const f = document.createDocumentFragment();
+  renderMenu() {
+    if (!this.menu) return;
+    const { track, schemeId, activeBankId, customDecks, demoMode } = this.getState();
+    const cat = this._cat || this._catOf(track || 'en');
+    const frag = document.createDocumentFragment();
 
-    const gT = el('div', 'mgrp');
-    const bar = el('div', 'btns');
-    for (const tr of TRACKS) bar.appendChild(btn(`btn btn-sm${track === tr ? ' on' : ''}`, trackFull(tr), () => { if (tr !== track) this.onSelectTrack(tr); }));
-    gT.append(el('div', 'mlbl', t('deck.track_label')), bar);
-    f.appendChild(gT);
-
-    if(track==='code') {
-      for(const id of VALID_TRACK_SCHEMES.code) f.appendChild(btn('btn btn-sm',id.slice(5),()=>this.onSelectScheme(id)));
-      this.menuEl.replaceChildren(f);
-      return;
+    // 1. Equal-width 3-segment switcher: English | Chinese | Code
+    const seg = document.createElement('div');
+    seg.className = 'btns deck-seg';
+    for (const [id, key] of [['en', 'deck.cat_en'], ['zh', 'deck.cat_zh'], ['code', 'deck.cat_code']]) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `btn${cat === id ? ' on' : ''}`;
+      b.dataset.trackCat = id;
+      b.textContent = t(key);
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._cat = id;
+        if (id === 'en' && track !== 'en') this.onSelectTrack('en');
+        else if (id === 'zh' && !capabilities(track).isChinese) this.onSelectTrack('zh-quanpin');
+        else if (id === 'code' && track !== 'code') this.onSelectTrack('code');
+        this.renderMenu();
+      });
+      seg.appendChild(b);
     }
-    if (track === 'zh-shuangpin') {
-      const gS = el('div', 'mgrp');
-      const chips = el('div', 'deck-schemes');
-      for (const sid of SHUANGPIN_SCHEME_IDS) chips.appendChild(btn(`btn${schemeId === sid ? ' on' : ''}`, schemeLbl(sid), () => { if (sid !== schemeId) this.onSelectScheme(sid); }));
-      gS.append(el('div', 'mlbl', t('deck.scheme_label')), chips);
-      if (layout && layout !== 'qwerty' && schemeUsesSemicolon(schemeId)) {
-        gS.appendChild(el('div', 'deck-warn', t('deck.non_qwerty_semicolon_warn', { layout: layoutLbl(layout) })));
+    frag.appendChild(seg);
+
+    // 2. Scheme / Language chips
+    if (cat === 'zh') {
+      const grid = document.createElement('div');
+      grid.className = 'deck-chips deck-chips-zh';
+      const items = [['quanpin', t('track.zh-quanpin')], ...SCHEME_ORDER.map((id) => [id, schemeLabel(id)])];
+      for (const [id, lbl] of items) {
+        const active = (id === 'quanpin' && track === 'zh-quanpin') || (id !== 'quanpin' && track === 'zh-shuangpin' && schemeId === id);
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `btn deck-chip${active ? ' on' : ''}`;
+        b.dataset.scheme = id;
+        b.textContent = lbl;
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (id === 'quanpin') {
+            this.onSelectTrack('zh-quanpin');
+          } else {
+            if (track !== 'zh-shuangpin') this.onSelectTrack('zh-shuangpin');
+            this.onSelectScheme(id);
+          }
+          this.renderMenu();
+        });
+        grid.appendChild(b);
       }
-      f.appendChild(gS);
-    }
-
-    const gB = el('div', 'mgrp');
-    const bRow = btn(`deck-row${!activeBankId ? ' on' : ''}`, undefined, () => { this.onSelectDeck(''); this.close(); });
-    const bM = el('span', 'deck-row-main');
-    bM.appendChild(el('span', 'deck-row-title', lang === 'zh' ? t('deck.builtin_zh_name') : t('deck.builtin_en_name')));
-    bRow.append(bM, el('span', 'deck-row-meta', lang === 'zh' ? t('deck.builtin_zh_meta') : t('deck.builtin_en_meta')));
-    gB.append(el('div', 'mlbl', t('deck.builtin_label')), bRow);
-    f.appendChild(gB);
-
-    const gC = el('div', 'mgrp');
-    gC.appendChild(el('div', 'mlbl', t('deck.my_decks_label')));
-    const list = (Array.isArray(customDecks) ? customDecks : []).filter((d) => d.lang === lang);
-    if (!list.length) gC.appendChild(el('div', 'deck-empty', t('deck.empty_custom')));
-    else {
-      const ul = el('div', 'deck-list');
-      for (const d of list) {
-        const row = btn(`deck-row${activeBankId === d.id ? ' on' : ''}`, undefined, () => { this.onSelectDeck(d.id); this.close(); });
-        const main = el('span', 'deck-row-main');
-        main.appendChild(el('span', 'deck-row-title', d.name));
-        if (d.sandbox) main.appendChild(el('span', 'deck-sandbox-pill', t('deck.sandbox_tag')));
-        const n = Array.isArray(d.entries) ? d.entries.length : (d.entryCount || 0);
-        row.append(main, el('span', 'deck-row-meta', t('deck.entries_count', { n })));
-        ul.appendChild(row);
+      frag.appendChild(grid);
+    } else if (cat === 'code') {
+      const grid = document.createElement('div');
+      grid.className = 'deck-chips deck-chips-code';
+      for (const [id, key] of CODE_SCHEMES) {
+        const active = track === 'code' && (schemeId || 'code_symbols') === id;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `btn deck-chip${active ? ' on' : ''}`;
+        b.dataset.scheme = id;
+        b.textContent = t(key);
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (track !== 'code') this.onSelectTrack('code');
+          this.onSelectScheme(id);
+          this.close();
+        });
+        grid.appendChild(b);
       }
-      gC.appendChild(ul);
+      frag.appendChild(grid);
     }
-    f.appendChild(gC);
 
-    const ft = el('div', 'deck-foot');
-    ft.appendChild(btn('btn btn-sm', t('deck.manage_btn'), () => { this.close(); this.onOpenLexicon(); }));
-    f.appendChild(ft);
-    this.menuEl.replaceChildren(f);
+    // 3. Deck rows
+    const list = document.createElement('div');
+    list.className = 'deck-list';
+    const makeRow = ({ title, count, active, sandbox, onClick }) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = `deck-row${active ? ' on' : ''}`;
+      const chk = document.createElement('span');
+      chk.className = 'deck-row-chk';
+      if (active) chk.appendChild(svgIcon(14, 14, 'M2.5 7.5 L5.8 10.8 L11.5 3.8', 1.8));
+      const name = document.createElement('span');
+      name.className = 'deck-row-name';
+      name.textContent = title;
+      row.append(chk, name);
+      if (sandbox) {
+        const iso = document.createElement('span');
+        iso.className = 'deck-iso-tag';
+        iso.textContent = t('deck.isolated_tag');
+        row.appendChild(iso);
+      }
+      if (count != null) {
+        const cnt = document.createElement('span');
+        cnt.className = 'deck-row-cnt tnum';
+        cnt.textContent = String(count);
+        row.appendChild(cnt);
+      }
+      row.addEventListener('click', (e) => { e.stopPropagation(); onClick(); this.close(); });
+      return row;
+    };
+
+    const builtinCount = cat === 'code'
+      ? (CODE_PACKS[schemeId]?.length ?? CODE_PACKS.code_symbols.length)
+      : cat === 'zh' ? ZH_WORDS.length : WORDS.length;
+    const builtinTitle = cat === 'code'
+      ? `${t('deck.builtin_code')} · ${schemeLabel(schemeId || 'code_symbols')}`
+      : cat === 'zh' ? t('deck.builtin_zh') : t('deck.builtin_en');
+    list.appendChild(makeRow({
+      title: builtinTitle,
+      count: builtinCount,
+      active: !activeBankId && this._catOf(track) === cat,
+      sandbox: false,
+      onClick: () => {
+        if (cat === 'en' && track !== 'en') this.onSelectTrack('en');
+        else if (cat === 'zh' && !capabilities(track).isChinese) this.onSelectTrack('zh-quanpin');
+        else if (cat === 'code' && track !== 'code') this.onSelectTrack('code');
+        this.onSelectDeck('');
+      },
+    }));
+
+    if (cat !== 'code') {
+      const langFilter = cat === 'zh' ? 'zh' : 'en';
+      for (const d of (customDecks || []).filter((x) => x.lang === langFilter)) {
+        list.appendChild(makeRow({
+          title: d.name,
+          count: Array.isArray(d.entries) ? d.entries.length : (d.entryCount || 0),
+          active: activeBankId === d.id && this._catOf(track) === cat,
+          sandbox: Boolean(d.sandbox),
+          onClick: () => {
+            if (cat === 'en' && track !== 'en') this.onSelectTrack('en');
+            else if (cat === 'zh' && !capabilities(track).isChinese) this.onSelectTrack('zh-quanpin');
+            this.onSelectDeck(d.id);
+          },
+        }));
+      }
+    }
+    frag.appendChild(list);
+
+    // 4. Footer actions (only for EN/ZH)
+    if (cat !== 'code') {
+      const foot = document.createElement('div');
+      foot.className = 'deck-foot';
+      const bImp = document.createElement('button');
+      bImp.type = 'button';
+      bImp.className = 'btn btn-sm primary';
+      bImp.textContent = t('deck.import');
+      bImp.disabled = Boolean(demoMode);
+      bImp.addEventListener('click', (e) => { e.stopPropagation(); this.close(); this.onOpenLexicon('import'); });
+      const bMgr = document.createElement('button');
+      bMgr.type = 'button';
+      bMgr.className = 'btn btn-sm';
+      bMgr.textContent = t('deck.manage');
+      bMgr.addEventListener('click', (e) => { e.stopPropagation(); this.close(); this.onOpenLexicon('manage'); });
+      foot.append(bImp, bMgr);
+      frag.appendChild(foot);
+    }
+
+    this.menu.replaceChildren(frag);
   }
 }

@@ -1,6 +1,7 @@
 #include "ui/dialogs/detail_dialog.hpp"
 
 #include "core/keyboard_layout.hpp"
+#include "core/training_policy.hpp"
 #include "ui/display_formatter.hpp"
 #include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
@@ -55,56 +56,84 @@ void applyVariant(QPushButton* btn, const QString& variant) {
   }
 }
 
-QString focusStateBadge(core::FocusState st, const ThemePalette& pal) {
-  QColor bg;
-  QColor fg;
+QString shuangpinHintStateLabel(int level) {
+  switch (std::clamp(level, 0, 3)) {
+    case 0: return L("Always shown", "常显");
+    case 1: return L("0.4s delay", "延迟 0.4 秒");
+    case 2: return L("0.8s delay", "延迟 0.8 秒");
+    default: return L("Hidden", "隐藏");
+  }
+}
+
+enum class UnifiedBadgeTone { None, Practicing, PendingVerify, Mastered };
+
+struct BadgeSpec {
+  UnifiedBadgeTone tone = UnifiedBadgeTone::None;
+  QString text;
+};
+
+BadgeSpec badgeForFocusState(core::FocusState st) {
   switch (st) {
-    case core::FocusState::Done:
-      bg = ThemeManager::blendOver(pal.okSoft, pal.surface);
-      fg = pal.ok;
-      break;
-    case core::FocusState::Rest:
-      bg = ThemeManager::blendOver(pal.focusSoft, pal.surface);
-      fg = pal.focus;
-      break;
     case core::FocusState::Active:
-      bg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
-      fg = pal.accentText;
-      break;
+      return {UnifiedBadgeTone::Practicing, L("Practicing", "练习中")};
+    case core::FocusState::Rest:
+      return {UnifiedBadgeTone::PendingVerify, L("Pending verify", "待复测")};
+    case core::FocusState::Done:
+      return {UnifiedBadgeTone::Mastered, L("Mastered", "已攻克")};
     case core::FocusState::Past:
       return {};
   }
-  return QStringLiteral(" <span style='background:%1;color:%2;padding:2px 7px;border-radius:10px;font-size:11px;'>%3</span>")
-      .arg(bg.name(), fg.name(), fmt::focusState(st));
+  return {};
 }
 
-QString capsuleBadgeHtml(const core::FocusCapsuleVM& cap, const ThemePalette& pal) {
-  QColor bg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
-  QColor fg = pal.accentText;
+BadgeSpec badgeForCapsule(const core::FocusCapsuleVM& cap) {
   if (cap.flags.resting) {
-    bg = ThemeManager::blendOver(pal.focusSoft, pal.surface);
-    fg = pal.focus;
-  } else {
-    switch (cap.phase) {
-      case core::Phase::Done:
-        bg = ThemeManager::blendOver(pal.okSoft, pal.surface);
-        fg = pal.ok;
-        break;
-      case core::Phase::PendingVerify:
-      case core::Phase::ReviewDue:
-        bg = ThemeManager::blendOver(pal.focusSoft, pal.surface);
-        fg = pal.focus;
-        break;
-      case core::Phase::Relapsed:
-        bg = ThemeManager::blendOver(pal.errSoft, pal.surface);
-        fg = pal.err;
-        break;
-      case core::Phase::Active:
-        break;
-    }
+    return {UnifiedBadgeTone::PendingVerify, L("Pending verify", "待复测")};
   }
-  return QStringLiteral(" <span style='background:%1;color:%2;padding:2px 7px;border-radius:10px;font-size:11px;'>%3</span>")
-      .arg(bg.name(), fg.name(), fmt::capsuleState(cap));
+  switch (cap.phase) {
+    case core::Phase::Done:
+      return {UnifiedBadgeTone::Mastered, L("Mastered", "已攻克")};
+    case core::Phase::PendingVerify:
+    case core::Phase::ReviewDue:
+      return {UnifiedBadgeTone::PendingVerify, L("Pending verify", "待复测")};
+    case core::Phase::Active:
+    case core::Phase::Relapsed:
+      return {UnifiedBadgeTone::Practicing, L("Practicing", "练习中")};
+  }
+  return {};
+}
+
+void applyUnifiedStateBadge(QLabel* label, const BadgeSpec& spec, const ThemePalette& pal) {
+  if (!label) return;
+  if (spec.tone == UnifiedBadgeTone::None || spec.text.isEmpty()) {
+    label->hide();
+    return;
+  }
+  QColor bg;
+  QColor fg;
+  switch (spec.tone) {
+    case UnifiedBadgeTone::Practicing:
+      bg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
+      fg = pal.accentText;
+      break;
+    case UnifiedBadgeTone::PendingVerify:
+      bg = ThemeManager::blendOver(pal.focusSoft, pal.surface);
+      fg = pal.focus;
+      break;
+    case UnifiedBadgeTone::Mastered:
+      bg = ThemeManager::blendOver(pal.okSoft, pal.surface);
+      fg = pal.ok;
+      break;
+    case UnifiedBadgeTone::None:
+      label->hide();
+      return;
+  }
+  label->setText(spec.text);
+  label->setStyleSheet(
+      QStringLiteral("QLabel { background: %1; color: %2; border-radius: 10px; "
+                     "padding: 2px 9px; font-size: 11px; font-weight: 600; }")
+          .arg(bg.name(), fg.name()));
+  label->show();
 }
 
 } // namespace
@@ -146,7 +175,7 @@ void DetailDialog::retranslateUi() {
   backBtn_->setText(L("← Back", "← 返回"));
   backBtn_->setToolTip(L("Previous item (%1 / Backspace / mouse back button)", "返回上一项（%1 / Backspace / 鼠标侧键）")
                            .arg(QKeySequence(QKeySequence::Back).toString(QKeySequence::NativeText)));
-  resetFadeBtn_->setText(L("Reset to L0 Always-Show", "重置为 L0 常显"));
+  resetFadeBtn_->setText(L("Restore always-on hint", "恢复常显提示"));
   closeBtn_->setText(L("Close", "关闭"));
   refreshNearby();
   loadKey();
@@ -168,9 +197,9 @@ void DetailDialog::setupUi() {
   root->setContentsMargins(20, 16, 20, 16);
   root->setSpacing(10);
 
-  // Header row
+  // Header row with real rounded QLabel key box and status pill (zero RichText pseudo-capsules)
   auto* headerRow = new QHBoxLayout();
-  headerRow->setSpacing(10);
+  headerRow->setSpacing(8);
 
   backBtn_ = new QPushButton(this);
   backBtn_->setCursor(Qt::PointingHandCursor);
@@ -178,9 +207,27 @@ void DetailDialog::setupUi() {
   backBtn_->hide();
   headerRow->addWidget(backBtn_);
 
-  titleLabel_ = new QLabel(this);
-  titleLabel_->setTextFormat(Qt::RichText);
-  headerRow->addWidget(titleLabel_, 1);
+  keyBadgeLabel_ = new QLabel(this);
+  keyBadgeLabel_->setObjectName(QStringLiteral("detailKeyBadge"));
+  keyBadgeLabel_->setAlignment(Qt::AlignCenter);
+  keyBadgeLabel_->setFont(ThemeManager::monoFont(20, QFont::Bold));
+  headerRow->addWidget(keyBadgeLabel_);
+
+  titleTextLabel_ = new QLabel(this);
+  titleTextLabel_->setTextFormat(Qt::PlainText);
+  headerRow->addWidget(titleTextLabel_);
+
+  metaLabel_ = new QLabel(this);
+  metaLabel_->setTextFormat(Qt::PlainText);
+  headerRow->addWidget(metaLabel_);
+
+  stateBadgeLabel_ = new QLabel(this);
+  stateBadgeLabel_->setObjectName(QStringLiteral("detailStateBadge"));
+  stateBadgeLabel_->setAlignment(Qt::AlignCenter);
+  stateBadgeLabel_->hide();
+  headerRow->addWidget(stateBadgeLabel_);
+
+  headerRow->addStretch(1);
 
   focusToggleBtn_ = new QPushButton(this);
   focusToggleBtn_->setCursor(Qt::PointingHandCursor);
@@ -266,7 +313,10 @@ void DetailDialog::setupUi() {
   detailsBrowser_->viewport()->installEventFilter(this);
   connect(focusToggleBtn_, &QPushButton::clicked, this, [this]() {
     evictionNotice_->hide();
-    auto& manualList = settings_.manualFor(v3Ctx_?v3Ctx_->scope:core::ScopeKey{settings_.layout,settings_.track,settings_.schemeId,{}},isLetter_?core::Mode::Letter:core::Mode::Bigram);
+    const core::ScopeKey scope = v3Ctx_
+                                     ? v3Ctx_->scope
+                                     : core::ScopeKey{settings_.layout, settings_.track, settings_.schemeId, {}};
+    auto& manualList = settings_.manualFor(scope, isLetter_ ? core::Mode::Letter : core::Mode::Bigram);
     const std::string keyStd = currentKey_.toStdString();
     auto it = std::find(manualList.begin(), manualList.end(), keyStd);
     if (it != manualList.end()) {
@@ -331,6 +381,14 @@ void DetailDialog::mousePressEvent(QMouseEvent* event) {
 
 void DetailDialog::refreshTheme() {
   const auto& pal = ThemeManager::instance().palette();
+  keyBadgeLabel_->setStyleSheet(
+      QStringLiteral("QLabel#detailKeyBadge { background: %1; color: %2; border: 1px solid %3; "
+                     "border-radius: 8px; padding: 3px 10px; }")
+          .arg(pal.surfaceAlt.name(), pal.text.name(), pal.border.name()));
+  titleTextLabel_->setStyleSheet(
+      QStringLiteral("QLabel { font-size: 16px; font-weight: 600; color: %1; }").arg(pal.text.name()));
+  metaLabel_->setStyleSheet(
+      QStringLiteral("QLabel { font-size: 12px; color: %1; }").arg(pal.textMuted.name()));
   summaryLabel_->setStyleSheet(
       QStringLiteral("background: %1; border: 1px solid %2; border-radius: 10px; padding: 10px 14px;")
           .arg(pal.surfaceAlt.name(), pal.border.name()));
@@ -344,11 +402,14 @@ void DetailDialog::refreshTheme() {
 }
 
 void DetailDialog::refreshFocusButton() {
-  const auto& manualList = settings_.manualFor(v3Ctx_?v3Ctx_->scope:core::ScopeKey{settings_.layout,settings_.track,settings_.schemeId,{}},isLetter_?core::Mode::Letter:core::Mode::Bigram);
+  const core::ScopeKey scope = v3Ctx_
+                                   ? v3Ctx_->scope
+                                   : core::ScopeKey{settings_.layout, settings_.track, settings_.schemeId, {}};
+  const auto& manualList = settings_.manualFor(scope, isLetter_ ? core::Mode::Letter : core::Mode::Bigram);
   const std::string key = currentKey_.toStdString();
   const bool isManual = std::find(manualList.begin(), manualList.end(), key) != manualList.end();
   focusToggleBtn_->setText((isManual ? L("Pinned · Unpin (%1/%2)", "已设专练 · 取消 (%1/%2)")
-                                    : L("Pin for practice (%1/%2)", "加入专练 (%1/%2)"))
+                                     : L("Pin for practice (%1/%2)", "加入专练 (%1/%2)"))
                                .arg(manualList.size())
                                .arg(kManualFocusCapacity));
   applyVariant(focusToggleBtn_, isManual ? QStringLiteral("primary") : QString());
@@ -425,7 +486,8 @@ void DetailDialog::loadKey() {
 
   const auto layoutId = settings_.layout;
   const bool isZh = v3Ctx_ && v3::capabilities(v3Ctx_->track).isChinese;
-  const bool isV3Unit = isZh || (keyStd.find(':') != std::string::npos);
+  const bool isCode = v3Ctx_ && v3Ctx_->track == v3::Track::Code;
+  const bool isV3Unit = isZh || isCode || (keyStd.find(':') != std::string::npos);
   const QString displayTitle = (v3Ctx_ && !v3Ctx_->displayLabel.isEmpty()) ? v3Ctx_->displayLabel : key;
   setWindowTitle(isV3Unit
                      ? L("Weakness · %1", "弱点详情 · %1").arg(displayTitle)
@@ -443,12 +505,12 @@ void DetailDialog::loadKey() {
     metaBadge = fmt::category(core::KeyboardLayout::bigramCategory(keyStd[0], keyStd[1], layoutId));
   }
 
-  QString stBadge;
+  BadgeSpec badgeSpec;
   if (v3Ctx_ && v3Ctx_->capsule) {
-    stBadge = capsuleBadgeHtml(*v3Ctx_->capsule, pal);
+    badgeSpec = badgeForCapsule(*v3Ctx_->capsule);
   } else if (!isV3Unit) {
     if (auto it = globalFocus_.find(keyStd); it != globalFocus_.end()) {
-      stBadge = focusStateBadge(it->second.status, pal);
+      badgeSpec = badgeForFocusState(it->second.status);
     }
   }
 
@@ -459,27 +521,17 @@ void DetailDialog::loadKey() {
     resetFadeBtn_->setEnabled(showResetFade && *v3Ctx_->shuangpinFadeLevel > 0);
   }
   if (v3Ctx_ && v3Ctx_->shuangpinFadeLevel.has_value()) {
-    const QString levelText = QStringLiteral("L%1").arg(std::clamp(*v3Ctx_->shuangpinFadeLevel, 0, 3));
-    metaBadge = metaBadge.isEmpty() ? L("Fade %1", "渐隐等级 %1").arg(levelText)
-                                    : metaBadge + QStringLiteral(" · ") + L("Fade %1", "渐隐等级 %1").arg(levelText);
+    const QString hintText = L("Hint: %1", "双拼提示：%1").arg(shuangpinHintStateLabel(*v3Ctx_->shuangpinFadeLevel));
+    metaBadge = metaBadge.isEmpty() ? hintText : (metaBadge + QStringLiteral(" · ") + hintText);
   }
 
-  const QString badgeBg = ThemeManager::blendOver(pal.accentSoft, pal.surface).name();
-  titleLabel_->setText(
-      QStringLiteral(
-          "<span style=\"font-family:%9;font-size:22px;font-weight:700;"
-          "background:%1;color:%2;padding:3px 10px;border-radius:8px;\">%3</span>"
-          " &nbsp;<span style='font-size:16px;font-weight:600;color:%4;'>%5</span>"
-          " &nbsp;<span style='font-size:12px;color:%6;'>%7</span>%8")
-          .arg(badgeBg,
-               pal.accentText.name(),
-               htmlEsc(displayTitle),
-               pal.text.name(),
-               isZh ? L("Weakness detail", "弱点详情")
-                    : (isLetter_ ? L("Letter detail", "字母详情") : L("Bigram detail", "组合详情")),
-               pal.textMuted.name(),
-               htmlEsc(metaBadge),
-               stBadge, ThemeManager::monoCss()));
+  keyBadgeLabel_->setText(displayTitle);
+  titleTextLabel_->setText(isV3Unit
+                               ? L("Weakness detail", "弱点详情")
+                               : (isLetter_ ? L("Letter detail", "字母详情") : L("Bigram detail", "组合详情")));
+  metaLabel_->setText(metaBadge);
+  metaLabel_->setVisible(!metaBadge.isEmpty());
+  applyUnifiedStateBadge(stateBadgeLabel_, badgeSpec, pal);
 
   refreshFocusButton();
 
@@ -525,6 +577,43 @@ void DetailDialog::loadKey() {
     }
   }
 
+  // For v3 units, also compute per-session latency & error trend across the last 20 scoped sessions.
+  std::vector<std::optional<double>> v3LatSeries;
+  std::vector<std::optional<double>> v3ErrSeries;
+  bool v3HasTrend = false;
+  if (isV3Unit && v3Ctx_) {
+    std::vector<const core::SessionRecord*> scopedSessions;
+    scopedSessions.reserve(sessions_.size());
+    for (const auto& s : sessions_) {
+      if (core::trainingScope(s) == v3Ctx_->scope) {
+        scopedSessions.push_back(&s);
+      }
+    }
+    const std::size_t maxPts = 20;
+    const std::size_t startIdx = scopedSessions.size() > maxPts ? scopedSessions.size() - maxPts : 0;
+    double latLogSum = 0.0;
+    double latW = 0.0;
+    for (std::size_t i = startIdx; i < scopedSessions.size(); ++i) {
+      core::EngineV3 eng(v3Ctx_->scope);
+      eng.append(*scopedSessions[i]);
+      const auto m = eng.read(keyStd);
+      if (m.attempts > 0.0) {
+        v3HasTrend = true;
+        if (m.latW > 0.0) {
+          v3LatSeries.push_back(std::exp(m.logSum / m.latW));
+          latLogSum += m.logSum;
+          latW += m.latW;
+        } else {
+          v3LatSeries.push_back(std::nullopt);
+        }
+        v3ErrSeries.push_back((m.errors / m.attempts) * 100.0);
+      }
+    }
+    if (latW > 0.0 && !meanLat) {
+      meanLat = std::exp(latLogSum / latW);
+    }
+  }
+
   if (v3Ctx_ && v3Ctx_->causal) {
     const auto& c = *v3Ctx_->causal;
     if (c.attempts > 0.0) {
@@ -566,9 +655,10 @@ void DetailDialog::loadKey() {
           .arg(pal.text.name())
           .arg(sampleN)
           .arg(pal.textMuted.name(), latStr, exStr, errStr, errSub, impStr,
-               L("Samples", "样本次数"), L("Avg in-word time", "词内平均耗时"))
+               L("Samples", "样本次数"), L("Avg in-word time", "平均耗时"))
           .arg(L("vs similar (smoothed)", "比同类耗时（平滑）"), L("Error rate", "出错率"),
-               isZh ? L("Saved / 1k chars", "每千字可省") : L("Saved / 1k words", "每千词可省")));
+               isZh ? L("Saved / 1k chars", "每千字可省")
+                    : (isCode ? L("Saved / 1k chars", "每千字符可省") : L("Saved / 1k words", "每千词可省"))));
 
   // Build rich HTML breakdown
   QString html;
@@ -586,11 +676,23 @@ void DetailDialog::loadKey() {
               .arg(pal.text.name(), pal.textMuted.name(), pal.border.name(), pal.accentText.name(),
                    ThemeManager::monoCss());
 
-  if (latSpark_) latSpark_->setVisible(!isV3Unit);
-  if (errSpark_) errSpark_->setVisible(!isV3Unit);
-
   if (isV3Unit) {
-    // v3 Causal reason & Chinese top-5 error example words only (never mix English agg_/impact_).
+    if (latSpark_) {
+      latSpark_->setVisible(v3HasTrend);
+      if (v3HasTrend) {
+        latSpark_->setSeries(L("Latency per round", "历次耗时变化"), v3LatSeries, QStringLiteral("ms"),
+                             pal.accent, std::nullopt);
+      }
+    }
+    if (errSpark_) {
+      errSpark_->setVisible(v3HasTrend);
+      if (v3HasTrend) {
+        errSpark_->setSeries(L("Error rate per round", "历次出错率变化"), v3ErrSeries, QStringLiteral("%"),
+                             pal.err, std::nullopt);
+      }
+    }
+
+    // v3 Causal reason & real Chinese first-try missed words (P1-48)
     bool anySection = false;
     if (v3Ctx_ && v3Ctx_->causal) {
       anySection = true;
@@ -603,28 +705,50 @@ void DetailDialog::loadKey() {
       }
       parts << fmt::secondsPerThousand(c.savedSecPerK, isZh);
       if (v3Ctx_->capsule) {
-        parts << L("State: %1", "当前状态：%1").arg(fmt::capsuleState(*v3Ctx_->capsule));
+        parts << L("State: %1", "当前状态：%1").arg(badgeSpec.text.isEmpty() ? fmt::capsuleState(*v3Ctx_->capsule) : badgeSpec.text);
       }
       html += QStringLiteral("<div class='muted'>%1</div>").arg(htmlEsc(parts.join(QStringLiteral(" · "))));
     }
-    if (v3Ctx_ && !v3Ctx_->zhErrorExamples.empty()) {
-      anySection = true;
-      html += QStringLiteral("<h4>%1</h4>").arg(L("Top 5 error-prone Chinese words", "最易错中文例词 Top 5"));
-      html += QStringLiteral("<table class='list'>");
-      const std::size_t limit = std::min<std::size_t>(5, v3Ctx_->zhErrorExamples.size());
-      for (std::size_t i = 0; i < limit; ++i) {
-        const auto& [word, cnt] = v3Ctx_->zhErrorExamples[i];
-        html += QStringLiteral("<tr><td class='mono'>%1</td><td class='right'>%2</td></tr>")
-                    .arg(htmlEsc(word), timesText(cnt));
+
+    if (isZh) {
+      // Compute real first-try missed Chinese words via Wave A zhErrorCounts / extractZhErrorWords.
+      const auto errCounts = core::zhErrorCounts(sessions_, keyStd, v3Ctx_->scope);
+      std::vector<std::pair<QString, int>> rankedErrs;
+      if (!errCounts.empty()) {
+        for (const auto& [w, cnt] : errCounts) {
+          if (cnt > 0) rankedErrs.emplace_back(QString::fromStdString(w), cnt);
+        }
+        std::stable_sort(rankedErrs.begin(), rankedErrs.end(),
+                         [](const auto& a, const auto& b) { return a.second > b.second; });
+      } else {
+        const auto fallbackWords = core::extractZhErrorWords(sessions_, keyStd);
+        for (const auto& w : fallbackWords) {
+          rankedErrs.emplace_back(QString::fromStdString(w), 1);
+        }
       }
-      html += QStringLiteral("</table>");
+      if (!rankedErrs.empty()) {
+        anySection = true;
+        html += QStringLiteral("<h4>%1</h4>").arg(L("Most missed words", "最常打错的词"));
+        html += QStringLiteral("<table class='list'>");
+        const std::size_t limit = std::min<std::size_t>(5, rankedErrs.size());
+        for (std::size_t i = 0; i < limit; ++i) {
+          const auto& [word, cnt] = rankedErrs[i];
+          html += QStringLiteral("<tr><td class='mono'>%1</td><td class='right'>%2</td></tr>")
+                      .arg(htmlEsc(word), timesText(cnt));
+        }
+        html += QStringLiteral("</table>");
+      }
     }
+
     if (!anySection) {
       html += QStringLiteral("<div class='muted'>%1</div>").arg(L("Not enough samples", "样本不足"));
     }
     detailsBrowser_->setHtml(html);
     return;
   }
+
+  if (latSpark_) latSpark_->setVisible(true);
+  if (errSpark_) errSpark_->setVisible(true);
 
   // Build item detail report & sparklines (English letter/bigram path)
   const auto report = core::MetricsEngine::buildItemDetail(sessions_, isLetter_, keyStd);
@@ -715,33 +839,6 @@ void DetailDialog::loadKey() {
       const QString relSuffix = relStr.isEmpty() ? QString() : QStringLiteral(" · %1").arg(htmlEsc(relStr));
       html += QStringLiteral("<tr><td class='mono'>%1</td><td class='right'>%2%3</td></tr>")
                   .arg(htmlEsc(leftLabel), timesText(count), relSuffix);
-    }
-    html += QStringLiteral("</table>");
-  }
-
-  // v3 Causal reason & Chinese top-5 error example words
-  if (v3Ctx_ && v3Ctx_->causal) {
-    const auto& c = *v3Ctx_->causal;
-    html += QStringLiteral("<h4>%1</h4>").arg(L("Weakness attribution", "弱点归因与状态"));
-    QStringList parts;
-    parts << L("Latency excess %1", "耗时超出 %1").arg(formatSignedMs(c.latencyDeltaMs));
-    if (c.errorCostMs >= 1.0) {
-      parts << L("Error penalty +%1 ms", "错误折合 +%1 ms").arg(std::round(c.errorCostMs), 0, 'f', 0);
-    }
-    parts << fmt::secondsPerThousand(c.savedSecPerK, isZh);
-    if (v3Ctx_->capsule) {
-      parts << L("State: %1", "当前状态：%1").arg(fmt::capsuleState(*v3Ctx_->capsule));
-    }
-    html += QStringLiteral("<div class='muted'>%1</div>").arg(htmlEsc(parts.join(QStringLiteral(" · "))));
-  }
-  if (v3Ctx_ && !v3Ctx_->zhErrorExamples.empty()) {
-    html += QStringLiteral("<h4>%1</h4>").arg(L("Top 5 error-prone Chinese words", "最易错中文例词 Top 5"));
-    html += QStringLiteral("<table class='list'>");
-    const std::size_t limit = std::min<std::size_t>(5, v3Ctx_->zhErrorExamples.size());
-    for (std::size_t i = 0; i < limit; ++i) {
-      const auto& [word, cnt] = v3Ctx_->zhErrorExamples[i];
-      html += QStringLiteral("<tr><td class='mono'>%1</td><td class='right'>%2</td></tr>")
-                  .arg(htmlEsc(word), timesText(cnt));
     }
     html += QStringLiteral("</table>");
   }

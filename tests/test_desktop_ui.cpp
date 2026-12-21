@@ -4,6 +4,8 @@
 #include "ui/dialogs/about_dialog.hpp"
 #include "ui/dialogs/data_dialog.hpp"
 #include "ui/dialogs/detail_dialog.hpp"
+#include "ui/dialogs/lexicon_import_dialog.hpp"
+#include "ui/dialogs/lexicon_manager_dialog.hpp"
 #include "ui/i18n.hpp"
 #include "ui/main_window.hpp"
 #include "ui/records_table_model.hpp"
@@ -253,12 +255,13 @@ void checkFilteredFocus() {
   DetailDialog::FocusMap global;
   global["th"].status = weakkey::core::FocusState::Rest;
   DetailDialog detail(false, QStringLiteral("th"), {}, {}, {}, {}, {}, global);
-  const auto badge = fmt::focusState(weakkey::core::FocusState::Rest);
-  bool found = false;
-  for (auto* label : detail.findChildren<QLabel*>()) {
-    if (label->text().contains(badge) && label->text().contains(QStringLiteral(">th<"))) found = true;
-  }
-  require(found, "detail uses global focus state independently of filtered metrics");
+  auto* keyBadge = detail.findChild<QLabel*>(QStringLiteral("detailKeyBadge"));
+  auto* stateBadge = detail.findChild<QLabel*>(QStringLiteral("detailStateBadge"));
+  require(keyBadge && keyBadge->text() == QStringLiteral("th") &&
+              stateBadge && !stateBadge->isHidden() &&
+              (stateBadge->text().contains(QStringLiteral("Retest")) ||
+               stateBadge->text().contains(QStringLiteral("待复测"))),
+          "detail uses global focus state independently of filtered metrics");
   ScatterPlotWidget chart;
   chart.resize(680, 320);
   ScatterDatum point;
@@ -915,6 +918,94 @@ void checkWave2Regressions() {
   }
 }
 
+void checkWaveB2QtPolishRegressions() {
+  I18n::instance().setLanguage(Language::Chinese, false);
+  settle();
+
+  // 1. RecordsTableModel: mixed-track header "速度" and track-native units.
+  {
+    weakkey::core::SessionRecord enRec;
+    enRec.id = "r-en";
+    enRec.track = "en";
+    enRec.mode = weakkey::core::Mode::Letter;
+    enRec.startedAtMs = 1700000001000;
+    weakkey::core::SessionRecord zhRec;
+    zhRec.id = "r-zh";
+    zhRec.track = "zh-quanpin";
+    zhRec.mode = weakkey::core::Mode::Letter;
+    zhRec.startedAtMs = 1700000002000;
+    weakkey::core::SessionRecord codeRec;
+    codeRec.id = "r-code";
+    codeRec.track = "code";
+    codeRec.mode = weakkey::core::Mode::Letter;
+    codeRec.startedAtMs = 1700000003000;
+
+    weakkey::core::SessionSummary sEn; sEn.speed = 72.0; sEn.wpm = 72.0; sEn.acc = 0.98;
+    weakkey::core::SessionSummary sZh; sZh.speed = 56.0; sZh.acc = 0.96;
+    weakkey::core::SessionSummary sCode; sCode.speed = 148.0; sCode.acc = 0.95;
+
+    std::unordered_map<std::string, weakkey::core::SessionSummary> sums{
+        {"r-en", sEn}, {"r-zh", sZh}, {"r-code", sCode}};
+    RecordsTableModel model;
+    model.setSessions({enRec, zhRec, codeRec}, sums);
+    require(model.headerData(3, Qt::Horizontal, Qt::DisplayRole).toString() == QStringLiteral("速度"),
+            "records table speed header is track-neutral 速度");
+    require(model.data(model.index(0, 3), Qt::DisplayRole).toString().contains(QStringLiteral("字符/分")),
+            "code record displays 字符/分");
+    require(model.data(model.index(1, 3), Qt::DisplayRole).toString().contains(QStringLiteral("字/分")),
+            "zh record displays 字/分");
+    require(model.data(model.index(2, 3), Qt::DisplayRole).toString().contains(QStringLiteral("WPM")),
+            "en record displays WPM");
+  }
+
+  // 2. DetailDialog: no L0-L3 jargon in Shuangpin fade hint.
+  {
+    DetailDialog::V3Context ctx;
+    ctx.track = weakkey::v3::Track::ZhShuangpin;
+    ctx.scheme = weakkey::v3::SchemeId::Xiaohe;
+    ctx.displayLabel = QStringLiteral("双拼码位 · V (zh)");
+    ctx.shuangpinFadeLevel = 2;
+    ctx.shuangpinSlotKey = QStringLiteral("sp:initial:zh");
+    DetailDialog dlg(true, QStringLiteral("sp:initial:zh"), {}, {}, {}, {}, {}, {});
+    dlg.setV3Context(ctx);
+    bool hasHumanFade = false;
+    bool hasRawL2 = false;
+    for (auto* lbl : dlg.findChildren<QLabel*>()) {
+      if (lbl->text().contains(QStringLiteral("延迟 0.8 秒"))) hasHumanFade = true;
+      if (lbl->text().contains(QStringLiteral("L2"))) hasRawL2 = true;
+    }
+    require(hasHumanFade && !hasRawL2, "DetailDialog uses human-readable fade hint instead of L2");
+  }
+
+  // 3. LexiconImportDialog: no invalid opacity QSS and has language override combo.
+  {
+    LexiconImportDialog dlg;
+    require(!dlg.styleSheet().contains(QStringLiteral("opacity:")),
+            "LexiconImportDialog QSS contains no invalid opacity property");
+    auto* combos = dlg.findChild<QComboBox*>();
+    require(combos != nullptr, "LexiconImportDialog has language override combo");
+  }
+
+  // 4. AboutDialog has Copy path & Reveal buttons; DataDialog has Clear Local Data button.
+  {
+    AboutDialog about(QStringLiteral("/tmp/weakkey-test.db"));
+    bool hasCopy = false;
+    bool hasReveal = false;
+    for (auto* btn : about.findChildren<QPushButton*>()) {
+      if (btn->text().contains(QStringLiteral("复制路径"))) hasCopy = true;
+      if (btn->text().contains(QStringLiteral("访达")) || btn->text().contains(QStringLiteral("文件夹"))) hasReveal = true;
+    }
+    require(hasCopy && hasReveal, "AboutDialog exposes Copy path and Reveal buttons");
+
+    DataDialog data({}, QStringLiteral("/tmp/weakkey-test.db"));
+    bool hasClear = false;
+    for (auto* btn : data.findChildren<QPushButton*>()) {
+      if (btn->text().contains(QStringLiteral("清空本地数据"))) hasClear = true;
+    }
+    require(hasClear, "DataDialog exposes Clear local data button");
+  }
+}
+
 }
 
 int main(int argc, char** argv) try {
@@ -956,6 +1047,7 @@ int main(int argc, char** argv) try {
   require(!window.hasHistory(), "demo isolation");
   checkV3FiveTabStatsAndDetail();
   checkWave2Regressions();
+  checkWaveB2QtPolishRegressions();
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

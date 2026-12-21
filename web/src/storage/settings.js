@@ -37,6 +37,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   customKeepCase: true,
   customKeepPunct: true,
   customSaveHistory: false, // Legacy preference. Each result now requires explicit saving.
+  codeShiftGuide: true,
+  codeSameHandWarn: true,
+  codeAutoSkipIndent: false,
+  spKeycapHint: true,
+  backupDirty: false,
   backupTs: 0,
   coldRevealShown: false,
 });
@@ -149,8 +154,9 @@ export function cleanTrackSettings(s) {
     const p=trackPrefs[id]={mode:normalizeMode(row.mode),heatMode:['lat','err'].includes(row.heatMode)?row.heatMode:'off'};
     for(const [k,lo,hi,d] of [['wordCount',10,200,40],['targetAcc',90,99,96]])
       p[k]=Number.isInteger(row[k])&&row[k]>=lo&&row[k]<=hi?row[k]:d;
-    for(const k of ['showKeyboard','pacer','codeShiftGuide','codeAutoSkipIndent'])
+    for(const k of ['showKeyboard','pacer','codeShiftGuide','codeSameHandWarn','codeAutoSkipIndent','spKeycapHint'])
       p[k]=typeof row[k]==='boolean'?row[k]:k!=='codeAutoSkipIndent';
+    p.kbMode=['show','dim','hide'].includes(row.kbMode)?row.kbMode:(p.showKeyboard?'show':'hide');
     p.rubyLayout=V3_CHOICES.rubyLayout.includes(row.rubyLayout)?row.rubyLayout:'pinyin_top';
     for(const k of ['zhHintMode','spHintMode']) p[k]=V3_CHOICES.hintMode.includes(row[k])?row[k]:'always';
   }
@@ -162,8 +168,10 @@ export function updateTrackSettings(s,patch) {
   const prefs={...s.trackPrefs,...patch.trackPrefs};
   function remember(v) {
     const id=family(v.track);
-    prefs[id]={...prefs[id],mode:v.mode,wordCount:v.len,targetAcc:v.targetAcc,showKeyboard:v.kbMode!=='hide',
-      heatMode:v.heatMode,pacer:v.paceOn,rubyLayout:v.rubyLayout,[hintKey(v.track)]:v.hintMode};
+    prefs[id]={...prefs[id],mode:v.mode,wordCount:v.len,targetAcc:v.targetAcc,showKeyboard:v.kbMode!=='hide',kbMode:v.kbMode,
+      heatMode:v.heatMode,pacer:v.paceOn,rubyLayout:v.rubyLayout,[hintKey(v.track)]:v.hintMode,
+      codeShiftGuide:v.codeShiftGuide!==false,codeSameHandWarn:v.codeSameHandWarn!==false,
+      codeAutoSkipIndent:Boolean(v.codeAutoSkipIndent),spKeycapHint:v.spKeycapHint!==false};
   }
   if(!patch.trackPrefs) remember(s);
   const track=patch.track||s.track;
@@ -171,8 +179,10 @@ export function updateTrackSettings(s,patch) {
   if(track!==s.track||patch.trackPrefs) {
     const id=family(track);
     const p=cleanTrackSettings({trackPrefs:{[id]:prefs[id]||{}}}).trackPrefs[id];
-    next={...next,mode:p.mode,len:p.wordCount,targetAcc:p.targetAcc,kbMode:p.showKeyboard?'show':'hide',
-      heatMode:p.heatMode,paceOn:p.pacer,rubyLayout:p.rubyLayout,hintMode:p[hintKey(track)],...patch,trackPrefs:prefs};
+    next={...next,mode:p.mode,len:p.wordCount,targetAcc:p.targetAcc,kbMode:p.kbMode,
+      heatMode:p.heatMode,paceOn:p.pacer,rubyLayout:p.rubyLayout,hintMode:p[hintKey(track)],
+      codeShiftGuide:p.codeShiftGuide,codeSameHandWarn:p.codeSameHandWarn,
+      codeAutoSkipIndent:p.codeAutoSkipIndent,spKeycapHint:p.spKeycapHint,...patch,trackPrefs:prefs};
   }
   remember(next);
   return next;

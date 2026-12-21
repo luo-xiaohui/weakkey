@@ -100,15 +100,20 @@ export class WeakKeyApp {
     });
 
     this.dataDialog = new DataDialog(this.dom.dataDialog, {
-      getSessions: () => this.activeSessions(),
-      getSettings: () => this.settings,
-      getSummaries: () => this.summaries,
-      getAggregate: () => this.aggCache,
-      getImpact: () => this.impactCache,
-      getAppVersion: () => window.__WEAKKEY_VERSION__ || '3.0.0',
-      getBackupExtras: () => this._getBackupExtras(),
-      getPendingCount: () => this.repo.getPendingCount(),
-      isDemoMode: () => this.demoMode,
+      getState: () => ({
+        sessions: this.activeSessions(),
+        settings: this.settings,
+        summaries: this.summaries,
+        agg: this.aggCache,
+        impact: this.impactCache,
+        version: (typeof window !== 'undefined' && window.__WEAKKEY_VERSION__) || '3.0.0',
+        extras: this._getBackupExtras(),
+        customDecks: this.customDecks,
+        pendingCount: this.repo.getPendingCount(),
+        demoMode: this.demoMode,
+      }),
+      onStartDemo: () => this.enterDemoMode(),
+      onExitDemo: () => this.exitDemoMode(),
       onImportAtomic: async (records, preferences, extras) => {
         if (this.demoMode) {
           return { inserted: [], skippedDuplicate: records.length, banksAdded: 0 };
@@ -185,9 +190,19 @@ export class WeakKeyApp {
         }
         return { ...res, banksAdded };
       },
-      onBackupCompleted: () => {
-        this._updateSettings({ backupTs: Date.now() });
+      onMarkBackedUp: () => {
+        this._updateSettings({ backupTs: Date.now(), backupDirty: false });
         this._refreshChrome();
+      },
+      onClearSessions: async () => {
+        if (this.demoMode) return;
+        await this.repo.clearSessions();
+        this.realSessions = [];
+        this._updateSettings({ coldRevealShown: false });
+        this._rebuildCaches();
+        this._refreshChrome();
+        this.startNewSession();
+        if (this.view === 'stats') this.statsView.render();
       },
       onClearAll: async () => {
         if (this.demoMode) return;
@@ -195,7 +210,7 @@ export class WeakKeyApp {
         this.realSessions = [];
         this.customDecks = [];
         this.repo.extras = { wordBanks: [], extensions: {}, clockWatermarks: {} };
-        this._updateSettings({ backupTs: 0, coldRevealShown: false, activeBankId: '' });
+        this._updateSettings({ backupTs: 0, backupDirty: false, coldRevealShown: false, activeBankId: '' });
         this._rebuildCaches();
         this._refreshChrome();
         this.startNewSession();
@@ -272,7 +287,7 @@ export class WeakKeyApp {
       ? new LexiconDialog(this.dom.lexiconDialog, {
           getCustomDecks: () => this.customDecks,
           getActiveBankId: () => this.settings.activeBankId || '',
-          getCurrentLang: () => (this.settings.capabilities(track).isChinese?'zh':track),
+          getCurrentLang: () => (capabilities(this.settings.track || 'en').isChinese ? 'zh' : 'en'),
           onSaveDeck: async (rec, opts) => {
             if(!await this._saveCustomDeck(rec)) return false;
             if (opts?.activate) this.selectDeck(rec.id, rec.lang);
@@ -419,6 +434,7 @@ export class WeakKeyApp {
     const changed=[...puts,...deletes];
     this.customDecks=this.customDecks.filter(d=>!changed.some(v=>v.id===d.id&&v.hash===d.hash)).concat(puts);
     this.repo.extras.wordBanks=this.customDecks.slice();
+    this._updateSettings({ backupDirty: true });
     return true;
   }
   async _saveCustomDeck(rec) {return this._changeDeck([rec],[]);}
@@ -502,7 +518,8 @@ export class WeakKeyApp {
   _syncShuangpinKeyboard() {
     const track = this.settings.track || 'en';
     const schemeId = this.settings.schemeId || defaultSchemeForTrack(track);
-    if (track === 'zh-shuangpin' && isShuangpinSchemeId(schemeId)) {
+    this.keyboard.setCodeShiftGuide(capabilities(track).isCode && this.settings.codeShiftGuide !== false);
+    if (track === 'zh-shuangpin' && isShuangpinSchemeId(schemeId) && this.settings.spKeycapHint !== false) {
       const eng = this._buildV3Engine({ track, schemeId, layout: this.settings.layout });
       const levels = eng.metrics.impact().mastery?.levels || {};
       const resets = this.settings.spMasteryResets || {};
@@ -982,34 +999,60 @@ export class WeakKeyApp {
       'disp.wrong_char_hint_desc'
     );
 
-    // 11. Ruby layout & Hint mode (Chinese / Shuangpin)
-    addGroup(
-      'disp.ruby_layout',
-      [
-        ['pinyin_top', 'ruby.pinyin_top'],
-        ['hanzi_top', 'ruby.hanzi_top'],
-      ],
-      this.settings.rubyLayout || 'pinyin_top',
-      (v) => {
-        this._updateSettings({ rubyLayout: v });
-        this.practiceView.applyRubySettings();
-      }
-    );
+    // 11. Mode-specific options (ZH / Code; hidden in EN)
+    const curTrack = this.settings.track || 'en';
+    const curCaps = capabilities(curTrack);
+    if (curCaps.isChinese) {
+      addGroup(
+        'disp.ruby_layout',
+        [
+          ['pinyin_top', 'ruby.pinyin_top'],
+          ['hanzi_top', 'ruby.hanzi_top'],
+        ],
+        this.settings.rubyLayout || 'pinyin_top',
+        (v) => {
+          this._updateSettings({ rubyLayout: v });
+          this.practiceView.applyRubySettings();
+        }
+      );
 
-    addGroup(
-      'disp.hint_mode',
-      [
-        ['always', 'hint.always'],
-        ['smart_fade', 'hint.smart_fade'],
-        ['error_only', 'hint.error_only'],
-      ],
-      this.settings.hintMode || 'smart_fade',
-      (v) => {
-        this._updateSettings({ hintMode: v });
-        this.practiceView.applyRubySettings();
-        this._syncShuangpinKeyboard();
+      addGroup(
+        'disp.hint_mode',
+        [
+          ['always', 'hint.always'],
+          ['smart_fade', 'hint.smart_fade'],
+          ['error_only', 'hint.error_only'],
+        ],
+        this.settings.hintMode || 'smart_fade',
+        (v) => {
+          this._updateSettings({ hintMode: v });
+          this.practiceView.applyRubySettings();
+          this._syncShuangpinKeyboard();
+        }
+      );
+
+      if (curTrack === 'zh-shuangpin') {
+        addSwitch('disp.sp_keycap_hint', this.settings.spKeycapHint !== false, (next) => {
+          this._updateSettings({ spKeycapHint: next });
+          this._syncShuangpinKeyboard();
+        });
       }
-    );
+    } else if (curCaps.isCode) {
+      addSwitch('disp.code_shift_guide', this.settings.codeShiftGuide !== false, (next) => {
+        this._updateSettings({ codeShiftGuide: next });
+        this._syncShuangpinKeyboard();
+        this.practiceView.updateLive();
+      });
+
+      addSwitch('disp.code_same_hand_warn', this.settings.codeSameHandWarn !== false, (next) => {
+        this._updateSettings({ codeSameHandWarn: next });
+      });
+
+      addSwitch('disp.code_auto_skip_indent', Boolean(this.settings.codeAutoSkipIndent), (next) => {
+        this._updateSettings({ codeAutoSkipIndent: next });
+        this._applyNextSettings();
+      });
+    }
 
     // Popover footer: shortcuts & version
     const foot = document.createElement('div');
@@ -1134,6 +1177,7 @@ export class WeakKeyApp {
         bank: activeBank || undefined,
         seed,
         focus: manual && manual.length ? manual : undefined,
+        autoSkipIndent: Boolean(this.settings.codeAutoSkipIndent),
       });
       const adaptiveN = scopeSessions.filter((s) => isAdaptiveSession(s) && !s.drill).length;
       gen.cold = adaptiveN < COLD_SESSIONS;
@@ -1161,7 +1205,7 @@ export class WeakKeyApp {
   startCustomSession(rawText, opts) {
     let gen;
     if(this.settings.track==='code') {
-      const prepared=prepareCodeText(rawText.slice(0,10000),this.settings.trackPrefs?.code?.codeAutoSkipIndent);
+      const prepared=prepareCodeText(rawText.slice(0,10000),Boolean(this.settings.codeAutoSkipIndent));
       gen={mode:'custom',prepared,text:prepared.targetKeys,parts:'c'.repeat(prepared.targetKeys.length),
         track:'code',layout:this.settings.layout,schemeId:this.settings.schemeId,source:'temporary',probePlan:[],seed:0};
     } else gen=generateCustomSession(rawText,opts);
@@ -1702,6 +1746,7 @@ export class WeakKeyApp {
     let shiftSide='Unknown';
     window.addEventListener('keyup',ev=>{if(ev.key==='Shift') shiftSide='Unknown';});
     window.addEventListener('blur',()=>{shiftSide='Unknown';});
+    document.addEventListener('visibilitychange',()=>{if(document.hidden) shiftSide='Unknown';});
     window.addEventListener('keydown', (ev) => {
       if(ev.key==='Shift') shiftSide=ev.code==='ShiftLeft'?'L':ev.code==='ShiftRight'?'R':'Unknown';
       if (this._anyDialogOpen()) return;
@@ -1719,10 +1764,12 @@ export class WeakKeyApp {
 
       if (ev.key === 'Escape') {
         if (this.deckPicker && this.deckPicker.isOpen()) {
+          ev.preventDefault();
           this.deckPicker.close();
           return;
         }
         if (!this.dom.dispMenu.hidden) {
+          ev.preventDefault();
           this.dom.dispMenu.hidden = true;
           this.dom.bDisp.setAttribute('aria-expanded', 'false');
           return;

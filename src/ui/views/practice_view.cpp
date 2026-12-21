@@ -93,9 +93,8 @@ std::optional<bool> systemCapsLockOn() {
 }
 
 QString kbdChip(const QString& text, const ThemePalette& pal) {
-  return QStringLiteral("<span style=\"border:1px solid %1; border-radius:4px; padding:0px 4px; "
-                        "font-family:%2; font-size:11px; background:%3;\">%4</span>")
-      .arg(pal.border.name(), ThemeManager::monoCss(), pal.surface.name(), text.toHtmlEscaped());
+  return QStringLiteral("<code style=\"font-family:%1; font-size:11px; font-weight:600; color:%2;\">%3</code>")
+      .arg(ThemeManager::monoCss(), pal.text.name(), text.toHtmlEscaped());
 }
 
 std::mt19937& sharedRng() {
@@ -124,27 +123,23 @@ void repolishWidget(QWidget* w) {
   }
 }
 
-QString focusStatePill(core::FocusState st, const ThemePalette& pal, const QColor& bgBase) {
-  QColor bg;
+QString focusStatePill(core::FocusState st, const ThemePalette& pal, const QColor& /*bgBase*/) {
   QColor fg;
   switch (st) {
     case core::FocusState::Done:
-      bg = ThemeManager::blendOver(pal.okSoft, bgBase);
       fg = pal.ok;
       break;
     case core::FocusState::Rest:
-      bg = ThemeManager::blendOver(pal.focusSoft, bgBase);
-      fg = pal.focus;
+      fg = pal.textMuted;
       break;
     case core::FocusState::Active:
-      bg = ThemeManager::blendOver(pal.accentSoft, bgBase);
       fg = pal.accentText;
       break;
     case core::FocusState::Past:
       return {};
   }
-  return QStringLiteral("<span style='background:%1;color:%2;padding:1px 6px;border-radius:9px;font-size:11px;'>%3</span>")
-      .arg(bg.name(), fg.name(), fmt::focusState(st));
+  return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>%2</span>")
+      .arg(fg.name(), fmt::focusState(st));
 }
 
 QString buildReplayHtml(const core::SessionRecord& rec, const core::SessionSummary& summary,
@@ -178,35 +173,100 @@ QString buildReplayHtml(const core::SessionRecord& rec, const core::SessionSumma
   const int showEnd = (limit >= static_cast<int>(rec.events.size())) ? endPos : std::min(endPos, reachedPos + 1);
 
   const QString errBg = ThemeManager::blendOver(pal.errSoft, pal.surfaceAlt).name();
-  QString textHtml;
-  for (int i = 0; i < showEnd; ++i) {
+  auto renderCodeChar = [&](int i) -> QString {
     const char c = rec.text[static_cast<size_t>(i)];
+    if (c == '\n') {
+      if (auto wit = wrongAt.find(i); wit != wrongAt.end()) {
+        QStringList typedList;
+        for (char32_t k : wit->second) {
+          typedList.push_back(k == U' ' ? QStringLiteral("␣") : fmt::visibleChar(k));
+        }
+        return QStringLiteral(
+                   "<span style='color:%1;font-weight:700;background:%2;padding:0 2px;' title='%3'>"
+                   "↵<sup style='font-size:10px;'>%4</sup></span><br/>")
+            .arg(pal.err.name(), errBg,
+                 L("Typed: %1", "实际按键：%1").arg(htmlEsc(typedList.join(QStringLiteral("·")))),
+                 htmlEsc(typedList.join(QStringLiteral("·"))));
+      }
+      return QStringLiteral("<span style='color:%1;'>↵</span><br/>")
+          .arg(i < reachedPos ? pal.textMuted.name() : pal.textFaint.name());
+    }
     const QString chDisp = (c == ' ') ? QStringLiteral(" ") : htmlEsc(QString(QChar(c)));
     if (auto wit = wrongAt.find(i); wit != wrongAt.end()) {
       QStringList typedList;
       for (char32_t k : wit->second) {
         typedList.push_back(k == U' ' ? QStringLiteral("␣") : fmt::visibleChar(k));
       }
-      textHtml += QStringLiteral(
-                      "<span style='color:%1;font-weight:700;background:%2;border-radius:3px;padding:0 2px;'"
-                      " title='%3'>%4<sup style='font-size:10px;'>%5</sup></span>")
-                      .arg(pal.err.name(), errBg,
-                           L("Typed: %1", "实际按键：%1").arg(htmlEsc(typedList.join(QStringLiteral("·")))),
-                           c == ' ' ? QStringLiteral("␣") : chDisp, htmlEsc(typedList.join(QStringLiteral("·"))));
-    } else if (auto lit = latAt.find(i); lit != latAt.end()) {
-      textHtml += QStringLiteral(
-                      "<span style='border-bottom:2px solid %1;color:%2;' title='%3'>%4</span>")
-                      .arg(pal.accentText.name(), pal.text.name(),
-                           L("In-word time %1 ms", "词内耗时 %1 ms").arg(std::round(lit->second), 0, 'f', 0), chDisp);
-    } else if (i < reachedPos) {
-      textHtml += QStringLiteral("<span style='color:%1;'>%2</span>").arg(pal.text.name(), chDisp);
-    } else {
-      textHtml += QStringLiteral("<span style='color:%1;'>%2</span>").arg(pal.textFaint.name(), chDisp);
+      return QStringLiteral(
+                 "<span style='color:%1;font-weight:700;background:%2;padding:0 2px;'"
+                 " title='%3'>%4<sup style='font-size:10px;'>%5</sup></span>")
+          .arg(pal.err.name(), errBg,
+               L("Typed: %1", "实际按键：%1").arg(htmlEsc(typedList.join(QStringLiteral("·")))),
+               c == ' ' ? QStringLiteral("␣") : chDisp, htmlEsc(typedList.join(QStringLiteral("·"))));
+    }
+    if (auto lit = latAt.find(i); lit != latAt.end()) {
+      return QStringLiteral("<span style='border-bottom:2px solid %1;color:%2;' title='%3'>%4</span>")
+          .arg(pal.accentText.name(), pal.text.name(),
+               L("In-word time %1 ms", "词内耗时 %1 ms").arg(std::round(lit->second), 0, 'f', 0), chDisp);
+    }
+    if (i < reachedPos) {
+      return QStringLiteral("<span style='color:%1;'>%2</span>").arg(pal.text.name(), chDisp);
+    }
+    return QStringLiteral("<span style='color:%1;'>%2</span>").arg(pal.textFaint.name(), chDisp);
+  };
+
+  QString textHtml;
+  const bool isZhReplay = v3::capabilities(rec.track).isChinese && !rec.displayText.empty();
+  if (isZhReplay) {
+    const auto units = core::decodedUnits(rec);
+    const QString dispQ = QString::fromStdString(rec.displayText);
+    QStringList dispChars;
+    for (int ci = 0; ci < dispQ.size(); ++ci) {
+      if (!dispQ[ci].isSpace()) dispChars.push_back(dispQ.mid(ci, 1));
+    }
+    if (!units.empty()) {
+      int lastWord = -1;
+      for (size_t ui = 0; ui < units.size(); ++ui) {
+        const auto& u = units[ui];
+        if (u.start >= showEnd) break;
+        if (lastWord >= 0 && u.word != lastWord) {
+          textHtml += QStringLiteral("&nbsp;&nbsp;");
+        }
+        lastWord = u.word;
+        const int uEnd = std::min(showEnd, u.start + u.length);
+        bool unitErr = false;
+        for (int idx = u.start; idx < uEnd; ++idx) {
+          if (wrongAt.count(idx) > 0) {
+            unitErr = true;
+            break;
+          }
+        }
+        const bool unitReached = u.start < reachedPos;
+        const QString hanziColor = unitErr ? pal.err.name()
+                                 : unitReached ? pal.text.name()
+                                               : pal.textFaint.name();
+        const QString hanziBg = unitErr ? QStringLiteral("background:%1;").arg(errBg) : QString();
+        const QString dispGlyph = (ui < static_cast<size_t>(dispChars.size()))
+                                      ? dispChars[static_cast<qsizetype>(ui)]
+                                      : QString::fromStdString(u.syllable);
+        textHtml += QStringLiteral("<span style='color:%1;font-weight:600;%2'>%3</span>")
+                        .arg(hanziColor, hanziBg, htmlEsc(dispGlyph));
+        textHtml += QStringLiteral("<span style='font-size:11px;color:%1;margin-right:3px;'>(").arg(pal.textMuted.name());
+        for (int idx = u.start; idx < uEnd; ++idx) {
+          textHtml += renderCodeChar(idx);
+        }
+        textHtml += QStringLiteral(")</span>");
+      }
+    }
+  }
+  if (textHtml.isEmpty()) {
+    for (int i = 0; i < showEnd; ++i) {
+      textHtml += renderCodeChar(i);
     }
   }
 
   return QStringLiteral(
-             "<div style=\"font-family:%6;font-size:15px;line-height:2.0;letter-spacing:0.5px;\">%1</div>"
+             "<div style=\"font-family:%6;font-size:15px;line-height:2.0;letter-spacing:0.5px;white-space:pre-wrap;\">%1</div>"
              "<div style='margin-top:8px;font-size:12px;color:%2;'>%3</div>")
       .arg(textHtml, pal.textMuted.name(),
            L("Progress %1 / %2 · red = wrong key (typed key in superscript) · amber underline = in-word hesitation (&gt; %3 ms)",
@@ -476,6 +536,13 @@ void PracticeView::setupUi() {
   statusLabel_ = new QLabel(card);
   statusLabel_->setTextFormat(Qt::RichText);
   headerRow->addWidget(statusLabel_);
+
+  statusBadgePill_ = new QLabel(card);
+  statusBadgePill_->setObjectName(QStringLiteral("statusBadgePill"));
+  statusBadgePill_->setAlignment(Qt::AlignCenter);
+  statusBadgePill_->setMaximumHeight(20);
+  statusBadgePill_->hide();
+  headerRow->addWidget(statusBadgePill_);
 
   class CalibrationBarWidget final : public QWidget {
    public:
@@ -806,6 +873,12 @@ void PracticeView::setupUi() {
   typingHint->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
   root->addWidget(typingHint);
 
+  heatmapHintLabel_ = new QLabel(col);
+  heatmapHintLabel_->setObjectName(QStringLiteral("heatmapHintLabel"));
+  heatmapHintLabel_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+  heatmapHintLabel_->hide();
+  root->addWidget(heatmapHintLabel_);
+
   // Full-width keyboard below the hint bar; compresses smoothly and folds away on short windows
   keyboard_ = new KeyboardHeatmapWidget(col);
   keyboard_->setMinimumHeight(kKeyboardMinPx);
@@ -1011,8 +1084,41 @@ void PracticeView::applyThemeStyles() {
                        "QLabel#revealBody { color: %2; font-size: 13px; background: transparent; }")
             .arg(pal.surfaceAlt.name(), pal.text.name()));
   }
+  if (heatmapHintLabel_) {
+    heatmapHintLabel_->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 11px; padding-left: 2px;").arg(pal.textFaint.name()));
+  }
+  if (statusBadgePill_) {
+    statusBadgePill_->setStyleSheet(
+        QStringLiteral("QLabel#statusBadgePill { background: %1; color: %2; border: 1px solid %3; "
+                       "border-radius: 9px; padding: 1px 8px; font-size: 11px; font-weight: 500; }")
+            .arg(pal.pill.name(), pal.text2.name(), pal.hair.name()));
+  }
   repolishWidget(nextBtn_);
   repolishWidget(kbToggleBtn_);
+}
+
+void PracticeView::updateHeatmapHint(const std::map<char, core::RawKeyStat>& heat) {
+  if (!heatmapHintLabel_) return;
+  const bool onTypingStage = stageStack_ && stageStack_->currentIndex() == 0;
+  const bool kbVisible = keyboard_ && keyboard_->isVisible();
+  if (!onTypingStage || !kbVisible || settings_.heatMode == core::HeatmapMode::Off) {
+    heatmapHintLabel_->hide();
+    return;
+  }
+  int qualifiedKeys = 0;
+  for (const auto& [ch, st] : heat) {
+    (void)ch;
+    if (st.n >= 5) ++qualifiedKeys;
+  }
+  if (qualifiedKeys < 3) {
+    heatmapHintLabel_->setText(
+        L("Heatmap: not enough samples in this scope yet — keep practicing.",
+          "热力图样本不足：当前维度练习几组后将自动着色。"));
+    heatmapHintLabel_->show();
+  } else {
+    heatmapHintLabel_->hide();
+  }
 }
 
 void PracticeView::updateTypingHint() {
@@ -1530,6 +1636,7 @@ void PracticeView::refreshHistoryContext(
     core::AggregateStats heat;
     heat.letters=core::heatmapV3(sessions_,core::trainingScope(controller_.currentRecord()));
     keyboard_->setAggregateStats(heat);
+    updateHeatmapHint(heat.letters);
   }
   if (historyReplay_) {
     return;  // keep the replayed record on screen; the next group is generated on exit
@@ -1739,6 +1846,7 @@ void PracticeView::startFreshSession(bool sameText) {
     heat.letters=core::heatmapV3(sessions_,core::trainingScope(controller_.currentRecord()));
     keyboard_->setAggregateStats(heat);
     keyboard_->setFocusKeys(gen.focus, gen.mode);
+    updateHeatmapHint(heat.letters);
   }
   updateKeyboardVisibility();
 
@@ -1780,6 +1888,7 @@ void PracticeView::startDrillForRecord(const core::SessionRecord& record,
     heat.letters=core::heatmapV3(sessions_,core::trainingScope(controller_.currentRecord()));
     keyboard_->setAggregateStats(heat);
     keyboard_->setFocusKeys(gen.focus, gen.mode);
+    updateHeatmapHint(heat.letters);
   }
   updateKeyboardVisibility();
 
@@ -2269,6 +2378,23 @@ void PracticeView::renderStatusBanner() {
   }
   if (editTextBtn_) editTextBtn_->setVisible(!historyReplay_ && gen.mode == core::Mode::Custom);
   if (calibrationBar_) calibrationBar_->hide();
+  auto setStatusPill = [this, &pal](const QString& text, bool warmAccent = false) {
+    if (!statusBadgePill_) return;
+    if (text.isEmpty()) {
+      statusBadgePill_->hide();
+      return;
+    }
+    const QColor bg = warmAccent ? ThemeManager::blendOver(pal.accentSoft, pal.surface) : pal.pill;
+    const QColor fg = warmAccent ? pal.accentText : pal.text2;
+    const QColor bd = warmAccent ? ThemeManager::blendOver(pal.accentSoft, pal.border) : pal.hair;
+    statusBadgePill_->setStyleSheet(
+        QStringLiteral("QLabel#statusBadgePill { background: %1; color: %2; border: 1px solid %3; "
+                       "border-radius: 9px; padding: 1px 8px; font-size: 11px; font-weight: 500; }")
+            .arg(bg.name(), fg.name(), bd.name()));
+    statusBadgePill_->setText(text);
+    statusBadgePill_->show();
+  };
+  setStatusPill(QString());
 
   if (historyReplay_ && lastCompletedRecord_) {
     const auto& hr = *lastCompletedRecord_;
@@ -2283,32 +2409,23 @@ void PracticeView::renderStatusBanner() {
   const v3::Track genTrack = v3::parseTrack(gen.scope.track).value_or(v3::Track::En);
   const QString modeName = fmt::modeForTrack(gen.mode, genTrack);
   const bool isSandbox = !gen.scope.partitionId.empty();
-  const QString sandboxPill =
-      isSandbox
-          ? QStringLiteral(" <span style='background:%1;color:%2;padding:2px 7px;border-radius:9px;font-size:11px;'>%3</span>")
-                .arg(ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.focus.name(), T("sandbox.badge"))
-          : QString();
   if (gen.mode == core::Mode::Custom) {
-    statusLabel_->setText(QStringLiteral("<b>%1</b> · %2 <span style='background:%3;color:%4;padding:2px 7px;"
-                                         "border-radius:9px;font-size:11px;'>%5</span>")
-                              .arg(modeName, charsText(static_cast<long long>(gen.text.size())),
-                                   ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.accentText.name(),
-                                   L("memory only", "仅内存")));
+    statusLabel_->setText(QStringLiteral("<b>%1</b> · %2")
+                              .arg(modeName, charsText(static_cast<long long>(gen.text.size()))));
+    setStatusPill(L("memory only", "仅内存"), true);
   } else if (gen.drill) {
     const QString detail = gen.drillWords.empty()
                                ? L("weak-spot boost", "弱点强化")
                                : L("%1 missed or slow words", "含 %1 个错慢词").arg(gen.drillWords.size());
-    statusLabel_->setText(
-        QStringLiteral("<b>%1</b> · %2 "
-                       "<span style='background:%3;color:%4;padding:2px 7px;border-radius:9px;font-size:11px;'>%5</span>")
-            .arg(T("mode.drill"), detail, ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.accentText.name(),
-                 L("not in baseline", "不计入基线对比")));
+    statusLabel_->setText(QStringLiteral("<b>%1</b> · %2").arg(T("mode.drill"), detail));
+    setStatusPill(L("not in baseline", "不计入基线对比"), true);
   } else if (gen.mode == core::Mode::Test) {
-    statusLabel_->setText(QStringLiteral("<b>%1</b> · %2%3")
+    statusLabel_->setText(QStringLiteral("<b>%1</b> · %2")
                               .arg(modeName,
-                                   genTrack == v3::Track::Code ? L("Code benchmark","编程标准测试") : genTrack == v3::Track::En ? L("360 most common words", "最常用 360 词")
-                                                             : L("Standard Chinese benchmark", "中文常用词标准测试"),
-                                   sandboxPill));
+                                   genTrack == v3::Track::Code ? L("Code benchmark", "编程标准测试")
+                                   : genTrack == v3::Track::En ? L("360 most common words", "最常用 360 词")
+                                                               : L("Standard Chinese benchmark", "中文常用词标准测试")));
+    if (isSandbox) setStatusPill(T("sandbox.badge"), false);
   } else if (gen.cold) {
     const int current = std::min(calibrationRoundsDone() + 1, core::kColdSessions);
     if (calibrationBar_) {
@@ -2321,19 +2438,19 @@ void PracticeView::renderStatusBanner() {
         (genTrack == v3::Track::Code)
             ? L("common code snippets to learn your hands", "先用高频代码片段了解你的手感")
             : L("common words to learn your hands", "先用常用词了解你的手感");
-    statusLabel_->setText(QStringLiteral("<b>%1</b> · %2%3")
-                              .arg(L("Calibrating", "校准中"), coldDesc, sandboxPill));
+    statusLabel_->setText(QStringLiteral("<b>%1</b> · %2").arg(L("Calibrating", "校准中"), coldDesc));
+    if (isSandbox) setStatusPill(T("sandbox.badge"), false);
     statusLabel_->setToolTip(L("Round %1 of %2 — after three rounds WeakKey reveals your weakest keys.",
                                "第 %1 / %2 组——3 组后揭晓你最拖后腿的按键。").arg(current).arg(core::kColdSessions));
     return;
   } else if (!gen.focus.empty()) {
     statusLabel_->setText(
-        QStringLiteral("<b>%1</b> · %2%3%4")
+        QStringLiteral("<b>%1</b> · %2%3")
             .arg(modeName, L("focus", "本组重点"),
                  gen.manual ? QStringLiteral(" <span style='color:%1;font-size:11px;'>(%2)</span>")
                                   .arg(pal.accentText.name(), T("focus.manual"))
-                            : QString(),
-                 sandboxPill));
+                            : QString()));
+    if (isSandbox) setStatusPill(T("sandbox.badge"), false);
     auto* layout = qobject_cast<QHBoxLayout*>(focusChipBar_->layout());
     const bool isLetter = (gen.mode == core::Mode::Letter);
     for (const auto& f : gen.focus) {
@@ -2427,8 +2544,53 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   const bool accHigh = core::accTenths(sum.acc) >= (settings_.targetAcc + 1) * 10;
 
   const std::string recTrack = rec.track.empty() ? "en" : rec.track;
-  const bool isZhRec = v3::capabilities(recTrack).speedUnit!=v3::SpeedUnit::Wpm;
+  const v3::Track recTr = v3::parseTrack(recTrack).value_or(v3::Track::En);
+  const bool isZhTrack = v3::capabilities(recTrack).isChinese;
+  const bool isCodeTrack = (recTr == v3::Track::Code);
+  const bool isZhRec = v3::capabilities(recTrack).speedUnit != v3::SpeedUnit::Wpm;
   const double curSpeed = isZhRec ? computeChineseCpm(rec, sum) : sum.wpm;
+  const auto cpIt = settings_.trackPrefs.find("code");
+  const bool codeShiftGuideOn = (cpIt != settings_.trackPrefs.end()) ? cpIt->second.codeShiftGuide : true;
+
+  // Code-specific per-session metrics (symbol accuracy, Shift/bracket errors, same-hand Shift ratio)
+  int codeSymAttempts = 0;
+  int codeSymOk = 0;
+  int codeMissingShift = 0;
+  int codeExtraShift = 0;
+  int codeBracketMismatch = 0;
+  int codeShiftedKnown = 0;
+  int codeSameHandShiftCount = 0;
+  struct SymLat { double sum = 0.0; int n = 0; };
+  std::map<char, SymLat> codeSymLat;
+  if (isCodeTrack) {
+    for (const auto& ev : rec.events) {
+      if (ev.isBackspace) continue;
+      const unsigned char uc = static_cast<unsigned char>(ev.target);
+      const bool isSym = !std::isalnum(uc) && ev.target != ' ' && ev.target != '\n' && ev.target != '\r';
+      if (ev.firstTry && isSym) {
+        ++codeSymAttempts;
+        if (ev.ok) ++codeSymOk;
+      }
+      if (ev.firstTry && !ev.ok) {
+        const std::string cls = core::classifyCodeError(ev.target, ev.typed);
+        if (cls == "missing_shift") ++codeMissingShift;
+        else if (cls == "extra_shift") ++codeExtraShift;
+        else if (cls == "bracket_mismatch") ++codeBracketMismatch;
+      }
+      if (ev.ok && ev.firstTry && ev.shift && *ev.shift != core::ShiftSide::Unknown &&
+          core::sameHandShift(ev.target, *ev.shift, layoutId)) {
+        ++codeSameHandShiftCount;
+        ++codeShiftedKnown;
+      } else if (ev.ok && ev.firstTry && ev.shift && *ev.shift != core::ShiftSide::Unknown) {
+        ++codeShiftedKnown;
+      }
+      if (ev.ok && ev.firstTry && isSym && ev.latMs && *ev.latMs > 0.0 && *ev.latMs < core::kLatencyCapMs) {
+        auto& sl = codeSymLat[ev.target];
+        sl.sum += *ev.latMs;
+        ++sl.n;
+      }
+    }
+  }
 
   // Recent-5 baseline delta (same track & mode, non-drill, prior to this session)
   struct PriorEntry {
@@ -2526,45 +2688,114 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                       L("Right on target — keep this rhythm steady", "刚好达标，先把这个节奏稳住")});
   }
 
-  // Primary error kind
+  // Primary error kind (track-aware)
   std::vector<std::pair<core::ErrorKind, int>> kinds(sum.kinds.begin(), sum.kinds.end());
   std::sort(kinds.begin(), kinds.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
   int totalFirstErr = 0;
   for (const auto& [k, c] : kinds) totalFirstErr += c;
   const QString mainErrTitle = L("Main slip", "主要错误");
-  if (!kinds.empty() && totalFirstErr >= 3) {
-    const QString share = (kinds[0].second == totalFirstErr)
-                              ? L("All %1 misses were this kind. ", "%1 处出错全是这一类。").arg(totalFirstErr)
-                              : L("%2 of %1 misses. ", "%1 处出错里占 %2 处。").arg(totalFirstErr).arg(kinds[0].second);
-    advice.push_back({mainErrTitle, fmt::errorKind(kinds[0].first), share + fmt::errorKindTip(kinds[0].first)});
+  if (isCodeTrack) {
+    const int codeShiftErrs = codeMissingShift + codeExtraShift;
+    if (codeShiftErrs >= 2 || codeBracketMismatch >= 2) {
+      if (codeShiftErrs >= codeBracketMismatch) {
+        advice.push_back({mainErrTitle,
+                          codeMissingShift >= codeExtraShift ? L("Missing Shift", "漏按 Shift")
+                                                             : L("Extra Shift", "多按 Shift"),
+                          L("%1 Shift slips · use opposite-hand Shift so symbols stay crisp.",
+                            "共 %1 次 Shift 失误 · 建议采用异手 Shift 保持符号击键稳定。").arg(codeShiftErrs)});
+      } else {
+        advice.push_back({mainErrTitle, L("Bracket mismatch", "括号错配"),
+                          L("%1 bracket errors · anchor pinky reach on () [] {} before speeding up.",
+                            "共 %1 次括号误击 · 提速前先稳住小指在 () [] {} 的落点。").arg(codeBracketMismatch)});
+      }
+    } else if (!kinds.empty() && totalFirstErr >= 3) {
+      const QString share = (kinds[0].second == totalFirstErr)
+                                ? L("All %1 misses were this kind. ", "%1 处出错全是这一类。").arg(totalFirstErr)
+                                : L("%2 of %1 misses. ", "%1 处出错里占 %2 处。").arg(totalFirstErr).arg(kinds[0].second);
+      advice.push_back({mainErrTitle, fmt::errorKind(kinds[0].first), share + fmt::errorKindTip(kinds[0].first)});
+    } else {
+      advice.push_back({mainErrTitle,
+                        totalFirstErr > 0 ? L("Barely any", "几乎没错") : L("No misses", "没有出错"),
+                        totalFirstErr > 0 ? L("Only %1 this round — too few to classify", "本组只错了 %1 处，暂不归类").arg(totalFirstErr)
+                                          : L("Keep it up", "保持住")});
+    }
+    if (codeShiftGuideOn && codeShiftedKnown >= 3) {
+      const double sameRatio = static_cast<double>(codeSameHandShiftCount) / static_cast<double>(codeShiftedKnown);
+      advice.push_back({L("Shift posture", "Shift 手法"),
+                        pctStr(sameRatio),
+                        sameRatio > 0.25
+                            ? L("Same-hand Shift %1 (%2/%3) — switch to opposite-hand Shift.",
+                                "同手 Shift 占 %1（%2/%3）— 建议改用异手 Shift 降低手腕负担。")
+                                  .arg(pctStr(sameRatio)).arg(codeSameHandShiftCount).arg(codeShiftedKnown)
+                            : L("Same-hand Shift %1 (%2/%3) — solid opposite-hand habit.",
+                                "同手 Shift 仅 %1（%2/%3）— 异手 Shift 习惯很好。")
+                                  .arg(pctStr(sameRatio)).arg(codeSameHandShiftCount).arg(codeShiftedKnown)});
+    }
+  } else if (isZhTrack) {
+    if (!kinds.empty() && totalFirstErr >= 3) {
+      const QString share = (kinds[0].second == totalFirstErr)
+                                ? L("All %1 misses were this kind. ", "%1 处出错全是这一类。").arg(totalFirstErr)
+                                : L("%2 of %1 misses. ", "%1 处出错里占 %2 处。").arg(totalFirstErr).arg(kinds[0].second);
+      advice.push_back({mainErrTitle, fmt::errorKind(kinds[0].first), share + fmt::errorKindTip(kinds[0].first)});
+    } else {
+      advice.push_back({mainErrTitle,
+                        totalFirstErr > 0 ? L("Barely any", "几乎没错") : L("No misses", "没有出错"),
+                        totalFirstErr > 0 ? L("Only %1 this round — too few to classify", "本组只错了 %1 处，暂不归类").arg(totalFirstErr)
+                                          : L("Keep it up", "保持住")});
+    }
+    const double kpcAdv = computeKeysPerChar(rec, sum);
+    const int doneHanzi = core::completedUnits(rec);
+    advice.push_back({L("Code length & rhythm", "码长与停顿"),
+                      kpcAdv > 0.0 ? L("%1 keys/char", "%1 码/字").arg(kpcAdv, 0, 'f', 2)
+                                   : L("%1 pauses", "%1 次停顿").arg(sum.hesitations),
+                      L("Completed %1 hanzi · %2 pauses · rhythm IQR %3%.",
+                        "完成 %1 个汉字 · 明显停顿 %2 次 · 节奏波动 %3%。")
+                          .arg(doneHanzi)
+                          .arg(sum.hesitations)
+                          .arg(std::round(sum.rhythmIqr * 100.0), 0, 'f', 0)});
   } else {
-    advice.push_back({mainErrTitle,
-                      totalFirstErr > 0 ? L("Barely any", "几乎没错") : L("No misses", "没有出错"),
-                      totalFirstErr > 0 ? L("Only %1 this round — too few to classify", "本组只错了 %1 处，暂不归类").arg(totalFirstErr)
-                                        : L("Keep it up", "保持住")});
+    if (!kinds.empty() && totalFirstErr >= 3) {
+      const QString share = (kinds[0].second == totalFirstErr)
+                                ? L("All %1 misses were this kind. ", "%1 处出错全是这一类。").arg(totalFirstErr)
+                                : L("%2 of %1 misses. ", "%1 处出错里占 %2 处。").arg(totalFirstErr).arg(kinds[0].second);
+      advice.push_back({mainErrTitle, fmt::errorKind(kinds[0].first), share + fmt::errorKindTip(kinds[0].first)});
+    } else {
+      advice.push_back({mainErrTitle,
+                        totalFirstErr > 0 ? L("Barely any", "几乎没错") : L("No misses", "没有出错"),
+                        totalFirstErr > 0 ? L("Only %1 this round — too few to classify", "本组只错了 %1 处，暂不归类").arg(totalFirstErr)
+                                          : L("Keep it up", "保持住")});
+    }
+
+    if (sum.startLat && sum.inLat && sum.startN >= 10) {
+      const double gap = *sum.startLat - *sum.inLat;
+      advice.push_back(
+          {T("metric.word_initial"),
+           gap > 40.0 ? QStringLiteral("+%1 ms").arg(std::round(gap), 0, 'f', 0) : L("Not noticeable", "不明显"),
+           L("Word starts %1 ms, in-word %2 ms. %3", "词首字母 %1 ms，词内 %2 ms。%3")
+               .arg(std::round(*sum.startLat), 0, 'f', 0)
+               .arg(std::round(*sum.inLat), 0, 'f', 0)
+               .arg(gap > 40.0 ? L("Read the next word while finishing this one.", "打当前词时，眼睛先看下一个词")
+                               : L("Keep it up", "保持住"))});
+    }
   }
 
-  if (sum.startLat && sum.inLat && sum.startN >= 10) {
-    const double gap = *sum.startLat - *sum.inLat;
-    advice.push_back(
-        {T("metric.word_initial"),
-         gap > 40.0 ? QStringLiteral("+%1 ms").arg(std::round(gap), 0, 'f', 0) : L("Not noticeable", "不明显"),
-         L("Word starts %1 ms, in-word %2 ms. %3", "词首字母 %1 ms，词内 %2 ms。%3")
-             .arg(std::round(*sum.startLat), 0, 'f', 0)
-             .arg(std::round(*sum.inLat), 0, 'f', 0)
-             .arg(gap > 40.0 ? L("Read the next word while finishing this one.", "打当前词时，眼睛先看下一个词")
-                             : L("Keep it up", "保持住"))});
-  }
-
-  // Sub-line
+  // Sub-line (track-native units)
   QStringList subs;
-  if (rec.mode == core::Mode::Test && sum.activeWpm - sum.wpm > 3.0) {
-    subs.push_back(L("≈%1 WPM excluding pauses", "剔除停顿净击键约 %1 WPM").arg(std::round(sum.activeWpm), 0, 'f', 0));
-  }
-  if (!rec.cold && !rec.drill && !rec.focus.empty() && sum.probeWpm && sum.probeAcc) {
-    subs.push_back(L("Random common words only: %1 WPM · accuracy %2", "只算随机常用词部分：%1 WPM · 准确率 %2")
-                       .arg(std::round(*sum.probeWpm), 0, 'f', 0)
-                       .arg(pctStr(*sum.probeAcc)));
+  if (!isZhTrack && !isCodeTrack) {
+    if (rec.mode == core::Mode::Test && sum.activeWpm - sum.wpm > 3.0) {
+      subs.push_back(L("≈%1 WPM excluding pauses", "剔除停顿净击键约 %1 WPM").arg(std::round(sum.activeWpm), 0, 'f', 0));
+    }
+    if (!rec.cold && !rec.drill && !rec.focus.empty() && sum.probeWpm && sum.probeAcc) {
+      subs.push_back(L("Random common words only: %1 WPM · accuracy %2", "只算随机常用词部分：%1 WPM · 准确率 %2")
+                         .arg(std::round(*sum.probeWpm), 0, 'f', 0)
+                         .arg(pctStr(*sum.probeAcc)));
+    }
+  } else if (isZhTrack) {
+    subs.push_back(L("Completed %1 hanzi", "完成 %1 个汉字").arg(core::completedUnits(rec)));
+  } else if (isCodeTrack && codeSymAttempts > 0) {
+    const double symAcc = static_cast<double>(codeSymOk) / static_cast<double>(codeSymAttempts);
+    subs.push_back(L("Symbol accuracy %1 (%2/%3)", "符号准确率 %1（%2/%3）")
+                       .arg(pctStr(symAcc)).arg(codeSymOk).arg(codeSymAttempts));
   }
   subs.push_back(L("Longest streak %1", "最长连对 %1").arg(charsText(sum.maxStreak)));
   if (rec.mode == core::Mode::Custom) {
@@ -2660,19 +2891,25 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
     }
   }
 
-  // Metric tiles
-  if (isZhRec) {
+  // Metric tiles (track-native)
+  if (isZhTrack) {
     const double cpm = curSpeed;
     const double kpc = computeKeysPerChar(rec, sum);
+    const int doneHanzi = core::completedUnits(rec);
     wpmTile_->setValue(QString::number(std::round(cpm), 'f', 0));
     wpmTile_->setTitle(rec.mode == core::Mode::Test ? L("Net CPM (60s)", "净字/分（60s）")
                                                     : L("Net CPM", "净字/分 (CPM)"));
-    const QString kpcStr = kpc > 0.0
-                               ? L("%1 keys/char", "%1 码/字").arg(kpc, 0, 'f', 2)
-                               : QString();
-    wpmTile_->setSubtitle(deltaWpmHtml.isEmpty() ? kpcStr
-                                                 : (kpcStr.isEmpty() ? deltaWpmHtml
-                                                                     : kpcStr + QStringLiteral(" · ") + deltaWpmHtml));
+    QStringList subParts;
+    if (doneHanzi > 0) subParts << L("%1 hanzi", "完成 %1 字").arg(doneHanzi);
+    if (kpc > 0.0) subParts << L("%1 keys/char", "%1 码/字").arg(kpc, 0, 'f', 2);
+    if (!deltaWpmHtml.isEmpty()) subParts << deltaWpmHtml;
+    wpmTile_->setSubtitle(subParts.join(QStringLiteral(" · ")));
+  } else if (isCodeTrack) {
+    const double cpm = curSpeed;
+    wpmTile_->setValue(QString::number(std::round(cpm), 'f', 0));
+    wpmTile_->setTitle(rec.mode == core::Mode::Test ? L("Net CPM (60s)", "字符/分（60s）")
+                                                    : L("Chars/min (CPM)", "字符/分 (CPM)"));
+    wpmTile_->setSubtitle(deltaWpmHtml);
   } else {
     wpmTile_->setValue(QString::number(std::round(sum.wpm), 'f', 0));
     wpmTile_->setTitle(rec.mode == core::Mode::Test ? L("WPM (60s net)", "WPM（60s 净速）") : QStringLiteral("WPM"));
@@ -2683,11 +2920,28 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                                   : accHigh ? L("On target", "达标") : L("Just on target", "刚好达标"),
                            !accOk ? MetricTile::Tone::Err : accHigh ? MetricTile::Tone::Ok : MetricTile::Tone::Accent);
   accTile_->setTitle(L("Accuracy · target %1%", "准确率 · 目标 %1%").arg(settings_.targetAcc));
-  accTile_->setSubtitle(deltaAccHtml);
-  hesTile_->setValue(QString::number(sum.hesitations));
-  hesTile_->setTitle(T("metric.hesitations"), L("Pauses inside words longer than your usual rhythm",
-                                                "词内明显长于平时节奏的停顿"));
-  hesTile_->setSubtitle(L("rhythm IQR %1%", "稳健波动 %1%").arg(std::round(sum.rhythmIqr * 100.0), 0, 'f', 0));
+  if (isCodeTrack && codeSymAttempts > 0) {
+    const double symAcc = static_cast<double>(codeSymOk) / static_cast<double>(codeSymAttempts);
+    const QString symStr = L("Symbols %1", "符号 %1").arg(pctStr(symAcc));
+    accTile_->setSubtitle(deltaAccHtml.isEmpty() ? symStr : symStr + QStringLiteral(" · ") + deltaAccHtml);
+  } else {
+    accTile_->setSubtitle(deltaAccHtml);
+  }
+  if (isCodeTrack && codeShiftGuideOn && codeShiftedKnown >= 3) {
+    const double sameRatio = static_cast<double>(codeSameHandShiftCount) / static_cast<double>(codeShiftedKnown);
+    hesTile_->setValue(pctStr(sameRatio), sameRatio > 0.25 ? MetricTile::Tone::Accent : MetricTile::Tone::Ok);
+    hesTile_->setTitle(L("Same-hand Shift", "同手 Shift 占比"),
+                       L("Share of shifted symbols typed with Shift on the same hand as the key.",
+                         "按下 Shift 与目标符号位于同一只手的比例（越低越省力）。"));
+    hesTile_->setSubtitle(L("%1/%2 shifted · %3 pauses", "%1/%2 次 · 停顿 %3 次")
+                              .arg(codeSameHandShiftCount).arg(codeShiftedKnown).arg(sum.hesitations));
+  } else {
+    hesTile_->setValue(QString::number(sum.hesitations));
+    hesTile_->setTitle(isZhTrack ? L("Input pauses", "输入停顿") : T("metric.hesitations"),
+                       L("Pauses inside words longer than your usual rhythm",
+                         "明显长于平时节奏的停顿"));
+    hesTile_->setSubtitle(L("rhythm IQR %1%", "稳健波动 %1%").arg(std::round(sum.rhythmIqr * 100.0), 0, 'f', 0));
+  }
   errTile_->setValue(QString::number(sum.errors));
   errTile_->setTitle(L("Wrong keys", "错键"), L("Wrong keystrokes, including repeats at the same spot",
                                                  "错误击键数（含同一位置连错）"));
@@ -2707,7 +2961,136 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
     }
   }
 
-  // Remaining detail tables stay rich text (4 columns; height follows the document).
+  // Remaining detail tables stay rich text (track-native 3 columns; height follows the document).
+  QString col1Title = L("Slowest bigrams", "最慢的组合");
+  QString col1Rows = slowRows;
+  QString col2Title = L("Wrong keys", "常见错键");
+  QString col2Rows = confRows;
+  QString col3Title = L("Error-prone pairs", "最易错组合");
+  QString col3Rows = errBgRows;
+
+  if (isZhTrack) {
+    col1Title = L("Slowest syllables", "本组最慢音节");
+    col2Title = L("Phonetic slips & missed words", "声韵混淆 / 易错词");
+    col3Title = L("Code length & pauses", "码长与停顿");
+
+    // Column 1: slowest syllables in this round
+    const auto units = core::decodedUnits(rec);
+    struct SylAgg { double sum = 0.0; int n = 0; };
+    std::map<std::string, SylAgg> sylLat;
+    for (const auto& ev : rec.events) {
+      if (ev.isBackspace || !ev.ok || !ev.firstTry || !ev.latMs || *ev.latMs <= 0.0 || *ev.latMs >= core::kLatencyCapMs) {
+        continue;
+      }
+      for (const auto& u : units) {
+        if (u.start <= ev.pos && ev.pos < u.start + u.length && !u.syllable.empty()) {
+          auto& sa = sylLat[u.syllable];
+          sa.sum += *ev.latMs;
+          ++sa.n;
+          break;
+        }
+      }
+    }
+    struct SylRow { std::string code; double ms; int n; };
+    std::vector<SylRow> slowSyls;
+    for (const auto& [code, sa] : sylLat) {
+      if (sa.n >= 1) slowSyls.push_back({code, sa.sum / sa.n, sa.n});
+    }
+    std::sort(slowSyls.begin(), slowSyls.end(), [](const auto& a, const auto& b) { return a.ms > b.ms; });
+    if (slowSyls.size() > 5) slowSyls.resize(5);
+    col1Rows.clear();
+    if (slowSyls.empty()) {
+      col1Rows = QStringLiteral("<tr><td class='muted'>%1</td></tr>").arg(L("Not enough data", "数据不足"));
+    } else {
+      for (const auto& s : slowSyls) {
+        col1Rows += QStringLiteral("<tr><td class='mono'>%1</td><td align='right'>%2 ms · %3</td></tr>")
+                        .arg(htmlEsc(QString::fromStdString(s.code)))
+                        .arg(std::round(s.ms), 0, 'f', 0)
+                        .arg(timesText(s.n));
+      }
+    }
+
+    // Column 2: phonetic confusion + real missed Chinese words via zhErrorCounts
+    const auto zhCounts = core::zhErrorCounts(std::span(&rec, 1), "", core::trainingScope(rec));
+    std::vector<std::pair<std::string, int>> zhWords(zhCounts.begin(), zhCounts.end());
+    std::sort(zhWords.begin(), zhWords.end(), [](const auto& a, const auto& b) {
+      return a.second != b.second ? a.second > b.second : a.first < b.first;
+    });
+    if (zhWords.size() > 5) zhWords.resize(5);
+    col2Rows.clear();
+    if (zhWords.empty()) {
+      col2Rows = QStringLiteral("<tr><td class='muted'>%1</td></tr>").arg(L("No missed hanzi words", "本组没有打错的汉字"));
+    } else {
+      for (const auto& [w, c] : zhWords) {
+        col2Rows += QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>")
+                        .arg(htmlEsc(QString::fromStdString(w)), timesText(c));
+      }
+    }
+
+    // Column 3: code length & pause summary
+    const double kpc = computeKeysPerChar(rec, sum);
+    const int doneHanzi = core::completedUnits(rec);
+    col3Rows = QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>"
+                              "<tr><td>%3</td><td align='right'>%4</td></tr>"
+                              "<tr><td>%5</td><td align='right'>%6</td></tr>"
+                              "<tr><td>%7</td><td align='right'>%8%</td></tr>")
+                   .arg(L("Completed hanzi", "完成汉字"), QString::number(doneHanzi),
+                        L("Avg keys/char", "平均码长"),
+                        kpc > 0.0 ? QString::number(kpc, 'f', 2) : QStringLiteral("—"),
+                        L("Pauses", "明显停顿"), timesText(sum.hesitations),
+                        L("Rhythm IQR", "节奏波动"),
+                        QString::number(std::round(sum.rhythmIqr * 100.0), 'f', 0));
+  } else if (isCodeTrack) {
+    col1Title = L("Slowest symbols", "最慢符号 / 运算符");
+    col2Title = L("Shift & brackets", "Shift 与括号错误");
+    col3Title = L("Wrong keys", "常见错键");
+
+    struct SymRow { char ch; double ms; int n; };
+    std::vector<SymRow> slowSyms;
+    for (const auto& [ch, sl] : codeSymLat) {
+      if (sl.n >= 1) slowSyms.push_back({ch, sl.sum / sl.n, sl.n});
+    }
+    std::sort(slowSyms.begin(), slowSyms.end(), [](const auto& a, const auto& b) { return a.ms > b.ms; });
+    if (slowSyms.size() > 5) slowSyms.resize(5);
+    col1Rows.clear();
+    if (slowSyms.empty()) {
+      col1Rows = QStringLiteral("<tr><td class='muted'>%1</td></tr>").arg(L("Not enough symbol data", "符号样本不足"));
+    } else {
+      for (const auto& sr : slowSyms) {
+        col1Rows += QStringLiteral("<tr><td class='mono'>%1</td><td align='right'>%2 ms · %3</td></tr>")
+                        .arg(htmlEsc(fmt::visibleChar(static_cast<unsigned char>(sr.ch))))
+                        .arg(std::round(sr.ms), 0, 'f', 0)
+                        .arg(timesText(sr.n));
+      }
+    }
+
+    col2Rows.clear();
+    if (codeMissingShift == 0 && codeExtraShift == 0 && codeBracketMismatch == 0 && codeSameHandShiftCount == 0) {
+      col2Rows = QStringLiteral("<tr><td class='muted'>%1</td></tr>")
+                     .arg(L("No Shift or bracket errors", "没有 Shift 或括号错误"));
+    } else {
+      if (codeMissingShift > 0) {
+        col2Rows += QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>")
+                        .arg(L("Missing Shift", "漏按 Shift"), timesText(codeMissingShift));
+      }
+      if (codeExtraShift > 0) {
+        col2Rows += QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>")
+                        .arg(L("Extra Shift", "多按 Shift"), timesText(codeExtraShift));
+      }
+      if (codeBracketMismatch > 0) {
+        col2Rows += QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>")
+                        .arg(L("Bracket mismatch", "括号错配"), timesText(codeBracketMismatch));
+      }
+      if (codeShiftGuideOn && codeShiftedKnown > 0) {
+        const double sameRatio = static_cast<double>(codeSameHandShiftCount) / static_cast<double>(codeShiftedKnown);
+        col2Rows += QStringLiteral("<tr><td>%1</td><td align='right'>%2 (%3/%4)</td></tr>")
+                        .arg(L("Same-hand Shift", "同手 Shift"), pctStr(sameRatio))
+                        .arg(codeSameHandShiftCount).arg(codeShiftedKnown);
+      }
+    }
+    col3Rows = confRows;
+  }
+
   const QString colW = focusSection.isEmpty() ? QStringLiteral("33%") : QStringLiteral("25%");
   const QString html = QStringLiteral(
       "<style>"
@@ -2725,17 +3108,25 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       "%6"
       "</tr></table>")
       .arg(pal.text.name(), pal.textMuted.name(), pal.hair.name())
-      .arg(slowRows, confRows, focusSection, ThemeManager::monoCss(), colW, L("Slowest bigrams", "最慢的组合"))
-      .arg(L("Wrong keys", "常见错键"), L("Error-prone pairs", "最易错组合"),
-           errBgRows, focusSection.isEmpty() ? QString() : QStringLiteral(" style='padding-right:12px;'"));
+      .arg(col1Rows, col2Rows, focusSection, ThemeManager::monoCss(), colW, col1Title)
+      .arg(col2Title, col3Title,
+           col3Rows, focusSection.isEmpty() ? QString() : QStringLiteral(" style='padding-right:12px;'"));
 
   if (auto* summaryBrowser = findChild<QTextBrowser*>(QStringLiteral("resultSummaryBrowser"))) {
     summaryBrowser->setHtml(html);
   }
 
-  // Drill / save buttons
-  const auto drillWords = core::MetricsEngine::extractDrillWords(rec, sum);
-  drillBtn_->setVisible(!drillWords.empty() && rec.mode != core::Mode::Custom);
+  // Drill / save buttons (use Wave A generateDrillV3 for ZH / Code / custom lexicons)
+  bool hasDrill = false;
+  if (rec.mode != core::Mode::Custom) {
+    if (recTrack == "en" && !rec.bankId) {
+      hasDrill = !core::MetricsEngine::extractDrillWords(rec, sum).empty();
+    } else {
+      hasDrill = !core::generateDrillV3(rec, sum).drillWords.empty();
+    }
+  }
+  drillBtn_->setVisible(hasDrill);
+  if (heatmapHintLabel_) heatmapHintLabel_->hide();
   const bool customResult = rec.mode == core::Mode::Custom && !historyReplay_;
   saveCustomBtn_->setVisible(customResult);
   if (customResult) {

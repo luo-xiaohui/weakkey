@@ -23,6 +23,8 @@ struct TrendPoint {
   QString focusSummary;
   std::optional<double> paceWpm;
   QString modeLabel;
+  QString contextLabel;
+  QString pointSpeedUnit;
   bool drill = false;
 };
 

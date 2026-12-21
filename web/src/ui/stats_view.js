@@ -17,7 +17,15 @@ import { visibleChar, bigramCategory, relationKind } from '../core/keyboard_layo
 import { getLang, t } from '../i18n/index.js';
 import { renderTrendView } from './trend_chart.js';
 import { renderScatterSection } from './scatter_plot.js';
+import { schemeLabel } from './deck_picker.js';
 const TABS = ['overview', 'trend', 'weakness', 'errors', 'records'];
+const CODE_ERROR_KEYS = ['shift_missed', 'shift_extra', 'bracket_mismatch', 'same_hand_shift'];
+function friendlyFocusLabel(st) {
+  if (!st) return '';
+  if (st.phase === 'Done') return t('focus.state_mastered');
+  if (st.phase === 'PendingVerify' || st.phase === 'ReviewDue') return t('focus.state_retest');
+  return t('focus.state_practicing');
+}
 const MODE_FILTERS = ['all', 'letter', 'bigram', 'test', 'custom'];
 const ERROR_KINDS = ['ahead', 'repeat', 'samefinger', 'adjacent', 'samehand', 'crosshand', 'other'];
 const PHONETIC_GROUPS = ['flat_retroflex', 'front_back_nasal', 'initial_nl', 'initial_fh'];
@@ -96,8 +104,12 @@ svg.appendChild(mk('rect', { x, y, width: 4.75, height: 4.75, rx: 1.2 }));
 svg.appendChild(mk('polyline', { points: '1.75,11.25 5.25,7.5 8.25,9.5 13.25,3.75' }));
 svg.appendChild(mk('polyline', { points: '10.25,3.75 13.25,3.75 13.25,6.75' }));
 } else if (tab === 'weakness' || tab === 'letters') {
-svg.appendChild(mk('circle', { cx: 7.5, cy: 7.5, r: 5.2 }));
-svg.appendChild(mk('circle', { cx: 7.5, cy: 7.5, r: 2.1 }));
+svg.setAttribute('stroke-width', '1.5');
+svg.appendChild(mk('path', { d: 'M2 5.2 V3.2 Q2 2 3.2 2 H5.2' }));
+svg.appendChild(mk('path', { d: 'M9.8 2 H11.8 Q13 2 13 3.2 V5.2' }));
+svg.appendChild(mk('path', { d: 'M13 9.8 V11.8 Q13 13 11.8 13 H9.8' }));
+svg.appendChild(mk('path', { d: 'M5.2 13 H3.2 Q2 13 2 11.8 V9.8' }));
+svg.appendChild(mk('circle', { cx: 7.5, cy: 7.5, r: 1.85, fill: 'currentColor', stroke: 'none' }));
 } else if (tab === 'bigrams') {
 svg.appendChild(mk('rect', { x: 1.5, y: 2, width: 7.2, height: 7.2, rx: 1.8 }));
 svg.appendChild(mk('rect', { x: 6.3, y: 5.8, width: 7.2, height: 7.2, rx: 1.8 }));
@@ -214,7 +226,7 @@ this.onEnterDemo = onEnterDemo;
 this.onBackToPractice = onBackToPractice;
 this.showTip = showTip;
 this.hideTip = hideTip;
-this.scopeTrack = 'all';
+this.scopeTrack = null;
 this.scopeLayout = 'all';
 this.scopeDeck = 'standard';
 this.weaknessSubTab = null;
@@ -331,6 +343,10 @@ deckMap.set(d.id, { id: d.id, name: d.name || d.id, sandbox: Boolean(d.sandbox) 
 }
 const presentTracks = ['en', 'zh-quanpin', 'zh-shuangpin','code'].filter((tr) => trackSet.has(tr));
 const presentLayouts = [...layoutSet];
+if (this.scopeTrack === null) {
+  const curTrack = settings.track || 'en';
+  this.scopeTrack = trackSet.has(curTrack) ? curTrack : 'all';
+}
 if (this.scopeTrack !== 'all' && !trackSet.has(this.scopeTrack)) this.scopeTrack = 'all';
 if (this.scopeLayout !== 'all' && !layoutSet.has(this.scopeLayout)) this.scopeLayout = 'all';
 if (this.scopeDeck !== 'standard' && this.scopeDeck !== 'builtin' && !deckMap.has(this.scopeDeck)) {
@@ -1150,13 +1166,13 @@ if (!this.weaknessSubTab || !subTabs.includes(this.weaknessSubTab)) {
 this.weaknessSubTab = subTabs[0];
 }
 const subBar = document.createElement('div');
-subBar.className = 'tabs weak-subtabs';
+subBar.className = 'tabs weak-subtabs seg-tabs';
 for (const st of subTabs) {
 const b = document.createElement('button');
 b.type = 'button';
 b.className = `tab${this.weaknessSubTab === st ? ' on' : ''}`;
 b.dataset.subtab = st;
-b.textContent = t(`stats.subtab.${st}`);
+b.textContent = t(`stats.sub_${st}`);
 b.addEventListener('click', () => {
 if (this.weaknessSubTab === st) return;
 this.weaknessSubTab = st;
@@ -1185,7 +1201,7 @@ if (zhPick.multiSchemeOrLayout) {
 const note = document.createElement('div');
 note.className = 'sub';
 note.style.marginBottom = '8px';
-note.textContent = t('stats.weakness_scheme_note', { scheme: zhPick.schemeId, layout: zhPick.layout.toUpperCase() });
+note.textContent = t('stats.weakness_scheme_note', { scheme: schemeLabel(zhPick.schemeId), layout: zhPick.layout.toUpperCase() });
 container.appendChild(note);
 }
 const v3Eng = this.getV3Engine
@@ -1193,7 +1209,7 @@ const v3Eng = this.getV3Engine
 : null;
 const v3Impact = v3Eng ? v3Eng.metrics.impact() : { units: {} };
 const v3States = v3Eng ? v3Eng.states : {};
-const stateEntries = Object.entries(v3States || {});
+const stateEntries = Object.entries(v3States || {}).filter(([uid]) => matchSubTabUnit(this.weaknessSubTab, uid));
 if (stateEntries.length) {
 const stBox = document.createElement('div');
 stBox.className = 'box';
@@ -1207,7 +1223,7 @@ const cls = st.flags?.resting ? 'rest' : PHASE_TO_STATE[st.phase] || 'active';
 const chip = document.createElement('button');
 chip.type = 'button';
 chip.className = `focus-chip ${cls}`;
-chip.textContent = `${formatV3UnitLabel(uid)} · ${t(`focus.${cls}`)}`;
+chip.textContent = `${formatV3UnitLabel(uid)} · ${friendlyFocusLabel(st)}`;
 chip.addEventListener('click', () =>
 this.onOpenDetail(true, uid, { ...detailSnapshot, track, v3Engine: v3Eng, v3Unit: v3Impact.units?.[uid], v3State: st })
 );
@@ -1282,7 +1298,7 @@ if (r.st) {
 const cls = r.st.flags?.resting ? 'rest' : PHASE_TO_STATE[r.st.phase] || 'active';
 const pill = document.createElement('span');
 pill.className = `ov-status-pill ${cls}`;
-pill.textContent = t(`focus.${cls}`);
+pill.textContent = friendlyFocusLabel(r.st);
 tdSt.appendChild(pill);
 } else {
 tdSt.textContent = '\u2014';
@@ -1655,6 +1671,43 @@ csBox.appendChild(tbl);
 container.appendChild(csBox);
 }
 }
+const codeSessions = (sessions || []).filter((s) => capabilities(s.track).isCode);
+if (codeSessions.length > 0 && capabilities(effectiveTrack).isCode) {
+const sums = this.getSummaries ? this.getSummaries() : null;
+const codeCounts = { shift_missed: 0, shift_extra: 0, bracket_mismatch: 0, same_hand_shift: 0 };
+for (const s of codeSessions) {
+const ce = sums?.get?.(s.id)?.codeErrors;
+if (ce) {
+for (const k of CODE_ERROR_KEYS) codeCounts[k] += ce[k] || 0;
+}
+}
+const maxCodeErr = Math.max(1, ...CODE_ERROR_KEYS.map((k) => codeCounts[k] || 0));
+const cBox = document.createElement('div');
+cBox.className = 'box code-error-card';
+const ch = document.createElement('h4');
+ch.textContent = t('errors.code_title');
+cBox.appendChild(ch);
+for (const k of CODE_ERROR_KEYS) {
+const cnt = codeCounts[k] || 0;
+const row = document.createElement('div');
+row.className = 'phonetic-row';
+row.dataset.codeErr = k;
+const lbl = document.createElement('span');
+lbl.textContent = t(`errors.code_${k}`);
+const trackEl = document.createElement('div');
+trackEl.className = 'bar-track phonetic-sym';
+const fill = document.createElement('span');
+fill.className = 'bar';
+fill.style.width = `${cnt > 0 ? Math.max(6, (cnt / maxCodeErr) * 100).toFixed(1) : '0'}%`;
+trackEl.appendChild(fill);
+const val = document.createElement('span');
+val.className = 'tnum sub';
+val.textContent = `${cnt}\u00d7`;
+row.append(lbl, trackEl, val);
+cBox.appendChild(row);
+}
+container.appendChild(cBox);
+}
 const kindBox = document.createElement('div');
 kindBox.className = 'box';
 const h = document.createElement('h4');
@@ -1916,14 +1969,17 @@ col.style.width = w;
 colgroup.appendChild(col);
 }
 tbl.appendChild(colgroup);
-const allZh = list.length > 0 && list.every((s) => capabilities(s.track||'en').speedUnit!=='Wpm');
+const speedUnits = new Set(list.map((s) => capabilities(s.track || 'en').speedUnit));
+const speedHeader = speedUnits.size === 1
+  ? (speedUnits.has('CpmHanzi') ? t('metric.cpm') : speedUnits.has('CpmChars') ? t('metric.cpm_chars') : t('col.wpm'))
+  : (list.length > 0 ? t('col.speed') : t('col.wpm'));
 const thead = document.createElement('thead');
 const htr = document.createElement('tr');
 for (const label of [
 t('col.mode'),
 t('col.date'),
 t('col.focus_btn'),
-allZh ? t('metric.cpm') : t('col.wpm'),
+speedHeader,
 t('col.acc'),
 t('col.rhythm'),
 t('col.tag'),
@@ -2067,14 +2123,17 @@ const tr = document.createElement('tr');
 tr.className = `rec-vrow${s.id === this.selectedRecordId ? ' sel' : ''}`;
 tr.dataset.id = s.id;
 const trTrack = s.track || 'en';
-const isZhRow = capabilities(trTrack).speedUnit!=='Wpm';
+const rowUnit = capabilities(trTrack).speedUnit;
 const focusText = Array.isArray(s.focus) && s.focus.length ? s.focus.join(' ') : '\u2014';
 let speedText = '\u2014';
-if (isZhRow) {
+if (rowUnit === 'CpmHanzi') {
 const cpm = sum?.speed;
 speedText = cpm != null ? `${cpm.toFixed(1)} ${t('metric.cpm')}` : '\u2014';
+} else if (rowUnit === 'CpmChars') {
+const cpm = sum?.speed;
+speedText = cpm != null ? `${cpm.toFixed(1)} ${t('metric.cpm_chars')}` : '\u2014';
 } else if (sum) {
-speedText = sum.wpm.toFixed(1);
+speedText = `${sum.wpm.toFixed(1)} WPM`;
 }
 const accText = sum ? `${(sum.acc * 100).toFixed(1)}%` : '\u2014';
 const iqrPct = sum && sum.rhythmIqr > 0 ? `${Math.round(sum.rhythmIqr * 100)}%` : '\u2014';
@@ -2082,6 +2141,7 @@ const hesText = sum ? String(sum.hesitations) : '0';
 const tagParts = [];
 if (trTrack === 'zh-quanpin') tagParts.push(t('track.zh-quanpin'));
 else if (trTrack === 'zh-shuangpin') tagParts.push(t('track.zh-shuangpin'));
+else if (trTrack === 'code') tagParts.push(t('track.code'));
 else tagParts.push('EN');
 if (s.source === 'sandbox') tagParts.push(t('badge.sandbox'));
 tagParts.push(s.tag || (s.layout ? s.layout.toUpperCase() : 'QWERTY'));

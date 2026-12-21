@@ -11,6 +11,7 @@
 #include <vector>
 
 class QCheckBox;
+class QComboBox;
 class QDragEnterEvent;
 class QDropEvent;
 class QFrame;
@@ -41,32 +42,44 @@ class LexiconImportDialog : public QDialog {
   void dropEvent(QDropEvent* event) override;
 
  private:
+  struct PolyphoneRow {
+    std::string key;
+    std::string recommended;
+    QLineEdit* customInput = nullptr;
+    QLabel* errorLabel = nullptr;
+    bool invalid = false;
+  };
+
   void setupUi();
   void retranslateUi();
   void refreshTheme();
   void goToStep(int step);
   void updateStepHeader();
   void updateNavButtons();
+  bool shouldSkipPolyphoneStep() const;
+  bool hasInvalidPolyphoneInput() const;
 
   void loadFileFromPath(const QString& filePath);
   void onChooseFile();
   void runPreflight();
   void rebuildPolyphoneStep();
-  void syncPolyphoneCustomInputs();
   void acceptAllRecommendedPolyphones();
   void populateConfirmStep();
   void finalizeImport(bool practiceNow);
 
   int currentStep_ = 0;
+  std::string overrideLang_;  // "", "en", or "zh"
   std::string overrideKind_;  // "", "list", or "corpus"
   std::string selectedFreqMode_ = "auto";
   std::unordered_map<std::string, std::string> polyphoneOverrides_;
   core::WordlistPreview preview_;
   core::WordBankRecord finalBank_;
   bool practiceNow_ = false;
+  bool confirmDetailsExpanded_ = false;
 
   QLabel* titleLabel_ = nullptr;
   std::array<QLabel*, 4> stepBadges_{};
+  std::array<QLabel*, 3> stepConnectors_{};
   QStackedWidget* stack_ = nullptr;
 
   // Step 1: Source input
@@ -79,11 +92,13 @@ class LexiconImportDialog : public QDialog {
   QLabel* pasteLabel_ = nullptr;
   QPlainTextEdit* pasteEdit_ = nullptr;
 
-  // Step 2: 4-card preflight report + list/corpus override
+  // Step 2: 4-card preflight report + lang/kind override
   std::array<QFrame*, 4> kpiCards_{};
   std::array<QLabel*, 4> kpiTitles_{};
   std::array<QLabel*, 4> kpiValues_{};
   std::array<QLabel*, 4> kpiSubs_{};
+  QLabel* langOverrideLabel_ = nullptr;
+  QComboBox* langOverrideCombo_ = nullptr;
   QLabel* kindDetectLabel_ = nullptr;
   QPushButton* kindListBtn_ = nullptr;
   QPushButton* kindCorpusBtn_ = nullptr;
@@ -94,14 +109,17 @@ class LexiconImportDialog : public QDialog {
   QPushButton* acceptAllPolyBtn_ = nullptr;
   QWidget* polyListContainer_ = nullptr;
   QVBoxLayout* polyListLayout_ = nullptr;
-  std::vector<std::pair<std::string, QLineEdit*>> polyCustomInputs_;
+  std::vector<PolyphoneRow> polyRows_;
 
   // Step 4: Confirm & save / practice
   QLabel* confirmSummaryLabel_ = nullptr;
+  QFrame* confirmPreviewBox_ = nullptr;
+  QLabel* confirmPreviewLabel_ = nullptr;
   QLabel* freqLabel_ = nullptr;
   std::array<QPushButton*, 3> freqBtns_{};
-  QLabel* provenanceLabel_ = nullptr;
   QCheckBox* sandboxCheck_ = nullptr;
+  QPushButton* confirmDetailsToggleBtn_ = nullptr;
+  QLabel* confirmDetailsBodyLabel_ = nullptr;
 
   // Footer navigation
   QPushButton* cancelBtn_ = nullptr;

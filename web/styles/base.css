@@ -661,47 +661,53 @@ dialog.dlg p {
 }
 
 /* v3.0 Deck Picker Capsule & Popover */
-.deck-btn { min-width: var(--deck-capsule-min-w, 124px); max-width: var(--deck-capsule-max-w, 210px); height: var(--ctl-h, 30px); padding: 0 9px; justify-content: space-between; gap: 6px; }
+.deck-btn { min-width: 96px; max-width: var(--deck-capsule-max-w, 210px); height: var(--ctl-h, 30px); border-radius: var(--radius-ctl, 8px); padding: 0 9px 0 10px; font-size: 13px; justify-content: space-between; gap: 6px; }
 .deck-btn[aria-expanded="true"] { background: var(--pill); border-color: var(--key-border); color: var(--text); }
-.deck-track-badge { flex-shrink: 0; font-size: 11px; font-weight: 600; line-height: 1.2; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); }
-.deck-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-weight: 500; }
-.deck-sandbox-dot, .deck-sandbox-pill { flex-shrink: 0; font-size: 10.5px; font-weight: 600; line-height: 1.2; padding: 1px 6px; border-radius: 999px; background: var(--sandbox-bg); color: var(--sandbox-text); }
-
-@media (max-width: 1120px) { .deck-btn { max-width: 180px; } }
+.deck-btn-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-weight: 500; }
+.deck-btn-chev { flex: none; color: var(--muted); }
 @media (max-width: 1000px) { .deck-btn { max-width: 156px; } }
-@media (max-width: 940px) { .deck-btn { max-width: 140px; min-width: 108px; } }
-@media (max-width: 860px) { .deck-btn { max-width: 124px; min-width: 88px; padding: 0 7px; gap: 4px; } .deck-btn .deck-sandbox-dot { display: none; } }
+@media (max-width: 860px) { .deck-btn { max-width: 124px; min-width: 80px; padding: 0 7px; gap: 4px; } }
 @media (max-width: 719px) { .deck-btn { max-width: 100%; min-width: 0; } }
 
-.deck-popover { width: min(var(--deck-popover-w, 340px), calc(100vw - 16px)); }
-.deck-schemes { display: flex; flex-wrap: wrap; gap: 5px; }
-.deck-schemes .btn { height: 26px; padding: 0 9px; font-size: 12px; border-radius: var(--radius-chip, 6px); }
-.deck-schemes .btn.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
-.deck-warn { margin-top: 2px; padding: 6px 9px; border-radius: 7px; background: var(--review-soft); color: var(--review-text); font-size: 11.5px; line-height: 1.4; }
-.deck-list { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow-y: auto; }
-.deck-row { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border: 1px solid transparent; border-radius: var(--radius-ctl, 8px); background: transparent; cursor: pointer; text-align: left; font-size: 12.5px; transition: background 0.12s, border-color 0.12s; }
+.deck-popover { width: min(var(--deck-popover-w, 340px), calc(100vw - 16px)); display: flex; flex-direction: column; gap: 8px; }
+.deck-seg { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; height: 30px; background: var(--soft); padding: 2px; gap: 2px; }
+.deck-seg .btn { border: 0; border-radius: 6px; height: 24px; padding: 0 6px; background: transparent; color: var(--text2); font-size: 12.5px; }
+.deck-seg .btn + .btn { border-left: 0; }
+.deck-seg .btn.on { background: var(--nav-selected); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.deck-chips { display: grid; gap: 5px; }
+.deck-chips-zh { grid-template-columns: repeat(3, 1fr); }
+.deck-chips-code { grid-template-columns: repeat(3, 1fr); }
+.deck-chip { height: 26px; padding: 0 6px; font-size: 12px; border-radius: var(--radius-chip, 6px); }
+.deck-chip.on { background: var(--accent-soft); color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, transparent); font-weight: 600; }
+.deck-list { display: flex; flex-direction: column; gap: 3px; max-height: 200px; overflow-y: auto; }
+.deck-row { width: 100%; height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border: 1px solid transparent; border-radius: 8px; background: transparent; cursor: pointer; text-align: left; font-size: 13px; color: var(--text); transition: background .12s; }
 .deck-row:hover { background: var(--soft); }
-.deck-row.on { background: var(--sel); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
-.deck-row-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
-.deck-row-title { font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.deck-row-meta { flex-shrink: 0; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.deck-empty { font-size: 12px; color: var(--muted); padding: 4px 2px; line-height: 1.4; }
-.deck-foot { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--hair); }
-.deck-foot .btn { width: 100%; justify-content: center; }
+.deck-row.on { background: var(--sel); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.deck-row-chk { width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--accent-text); }
+.deck-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.deck-iso-tag { flex: none; font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--pill); color: var(--muted); }
+.deck-row-cnt { flex: none; font-size: 11.5px; color: var(--muted); }
+.deck-foot { display: flex; gap: 6px; padding-top: 8px; border-top: 1px solid var(--hair); }
+.deck-foot .btn { flex: 1; justify-content: center; }
 
 /* v3.0 Lexicon Manager & 4-Step Import Wizard */
 dialog.dlg.lex-dlg { max-width: 780px; }
 .lex-split { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 16px; margin-top: 12px; min-height: 360px; }
 .lex-sidebar { display: flex; flex-direction: column; gap: 6px; border-right: 1px solid var(--hair); padding-right: 12px; min-width: 0; }
 .lex-group-hdr { font-size: 11px; font-weight: 600; color: var(--muted); margin: 6px 0 2px; letter-spacing: 0.02em; }
+.lex-div { height: 1px; background: var(--hair); margin: 4px 0; }
 .lex-list { display: flex; flex-direction: column; gap: 3px; max-height: 240px; overflow-y: auto; }
-.lex-item { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border: 1px solid transparent; border-radius: 7px; background: transparent; cursor: pointer; text-align: left; font-size: 12.5px; }
+.lex-item { width: 100%; height: 34px; display: flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid transparent; border-radius: 7px; background: transparent; cursor: pointer; text-align: left; font-size: 12.5px; color: var(--text); }
 .lex-item:hover { background: var(--soft); }
 .lex-item.on { background: var(--sel); border-color: color-mix(in srgb, var(--accent) 45%, transparent); font-weight: 600; }
 .lex-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 .lex-detail { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.lex-preview { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 10px; border-radius: 8px; background: var(--soft); }
+.lex-preview-chip { font-size: 12px; padding: 2px 7px; border-radius: 6px; background: var(--card); border: 1px solid var(--hair); color: var(--text2); }
+.lex-inuse { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--ok); background: var(--ok-soft); padding: 2px 9px; border-radius: 999px; }
+.lex-tech { font-size: 11.5px; color: var(--muted); background: var(--soft); border-radius: 7px; padding: 6px 10px; }
+.lex-tech summary { cursor: pointer; font-weight: 500; }
 .lex-input { height: 30px; padding: 0 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--card); font-size: 13px; min-width: 0; flex: 1; }
-.lex-prov { padding: 6px 10px; border-radius: 7px; background: var(--soft); color: var(--text2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .lex-steps { display: flex; gap: 6px; margin: 10px 0 12px; flex-wrap: wrap; }
 .lex-step { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--soft); color: var(--muted); border: 1px solid var(--hair); }
 .lex-step.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }

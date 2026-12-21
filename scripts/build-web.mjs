@@ -153,12 +153,86 @@ const RAW_TEMPLATE_MODULES = new Set([
   'storage/backup_codec.js',
 ]);
 
+function compactCodeLine(line) {
+  let out = '';
+  let q = '';
+  let esc = false;
+  let tplDepth = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) {
+      out += ch;
+      if (esc) { esc = false; continue; }
+      if (ch === '\\') { esc = true; continue; }
+      if (ch === q) q = '';
+      continue;
+    }
+    if (ch === '`' || ch === "'" || ch === '"') {
+      if (ch === '`') return line;
+      q = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && line[i + 1] === '/') break;
+    if (ch === '/') return line;
+    if (ch === ' ' || ch === '\t') {
+      let j = i + 1;
+      while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j++;
+      const prev = out[out.length - 1] || '';
+      const next = line[j] || '';
+      if (!prev || !next) { i = j - 1; continue; }
+      const noSpaceAround = '{}()[];,';
+      if (noSpaceAround.includes(prev) || noSpaceAround.includes(next)) {
+        i = j - 1;
+        continue;
+      }
+      if ((prev === '=' || prev === ':' || prev === '?') && next !== '=') {
+        i = j - 1;
+        continue;
+      }
+      if ((next === '=' || next === ':' || next === '?') && prev !== '=' && prev !== '!' && prev !== '<' && prev !== '>') {
+        i = j - 1;
+        continue;
+      }
+      out += ' ';
+      i = j - 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out.trim();
+}
+
 function compactJsLines(code) {
-  return code
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith('//'))
-    .join('\n');
+  const out = [];
+  let inBlock = false;
+  for (const raw of code.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (inBlock) {
+      const end = line.indexOf('*/');
+      if (end >= 0) {
+        inBlock = false;
+        const rest = line.slice(end + 2).trim();
+        if (rest && !rest.startsWith('//')) out.push(compactCodeLine(rest));
+      }
+      continue;
+    }
+    if (line.startsWith('//')) continue;
+    if (line.startsWith('/*')) {
+      const end = line.indexOf('*/', 2);
+      if (end >= 0) {
+        const rest = line.slice(end + 2).trim();
+        if (rest && !rest.startsWith('//')) out.push(compactCodeLine(rest));
+      } else {
+        inBlock = true;
+      }
+      continue;
+    }
+    const c = compactCodeLine(line);
+    if (c) out.push(c);
+  }
+  return out.join('\n');
 }
 
 function buildBundleJs() {
@@ -244,7 +318,8 @@ function minifyCss(css) {
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\r\n/g, '\n')
     .replace(/[ \t]+/g, ' ')
-    .replace(/\s*([{};])\s*/g, '$1')
+    .replace(/\s*([{};,])\s*/g, '$1')
+    .replace(/:\s+/g, ':')
     .replace(/;\}/g, '}')
     .replace(/\n+/g, '')
     .trim();

@@ -1,4 +1,4 @@
-import { buildAnsiRows, fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
+import { buildAnsiRows, fingerInfoOf, unshift, visibleChar } from '../core/keyboard_layout.js';
 import { isShuangpinSchemeId } from '../core/canonical_v3.js';
 import { keyToFinals, keyToInitials, schemeUsesSemicolon } from '../core/pinyin_tables.js';
 import { getLang, t } from '../i18n/index.js';
@@ -65,6 +65,12 @@ export class KeyboardWidget {
     this.defaultHintLevel = 0;
     this.revealTimer = null;
     this.revealedNextKey = null;
+    this.codeShiftGuide = true;
+    this.shiftL = null;
+    this.shiftR = null;
+    this.enterEl = null;
+    this.lastShiftEl = null;
+    this.lastShiftedKeyEl = null;
 
     this._onKeyDown = (ev) => {
       if (ev.key === 'Alt' && this.shuangpinScheme) {
@@ -153,6 +159,11 @@ export class KeyboardWidget {
     this.flashTimers.clear();
     this.lastNextEl = null;
     this.lastHint = null;
+    this.shiftL = null;
+    this.shiftR = null;
+    this.enterEl = null;
+    this.lastShiftEl = null;
+    this.lastShiftedKeyEl = null;
     const rows = buildAnsiRows(layoutId, this.platform);
     const frag = document.createDocumentFragment();
 
@@ -166,6 +177,13 @@ export class KeyboardWidget {
         if (spec.home) keyEl.classList.add('home');
         keyEl.style.flexGrow = String(spec.w || 1);
         keyEl.textContent = spec.label === ' ' ? '' : spec.label;
+        const spLbl = String(spec.label || '').toLowerCase();
+        if (spec.special && spLbl === 'shift') {
+          if (!this.shiftL) { this.shiftL = keyEl; keyEl.dataset.shiftSide = 'L'; }
+          else { this.shiftR = keyEl; keyEl.dataset.shiftSide = 'R'; }
+        } else if (spec.special && (spLbl === 'return' || spLbl === 'enter')) {
+          this.enterEl = keyEl;
+        }
         if (spec.key) {
           keyEl.dataset.key = spec.key;
           this.keyEls.set(spec.key, keyEl);
@@ -329,25 +347,51 @@ export class KeyboardWidget {
     }
   }
 
+  setCodeShiftGuide(enabled) {
+    this.codeShiftGuide = enabled !== false;
+    this.lastHint = null;
+  }
+
+  _restoreShiftedKey() {
+    if (this.lastShiftEl) {
+      this.lastShiftEl.classList.remove('shift-guide');
+      this.lastShiftEl = null;
+    }
+    if (this.lastShiftedKeyEl) {
+      const el = this.lastShiftedKeyEl;
+      const k = el.dataset.key;
+      const spec = this.keySpecs.get(k);
+      el.classList.remove('shifted-next');
+      if (!this.shuangpinScheme) {
+        el.replaceChildren();
+        el.textContent = !spec || spec.label === ' ' ? '' : spec.label;
+      }
+      this.lastShiftedKeyEl = null;
+    }
+  }
+
   highlightNext(ch) {
-    const hint = getLang() + ':' + ch + ':' + (this.shuangpinScheme || '');
+    const hint = `${getLang()}:${ch}:${this.shuangpinScheme || ''}:${this.codeShiftGuide ? 1 : 0}`;
     if (this.lastHint === hint) return;
     this.lastHint = hint;
     this._clearRevealTimer();
+    this._restoreShiftedKey();
 
-    const lower = ch?.toLowerCase();
-    const el = this.keyEls.get(lower);
+    const isEnter = ch === '\n';
+    const phys = isEnter ? '\n' : (ch ? unshift(ch) : '');
+    const needsShift = Boolean(ch && !isEnter && phys !== ch);
+    const el = isEnter ? this.enterEl : this.keyEls.get(phys);
     if (el !== this.lastNextEl) {
       this.lastNextEl?.classList.remove('next');
       el?.classList.add('next');
       this.lastNextEl = el;
     }
 
-    if (el && this.shuangpinScheme && isShuangpinKey(lower, schemeUsesSemicolon(this.shuangpinScheme))) {
-      const lvl = resolveKeyHintLevel(this.masteryMap, lower, this.defaultHintLevel);
+    if (el && this.shuangpinScheme && isShuangpinKey(phys, schemeUsesSemicolon(this.shuangpinScheme))) {
+      const lvl = resolveKeyHintLevel(this.masteryMap, phys, this.defaultHintLevel);
       const delay = SP_DELAY_MS[lvl];
       if (delay > 0 && Number.isFinite(delay)) {
-        this.revealedNextKey = lower;
+        this.revealedNextKey = phys;
         this.revealTimer = setTimeout(() => {
           this.revealTimer = null;
           el.classList.remove('sp-hint-hidden');
@@ -360,9 +404,32 @@ export class KeyboardWidget {
       return;
     }
 
-    const info = fingerInfoOf(lower, this.layoutId);
-    const keyLabel = visibleChar(ch, getLang());
-    if (info) {
+    const info = isEnter ? { hand: 'right', finger: 'rp' } : fingerInfoOf(phys, this.layoutId);
+    if (needsShift && this.codeShiftGuide && el && !this.shuangpinScheme) {
+      el.classList.add('shifted-next');
+      const main = document.createElement('span');
+      main.className = 'key-sh-main';
+      main.textContent = ch;
+      const base = document.createElement('span');
+      base.className = 'key-sh-base';
+      base.textContent = phys.toUpperCase();
+      el.replaceChildren(main, base);
+      this.lastShiftedKeyEl = el;
+      const oppShift = info?.hand === 'left' ? this.shiftR : this.shiftL;
+      if (oppShift) {
+        oppShift.classList.add('shift-guide');
+        this.lastShiftEl = oppShift;
+      }
+    }
+
+    const keyLabel = isEnter ? '↵' : visibleChar(ch, getLang());
+    if (info && needsShift && this.codeShiftGuide) {
+      const oppLeft = info.hand !== 'left';
+      this.fingerHintEl.textContent = t(oppLeft ? 'kbd.next_shift_l' : 'kbd.next_shift_r', {
+        ch: keyLabel,
+        finger: t(`finger.${info.finger}`),
+      });
+    } else if (info) {
       this.fingerHintEl.textContent = t('kbd.next_key', {
         key: keyLabel,
         finger: t(`finger.${info.finger}`),
@@ -375,8 +442,8 @@ export class KeyboardWidget {
   flashKey(ch, ok) {
     this.hideTip?.();
     if (!ch) return;
-    const key = ch === '\b' ? '\b' : ch.toLowerCase();
-    const el = this.keyEls.get(key);
+    const key = ch === '\b' ? '\b' : (ch === '\n' ? '\n' : unshift(ch));
+    const el = key === '\n' ? this.enterEl : this.keyEls.get(key);
     if (!el) return;
     const cls = ok ? 'flash-ok' : 'flash-err';
     el.classList.remove('flash-ok', 'flash-err');

@@ -139,6 +139,7 @@ class MainWindow : public QMainWindow {
   FocusUndo bigramUndo_;
   std::vector<core::SessionRecord> sessions_;
   std::vector<core::WordBankRecord> wordBanks_;
+  bool wordBanksDirtySinceBackup_ = false;
   std::vector<core::SessionRecord> pendingUnsaved_;
   std::unordered_set<std::string> exportedPendingIds_;
   QPointer<DataDialog> activeDataDialog_;

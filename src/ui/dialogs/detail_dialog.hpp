@@ -86,7 +86,10 @@ class DetailDialog : public QDialog {
   FocusMap globalFocus_;
   std::optional<V3Context> v3Ctx_;
 
-  QLabel* titleLabel_ = nullptr;
+  QLabel* keyBadgeLabel_ = nullptr;
+  QLabel* titleTextLabel_ = nullptr;
+  QLabel* metaLabel_ = nullptr;
+  QLabel* stateBadgeLabel_ = nullptr;
   QLabel* summaryLabel_ = nullptr;
   QLabel* evictionNotice_ = nullptr;
   QTimer* evictionTimer_ = nullptr;

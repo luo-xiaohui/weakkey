@@ -422,9 +422,9 @@ export function prepareCodeText(text,autoSkipIndent=false) {
   }
   return p;
 }
-export function prepareText(words,schemeId='none') {
+export function prepareText(words,schemeId='none',autoSkipIndent=false) {
   if(!Array.isArray(words)) words=[];
-  if(isValidTrackScheme('code',schemeId)) return prepareCodeText(words.map(w=>w?.word??'').join('\n'));
+  if(isValidTrackScheme('code',schemeId)) return prepareCodeText(words.map(w=>w?.word??'').join('\n'),autoSkipIndent);
   const p={displayText:'',targetKeys:'',units:[],keyToUnit:[],unitToWord:[],skippedWords:0};
   let i=0;
   for(const row of words) {
@@ -460,7 +460,7 @@ function focusMask(track,prepared,focus) {
   }
   return {highlightMask,limitedCoverage:found.size<focus.length};
 }
-export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',focus,states={},drillWords=[]}={}) {
+export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',focus,states={},drillWords=[],autoSkipIndent=false}={}) {
   const track=isTrack(scope.track)?scope.track:'en',layout=scope.layout??'qwerty';
   const schemeId=isValidTrackScheme(track,scope.schemeId)?scope.schemeId:defaultSchemeForTrack(track);
   let warning=scope.schemeId&&scope.schemeId!==schemeId?'default_scheme':'',skippedWords=0;
@@ -556,7 +556,7 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
   if(code&&focus.length&&count<=48) draw(count,'t',3);
   else if(mode==='test') draw(count,'p',1);
   else {draw(p,'p',1);draw(p+e,'e',2);draw(count,'t',3);}
-  const prepared=prepareText(chosen,schemeId);
+  const prepared=prepareText(chosen,schemeId,autoSkipIndent);
   return {prepared,...prepared,...focusMask(track,prepared,focus),manual,warning,skippedWords,text:prepared.targetKeys,parts,probePlan,focus,layout,mode,track,schemeId,
     drillWords,drill:!!drill.length,seed:seed>>>0,policyVersion:3,probeVersion:3,
     source:bank?.sandbox||scope.partitionId?'sandbox':bank?'installed':'builtin',bankId:bank?.id,

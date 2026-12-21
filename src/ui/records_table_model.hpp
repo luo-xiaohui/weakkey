@@ -25,6 +25,7 @@ class RecordsTableModel final : public QAbstractTableModel {
   enum class Tag { None, Drill, Calibration, Manual, Custom };
   struct Row {
     QString id;
+    std::string track;
     core::Mode mode;
     int64_t startedAt;
     QString focus;

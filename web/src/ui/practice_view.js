@@ -471,6 +471,8 @@ export class PracticeView {
     const isBigram = rec.mode === 'bigram';
     const highlightFocus = Boolean(settings.highlightFocus && focusSet.size);
 
+    const isCode = rec.track === 'code';
+    canvas.classList?.toggle('code-mode', isCode);
     const isRuby = Boolean(
       rec.track && capabilities(rec.track).usesRuby && Array.isArray(rec.units) && rec.units.length > 0 && rec.displayText
     );
@@ -577,15 +579,19 @@ export class PracticeView {
       const word = this.words.at(-1);
       this.wordAt.push(word);
       const span = document.createElement('span');
-      span.className = 'ch';
-      span.textContent = ch === ' ' ? '\u00a0' : ch;
+      span.className = ch === '\n' ? 'ch nl' : 'ch';
+      span.textContent = ch === ' ' ? '\u00a0' : ch === '\n' ? '↵' : ch;
+      const genMask = this.engine.generated?.highlightMask;
+      const isFocused = isCode && highlightFocus && Array.isArray(genMask) ? Boolean(genMask[i]) : focusMask[i];
 
-      if (focusMask[i]) {
+      if (isFocused) {
         span.classList.add('focus');
-        if (i > 0 && focusMask[i - 1] && text[i - 1] !== ' ') {
+        const prevF = isCode && Array.isArray(genMask) ? Boolean(genMask[i - 1]) : focusMask[i - 1];
+        const nextF = isCode && Array.isArray(genMask) ? Boolean(genMask[i + 1]) : focusMask[i + 1];
+        if (i > 0 && prevF && text[i - 1] !== ' ' && text[i - 1] !== '\n') {
           span.classList.add('focus-join-l');
         }
-        if (i + 1 < text.length && focusMask[i + 1] && text[i + 1] !== ' ') {
+        if (i + 1 < text.length && nextF && text[i + 1] !== ' ' && text[i + 1] !== '\n') {
           span.classList.add('focus-join-r');
         }
       }
@@ -711,14 +717,17 @@ export class PracticeView {
     };
     const sec = m.remainingSec ?? 60;
     const rec = this.engine.record;
-    const isZh = Boolean(rec && rec.track && capabilities(rec.track).speedUnit!=='Wpm' && Array.isArray(rec.units) && rec.units.length > 0);
+    const speedUnit = m.speedUnit || (rec?.track ? capabilities(rec.track).speedUnit : 'Wpm');
     show('time', rec.mode === 'test' ? sec + 's' : null, sec <= 10 ? 'warn' : '');
-    if (isZh) {
-      const cpm=m.speed;
-      show('wpm', cpm.toFixed(0));
+    const guarded = m.elapsedMs < 300;
+    if (speedUnit === 'CpmHanzi') {
+      show('wpm', (guarded ? 0 : m.speed).toFixed(0));
       setText(this.metricSlots.get('wpm').label, t('metric.cpm'));
+    } else if (speedUnit === 'CpmChars') {
+      show('wpm', (guarded ? 0 : m.speed).toFixed(0));
+      setText(this.metricSlots.get('wpm').label, t('metric.cpm_chars'));
     } else {
-      show('wpm', m.wpm.toFixed(0));
+      show('wpm', (guarded ? 0 : m.wpm).toFixed(0));
     }
     show('acc', (m.acc * 100).toFixed(1) + '%');
     show('streak', String(m.streak));
@@ -803,10 +812,15 @@ export class PracticeView {
       kpis.appendChild(card);
     };
 
-    const isZh = Boolean(record.track && capabilities(record.track).speedUnit!=='Wpm' && Array.isArray(record.units) && record.units.length > 0);
+    const cap = capabilities(record.track || 'en');
+    const isZh = Boolean(cap.isChinese && Array.isArray(record.units) && record.units.length > 0);
+    const isCode = Boolean(cap.isCode);
     if (isZh) {
-      const cpm=summary.speed,kpc=summary.keysPerUnit;
+      const cpm = summary.speed || 0;
+      const kpc = summary.keysPerUnit || 0;
       addKpi(t('metric.cpm'), cpm.toFixed(1), `${kpc.toFixed(2)} ${t('metric.kpc')}`);
+    } else if (isCode) {
+      addKpi(t('metric.cpm_chars'), (summary.speed || 0).toFixed(1));
     } else {
       addKpi(t('metric.wpm'), summary.wpm.toFixed(1));
     }
@@ -816,8 +830,43 @@ export class PracticeView {
       accPass ? t('result.acc_pass') : t('result.acc_miss', { t: settings.targetAcc }),
       accPass ? 'ok' : 'no'
     );
-    addKpi(t('metric.hesitations'), String(summary.hesitations));
-    addKpi(t('metric.errors'), String(summary.errors));
+    if (isCode) {
+      let symN = 0, symOk = 0, shiftN = 0, slowSym = '', slowLat = 0;
+      for (const ev of record.events || []) {
+        if (!ev.ft || ev.bs) continue;
+        const ch = record.text?.[ev.p] || ev.t || '';
+        if (ch > ' ' && ch <= '~' && !/[a-z]/i.test(ch)) {
+          symN++;
+          if (ev.ok) { symOk++; if (ev.lat > slowLat) { slowLat = ev.lat; slowSym = ch; } }
+        }
+        if (ev.sh === 'L' || ev.sh === 'R') shiftN++;
+      }
+      const sameSh = summary.codeErrors?.same_hand_shift || 0;
+      addKpi(t('result.code_sym_acc'), symN ? `${((symOk / symN) * 100).toFixed(1)}%` : '—', slowSym ? `${t('result.code_slowest')} ${slowSym}` : '');
+      addKpi(t('result.code_same_hand'), shiftN ? `${Math.round((sameSh / shiftN) * 100)}%` : '0%', `${sameSh}/${shiftN}`);
+    } else if (isZh) {
+      let slowSyl = '', slowLat = 0;
+      const sylMap = new Map();
+      for (const ev of record.events || []) {
+        if (!ev.ft || ev.bs || !ev.ok || !(ev.lat > 0)) continue;
+        const u = (record.units || []).find((v) => v.start <= ev.p && ev.p < (v.start + v.length || v.end));
+        if (u?.syllable) {
+          const cur = sylMap.get(u.syllable) || { s: 0, n: 0 };
+          cur.s += ev.lat; cur.n++;
+          sylMap.set(u.syllable, cur);
+        }
+      }
+      for (const [sy, v] of sylMap.entries()) {
+        const avg = v.s / v.n;
+        if (avg > slowLat) { slowLat = avg; slowSyl = sy; }
+      }
+      const phCnt = Object.values(record.phoneticConfusions || {}).reduce((a, g) => a + (typeof g === 'number' ? g : Object.values(g || {}).reduce((x, y) => x + y, 0)), 0);
+      addKpi(t('result.zh_slowest_syl'), slowSyl || '—', slowLat ? `${Math.round(slowLat)} ms` : '');
+      addKpi(t('result.zh_phonetic'), String(phCnt));
+    } else {
+      addKpi(t('metric.hesitations'), String(summary.hesitations));
+      addKpi(t('metric.errors'), String(summary.errors));
+    }
     body.appendChild(kpis);
 
     // 2. Single-line secondary metrics note

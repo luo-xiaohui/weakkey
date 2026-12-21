@@ -308,6 +308,22 @@ export class IdbRepo {
     return true;
   }
 
+  async clearSessions() {
+    this.pendingQueue.clear();
+    this._notifyPending();
+    const db = await this.open();
+    if (!db) return false;
+    await new Promise((resolve, reject) => {
+      const stores = [STORE_NAME, 'derived_cache'];
+      const tx = db.transaction(stores, 'readwrite');
+      for (const name of stores) tx.objectStore(name).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Clear sessions failed'));
+      tx.onabort = () => reject(tx.error || new Error('Clear sessions aborted'));
+    });
+    return true;
+  }
+
   async clearAll() {
     this.pendingQueue.clear();
     this._notifyPending();

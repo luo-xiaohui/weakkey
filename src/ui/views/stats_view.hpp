@@ -267,6 +267,7 @@ class StatsView : public QWidget {
   QFrame* spTransferCard_ = nullptr;
   QLabel* spTransferTitle_ = nullptr;
   QLabel* spTransferBody_ = nullptr;
+  QFrame* errorKindsCard_ = nullptr;
   QLabel* errorKindsTitle_ = nullptr;
   QLabel* errorKindsNote_ = nullptr;
   QGridLayout* errorKindsGrid_ = nullptr;

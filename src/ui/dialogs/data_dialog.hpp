@@ -25,15 +25,18 @@ class DataDialog : public QDialog {
   // Runs an import through the owner (ImportService on the active repository). Returns success
   // and a user-facing message.
   using Importer = std::function<bool(const QString& path, QString* message)>;
+  using ClearDataHandler = std::function<bool(QString* message)>;
 
   // dbPath: database file, or empty for an in-memory session (the path is then never shown).
   DataDialog(const core::AppSettings& settings, const QString& dbPath, QWidget* parent = nullptr);
   void setImporter(Importer importer) { importer_ = std::move(importer); }
+  void setClearDataHandler(ClearDataHandler handler) { clearDataHandler_ = std::move(handler); }
   void refreshSessions(const std::vector<core::SessionRecord>& sessions,
                        const std::unordered_map<std::string, core::SessionSummary>& summaries,
                        const core::AggregateStats& agg, const core::ImpactModel& impact,
                        std::unordered_set<std::string> unbackedPendingIds,
-                       storage::BackupExtras extras = {});
+                       storage::BackupExtras extras = {},
+                       bool wordBanksDirty = false);
 
  signals:
   void backupExported(int64_t backupTs, const std::unordered_set<std::string>& pendingIds);
@@ -54,6 +57,7 @@ class DataDialog : public QDialog {
   void refreshV2CompatPreview();
   void onExportSummary();
   void onExportCsv();
+  void onClearLocalData();
 
   core::AppSettings settings_;
   std::vector<core::SessionRecord> sessions_;
@@ -62,9 +66,11 @@ class DataDialog : public QDialog {
   core::AggregateStats agg_;
   core::ImpactModel impact_;
   storage::BackupExtras extras_;
+  bool wordBanksDirty_ = false;
   QString dbPath_;
   QString exportPath_;
   Importer importer_;
+  ClearDataHandler clearDataHandler_;
   std::function<QString()> statusText_;
 
   QLabel* infoLabel_ = nullptr;
@@ -73,12 +79,14 @@ class DataDialog : public QDialog {
   QPushButton* exportSummaryBtn_ = nullptr;
   QPushButton* exportBackupBtn_ = nullptr;
   QPushButton* exportV2BackupBtn_ = nullptr;
+  QLabel* exportV2HintLabel_ = nullptr;
   QFrame* v2ConfirmBar_ = nullptr;
   QLabel* v2PreviewLabel_ = nullptr;
   QPushButton* v2ConfirmExportBtn_ = nullptr;
   QPushButton* v2CancelBtn_ = nullptr;
   QPushButton* revealExportBtn_ = nullptr;
   QPushButton* importBackupBtn_ = nullptr;
+  QPushButton* clearDataBtn_ = nullptr;
   QPushButton* closeBtn_ = nullptr;
   QLabel* titleLabel_ = nullptr;
   QLabel* analysisTitle_ = nullptr;

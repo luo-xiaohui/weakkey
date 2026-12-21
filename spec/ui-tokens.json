@@ -23,7 +23,7 @@
     "rubyHanziFontPx": 24,
     "rubyInnerGap": 4,
     "rubyWordGap": 14,
-    "rubyWrongCorridor": 14,
+    "rubyWrongCorridor": 16,
     "deckCapsuleMinWidth": 124,
     "deckCapsuleMaxWidth": 210,
     "deckPopoverWidth": 340,

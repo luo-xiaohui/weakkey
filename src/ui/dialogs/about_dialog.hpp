@@ -32,7 +32,10 @@ class AboutDialog : public QDialog {
   QLabel* versionLabel_ = nullptr;
   QLabel* taglineLabel_ = nullptr;
   QLabel* linksLabel_ = nullptr;
+  QWidget* dataRowWidget_ = nullptr;
   QLabel* dataLabel_ = nullptr;
+  QPushButton* copyPathBtn_ = nullptr;
+  QPushButton* revealPathBtn_ = nullptr;
   QLabel* creditsLabel_ = nullptr;
   QPushButton* aboutQtBtn_ = nullptr;
   QPushButton* closeBtn_ = nullptr;

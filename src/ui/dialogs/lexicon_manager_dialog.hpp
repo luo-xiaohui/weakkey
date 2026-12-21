@@ -5,6 +5,7 @@
 #include <QDialog>
 #include <QString>
 #include <array>
+#include <functional>
 #include <vector>
 
 class QAbstractButton;
@@ -24,11 +25,16 @@ class LexiconManagerDialog : public QDialog {
   Q_OBJECT
 
  public:
+  using SaveHandler = std::function<bool(const core::WordBankRecord&, QString* errorOut)>;
+  using DeleteHandler = std::function<bool(const QString& bankId, QString* errorOut)>;
+  using ImportHandler = std::function<bool(const core::WordBankRecord&, bool practiceNow, QString* errorOut)>;
+
   explicit LexiconManagerDialog(QWidget* parent = nullptr);
 
   void setWordBanks(const std::vector<core::WordBankRecord>& customBanks,
                     const QString& activeBankId);
   void selectBankById(const QString& bankId);
+  void setPersistenceHandlers(SaveHandler onSave, DeleteHandler onDelete, ImportHandler onImport);
 
  signals:
   void activeBankChanged(const QString& bankId);
@@ -64,6 +70,9 @@ class LexiconManagerDialog : public QDialog {
   bool updatingUi_ = false;
   bool lastStatusOk_ = true;
   bool detailsExpanded_ = false;
+  SaveHandler saveHandler_;
+  DeleteHandler deleteHandler_;
+  ImportHandler importHandler_;
 
   // Left pane
   QListWidget* bankList_ = nullptr;

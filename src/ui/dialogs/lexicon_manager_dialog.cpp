@@ -658,6 +658,14 @@ void LexiconManagerDialog::selectBankById(const QString& bankId) {
   }
 }
 
+void LexiconManagerDialog::setPersistenceHandlers(SaveHandler onSave,
+                                                  DeleteHandler onDelete,
+                                                  ImportHandler onImport) {
+  saveHandler_ = std::move(onSave);
+  deleteHandler_ = std::move(onDelete);
+  importHandler_ = std::move(onImport);
+}
+
 void LexiconManagerDialog::rebuildList() {
   updatingUi_ = true;
   bankList_->clear();
@@ -790,16 +798,25 @@ void LexiconManagerDialog::refreshDetailPane() {
   }
 
   const int shrinkPct = static_cast<int>(std::lround(eff.provenance.shrinkagePct));
-  detailsToggleBtn_->setText(detailsExpanded_ ? L("Hide Details", "收起详细信息")
-                                              : L("Details", "详细信息"));
-  detailsBodyLabel_->setText(
-      L("Revision: %1  ·  ID: %2\nProvenance: %3 · %4 tokens · blend %5%",
-        "版本：%1  ·  标识：%2\n频度溯源：%3 · %4 词次 · 词库占比 %5%")
-          .arg(bank->revision)
-          .arg(QString::fromStdString(bank->id), QString::fromStdString(eff.provenance.sourceName),
-               groupedNumber(eff.provenance.tokenCount))
-          .arg(shrinkPct));
-  detailsBodyLabel_->setVisible(detailsExpanded_);
+  QStringList detailLines;
+  if (bank->revision > 0 || !bank->id.empty()) {
+    detailLines.append(L("Revision: %1  ·  ID: %2", "版本：%1  ·  标识：%2")
+                           .arg(bank->revision)
+                           .arg(QString::fromStdString(bank->id)));
+  }
+  if (!eff.provenance.sourceName.empty() || eff.provenance.tokenCount > 0) {
+    detailLines.append(L("Provenance: %1 · %2 tokens · blend %3%",
+                         "频度溯源：%1 · %2 词次 · 词库占比 %3%")
+                           .arg(QString::fromStdString(eff.provenance.sourceName),
+                                groupedNumber(eff.provenance.tokenCount))
+                           .arg(shrinkPct));
+  }
+  const bool hasDetails = !detailLines.isEmpty();
+  detailsToggleBtn_->setVisible(hasDetails);
+  detailsToggleBtn_->setText(detailsExpanded_ ? L("▾ Details", "▾ 详细信息")
+                                              : L("▸ Details", "▸ 详细信息"));
+  detailsBodyLabel_->setText(detailLines.join(QStringLiteral("\n")));
+  detailsBodyLabel_->setVisible(hasDetails && detailsExpanded_);
 
   const bool alreadyActive = QString::fromStdString(bank->id) == activeBankId_;
   setCustomActiveBtn_->setVisible(!alreadyActive);
@@ -848,8 +865,22 @@ void LexiconManagerDialog::onRenameCustomBank() {
       QLineEdit::Normal, QString::fromStdString(bank->name), &ok);
   const QString trimmed = next.trimmed();
   if (!ok || trimmed.isEmpty() || trimmed.toStdString() == bank->name) return;
-  bank->name = trimmed.toStdString();
-  ++bank->revision;
+
+  core::WordBankRecord updated = *bank;
+  updated.name = trimmed.toStdString();
+  ++updated.revision;
+
+  if (saveHandler_) {
+    QString err;
+    if (!saveHandler_(updated, &err)) {
+      rebuildList();
+      showStatusMessage(false, L("Couldn't rename lexicon: %1", "重命名词库失败：%1")
+                                   .arg(err.isEmpty() ? L("Storage error", "存储写入失败") : err));
+      return;
+    }
+  }
+
+  *bank = updated;
   emit bankUpdated(*bank);
   rebuildList();
   showStatusMessage(true, L("Lexicon renamed.", "已重命名词库。"));
@@ -868,6 +899,17 @@ void LexiconManagerDialog::onDeleteCustomBank() {
 
   const QString deletedId = QString::fromStdString(bank->id);
   const bool wasZh = (bank->lang == "zh");
+
+  if (deleteHandler_) {
+    QString err;
+    if (!deleteHandler_(deletedId, &err)) {
+      rebuildList();
+      showStatusMessage(false, L("Couldn't delete lexicon: %1", "删除词库失败：%1")
+                                   .arg(err.isEmpty() ? L("Storage error", "存储写入失败") : err));
+      return;
+    }
+  }
+
   customBanks_.erase(
       std::remove_if(customBanks_.begin(), customBanks_.end(),
                      [&](const core::WordBankRecord& b) { return b.id == deletedId.toStdString(); }),
@@ -885,8 +927,22 @@ void LexiconManagerDialog::onCustomFreqModeClicked(const std::string& mode) {
   if (updatingUi_) return;
   auto* bank = selectedCustomBank();
   if (!bank || bank->freqMode == mode) return;
-  bank->freqMode = mode;
-  ++bank->revision;
+
+  core::WordBankRecord updated = *bank;
+  updated.freqMode = mode;
+  ++updated.revision;
+
+  if (saveHandler_) {
+    QString err;
+    if (!saveHandler_(updated, &err)) {
+      refreshDetailPane();
+      showStatusMessage(false, L("Couldn't save lexicon settings: %1", "保存词库设置失败：%1")
+                                   .arg(err.isEmpty() ? L("Storage error", "存储写入失败") : err));
+      return;
+    }
+  }
+
+  *bank = updated;
   emit bankUpdated(*bank);
   refreshDetailPane();
 }
@@ -895,8 +951,22 @@ void LexiconManagerDialog::onCustomSandboxToggled(bool checked) {
   if (updatingUi_) return;
   auto* bank = selectedCustomBank();
   if (!bank || bank->sandbox == checked) return;
-  bank->sandbox = checked;
-  ++bank->revision;
+
+  core::WordBankRecord updated = *bank;
+  updated.sandbox = checked;
+  ++updated.revision;
+
+  if (saveHandler_) {
+    QString err;
+    if (!saveHandler_(updated, &err)) {
+      refreshDetailPane();
+      showStatusMessage(false, L("Couldn't save lexicon settings: %1", "保存词库设置失败：%1")
+                                   .arg(err.isEmpty() ? L("Storage error", "存储写入失败") : err));
+      return;
+    }
+  }
+
+  *bank = updated;
   emit bankUpdated(*bank);
   rebuildList();
 }
@@ -937,6 +1007,15 @@ void LexiconManagerDialog::onOpenImportWizard() {
   if (wizard.exec() == QDialog::Accepted) {
     const auto imported = wizard.importedBank();
     if (!imported.id.empty()) {
+      if (importHandler_) {
+        QString err;
+        if (!importHandler_(imported, wizard.practiceImmediately(), &err)) {
+          rebuildList();
+          showStatusMessage(false, L("Couldn't import lexicon: %1", "导入词库失败：%1")
+                                       .arg(err.isEmpty() ? L("Storage error", "存储写入失败") : err));
+          return;
+        }
+      }
       bool replaced = false;
       for (auto& existing : customBanks_) {
         if (existing.id == imported.id) {

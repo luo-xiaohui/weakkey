@@ -8,8 +8,6 @@ import {
 } from '../storage/backup_codec.js';
 import { t } from '../i18n/index.js';
 
-const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-
 function triggerDownload(filename, content, mime) {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -22,361 +20,307 @@ function triggerDownload(filename, content, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function dateStamp() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export class DataDialog {
-  constructor(
-    dialogEl,
-    {
-      getSessions,
-      getSettings,
-      getSummaries,
-      getAggregate,
-      getImpact,
-      getAppVersion,
-      getBackupExtras,
-      getPendingCount,
-      onImportAtomic,
-      onBackupCompleted,
-      onClearAll,
-      isDemoMode,
-    }
-  ) {
+  constructor(dialogEl, callbacks) {
     this.el = dialogEl;
-    this.getSessions = getSessions;
-    this.getSettings = getSettings;
-    this.getSummaries = getSummaries;
-    this.getAggregate = getAggregate;
-    this.getImpact = getImpact;
-    this.getAppVersion = getAppVersion;
-    this.getBackupExtras = getBackupExtras || (() => ({}));
-    this.getPendingCount = getPendingCount || (() => 0);
-    this.onImportAtomic = onImportAtomic;
-    this.onBackupCompleted = onBackupCompleted;
-    this.onClearAll = onClearAll;
-    this.isDemoMode = isDemoMode;
-    this.clearArmed = false;
+    this.onImportAtomic = callbacks.onImportAtomic;
+    this.onClearSessions = callbacks.onClearSessions || callbacks.onClearAll;
+    this.onClearAll = callbacks.onClearAll;
+    this.onMarkBackedUp = callbacks.onMarkBackedUp;
+    this.onStartDemo = callbacks.onStartDemo;
+    this.onExitDemo = callbacks.onExitDemo;
+    this.getState = callbacks.getState;
+    this.armedMode = null; // null | 'sessions' | 'all'
+    this.statusMsg = '';
+    this.statusError = false;
     this.v2PreviewOpen = false;
-    this.reportText = '';
-    this.reportError = false;
+  }
+
+  get reportText() { return this.statusMsg; }
+  get reportError() { return this.statusError; }
+
+  async _handleFile(file) {
+    const { demoMode } = this.getState();
+    if (!file || demoMode) return;
+    try {
+      const parsed = parseBackupJson(await file.text());
+      if (!parsed.ok) {
+        this.statusMsg = t(`data.err.${parsed.errorCode}`) || parsed.errorMessage;
+        this.statusError = true;
+        this.render();
+        return;
+      }
+      const res = await this.onImportAtomic(parsed.sessions, parsed.preferences, {
+        wordBanks: parsed.wordBanks || [],
+        extensions: parsed.extensions || {},
+        clockWatermarks: parsed.clockWatermarks || {},
+      });
+      const added = Array.isArray(res?.inserted) ? res.inserted.length : (res?.added || 0);
+      const dup = res?.skippedDuplicate || 0;
+      const banksImported = res?.banksAdded ?? (parsed.wordBanks || []).length;
+      if (added === 0 && banksImported > 0) {
+        this.statusMsg = t('data.import_decks', { banks: banksImported });
+      } else if (banksImported > 0) {
+        this.statusMsg = t('data.import_ok_decks', {
+          added, banks: banksImported, dup, inv: parsed.invalidSkipped || 0,
+        });
+      } else if (added === 0 && dup > 0) {
+        this.statusMsg = t('data.import_none', { dup });
+      } else {
+        this.statusMsg = t('data.import_ok', {
+          added, dup, inv: parsed.invalidSkipped || 0,
+        });
+      }
+      this.statusError = false;
+      this.render();
+    } catch (err) {
+      this.statusMsg = String(err?.message || err);
+      this.statusError = true;
+      this.render();
+    }
   }
 
   open() {
-    this.clearArmed = false;
+    this.armedMode = null;
+    this.statusMsg = '';
+    this.statusError = false;
     this.v2PreviewOpen = false;
-    this.reportText = '';
-    this.reportError = false;
-    this._render();
+    this.render();
     if (!this.el.open) this.el.showModal();
   }
 
-  _needsBackup() {
-    if (this.getPendingCount() > 0) return true;
-    const sessions = this.getSessions();
-    const settings = this.getSettings();
-    if (!sessions.length) return false;
-    const now = Date.now();
-    const latest = sessions[sessions.length - 1].startedAt || 0;
-    if (settings.backupTs) {
-      return latest > settings.backupTs && now - settings.backupTs >= SEVEN_DAYS_MS;
-    }
-    const earliest = sessions[0].startedAt || latest;
-    return now - earliest >= SEVEN_DAYS_MS;
-  }
+  close() { if (this.el.open) this.el.close(); }
 
-  async _handleFile(file) {
-    if (!file || this.isDemoMode()) return;
-    try {
-      const text = await file.text();
-      const parsed = parseBackupJson(text);
-      if (!parsed.ok) {
-        this.reportError = true;
-        this.reportText = parsed.errorMessage;
-        this._render();
-        return;
-      }
+  render() {
+    const {
+      sessions, summaries, agg, impact, settings, demoMode, version, extras, customDecks,
+    } = this.getState();
+    const deckList = Array.isArray(customDecks) ? customDecks : (extras?.wordBanks || []);
+    const sCount = sessions.length;
+    const dCount = deckList.length;
 
-      const res = await this.onImportAtomic(
-        parsed.sessions,
-        parsed.preferences,
-        {
-          wordBanks: parsed.wordBanks || [],
-          extensions: parsed.extensions || {},
-          clockWatermarks: parsed.clockWatermarks || {},
-        }
-      );
-      const inserted = res?.inserted || [];
-      const skippedDuplicate = res?.skippedDuplicate || 0;
-      const banksAdded = res?.banksAdded || 0;
-      const totalDup = skippedDuplicate + parsed.duplicatesInFile;
-      this.reportError = false;
-      if (inserted.length && banksAdded) {
-        this.reportText = t('data.import_ok_decks', {
-          added: inserted.length,
-          banks: banksAdded,
-          dup: totalDup,
-          inv: parsed.invalidSkipped,
-        });
-      } else if (inserted.length) {
-        this.reportText = t('data.import_ok', {
-          added: inserted.length,
-          dup: totalDup,
-          inv: parsed.invalidSkipped,
-        });
-      } else if (banksAdded) {
-        this.reportText = t('data.import_decks', { banks: banksAdded });
-      } else {
-        this.reportText = t('data.import_none', { dup: totalDup });
-      }
-      this._render();
-    } catch (err) {
-      this.reportError = true;
-      this.reportText = String(err && err.message ? err.message : err);
-      this._render();
-    }
-  }
-
-  _render() {
-    const sessions = this.getSessions();
-    const settings = this.getSettings();
-    const needsBackup = this._needsBackup();
-    const demo = this.isDemoMode();
-
-    this.el.replaceChildren();
-
-    const head = document.createElement('div');
-    head.className = 'row2';
-    head.style.justifyContent = 'space-between';
+    const frag = document.createDocumentFragment();
     const h2 = document.createElement('h2');
     h2.textContent = t('data.title');
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.className = 'btn btn-sm';
-    closeBtn.textContent = '×';
-    closeBtn.addEventListener('click', () => this.el.close());
-    head.appendChild(h2);
-    head.appendChild(closeBtn);
-    this.el.appendChild(head);
+    frag.appendChild(h2);
 
-    const desc = document.createElement('p');
-    desc.textContent = t('data.desc');
-    this.el.appendChild(desc);
+    const pInfo = document.createElement('p');
+    const lastBk = settings.backupTs ? new Date(settings.backupTs).toLocaleDateString() : t('data.never_backed_up');
+    pInfo.textContent = t('data.stored_count', { n: sCount, last: lastBk });
+    frag.appendChild(pInfo);
 
-    const statusLine = document.createElement('p');
-    statusLine.className = 'sub';
-    statusLine.textContent = settings.backupTs
-      ? t('data.last_backup', { time: new Date(settings.backupTs).toLocaleString() })
-      : t('data.never_backed_up');
-    this.el.appendChild(statusLine);
+    if (settings.backupDirty && dCount > 0) {
+      const dirty = document.createElement('p');
+      dirty.style.color = 'var(--accent-text)';
+      dirty.textContent = t('data.backup_dirty');
+      frag.appendChild(dirty);
+    }
 
-    // 1. Backup & Restore (first)
-    const hBackup = document.createElement('h4');
-    hBackup.textContent = t('data.section_backup');
-    this.el.appendChild(hBackup);
+    // Export section
+    const hExp = document.createElement('h4');
+    hExp.textContent = t('data.export');
+    frag.appendChild(hExp);
 
-    const backupRow = document.createElement('div');
-    backupRow.className = 'row2';
-
-    const backupExtras = this.getBackupExtras();
-    const hasBackupData = sessions.length > 0 || Boolean(backupExtras?.wordBanks?.length);
-
-    const btnBackup = document.createElement('button');
-    btnBackup.type = 'button';
-    btnBackup.className = `btn${needsBackup ? ' primary' : ''}`;
-    btnBackup.textContent = t('data.export_backup');
-    btnBackup.disabled = !hasBackupData;
-    btnBackup.addEventListener('click', () => {
-      const json = exportBackupJson(sessions, settings, this.getAppVersion(), this.getBackupExtras());
-      const dateStr = new Date().toISOString().slice(0, 10);
-      triggerDownload(`weakkey-backup-${dateStr}.json`, json, 'application/json');
-      if (!demo) this.onBackupCompleted(Date.now());
-      this.reportError = false;
-      this.reportText = t('data.backup_started');
-      this._render();
+    const expRow = document.createElement('div');
+    expRow.className = 'row2';
+    const bBackup = document.createElement('button');
+    bBackup.type = 'button';
+    bBackup.className = 'btn primary';
+    bBackup.textContent = t('data.export_backup');
+    bBackup.disabled = sCount === 0 && dCount === 0;
+    bBackup.addEventListener('click', () => {
+      const json = exportBackupJson(sessions, settings, version, extras);
+      triggerDownload(`weakkey-backup-${dateStamp()}.json`, json, 'application/json');
+      this.onMarkBackedUp();
+      this.statusMsg = t('data.export_started');
+      this.statusError = false;
+      this.render();
     });
-    backupRow.appendChild(btnBackup);
-    this.el.appendChild(backupRow);
 
-    // Secondary v2 compatible export entry + inline preflight confirmation bar
+    const bCsv = document.createElement('button');
+    bCsv.type = 'button';
+    bCsv.className = 'btn';
+    bCsv.textContent = t('data.export_csv');
+    bCsv.disabled = sCount === 0;
+    bCsv.addEventListener('click', () => {
+      triggerDownload(`weakkey-keystrokes-${dateStamp()}.csv`, exportKeystrokesCsv(sessions), 'text/csv;charset=utf-8');
+      this.statusMsg = t('data.export_started');
+      this.statusError = false;
+      this.render();
+    });
+
+    const bSummary = document.createElement('button');
+    bSummary.type = 'button';
+    bSummary.className = 'btn';
+    bSummary.textContent = t('data.export_summary');
+    bSummary.disabled = sCount === 0;
+    bSummary.addEventListener('click', () => {
+      triggerDownload(`weakkey-summary-${dateStamp()}.json`, exportSummaryJson(settings, sessions, summaries, agg, impact, version), 'application/json');
+      this.statusMsg = t('data.export_started');
+      this.statusError = false;
+      this.render();
+    });
+    expRow.append(bBackup, bCsv, bSummary);
+    frag.appendChild(expRow);
+
+    // Secondary v2 compat export
     const v2Wrap = document.createElement('div');
     v2Wrap.className = 'v2-compat-wrap';
+    const bV2 = document.createElement('button');
+    bV2.type = 'button';
+    bV2.className = 'btn btn-sm v2-compat-trigger';
+    bV2.textContent = t('data.v2_compat_btn');
+    bV2.disabled = sCount === 0;
+    bV2.addEventListener('click', () => { this.v2PreviewOpen = !this.v2PreviewOpen; this.render(); });
+    v2Wrap.appendChild(bV2);
 
-    const btnV2 = document.createElement('button');
-    btnV2.type = 'button';
-    btnV2.className = 'btn btn-sm v2-compat-trigger';
-    btnV2.textContent = t('data.v2_compat_btn');
-    btnV2.disabled = !sessions.length;
-    btnV2.addEventListener('click', () => {
-      this.v2PreviewOpen = !this.v2PreviewOpen;
-      this._render();
-    });
-    v2Wrap.appendChild(btnV2);
-
-    if (this.v2PreviewOpen && sessions.length) {
-      const preview = previewV2CompatExport(sessions, this.getAppVersion());
-      const bar = document.createElement('div');
-      bar.className = 'v2-compat-preview';
-
-      const summary = document.createElement('div');
-      summary.textContent = preview.included > 0
+    if (this.v2PreviewOpen && sCount > 0) {
+      const pv = previewV2CompatExport(sessions);
+      const pvBox = document.createElement('div');
+      pvBox.className = 'v2-compat-preview';
+      const pvMsg = document.createElement('div');
+      pvMsg.textContent = pv.included > 0
         ? t('data.v2_compat_preview', {
-            inc: preview.included,
-            exc: preview.excluded,
-            zh: preview.excludedZh,
-            custom: preview.excludedCustom,
-            sandbox: preview.excludedSandbox,
-            other: preview.excludedOther,
-          })
+          inc: pv.included, exc: pv.excluded, zh: pv.excludedZh,
+          custom: pv.excludedCustom, sandbox: pv.excludedSandbox, other: pv.excludedOther,
+        })
         : t('data.v2_compat_none');
-      bar.appendChild(summary);
-
-      const actRow = document.createElement('div');
-      actRow.className = 'row2';
-
-      const btnConfirm = document.createElement('button');
-      btnConfirm.type = 'button';
-      btnConfirm.className = 'btn btn-sm primary';
-      btnConfirm.textContent = t('data.v2_compat_confirm');
-      btnConfirm.disabled = preview.included === 0;
-      btnConfirm.addEventListener('click', () => {
-        const res = encodeV2CompatBackup(sessions, this.getAppVersion());
-        const dateStr = new Date().toISOString().slice(0, 10);
-        triggerDownload(`weakkey-backup-v2compat-${dateStr}.json`, res.payload, 'application/json');
-        this.v2PreviewOpen = false;
-        this.reportError = false;
-        this.reportText = t('data.v2_compat_done');
-        this._render();
-      });
-
-      const btnCancel = document.createElement('button');
-      btnCancel.type = 'button';
-      btnCancel.className = 'btn btn-sm';
-      btnCancel.textContent = t('data.v2_compat_cancel');
-      btnCancel.addEventListener('click', () => {
-        this.v2PreviewOpen = false;
-        this._render();
-      });
-
-      actRow.appendChild(btnConfirm);
-      actRow.appendChild(btnCancel);
-      bar.appendChild(actRow);
-      v2Wrap.appendChild(bar);
+      pvBox.appendChild(pvMsg);
+      const pvBtns = document.createElement('div');
+      pvBtns.className = 'row2';
+      if (pv.included > 0) {
+        const bGo = document.createElement('button');
+        bGo.type = 'button';
+        bGo.className = 'btn btn-sm primary';
+        bGo.textContent = t('data.v2_compat_confirm');
+        bGo.addEventListener('click', () => {
+          const { payload } = encodeV2CompatBackup(sessions, settings);
+          triggerDownload(`weakkey-v2-compat-${dateStamp()}.json`, payload, 'application/json');
+          this.v2PreviewOpen = false;
+          this.statusMsg = t('data.v2_compat_done');
+          this.statusError = false;
+          this.render();
+        });
+        pvBtns.appendChild(bGo);
+      }
+      const bCancel = document.createElement('button');
+      bCancel.type = 'button';
+      bCancel.className = 'btn btn-sm';
+      bCancel.textContent = t('data.v2_compat_cancel');
+      bCancel.addEventListener('click', () => { this.v2PreviewOpen = false; this.render(); });
+      pvBtns.appendChild(bCancel);
+      pvBox.appendChild(pvBtns);
+      v2Wrap.appendChild(pvBox);
     }
-    this.el.appendChild(v2Wrap);
+    frag.appendChild(v2Wrap);
 
-    // Drag & drop import zone
+    // Import section
+    const hImp = document.createElement('h4');
+    hImp.textContent = t('data.import');
+    frag.appendChild(hImp);
+
+    const drop = document.createElement('div');
+    drop.className = `dropzone${demoMode ? ' disabled' : ''}`;
+    if (demoMode) drop.dataset.demoDisabled = 'true';
+    drop.textContent = demoMode ? t('data.demo_import_disabled') : t('data.import_drop');
     const fileInput = document.createElement('input');
     fileInput.type = 'file';
     fileInput.accept = '.json,application/json';
     fileInput.hidden = true;
-    fileInput.disabled = demo;
-    fileInput.addEventListener('change', () => {
-      if (!demo && fileInput.files && fileInput.files[0]) this._handleFile(fileInput.files[0]);
-      fileInput.value = '';
-    });
-
-    const drop = document.createElement('div');
-    drop.className = demo ? 'dropzone disabled' : 'dropzone';
-    drop.dataset.demoDisabled = demo ? 'true' : 'false';
-    drop.setAttribute('aria-disabled', demo ? 'true' : 'false');
-    drop.textContent = demo ? t('data.demo_import_disabled') : t('data.import_drop');
-    if (!demo) {
+    if (!demoMode) {
       drop.addEventListener('click', () => fileInput.click());
-      drop.addEventListener('dragover', (ev) => {
-        ev.preventDefault();
-        drop.classList.add('dragover');
-      });
-      drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
-      drop.addEventListener('drop', (ev) => {
-        ev.preventDefault();
-        drop.classList.remove('dragover');
-        const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
-        if (file) this._handleFile(file);
-      });
+      drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+      drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+      drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); this._handleFile(e.dataTransfer?.files?.[0]); });
+      fileInput.addEventListener('change', () => { this._handleFile(fileInput.files?.[0]); fileInput.value = ''; });
     }
-    this.el.appendChild(fileInput);
-    this.el.appendChild(drop);
+    frag.append(drop, fileInput);
 
-    if (this.reportText) {
-      const rep = document.createElement('div');
-      rep.className = this.reportError ? 'banner' : 'pending-bar';
-      rep.textContent = this.reportText;
-      this.el.appendChild(rep);
-    }
+    // Demo mode
+    const hDemo = document.createElement('h4');
+    hDemo.textContent = t('data.demo');
+    frag.appendChild(hDemo);
+    const demoBtn = document.createElement('button');
+    demoBtn.type = 'button';
+    demoBtn.className = 'btn';
+    demoBtn.textContent = demoMode ? t('demo.exit') : t('data.try_demo');
+    demoBtn.addEventListener('click', () => {
+      if (demoMode) this.onExitDemo(); else this.onStartDemo();
+      this.close();
+    });
+    frag.appendChild(demoBtn);
 
-    // 2. Analysis Exports (second)
-    const hExports = document.createElement('h4');
-    hExports.textContent = t('data.section_exports');
-    this.el.appendChild(hExports);
+    // Danger zone — split clear sessions vs reset all local data (P0-20 / P1-62)
+    const hDanger = document.createElement('h4');
+    hDanger.textContent = t('data.danger');
+    frag.appendChild(hDanger);
 
-    const expRow = document.createElement('div');
-    expRow.className = 'row2';
-
-    const btnCsv = document.createElement('button');
-    btnCsv.type = 'button';
-    btnCsv.className = 'btn';
-    btnCsv.textContent = t('data.export_csv');
-    btnCsv.disabled = !sessions.length;
-    btnCsv.addEventListener('click', () => {
-      const rawCsv = exportKeystrokesCsv(sessions);
-      const csv = rawCsv.startsWith('\uFEFF') ? rawCsv : '\uFEFF' + rawCsv;
-      const dateStr = new Date().toISOString().slice(0, 10);
-      triggerDownload(`weakkey-keystrokes-${dateStr}.csv`, csv, 'text/csv;charset=utf-8');
+    const dangerRow = document.createElement('div');
+    dangerRow.className = 'row2';
+    const bClearSess = document.createElement('button');
+    bClearSess.type = 'button';
+    bClearSess.className = `btn danger${this.armedMode === 'sessions' ? ' armed' : ''}`;
+    bClearSess.disabled = demoMode || sCount === 0;
+    bClearSess.textContent = this.armedMode === 'sessions'
+      ? t('data.clear_sessions_confirm', { sessions: sCount, decks: dCount })
+      : t('data.clear_sessions');
+    bClearSess.addEventListener('click', async () => {
+      if (this.armedMode !== 'sessions') { this.armedMode = 'sessions'; this.render(); return; }
+      await this.onClearSessions();
+      this.armedMode = null;
+      this.statusMsg = t('data.cleared');
+      this.statusError = false;
+      this.render();
     });
 
-    const btnSummary = document.createElement('button');
-    btnSummary.type = 'button';
-    btnSummary.className = 'btn';
-    btnSummary.textContent = t('data.export_summary');
-    btnSummary.disabled = !sessions.length;
-    btnSummary.addEventListener('click', () => {
-      const json = exportSummaryJson(
-        settings,
-        sessions,
-        this.getSummaries(),
-        this.getAggregate(),
-        this.getImpact(),
-        this.getAppVersion()
-      );
-      const dateStr = new Date().toISOString().slice(0, 10);
-      triggerDownload(`weakkey-summary-${dateStr}.json`, json, 'application/json');
+    const bResetAll = document.createElement('button');
+    bResetAll.type = 'button';
+    bResetAll.className = `btn danger${this.armedMode === 'all' ? ' armed' : ''}`;
+    bResetAll.disabled = demoMode || (sCount === 0 && dCount === 0);
+    bResetAll.textContent = this.armedMode === 'all'
+      ? t('data.reset_all_confirm', { sessions: sCount, decks: dCount })
+      : t('data.reset_all');
+    bResetAll.addEventListener('click', async () => {
+      if (this.armedMode !== 'all') { this.armedMode = 'all'; this.render(); return; }
+      await this.onClearAll();
+      this.armedMode = null;
+      this.statusMsg = t('data.cleared');
+      this.statusError = false;
+      this.render();
     });
+    dangerRow.append(bClearSess, bResetAll);
+    frag.appendChild(dangerRow);
 
-    expRow.appendChild(btnCsv);
-    expRow.appendChild(btnSummary);
-    this.el.appendChild(expRow);
-
-    // 3. About & Privacy
-    const hAbout = document.createElement('h4');
-    hAbout.textContent = t('data.section_about');
-    this.el.appendChild(hAbout);
-
-    const aboutBox = document.createElement('div');
-    aboutBox.className = 'dlg-about';
-    aboutBox.textContent = t('data.about_privacy', { ver: this.getAppVersion() });
-    this.el.appendChild(aboutBox);
-
-    // 4. Clear all local data (two-step arming)
-    if (!demo && sessions.length) {
-      const clearRow = document.createElement('div');
-      clearRow.className = 'row2';
-      clearRow.style.marginTop = '16px';
-      clearRow.style.justifyContent = 'flex-end';
-
-      const btnClear = document.createElement('button');
-      btnClear.type = 'button';
-      btnClear.className = `btn danger${this.clearArmed ? ' armed' : ''}`;
-      btnClear.textContent = this.clearArmed ? t('data.clear_confirm') : t('data.clear_all');
-      btnClear.addEventListener('click', async () => {
-        if (!this.clearArmed) {
-          this.clearArmed = true;
-          this._render();
-          return;
-        }
-        await this.onClearAll();
-        this.clearArmed = false;
-        this.el.close();
-      });
-      clearRow.appendChild(btnClear);
-      this.el.appendChild(clearRow);
+    if (this.statusMsg) {
+      const msg = document.createElement('p');
+      msg.style.marginTop = '10px';
+      msg.style.color = this.statusError ? 'var(--err)' : 'var(--ok)';
+      msg.textContent = this.statusMsg;
+      frag.appendChild(msg);
     }
+
+    const about = document.createElement('div');
+    about.className = 'dlg-about';
+    about.textContent = t('data.about_line', { version });
+    frag.appendChild(about);
+
+    const foot = document.createElement('div');
+    foot.className = 'row2';
+    foot.style.justifyContent = 'flex-end';
+    foot.style.marginTop = '14px';
+    const bClose = document.createElement('button');
+    bClose.type = 'button';
+    bClose.className = 'btn';
+    bClose.textContent = t('dlg.close');
+    bClose.addEventListener('click', () => this.close());
+    foot.appendChild(bClose);
+    frag.appendChild(foot);
+
+    this.el.replaceChildren(frag);
   }
 }

@@ -18,6 +18,7 @@
 #include <QHBoxLayout>
 #include <QIODevice>
 #include <QLabel>
+#include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
 #include <QSaveFile>
@@ -100,13 +101,15 @@ void DataDialog::refreshSessions(
     const std::unordered_map<std::string, core::SessionSummary>& summaries,
     const core::AggregateStats& agg, const core::ImpactModel& impact,
     std::unordered_set<std::string> unbackedPendingIds,
-    storage::BackupExtras extras) {
+    storage::BackupExtras extras,
+    bool wordBanksDirty) {
   sessions_ = sessions;
   summaries_ = summaries;
   agg_ = agg;
   impact_ = impact;
   unbackedPendingIds_ = std::move(unbackedPendingIds);
   extras_ = std::move(extras);
+  wordBanksDirty_ = wordBanksDirty;
   refreshInfo();
 }
 
@@ -155,10 +158,14 @@ void DataDialog::setupUi() {
 
   auto* v2Row = new QHBoxLayout();
   v2Row->setContentsMargins(0, 0, 0, 0);
+  v2Row->setSpacing(8);
   exportV2BackupBtn_ = new QPushButton(this);
   exportV2BackupBtn_->setProperty("variant", QStringLiteral("link"));
   exportV2BackupBtn_->setAutoDefault(false);
+  exportV2HintLabel_ = new QLabel(this);
+  exportV2HintLabel_->setProperty("role", QStringLiteral("muted"));
   v2Row->addWidget(exportV2BackupBtn_);
+  v2Row->addWidget(exportV2HintLabel_);
   v2Row->addStretch(1);
   root->addLayout(v2Row);
 
@@ -211,6 +218,11 @@ void DataDialog::setupUi() {
   root->addWidget(statusLabel_);
 
   auto* footerRow = new QHBoxLayout();
+  clearDataBtn_ = new QPushButton(this);
+  clearDataBtn_->setObjectName(QStringLiteral("clearLocalDataBtn"));
+  clearDataBtn_->setAutoDefault(false);
+  clearDataBtn_->setProperty("variant", QStringLiteral("danger"));
+  footerRow->addWidget(clearDataBtn_);
   revealExportBtn_ = new QPushButton(this);
   revealExportBtn_->setProperty("variant", QStringLiteral("link"));
   revealExportBtn_->hide();
@@ -222,7 +234,8 @@ void DataDialog::setupUi() {
   root->addLayout(footerRow);
 
   for (auto* button : {exportCsvBtn_, exportSummaryBtn_, exportBackupBtn_, exportV2BackupBtn_,
-                       v2ConfirmExportBtn_, v2CancelBtn_, importBackupBtn_, revealExportBtn_, closeBtn_}) {
+                       v2ConfirmExportBtn_, v2CancelBtn_, importBackupBtn_, clearDataBtn_,
+                       revealExportBtn_, closeBtn_}) {
     button->setCursor(Qt::PointingHandCursor);
   }
 
@@ -233,6 +246,7 @@ void DataDialog::setupUi() {
   connect(v2ConfirmExportBtn_, &QPushButton::clicked, this, &DataDialog::onConfirmExportV2Compat);
   connect(v2CancelBtn_, &QPushButton::clicked, this, [this]() { v2ConfirmBar_->hide(); });
   connect(importBackupBtn_, &QPushButton::clicked, this, &DataDialog::onImportBackup);
+  connect(clearDataBtn_, &QPushButton::clicked, this, &DataDialog::onClearLocalData);
   connect(revealExportBtn_, &QPushButton::clicked, this, [this]() {
     const QFileInfo file(exportPath_);
 #ifdef Q_OS_MACOS
@@ -263,11 +277,12 @@ void DataDialog::retranslateUi() {
                          "skips rounds you already have.",
                          "完整备份包含全部原始击键和偏好设置。导入时按练习组合并，并跳过已有记录。"));
   exportBackupBtn_->setText(L("Export full backup…", "导出完整备份…"));
-  exportV2BackupBtn_->setText(L("Export v2 compatible backup (English records only)…",
-                                "导出 v2 兼容备份（仅含英文基础记录）…"));
+  exportV2BackupBtn_->setText(L("Export v2 backup…", "导出 v2 兼容备份…"));
+  exportV2HintLabel_->setText(L("English records only, for legacy v2 import", "仅含英文基础记录，供旧版导入"));
   v2ConfirmExportBtn_->setText(L("Confirm v2 export…", "确认导出 v2 兼容备份…"));
   v2CancelBtn_->setText(L("Cancel", "取消"));
   importBackupBtn_->setText(L("Import backup…", "导入完整备份…"));
+  clearDataBtn_->setText(L("Clear local data…", "清空本地数据…"));
 #ifdef Q_OS_MACOS
   revealExportBtn_->setText(L("Show in Finder", "在访达中显示"));
 #elif defined(Q_OS_WIN)
@@ -296,7 +311,13 @@ void DataDialog::refreshInfo() {
   const auto n = static_cast<long long>(sessions_.size());
   QString summaryText;
   if (sessions_.empty()) {
-    summaryText = L("No practice rounds yet.", "当前还没有练习记录。");
+    summaryText = extras_.wordBanks.empty()
+                      ? L("No practice rounds yet.", "当前还没有练习记录。")
+                      : L("No practice rounds yet · %1 custom lexicons", "暂无练习记录 · %1 个自定义词库")
+                            .arg(extras_.wordBanks.size());
+    if (wordBanksDirty_) {
+      summaryText += L(" (lexicon changes not backed up)", "（词库变动尚未备份）");
+    }
   } else {
     // backupTsMs is a watermark: every round started on or before it is inside a backup.
     const QString totals = L("%1 · %2", "共 %1、%2").arg(sessionsText(n), keysText(totalKeys));
@@ -312,8 +333,12 @@ void DataDialog::refreshInfo() {
                           : QStringLiteral("%1 年 %2 月 %3 日").arg(d.year()).arg(d.month()).arg(d.day()))
               : QLocale(QLocale::English).toString(d, sameYear ? QStringLiteral("MMM d") : QStringLiteral("MMM d, yyyy"));
       backupPart = L("backed up through %1", "已备份至 %1").arg(dateStr);
-      if (unbacked > 0) {
+      if (unbacked > 0 && wordBanksDirty_) {
+        backupPart += L(" (%1 & lexicon changes not yet)", "（其中 %1及词库变动未备份）").arg(sessionsText(unbacked));
+      } else if (unbacked > 0) {
         backupPart += L(" (%1 not yet)", "（其中 %1未备份）").arg(sessionsText(unbacked));
+      } else if (wordBanksDirty_) {
+        backupPart += L(" (lexicon changes not yet)", "（词库变动未备份）");
       }
     }
     summaryText = totals + QStringLiteral(" · ") + backupPart;
@@ -331,6 +356,10 @@ void DataDialog::refreshInfo() {
   }
   exportBackupBtn_->setEnabled(canExportFull);
   exportBackupBtn_->setToolTip(canExportFull ? QString() : L("Nothing to export yet", "暂无可导出的数据"));
+  if (clearDataBtn_) {
+    clearDataBtn_->setVisible(static_cast<bool>(clearDataHandler_));
+    clearDataBtn_->setEnabled(canExportFull);
+  }
   if (!canExportSessions && v2ConfirmBar_->isVisible()) {
     v2ConfirmBar_->hide();
   } else if (v2ConfirmBar_->isVisible()) {
@@ -339,7 +368,7 @@ void DataDialog::refreshInfo() {
   // Primary emphasis only when it really matters: rounds not written to the database, or rounds
   // left unbacked for more than 7 days (same rule as the toolbar backup dot).
   const bool stale = unbacked > 0 && QDateTime::currentMSecsSinceEpoch() - oldestUnbacked > kBackupNudgeMs;
-  const bool urgent = canExportSessions && (!unbackedPendingIds_.empty() || stale);
+  const bool urgent = (canExportSessions && (!unbackedPendingIds_.empty() || stale)) || wordBanksDirty_;
   applyVariant(exportBackupBtn_, urgent ? QStringLiteral("primary") : QString());
 }
 
@@ -411,6 +440,7 @@ void DataDialog::onExportBackup() {
   int64_t maxTs = settings_.backupTsMs;
   for (const auto& s : sessions_) maxTs = std::max(maxTs, s.startedAtMs);
   settings_.backupTsMs = maxTs;
+  wordBanksDirty_ = false;
   const auto exportedIds = std::exchange(unbackedPendingIds_, {});
   refreshInfo();
   const QString shown = QDir::toNativeSeparators(path);
@@ -539,6 +569,34 @@ void DataDialog::onExportCsv() {
   }
   const QString shown = QDir::toNativeSeparators(path);
   showStatus(Status::Ok, [shown] { return L("Keystrokes saved to %1", "已导出逐键 CSV 到：%1").arg(shown); }, path);
+}
+
+void DataDialog::onClearLocalData() {
+  if (!clearDataHandler_) return;
+  const auto sessionCount = static_cast<long long>(sessions_.size());
+  const auto bankCount = static_cast<long long>(extras_.wordBanks.size());
+  QMessageBox box(this);
+  box.setIcon(QMessageBox::Warning);
+  box.setWindowTitle(L("Clear Local Data", "清空本地数据"));
+  box.setText(L("Permanently clear all local practice data?", "确定要永久清空全部本地数据吗？"));
+  box.setInformativeText(
+      L("This will permanently remove %1 practice rounds and %2 custom lexicons. "
+        "This action cannot be undone — export a full backup first if you want to keep them.",
+        "此操作将永久清除 %1 组练习记录和 %2 个自定义词库，且无法撤销。建议先导出完整备份。")
+          .arg(groupedNumber(sessionCount), groupedNumber(bankCount)));
+  auto* confirmBtn = box.addButton(L("Clear all data", "确认清空"), QMessageBox::DestructiveRole);
+  box.addButton(L("Cancel", "取消"), QMessageBox::RejectRole);
+  box.setDefaultButton(QMessageBox::Cancel);
+  box.exec();
+  if (box.clickedButton() != confirmBtn) return;
+
+  QString message;
+  const bool ok = clearDataHandler_(&message);
+  if (ok) {
+    wordBanksDirty_ = false;
+  }
+  showStatus(ok ? Status::Ok : Status::Error, [message] { return message; });
+  refreshInfo();
 }
 
 } // namespace weakkey::ui

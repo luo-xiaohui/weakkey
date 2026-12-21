@@ -4,7 +4,9 @@
 #include "ui/theme_manager.hpp"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QColor>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -13,7 +15,10 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
+#include <QProcess>
 #include <QPushButton>
+#include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace weakkey::ui {
@@ -112,11 +117,57 @@ AboutDialog::AboutDialog(const QString& dataLocation, QWidget* parent)
   linksLabel_->setOpenExternalLinks(true);
   root->addWidget(linksLabel_);
 
-  dataLabel_ = new QLabel(this);
+  dataRowWidget_ = new QWidget(this);
+  auto* dataRow = new QHBoxLayout(dataRowWidget_);
+  dataRow->setContentsMargins(0, 0, 0, 0);
+  dataRow->setSpacing(6);
+  dataLabel_ = new QLabel(dataRowWidget_);
   dataLabel_->setAlignment(Qt::AlignCenter);
   dataLabel_->setWordWrap(true);
   dataLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-  root->addWidget(dataLabel_);
+  dataRow->addWidget(dataLabel_, 1);
+
+  copyPathBtn_ = new QPushButton(dataRowWidget_);
+  copyPathBtn_->setObjectName(QStringLiteral("aboutCopyPathBtn"));
+  copyPathBtn_->setAutoDefault(false);
+  copyPathBtn_->setCursor(Qt::PointingHandCursor);
+  copyPathBtn_->setFixedHeight(24);
+  copyPathBtn_->setProperty("variant", QStringLiteral("ghost"));
+  dataRow->addWidget(copyPathBtn_);
+
+  revealPathBtn_ = new QPushButton(dataRowWidget_);
+  revealPathBtn_->setObjectName(QStringLiteral("aboutRevealPathBtn"));
+  revealPathBtn_->setAutoDefault(false);
+  revealPathBtn_->setCursor(Qt::PointingHandCursor);
+  revealPathBtn_->setFixedHeight(24);
+  revealPathBtn_->setProperty("variant", QStringLiteral("ghost"));
+  dataRow->addWidget(revealPathBtn_);
+
+  root->addWidget(dataRowWidget_);
+
+  connect(copyPathBtn_, &QPushButton::clicked, this, [this]() {
+    if (dataLocation_.isEmpty()) return;
+    if (QClipboard* cb = QApplication::clipboard()) {
+      cb->setText(QDir::toNativeSeparators(dataLocation_));
+    }
+    copyPathBtn_->setText(L("Copied", "已复制"));
+    QTimer::singleShot(1500, this, [this]() {
+      if (copyPathBtn_) copyPathBtn_->setText(L("Copy path", "复制路径"));
+    });
+  });
+  connect(revealPathBtn_, &QPushButton::clicked, this, [this]() {
+    if (dataLocation_.isEmpty()) return;
+    const QFileInfo fi(dataLocation_);
+#ifdef Q_OS_MACOS
+    if (QProcess::startDetached(QStringLiteral("/usr/bin/open"), {QStringLiteral("-R"), fi.absoluteFilePath()})) return;
+#elif defined(Q_OS_WIN)
+    QProcess explorer;
+    explorer.setProgram(QDir(qEnvironmentVariable("SystemRoot")).filePath(QStringLiteral("explorer.exe")));
+    explorer.setNativeArguments(QStringLiteral("/select,\"%1\"").arg(QDir::toNativeSeparators(fi.absoluteFilePath())));
+    if (explorer.startDetached()) return;
+#endif
+    QDesktopServices::openUrl(QUrl::fromLocalFile(fi.absolutePath()));
+  });
 
   creditsLabel_ = new QLabel(this);
   creditsLabel_->setAlignment(Qt::AlignCenter);
@@ -150,11 +201,22 @@ void AboutDialog::retranslateUi() {
   linksLabel_->setText(QStringLiteral("<a href='%1'>GitHub</a> &nbsp;·&nbsp; <a href='%1/issues'>%2</a>"
                                       " &nbsp;·&nbsp; <a href='%1/blob/main/LICENSE'>%3</a>")
                            .arg(repo, L("Issues", "问题反馈"), L("License", "许可证")));
-  if (dataLocation_.isEmpty()) {
+  const bool hasPath = !dataLocation_.isEmpty();
+  if (!hasPath) {
+    dataLabel_->setAlignment(Qt::AlignCenter);
     dataLabel_->setText(L("This session keeps data in memory only.", "当前会话的数据仅保存在内存中。"));
   } else {
-    dataLabel_->setText(L("Data stored locally: %1", "数据保存在本机：%1").arg(QDir::toNativeSeparators(dataLocation_)));
+    dataLabel_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    dataLabel_->setText(L("Local storage: %1", "本地存储：%1").arg(QDir::toNativeSeparators(dataLocation_)));
   }
+  copyPathBtn_->setVisible(hasPath);
+  revealPathBtn_->setVisible(hasPath);
+  copyPathBtn_->setText(L("Copy path", "复制路径"));
+#ifdef Q_OS_MACOS
+  revealPathBtn_->setText(L("Reveal in Finder", "在访达中打开"));
+#else
+  revealPathBtn_->setText(L("Open folder", "在文件夹中打开"));
+#endif
   creditsLabel_->setText(QStringLiteral("Built with Qt 6 (LGPLv3) · SQLite"));
   aboutQtBtn_->setText(L("About Qt", "关于 Qt"));
   closeBtn_->setText(L("Close", "关闭"));

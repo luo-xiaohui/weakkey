@@ -124,6 +124,7 @@ class PracticeView : public QWidget {
   const core::WordBankRecord* activeWordBank() const;
   void syncShuangpinKeyboard();
   void applyCanvasForSession(const core::GeneratedSession& gen);
+  void updateHeatmapHint(const std::map<char, core::RawKeyStat>& heat);
 
   core::AppSettings settings_;
   std::vector<core::WordBankRecord> wordBanks_;
@@ -173,6 +174,8 @@ class PracticeView : public QWidget {
   QPushButton* revealWhyBtn_ = nullptr;
   QPushButton* saveCustomBtn_ = nullptr;
   QLabel* statusLabel_ = nullptr;
+  QLabel* statusBadgePill_ = nullptr;
+  QLabel* heatmapHintLabel_ = nullptr;
   QWidget* calibrationBar_ = nullptr;
   QLabel* liveStatsLabel_ = nullptr;
   QWidget* focusChipBar_ = nullptr;

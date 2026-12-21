@@ -689,6 +689,9 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
       lines << QStringLiteral("#%1 · %2").arg(activeIdx + 1).arg(dt.toString(QStringLiteral("yyyy-MM-dd HH:mm")));
 
       QString meta = pt.modeLabel;
+      if (!pt.contextLabel.isEmpty()) {
+        meta = meta.isEmpty() ? pt.contextLabel : (pt.contextLabel + QStringLiteral(" · ") + meta);
+      }
       if (pt.drill) {
         meta += L(" (drill)", "（错词加练）");
       }
@@ -702,11 +705,12 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
       const auto num = [](double v, int dec) {
         return std::isfinite(v) ? QString::number(v, 'f', dec) : QStringLiteral("—");
       };
+      const QString ptUnit = pt.pointSpeedUnit.isEmpty() ? speedUnit_ : pt.pointSpeedUnit;
       lines << L("%1 %2 · accuracy %3% · rhythm %4%", "%1 %2 · 准确率 %3% · 波动 %4%")
-                   .arg(num(pt.wpm, 1), speedUnit_, num(pt.accPct, 1), num(pt.rhythmIqrPct, 0));
+                   .arg(num(pt.wpm, 1), ptUnit, num(pt.accPct, 1), num(pt.rhythmIqrPct, 0));
       if (pt.probeWpm && pt.probeAccPct) {
         lines << L("Probe part %1 %2 · accuracy %3%", "探针部分 %1 %2 · 准确率 %3%")
-                     .arg(num(*pt.probeWpm, 1), speedUnit_, num(*pt.probeAccPct, 1));
+                     .arg(num(*pt.probeWpm, 1), ptUnit, num(*pt.probeAccPct, 1));
       }
 
       if (pt.keys > 0 || pt.hesitations > 0) {

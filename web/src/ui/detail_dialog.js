@@ -367,7 +367,7 @@ export class DetailDialog {
       resetSpBtn.type = 'button';
       resetSpBtn.className = 'btn btn-sm';
       resetSpBtn.dataset.spReset = spKey;
-      resetSpBtn.textContent = t('detail.sp_reset');
+      resetSpBtn.textContent = t('detail.sp_reset_plain');
       resetSpBtn.disabled = spLevel === 0;
       resetSpBtn.addEventListener('click', () => {
         if (resetSpBtn.disabled) return;
