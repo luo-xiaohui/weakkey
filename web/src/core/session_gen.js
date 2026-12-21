@@ -4,6 +4,7 @@ import {
   TARGET_SHARE,
   WORD_CAP,
   isAdaptiveSession,
+  isEnBaselineSession,
 } from './constants.js';
 import {
   computeFocusStatus,
@@ -215,7 +216,7 @@ function buildTargetPool(mode, focusKey, impact) {
 export function generatePractice(mode, ctx) {
   const rng = ctx.rng || Math.random;
   const lang = ctx.lang || 'zh';
-  const adaptive = (ctx.sessions || []).filter(isAdaptiveSession);
+  const adaptive = (ctx.sessions || []).filter(s => isAdaptiveSession(s) && isEnBaselineSession(s));
   const bankSize = WORDS.length;
   const rawLen = ctx.settings && ctx.settings.len ? ctx.settings.len : 40;
   const length = Math.max(10, Math.min(200, Math.round(rawLen)));
@@ -428,7 +429,7 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
     const [word,s]=line.split('\t');
     return {word,syllables:zh?s.split(' '):[],holdout:i%5===0};
   }):zh?ZH_WORDS:WORDS.map((word,i)=>({word,holdout:i%5===0}));
-  focus??=impact?selectFocusV3(impact,mode).filter(k=>!states[k] ||
+  if (!focus?.length) focus=impact?selectFocusV3(impact,mode).filter(k=>!states[k] ||
     (!states[k].flags?.resting && ['Active','Relapsed'].includes(states[k].phase))):[];
   const review=Object.keys(states).filter(k=>['ReviewDue','PendingVerify'].includes(states[k].phase));
   const retest=Object.keys(impact?.units||{}).filter(k=>impact.units[k].tier==='needsRetest');

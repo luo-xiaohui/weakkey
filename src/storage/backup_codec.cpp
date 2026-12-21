@@ -1,6 +1,7 @@
 #include "storage/backup_codec.hpp"
 
 #include "core/adaptive_engine.hpp"
+#include "core/canonical_v3.hpp"
 #include "core/keyboard_layout.hpp"
 #include "core/metrics_engine.hpp"
 #include "core/training_policy.hpp"
@@ -21,6 +22,7 @@
 #include <type_traits>
 #include <set>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 
 namespace weakkey::storage {
@@ -161,7 +163,7 @@ bool readMetadata(const Value& v, SessionRecord& s) {
   auto offset = numberField(v,"utcOffsetMin"), seed = numberField(v,"seed");
   auto schemeVer = indexField(v,"schemeVersion"), policy = indexField(v,"policyVersion");
   auto probe = indexField(v,"probeVersion");
-  if (!track || !validTrack(*track) || !scheme || !validScheme(*scheme) ||
+  if (!track || !scheme || !v3::isValidTrackScheme(*track, *scheme) ||
       !source || !oneOf(*source, {"builtin","installed","sandbox","temporary","legacy"}) ||
       !schemeVer || !policy || !probe || !display || !offset || std::abs(*offset) > 1440 ||
       *offset != std::trunc(*offset) || !seed || std::abs(*seed) > 9007199254740991. ||
@@ -186,6 +188,29 @@ bool readMetadata(const Value& v, SessionRecord& s) {
   s.policyVersion = *policy;
   s.probeVersion = *probe;
   if (auto* legacy = v.find("legacy")) s.legacyJson = json::stringify(*legacy);
+  return true;
+}
+
+bool validEntry(const Value& entry, bool zh) {
+  const auto nonempty = [](const Value& v) {
+    return v.string() && v.string()->find_first_not_of(" \t\r\n\f\v") != std::string::npos;
+  };
+  bool hasWord = false;
+  for (auto key : {"w","word","text"})
+    if (const auto* v = entry.find(key); v && nonempty(*v)) hasWord = true;
+  if (!hasWord) return false;
+  for (auto key : {"weight","count"}) {
+    const auto* v = entry.find(key);
+    if (v && (!v->isNumber() || !std::isfinite(v->number()) || v->number() <= 0)) return false;
+  }
+  if (zh) {
+    for (auto key : {"pinyin","syllables"}) {
+      const auto* v = entry.find(key);
+      if (!v || nonempty(*v)) continue;
+      if (!v->array() || v->array()->empty() || !std::all_of(v->array()->begin(), v->array()->end(), nonempty))
+        return false;
+    }
+  }
   return true;
 }
 
@@ -217,6 +242,8 @@ WordBankRecord readBank(const Value& v) {
       !sandbox || !sandbox->boolean() || !oneOf(b.kind, {"list","corpus"}) ||
       !validFreq(b.freqMode) || !readItems(v.find("entries"), b.entries) || b.entries.size() > 100000)
     throw std::runtime_error("Invalid word bank");
+  for (const auto& entry : *v.find("entries")->array())
+    if (!validEntry(entry, b.lang == "zh")) throw std::runtime_error("Invalid word bank entry");
   b.createdAt = static_cast<std::int64_t>(*time);
   b.sandbox = *sandbox->boolean();
   return b;
@@ -544,7 +571,7 @@ struct ExportOrder {
 
   explicit ExportOrder(const std::vector<SessionRecord>& sessions) {
     for (const auto& s : sessions) {
-      if (!trainingPolicy(s).contributesImpact) continue;
+      if (!isEnBaselineSession(s) || !trainingPolicy(s).contributesImpact) continue;
       for (const auto& e : s.events) {
         if (e.isBackspace) continue;
         if (!e.ok) confusions.add({e.target, e.typed});
@@ -693,7 +720,7 @@ ImportResult BackupCodec::parseBackupJson(std::string_view jsonText) {
       } else if (name == "events") {
         if (index >= kMaxEventsPerSession || ++eventCount > kMaxEvents) throw Code::TooManyEvents;
       } else if (name == "units" || name == "probePlan") {
-        if (index >= kMaxEventsPerSession || ++units > kMaxEvents) throw Code::FileTooLarge;
+        if (index >= 50000 || ++units > kMaxEvents) throw Code::FileTooLarge;
       } else if (name == "entries") {
         if (++entries > 100000) throw Code::FileTooLarge;
       } else if (index >= kMaxEvents) {
@@ -755,12 +782,14 @@ ImportResult BackupCodec::parseBackupJson(std::string_view jsonText) {
       result.preferences = readPreferences(*prefs);
       if (!result.preferences) return fail(Code::InvalidPreferences);
     }
+    std::unordered_set<std::string> seen;
     const auto read = [&](const Array& entries, bool isCustom) {
       for (const auto& entry : entries) {
         const auto* mode = textField(entry, "mode");
         const bool bareCustom = (legacy || v3) && mode && *mode == "custom";
         if (auto session = readSession(entry, legacy, isCustom || bareCustom, v3)) {
-          result.sessions.push_back(std::move(*session));
+          auto& rows = seen.insert(session->id).second ? result.sessions : result.duplicates;
+          rows.push_back(std::move(*session));
         } else {
           ++result.invalidSkipped;
         }
@@ -798,12 +827,19 @@ WordBankRecord BackupCodec::decodeWordBank(std::string_view text) {
 std::string BackupCodec::exportBackupJson(const std::vector<SessionRecord>& sessions,
                                           const std::optional<BackupPreferences>& preferences,
                                           const BackupExtras& extras) {
+  if (sessions.size() > kMaxSessions) throw std::runtime_error("Backup exceeds 10000 sessions");
+  std::size_t events = 0;
+  for (const auto& s : sessions) {
+    if (s.events.size() > kMaxEventsPerSession) throw std::runtime_error("Session exceeds 25000 events");
+    if ((events += s.events.size()) > kMaxEvents) throw std::runtime_error("Backup exceeds 500000 events");
+  }
   Array records, banks;
   for (const auto& session : sessions) records.push_back(sessionJson(session));
   std::size_t count = 0;
   for (const auto& bank : extras.wordBanks) {
     if ((count += bank.entries.size()) > 100000) throw std::runtime_error("Too many bank entries");
     banks.push_back(bankJson(bank));
+    readBank(banks.back());
   }
   if (json::stringify(banks).size() > 16 * 1024 * 1024) throw std::runtime_error("Banks too large");
   Object root{{"app",kAppName},{"version",3},{"schema_revision",1},{"app_version",WEAKKEY_VERSION},
@@ -814,7 +850,9 @@ std::string BackupCodec::exportBackupJson(const std::vector<SessionRecord>& sess
   Object clocks;
   for (const auto& clock : extras.clockWatermarks) clocks[clock.scopeKey] = json::parse(clock.json, {}, true);
   if (!clocks.empty()) root["clockWatermarks"] = std::move(clocks);
-  return json::stringify(root);
+  auto payload = json::stringify(root);
+  if (payload.size() > kMaxFileBytes) throw std::runtime_error("Backup exceeds 64 MiB");
+  return payload;
 }
 
 V2CompatExport BackupCodec::encodeV2CompatBackup(const std::vector<SessionRecord>& sessions) {
@@ -825,7 +863,7 @@ V2CompatExport BackupCodec::encodeV2CompatBackup(const std::vector<SessionRecord
     else if (s.source == "sandbox") ++result.excludedSandbox;
     else if (s.mode == Mode::Custom || s.source == "temporary") ++result.excludedCustom;
     else if (s.schemeId != "none" || !oneOf(s.source, {"builtin","legacy"}) ||
-             s.displayText != s.text ||
+             (!s.displayText.empty() && s.displayText != s.text) ||
              s.parts.size() != s.text.size() || s.parts.find_first_not_of("pte") != s.parts.npos)
       ++result.excludedOther;
     else {

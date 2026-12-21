@@ -13,6 +13,7 @@ import {
   thresholdMs,
   TEST_DURATION_MS,
   isAdaptiveSession,
+  isEnBaselineSession,
   isLowerLetter,
   normalizeLayout,
 } from './constants.js';
@@ -150,7 +151,7 @@ function appendAggregate(sessions, state) {
   let { errors = 0, latN = 0, startN = 0, latSum = 0, startSum = 0 } = state;
 
   for (const session of sessions) {
-    if (!isAdaptiveSession(session)) continue;
+    if (!isAdaptiveSession(session) || !isEnBaselineSession(session)) continue;
     const layout = normalizeLayout(session.layout);
     const positions = new FirstTryPositions(session);
     for (const ev of session.events) {
@@ -547,6 +548,7 @@ export class HistoryCache {
     let common = 0;
     while (common < this.records.length && common < sessions.length &&
            this.records[common] === sessions[common] &&
+           Boolean(this.features[common]) === (isAdaptiveSession(sessions[common]) && isEnBaselineSession(sessions[common])) &&
            this.eventCounts[common] === sessions[common].events.length) common++;
     if (common === this.records.length && common === sessions.length) return;
     this.previous = common === this.records.length && this.current ? { end: common, model: this.current } : null;
@@ -563,7 +565,7 @@ export class HistoryCache {
       this.records.push(s);
       this.eventCounts.push(s.events.length);
       this.summaries.set(s.id, computeSummary(s));
-      const f = isAdaptiveSession(s) ? featuresOf(s) : null;
+      const f = isAdaptiveSession(s) && isEnBaselineSession(s) ? featuresOf(s) : null;
       this.features.push(f);
     }
     this.sorted = sortedLatencies(this.features, this.sorted ? common : 0, this.sorted);
@@ -600,7 +602,7 @@ export function computeImpact(sessions, cache = null) {
     cache.sync(sessions);
     return cache.prefix(sessions.length);
   }
-  const features = sessions.map(s => isAdaptiveSession(s) ? featuresOf(s) : null);
+  const features = sessions.map(s => isAdaptiveSession(s) && isEnBaselineSession(s) ? featuresOf(s) : null);
   return buildImpact(features, sortedLatencies(features), features.length);
 }
 
@@ -873,7 +875,7 @@ export function buildItemDetail(sessions, isLetter, key, model = null) {
   const entryIndices = new Map();
 
   for (const session of sessions) {
-    if (!isAdaptiveSession(session)) continue;
+    if (!isAdaptiveSession(session) || !isEnBaselineSession(session)) continue;
     const layout = normalizeLayout(session.layout);
     const item = makeRawStat();
     const positions = isLetter ? null : new FirstTryPositions(session);

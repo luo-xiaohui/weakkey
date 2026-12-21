@@ -11,8 +11,13 @@ import { computeFocusStatus, selectAutoFocus } from '../core/adaptive_engine.js'
 import { classifyError, encodeChar, relationKind, wordAt } from '../core/keyboard_layout.js';
 import { computeSummary, isInWordTransition } from '../core/metrics_engine.js';
 
+import { isValidTrackScheme } from '../core/canonical_v3.js';
 import { V3_CHOICES } from './settings.js';
 
+const MAX_FILE_BYTES = 64 * 1024 * 1024;
+const MAX_SESSIONS = 10000;
+const MAX_EVENTS = 500000;
+const MAX_SESSION_EVENTS = 25000;
 const MAX_DATE_MS = 8640000000000000;
 const MAX_INT32 = 2147483647;
 const MAX_CUSTOM_CHARS = 10000;
@@ -228,7 +233,7 @@ const bytes = s => new TextEncoder().encode(s).length;
 // array elements while scanning so oversized files never build a JS tree.
 function strictParse(input) {
   const text = input.replace(/^\uFEFF/, '');
-  if (bytes(text) > 64 * 1024 * 1024) throw Error('Backup too large');
+  if (bytes(text) > MAX_FILE_BYTES) throw Error('Backup too large');
   let i = 0, sessions = 0, events = 0, units = 0, entries = 0;
   const space = () => { while (i < text.length && /\s/.test(text[i])) i++; };
   function string() {
@@ -269,9 +274,9 @@ function strictParse(input) {
       let count = 0;
       while (text[i] !== ']') {
         if (++count > 500000) throw Error('Array limit');
-        if ((!depth || name === 'sessions' || name === 'custom_sessions') && ++sessions > 10000)
+        if ((!depth || name === 'sessions' || name === 'custom_sessions') && ++sessions > MAX_SESSIONS)
           throw Error('Session limit');
-        if (name === 'events' && (count > 50000 || ++events > 500000)) throw Error('Event limit');
+        if (name === 'events' && (count > MAX_SESSION_EVENTS || ++events > MAX_EVENTS)) throw Error('Event limit');
         if ((name === 'units' || name === 'probePlan') && (count > 50000 || ++units > 500000))
           throw Error('Unit limit');
         if (name === 'entries' && ++entries > 100000) throw Error('Entry limit');
@@ -296,7 +301,7 @@ function strictParse(input) {
 
 function validMetadata(s) {
   return s.mode !== 'practice' && V3_CHOICES.track.includes(s.track) &&
-    V3_CHOICES.schemeId.includes(s.schemeId) && indexNumber(s.schemeVersion) &&
+    isValidTrackScheme(s.track, s.schemeId) && indexNumber(s.schemeVersion) &&
     ['builtin','installed','sandbox','temporary','legacy'].includes(s.source) &&
     [s.bankId, s.bankHash].every(x => x === null || typeof x === 'string') &&
     typeof s.displayText === 'string' && items(s.units) && items(s.probePlan) &&
@@ -318,6 +323,21 @@ function metadata(s, text, old = false) {
   };
 }
 
+function validEntry(entry, lang) {
+  const nonempty = v => typeof v === 'string' && /[^ \t\r\n\f\v]/.test(v);
+  if (![entry.w, entry.word, entry.text].some(nonempty)) return false;
+  for (const k of ['weight','count']) {
+    if (k in entry && (!Number.isFinite(entry[k]) || entry[k] <= 0)) return false;
+  }
+  if (lang === 'zh') {
+    for (const k of ['pinyin','syllables']) {
+      const v = entry[k];
+      if (k in entry && !nonempty(v) && !(Array.isArray(v) && v.length && v.every(nonempty))) return false;
+    }
+  }
+  return true;
+}
+
 function validBanks(banks) {
   let count = 0;
   return items(banks) && banks.every(b =>
@@ -325,7 +345,8 @@ function validBanks(banks) {
     ['list','corpus'].includes(b.kind) && V3_CHOICES.freqMode.includes(b.freqMode) &&
     ['revision','normalizerVersion','tokenizerVersion','tokenCount'].every(k => indexNumber(b[k])) &&
     Number.isSafeInteger(b.createdAt) && b.createdAt >= 0 && b.createdAt <= MAX_DATE_MS &&
-    typeof b.sandbox === 'boolean' && items(b.entries) && (count += b.entries.length) <= 100000
+    typeof b.sandbox === 'boolean' && items(b.entries) && (count += b.entries.length) <= 100000 &&
+    b.entries.every(e => validEntry(e, b.lang))
   ) && bytes(JSON.stringify(banks)) <= 16 * 1024 * 1024;
 }
 
@@ -474,6 +495,7 @@ export function parseBackupJson(jsonText) {
   result.clockWatermarks = root.clockWatermarks ?? {};
   if (!v3) {
     result.wordBanks = [];
+    result.clockWatermarks = {};
     delete result.extensions.custom_sessions;
     delete result.extensions.preferences;
   }
@@ -568,6 +590,12 @@ function serializeSession(session) {
   };
 }
 
+function serializeBackup(payload) {
+  const text = JSON.stringify(payload);
+  if (bytes(text) > MAX_FILE_BYTES) throw Error('Backup exceeds 64 MiB');
+  return text;
+}
+
 function exportLegacyEnvelope(sessions, settings, appVersion) {
   const adaptiveSessions = [];
   const customSessions = [];
@@ -602,7 +630,7 @@ function exportLegacyEnvelope(sessions, settings, appVersion) {
     };
   }
 
-  return JSON.stringify(payload);
+  return serializeBackup(payload);
 }
 
 export function upgradeSession(session) {
@@ -636,6 +664,13 @@ function envelope(version, appVersion) {
 }
 
 export function exportBackupJson(sessions, settings = null, appVersion = '3.0.0', extras = backupExtras(sessions)) {
+  if (sessions.length > MAX_SESSIONS) throw Error('Backup exceeds 10000 sessions');
+  let events = 0;
+  for (const s of sessions) {
+    const count = s.events?.length ?? 0;
+    if (count > MAX_SESSION_EVENTS) throw Error('Session exceeds 25000 events');
+    if ((events += count) > MAX_EVENTS) throw Error('Backup exceeds 500000 events');
+  }
   // Explicit v2 producers still use the original split-envelope API. Never
   // route v3 settings, banks or non-legacy records through this path.
   if (/^2\./.test(appVersion) && !settings?.track && !extras.wordBanks?.length &&
@@ -659,7 +694,7 @@ export function exportBackupJson(sessions, settings = null, appVersion = '3.0.0'
   };
   if (extras.clockWatermarks) payload.clockWatermarks = extras.clockWatermarks;
   if (extras.extensions) payload.extensions = extras.extensions;
-  return JSON.stringify(payload);
+  return serializeBackup(payload);
 }
 
 export function encodeV2CompatBackup(sessions, appVersion = '3.0.0') {

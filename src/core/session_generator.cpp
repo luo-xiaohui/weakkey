@@ -218,7 +218,7 @@ GeneratedSession generatePractice(Mode mode, const GeneratorContext& ctx) {
   const auto length = static_cast<std::size_t>(std::clamp(ctx.settings.len == 0 ? 40 : ctx.settings.len, 10, 200));
   const auto& manual = mode == Mode::Letter ? ctx.settings.manualLetter : ctx.settings.manualBigram;
   const auto normalSessions = std::count_if(ctx.sessions.begin(), ctx.sessions.end(),
-                                            [](const auto& s) { return trainingPolicy(s).contributesColdStart; });
+      [](const auto& s) { return isEnBaselineSession(s) && trainingPolicy(s).contributesColdStart; });
 
   GeneratedSession result;
   result.layout = ctx.settings.layout;

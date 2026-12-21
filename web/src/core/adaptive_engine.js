@@ -4,6 +4,7 @@ import {
   thresholdMs,
   accTenths,
   isAdaptiveSession,
+  isEnBaselineSession,
   isLowerLetter,
 } from './constants.js';
 import { HistoryCache } from './metrics_engine.js';
@@ -48,7 +49,7 @@ export function computeFocusStatus(mode, sessions, currentImpact, cache = null) 
 
   for (let i = 0; i < sessions.length; i++) {
     const session = sessions[i];
-    if (session.drill || session.mode !== mode) continue;
+    if (!isEnBaselineSession(session) || session.drill || session.mode !== mode) continue;
     const idx = modeSessions.length;
     modeSessions.push(i);
     for (const key of session.focus || []) {
@@ -179,7 +180,7 @@ export function computeAutoPace(mode, settings, sessions, summaries) {
   if (settings && settings.paceLock && settings.paceLock !== 0) {
     return settings.paceLock;
   }
-  const adaptive = sessions.filter(isAdaptiveSession);
+  const adaptive = sessions.filter(s => isAdaptiveSession(s) && isEnBaselineSession(s));
   const all = [];
   const same = [];
   const paced = [];
@@ -282,6 +283,7 @@ export class TrainingEngineV3 {
   constructor(scope,source) {
     this.metrics=new EngineV3(scope,source);
     this.states={};
+    this.runs = new Map();
   }
   advanceClock(tsMs,day) {
     const h=this.metrics.health;
@@ -297,6 +299,11 @@ export class TrainingEngineV3 {
     if(s.drill || !['letter','bigram'].includes(s.mode)) return true;
     for(const k of s.focus||[]) if(k.length===1||k.length===2) this.states[k]??=reduceFocus(null,{});
     if(!Object.keys(this.states).length) return true;
+    // Track all focused attempts independently of holdout-only verification.
+    const focused = new Map();
+    for (const key of s.focus || []) {
+      if (this.states[key]) focused.set(key, { attempts: 0, errors: 0, timed: 0, sum: 0 });
+    }
     const median=this.metrics.medianLatency(),samples={};
     let plan=0,dirty=-2;
     for(const ev of s.events) {
@@ -309,7 +316,16 @@ export class TrainingEngineV3 {
         const key=s.text.slice(p+1-n,p+1),state=this.states[key];
         if(!state) continue;
         const verifying=['PendingVerify','ReviewDue'].includes(state.phase);
-        if(verifying?!held:!s.focus?.includes(key)) continue;
+        const timed = ev.ok && dirty !== p-1 && ev.lat > 0;
+        const latency = timed ? Math.max(20,Math.min(2000,ev.lat)) : 0;
+        const stats = focused.get(key);
+        if (stats) {
+          stats.attempts++;
+          if (!ev.ok) stats.errors++;
+          if (timed) stats.timed++;
+          stats.sum += latency;
+        }
+        if (verifying ? !held : !stats) continue;
         const e=samples[key]??={attempts:0,errors:0,holdout:[],sum:0,n:0};
         e.attempts++;
         if(!ev.ok) e.errors++;
@@ -317,8 +333,8 @@ export class TrainingEngineV3 {
           e.availableWords=entry.availableWords??3;
           e.holdout.push(focusWord(s.text,p));
         }
-        if(ev.ok && dirty!==p-1 && ev.lat>0) {
-          e.sum+=Math.max(20,Math.min(2000,ev.lat));
+        if(timed) {
+          e.sum+=latency;
           e.n++;
         }
       }
@@ -328,6 +344,31 @@ export class TrainingEngineV3 {
       this.states[key]=reduceFocus(this.states[key],{...e,currentDay:h.maxObservedDay,
         tsMs:h.maxObservedTsMs,regularSeq:h.regularSeq,ready:e.attempts>=4&&!e.errors,
         isolatedError:e.errors===1,speedPassed:e.n>0 && e.sum/e.n<=median+thresholdMs(median)});
+    }
+    for (const [key, state] of Object.entries(this.states)) {
+      const run = this.runs.get(key) ?? { rounds: 0, stalled: 0, away: 0, errorRate: -1, latency: 0 };
+      this.runs.set(key, run);
+      const stats = focused.get(key);
+      if (!stats) {
+        run.rounds = run.stalled = 0;
+        run.errorRate = -1;
+        if (++run.away >= 4) state.flags.resting = false;
+        continue;
+      }
+      run.away = 0;
+      run.rounds++;
+      run.stalled++;
+      if (stats.attempts) {
+        const rate = stats.errors / stats.attempts;
+        const latency = stats.timed ? stats.sum / stats.timed : 0;
+        if (run.errorRate < 0 || rate < run.errorRate ||
+            (rate === run.errorRate && latency > 0 && (run.latency === 0 || latency < run.latency))) {
+          if (run.errorRate >= 0) run.stalled = 0;
+          run.errorRate = rate;
+          run.latency = latency;
+        }
+      }
+      if (run.rounds >= 8 || run.stalled >= 4) state.flags.resting = true;
     }
     return true;
   }

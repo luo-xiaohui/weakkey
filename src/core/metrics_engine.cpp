@@ -128,6 +128,8 @@ void HistoryCache::clear() {
 void HistoryCache::sync(std::span<const SessionRecord> sessions) {
   std::size_t common = 0;
   while (common < ids_.size() && common < sessions.size() && ids_[common] == sessions[common].id &&
+         features_[common].adaptive == (isEnBaselineSession(sessions[common]) &&
+                                        trainingPolicy(sessions[common]).contributesImpact) &&
          features_[common].eventCount == sessions[common].events.size()) ++common;
   if (common == ids_.size() && common == sessions.size()) return;
   prefixes_.erase(prefixes_.upper_bound(common), prefixes_.end());
@@ -189,7 +191,7 @@ AggregateStats MetricsEngine::aggregate(const std::vector<SessionRecord>& sessio
   int errors = 0, latN = 0, startN = 0;
   double latSum = 0.0, startSum = 0.0;
   for (const auto& session : sessions) {
-    if (!trainingPolicy(session).contributesImpact) continue;
+    if (!isEnBaselineSession(session) || !trainingPolicy(session).contributesImpact) continue;
     FirstTryPositions positions(session);
     for (const auto& event : session.events) {
       if (event.isBackspace) continue;
@@ -398,7 +400,7 @@ SessionSummary MetricsEngine::computeSummary(const SessionRecord& session) {
 HistoryCache::Features HistoryCache::extract(const SessionRecord& session) {
   Features result;
   result.eventCount = session.events.size();
-  if (!trainingPolicy(session).contributesImpact) return result;
+  if (!isEnBaselineSession(session) || !trainingPolicy(session).contributesImpact) return result;
   result.adaptive = true;
   result.observations.reserve(session.events.size());
   FirstTryPositions positions(session);
@@ -690,7 +692,7 @@ ItemDetailReport MetricsEngine::buildItemDetail(const std::vector<SessionRecord>
   std::map<ConfusionKey, std::size_t> confusionIndices;
   std::map<std::tuple<char, char32_t, ErrorKind>, std::size_t> entryIndices;
   for (const auto& session : sessions) {
-    if (!trainingPolicy(session).contributesImpact) continue;
+    if (!isEnBaselineSession(session) || !trainingPolicy(session).contributesImpact) continue;
     RawKeyStat item;
     std::optional<FirstTryPositions> positions;
     if (!isLetter) positions.emplace(session);

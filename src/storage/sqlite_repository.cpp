@@ -429,6 +429,51 @@ int schemaVersion(const SqliteDb& db) {
   return static_cast<int>(current);
 }
 
+bool replaceBank(const WordBankRecord& old, const WordBankRecord& next, bool local) {
+  if (old.lang != next.lang || old.kind != next.kind || old.normalizerVersion != next.normalizerVersion ||
+      old.tokenizerVersion != next.tokenizerVersion || old.entries != next.entries)
+    throw std::runtime_error("Immutable bank conflict");
+  return local || next.revision > old.revision;
+}
+
+void writeBank(SqliteDb& db, const WordBankRecord& bank, bool local) {
+  const auto data = BackupCodec::encodeWordBank(bank);
+  SqliteStmt lookup(db, "SELECT payload FROM word_banks WHERE id=? AND hash=?");
+  lookup.bind(1, bank.id);
+  lookup.bind(2, bank.hash);
+  if (lookup.step() && !replaceBank(BackupCodec::decodeWordBank(lookup.columnText(0)),
+                                    BackupCodec::decodeWordBank(data), local)) return;
+  SqliteStmt stmt(db, "INSERT INTO word_banks VALUES(?,?,?) "
+                      "ON CONFLICT(id,hash) DO UPDATE SET payload=excluded.payload");
+  stmt.bind(1, bank.id);
+  stmt.bind(2, bank.hash);
+  stmt.bind(3, data);
+  stmt.step();
+}
+
+void writeBank(std::vector<WordBankRecord>& banks, const WordBankRecord& bank, bool local) {
+  auto next = BackupCodec::decodeWordBank(BackupCodec::encodeWordBank(bank));
+  auto it = std::find_if(banks.begin(), banks.end(), [&](const auto& b) {
+    return b.id == bank.id && b.hash == bank.hash;
+  });
+  if (it == banks.end()) banks.push_back(std::move(next));
+  else if (replaceBank(*it, next, local)) *it = std::move(next);
+}
+
+Value mergeClock(const Value& old, const Value& next) {
+  if (old.isNumber() && next.isNumber()) return old.number() >= next.number() ? old : next;
+  if (old.object() || next.object()) {
+    Value::Object fields;
+    if (old.object()) fields = *old.object();
+    else if (old.isNumber()) fields["maxTs"] = old;
+    if (next.object()) {
+      for (const auto& [key, value] : *next.object()) fields[key] = mergeClock(fields[key], value);
+    } else if (next.isNumber()) fields["maxTs"] = mergeClock(fields["maxTs"], next);
+    return fields;
+  }
+  return old.isNumber() ? old : next;
+}
+
 void upgradeSchema(const SqliteDb& db, int current) {
   const auto existing = scalar(db, "SELECT count(*) FROM sqlite_master WHERE type='table' "
                                    "AND name IN ('sessions','keystrokes')");
@@ -513,6 +558,10 @@ void upgradeSchema(const SqliteDb& db, int current) {
   SqliteStmt orphan(db, "PRAGMA foreign_key_check");
   if (orphan.step()) throw std::runtime_error("Orphaned SQLite keystrokes");
   if (counts() != before) throw std::runtime_error("SQLite migration changed record counts");
+  if (scalar(db, "SELECT EXISTS(SELECT 1 FROM keystrokes WHERE "
+                 "typeof(target) <> 'integer' OR target NOT BETWEEN 0 AND 0x10FFFF OR target BETWEEN 0xD800 AND 0xDFFF OR "
+                 "typeof(typed) <> 'integer' OR typed NOT BETWEEN 0 AND 0x10FFFF OR typed BETWEEN 0xD800 AND 0xDFFF)"))
+    throw std::runtime_error("Invalid Unicode scalar in migrated keystrokes");
   db.exec("PRAGMA user_version = 3");
 }
 
@@ -674,26 +723,23 @@ std::vector<std::string> SqliteSessionRepository::insertSessions(
   return insertBackup(sessions, {}, onDuplicate);
 }
 
+void SqliteSessionRepository::saveWordBank(const WordBankRecord& bank) {
+  const auto lock = db_->lockConnection();
+  SqliteTransaction transaction(*db_);
+  writeBank(*db_, bank, true);
+  transaction.commit();
+}
+
+void InMemorySessionRepository::saveWordBank(const WordBankRecord& bank) {
+  writeBank(extras_.wordBanks, bank, true);
+}
+
 std::vector<std::string> SqliteSessionRepository::insertBackup(
     const std::vector<SessionRecord>& sessions, const BackupExtras& extras, const DuplicateHandler& onDuplicate) {
   const auto lock = db_->lockConnection();
   SqliteTransaction transaction(*db_);
-  for (const auto& bank : extras.wordBanks) {
-    const auto data = BackupCodec::encodeWordBank(bank);
-    SqliteStmt insert(*db_, "INSERT INTO word_banks VALUES(?,?,?) ON CONFLICT(id,hash) DO NOTHING");
-    insert.bind(1,bank.id);
-    insert.bind(2,bank.hash);
-    insert.bind(3,data);
-    insert.step();
-    if (!db_->changes()) {
-      SqliteStmt lookup(*db_, "SELECT payload FROM word_banks WHERE id=? AND hash=?");
-      lookup.bind(1,bank.id);
-      lookup.bind(2,bank.hash);
-      if (!lookup.step() || lookup.columnText(0) != data) throw std::runtime_error("Immutable bank conflict");
-    }
-  }
-  const auto save = [&](const char* key, const std::string& data) {
-    auto incoming = json::parse(data, {}, true);
+  for (const auto& bank : extras.wordBanks) writeBank(*db_, bank, false);
+  const auto save = [&](const char* key, const Value& incoming) {
     if (!incoming.object()) throw std::runtime_error("Invalid backup metadata");
     Value::Object merged;
     SqliteStmt read(*db_, "SELECT value FROM settings WHERE key=?");
@@ -703,17 +749,18 @@ std::vector<std::string> SqliteSessionRepository::insertBackup(
       if (!existing.object()) throw std::runtime_error("Invalid stored metadata");
       merged = *existing.object();
     }
-    for (const auto& [name,item] : *incoming.object()) merged[name] = item;
+    for (const auto& [name,item] : *incoming.object())
+      merged[name] = std::string_view(key) == "clockWatermarks" ? mergeClock(merged[name], item) : item;
     SqliteStmt stmt(*db_, "INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)");
     stmt.bind(1,key);
     stmt.bind(2,json::stringify(merged));
     stmt.step();
   };
-  if (!extras.extensionsJson.empty()) save("extensions",extras.extensionsJson);
+  if (!extras.extensionsJson.empty()) save("extensions", json::parse(extras.extensionsJson, {}, true));
   if (!extras.clockWatermarks.empty()) {
     Value::Object clocks;
-    for (const auto& c : extras.clockWatermarks) clocks[c.scopeKey] = json::parse(c.json);
-    save("clockWatermarks",json::stringify(clocks));
+    for (const auto& c : extras.clockWatermarks) clocks[c.scopeKey] = mergeClock(clocks[c.scopeKey], json::parse(c.json));
+    save("clockWatermarks", std::move(clocks));
   }
   SessionWriter writer(*db_, false);
   std::vector<std::string> inserted;
@@ -814,13 +861,7 @@ void SqliteSessionRepository::clearDerivedCache() {
 std::vector<std::string> InMemorySessionRepository::insertBackup(
     const std::vector<SessionRecord>& sessions, const BackupExtras& extras, const DuplicateHandler& onDuplicate) {
   auto merged = extras_;
-  for (const auto& bank : extras.wordBanks) {
-    const auto it = std::find_if(merged.wordBanks.begin(), merged.wordBanks.end(), [&](const auto& b) {
-      return b.id == bank.id && b.hash == bank.hash;
-    });
-    if (it == merged.wordBanks.end()) merged.wordBanks.push_back(bank);
-    else if (*it != bank) throw std::runtime_error("Immutable bank conflict");
-  }
+  for (const auto& bank : extras.wordBanks) writeBank(merged.wordBanks, bank, false);
   if (!extras.extensionsJson.empty()) {
     auto before = json::parse(merged.extensionsJson.empty() ? "{}" : merged.extensionsJson);
     const auto next = json::parse(extras.extensionsJson, {}, true);
@@ -830,8 +871,10 @@ std::vector<std::string> InMemorySessionRepository::insertBackup(
     merged.extensionsJson = json::stringify(value);
   }
   for (const auto& clock : extras.clockWatermarks) {
-    std::erase_if(merged.clockWatermarks, [&](const auto& c) { return c.scopeKey == clock.scopeKey; });
-    merged.clockWatermarks.push_back(clock);
+    auto& clocks = merged.clockWatermarks;
+    auto it = std::find_if(clocks.begin(), clocks.end(), [&](const auto& c) { return c.scopeKey == clock.scopeKey; });
+    if (it == clocks.end()) clocks.push_back(clock);
+    else it->json = json::stringify(mergeClock(json::parse(it->json), json::parse(clock.json)));
   }
   auto ids = insertSessions(sessions, onDuplicate);
   extras_ = std::move(merged);

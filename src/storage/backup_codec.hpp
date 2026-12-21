@@ -56,13 +56,14 @@ struct ImportStatus {
 
 struct ImportResult : ImportStatus, BackupExtras {
   std::vector<core::SessionRecord> sessions;
+  std::vector<core::SessionRecord> duplicates; // Classified against the winning row at commit.
 };
 
 class BackupCodec {
  public:
   static constexpr std::size_t kMaxFileBytes = 64 * 1024 * 1024;
   static constexpr std::size_t kMaxSessions = 10000;
-  static constexpr std::size_t kMaxEventsPerSession = 50000;
+  static constexpr std::size_t kMaxEventsPerSession = 25000;
   static constexpr std::size_t kMaxEvents = 500000;
 
   static ImportResult parseBackupJson(std::string_view jsonText);

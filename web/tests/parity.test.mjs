@@ -372,7 +372,7 @@ test('6a. Backup v2 roundtrip (adaptive + custom_sessions), v3 & summary rejecti
   const exported = exportBackupJson(
     [...fixtureSessions, customRec],
     { layout: 'colemak-dh', lang: 'zh' },
-    VERSION
+    '2.2.0'
   );
   const obj = JSON.parse(exported);
   assert.equal(obj.app, 'weakkey');
@@ -1686,6 +1686,51 @@ import { migrateSettings } from '../src/storage/settings.js';
 const v3Text = fs.readFileSync(path.join(ROOT, 'tests/fixtures/golden_v3_backup.json'), 'utf8');
 const goldenV3 = JSON.parse(v3Text);
 
+test('Wave 1: export count and UTF-8 budgets, including legacy output', () => {
+  const row = goldenV3.sessions[0];
+  assert.throws(() => exportBackupJson(Array(10001).fill(row), null, '2.2.0'), /10000/);
+  assert.throws(() => exportBackupJson([{ ...row, events: Array(25001) }]), /25000/);
+  assert.throws(() => exportBackupJson(Array(21).fill({ ...row, events: Array(25000) })), /500000/);
+  assert.throws(() => exportBackupJson([{ ...row, displayText: '🚀'.repeat(16 * 1024 * 1024) }]), /64 MiB/);
+  assert.equal(parseBackupJson(JSON.stringify([{ events: Array(25001) }])).ok, false);
+});
+
+test('Wave 1: bank entries, track/scheme pairs and legacy clocks', () => {
+  const parseEntry = entry => parseBackupJson(JSON.stringify({ ...goldenV3,
+    word_banks: [{ ...goldenV3.word_banks[0], lang: 'zh', entries: [entry] }] }));
+  for (const entry of [{}, { text: ' ' }, { w: '中', weight: 0 }, { word: '中', count: -1 },
+      { w: '中', pinyin: '' }, { word: '中', syllables: [] }]) {
+    const result = parseEntry(entry);
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.sessions, []);
+  }
+  for (const entry of [{ w: '中', pinyin: 'zhong' }, { word: '中', syllables: ['zhong'], weight: 1 },
+      { text: '中', count: 2 }]) assert.ok(parseEntry(entry).ok);
+  assert.equal(parseBackupJson(v3Text.replace('"schemeId": "none"', '"schemeId": "quanpin"')).ok, false);
+  const old = JSON.parse(encodeV2CompatBackup(goldenV3.sessions).payload);
+  const parsed = parseBackupJson(JSON.stringify({ ...old, clockWatermarks: { en: 100 } }));
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.clockWatermarks, {});
+});
+
+test('Wave 1: English baseline ignores Chinese and sandbox history', () => {
+  const others = fixtureSessions.map((s,i) => ({ ...s, id: 'other' + i, focus: ['a'],
+    ...(i % 2 ? { source: 'sandbox' } : { track: 'zh-quanpin', schemeId: 'quanpin' }) }));
+  const mixed = [...fixtureSessions, ...others];
+  const cache = new HistoryCache();
+  assert.ok(others.every(isAdaptiveSession));
+  assert.deepEqual(computeImpact(mixed), fixtureImpact);
+  assert.deepEqual(computeImpact(mixed, cache), fixtureImpact);
+  assert.deepEqual(cache.aggregate(), fixtureAgg);
+  assert.deepEqual(aggregate(mixed), fixtureAgg);
+  assert.deepEqual(computeFocusStatus('letter', mixed, fixtureImpact, cache),
+    computeFocusStatus('letter', fixtureSessions, fixtureImpact));
+  const practice = sessions => generatePractice('letter', { sessions, impact: computeImpact(sessions),
+    aggregate: aggregate(sessions), rng: makeSeededRng(42) });
+  assert.deepEqual(practice(others), practice([]));
+  assert.deepEqual(practice(mixed), practice(fixtureSessions));
+});
+
 test('S1.1 v3 unified roundtrip including scalar offsets, shift, banks and extensions', () => {
   const parsed = parseBackupJson(v3Text);
   assert.ok(parsed.ok, parsed.errorMessage);
@@ -1790,7 +1835,7 @@ async function testIdbAtomicImport() {
             assert.ok(!map.has(key));
             map.set(key, row);
           },
-          put(row) { map.set(JSON.stringify(row.key),row); },
+          put(row) { map.set(JSON.stringify(name === 'word_banks' ? [row.id,row.hash] : row.key),row); },
         };
       },
     };
@@ -1810,14 +1855,25 @@ async function testIdbAtomicImport() {
   assert.equal(stores.word_banks.size,1);
   const replay = await repo.importSessionsAtomic(parsed.sessions);
   assert.equal(replay.identicalSkipped,4);
+  const bank = { ...parsed.wordBanks[0], revision: 2, name: 'renamed', freqMode: 'auto', sandbox: true };
+  await repo.importSessionsAtomic([], new Set(), { wordBanks: [bank, parsed.wordBanks[0]],
+    clockWatermarks: { en: 1, zh: { maxTs: 100, day: 2 } } });
+  await repo.importSessionsAtomic([], new Set(), { wordBanks: [{ ...bank, name: 'tie' }],
+    clockWatermarks: { zh: { maxTs: 10, day: 3 } } });
+  await repo.importSessionsAtomic(parsed.sessions);
+  assert.deepEqual([...stores.word_banks.values()], [bank]);
+  assert.deepEqual(repo.extras.wordBanks, [bank]);
+  assert.deepEqual(repo.extras.clockWatermarks, { ...goldenV3.clockWatermarks, zh: { maxTs: 100, day: 3 } });
+  assert.deepEqual([...stores.meta.values()][0].value.clockWatermarks, repo.extras.clockWatermarks);
   const changed = await repo.importSessionsAtomic([{ ...parsed.sessions[0], pos: 0 }]);
   assert.equal(changed.conflicts,1);
   await assert.rejects(repo.importSessionsAtomic([{ ...parsed.sessions[0], id: 'rollback' }],
-    new Set(), [{ ...parsed.wordBanks[0], name: 'collision' }]), /Immutable bank conflict/);
+    new Set(), [{ ...parsed.wordBanks[0], entries: [{ text: 'collision' }] }]), /Immutable bank conflict/);
   assert.equal(stores.sessions.size,4);
   const sameFile = parseBackupJson(JSON.stringify({ ...goldenV3, sessions:
-    [goldenV3.sessions[0], { ...goldenV3.sessions[0], pos: 0 }] }));
+    [goldenV3.sessions[0], { ...goldenV3.sessions[0], startedAt: 1 }] }));
   assert.equal(sameFile.conflictsInFile,1);
+  assert.deepEqual(sameFile.sessions, [parsed.sessions[0]]);
 }
 await testIdbAtomicImport();
 passed++;
@@ -2012,6 +2068,26 @@ test('S2.7 phonetic suppression, semicolon drill and prepared session',()=>{
 });
 import {TrainingEngineV3} from '../src/core/adaptive_engine.js';
 import {nextSessionV3} from '../src/core/session_gen.js';
+test('Wave 1: empty focus auto-selects and plateau rest lasts four rounds away', () => {
+  const impact = { units: { a: { tier: 'train', excessLowMs: 50 } }, health: { medIn: 190 } };
+  assert.deepEqual(generateV3({ impact, focus: [] }).focus, ['a']);
+  for (const limit of [4, 8]) {
+    const engine = new TrainingEngineV3();
+    const row = { mode: 'letter', text: 'a', focus: ['a'], events: [] };
+    for (let i = 1; i <= limit; i++) {
+      row.events = [{ p: 0, t: 'a', k: 'a', ft: 1, ok: 1, lat: limit === 8 ? 300 - i : 300 }];
+      assert.ok(engine.append(row));
+      assert.equal(engine.states.a.flags.resting, i === limit);
+    }
+    assert.deepEqual(generateV3({ impact, states: engine.states, focus: [] }).focus, []);
+    engine.append({ ...row, focus: [], drill: true });
+    for (let i = 1; i <= 4; i++) {
+      engine.append({ ...row, focus: [] });
+      assert.equal(engine.states.a.flags.resting, i < 4);
+    }
+  }
+});
+
 test('S2.8 live holdout sampling and delayed graduation across six rounds',()=>{
   const engine=new TrainingEngineV3();
   for(let seed=0;seed<6;seed++) {

@@ -61,6 +61,11 @@ class TrainingEngineV3 {
   const auto& capsules() const {return states_;}
   EngineV3 metrics;
  private:
+  struct FocusRun {
+    int rounds = 0, stalled = 0, away = 0;
+    double errorRate = -1, latency = 0;
+  };
+  std::map<std::string,FocusRun> runs_;
   std::map<std::string,FocusCapsuleVM> states_;
 };
 }

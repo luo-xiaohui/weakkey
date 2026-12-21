@@ -2,6 +2,7 @@
 
 #include <array>
 #include <fstream>
+#include <iterator>
 #include <utility>
 
 namespace weakkey::storage {
@@ -41,6 +42,8 @@ ImportReport ImportService::importParsed(ISessionRepository& repo, ImportResult 
   try {
     // Let the repository's unique-key check handle both stored and same-file IDs.
     // Publish counts only after the complete batch commits.
+    parsed.sessions.insert(parsed.sessions.end(), std::make_move_iterator(parsed.duplicates.begin()),
+                           std::make_move_iterator(parsed.duplicates.end()));
     int identical = 0, conflicts = 0;
     report.insertedIds = repo.insertBackup(parsed.sessions, parsed, [&](const auto& existing, const auto& incoming) {
       if (existing == incoming) ++identical;

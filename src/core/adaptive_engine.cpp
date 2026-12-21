@@ -83,7 +83,7 @@ std::map<std::string, FocusItemStatus> AdaptiveEngine::computeFocusStatus(
   std::map<std::string, Run> runs;
   for (std::size_t i = 0; i < sessions.size(); ++i) {
     const auto& session = sessions[i];
-    if (!trainingPolicy(session).contributesRotation || session.mode != mode) continue;
+    if (!isEnBaselineSession(session) || !trainingPolicy(session).contributesRotation || session.mode != mode) continue;
     const auto index = modeSessions.size();
     modeSessions.push_back(i);
     for (const auto& key : session.focus) {
@@ -202,7 +202,7 @@ int AdaptiveEngine::computeAutoPace(
   std::vector<Sample> all, same, paced;
   for (const auto& session : sessions) {
     const auto it = summaries.find(session.id);
-    if (!trainingPolicy(session).contributesPace || it == summaries.end()) continue;
+    if (!isEnBaselineSession(session) || !trainingPolicy(session).contributesPace || it == summaries.end()) continue;
     const Sample sample{session, it->second};
     all.push_back(sample);
     if (session.mode != mode) continue;
@@ -321,6 +321,10 @@ bool TrainingEngineV3::append(const SessionRecord& s) {
   for (auto& key:s.focus) if (key.size()==1 || key.size()==2) states_.try_emplace(key);
   if (states_.empty()) return true;
   const auto median=metrics.medianLatency();
+  // Track all focused attempts independently of holdout-only verification.
+  struct RoundStats { int attempts = 0, errors = 0, timed = 0; double sum = 0; };
+  std::map<std::string,RoundStats> focused;
+  for (const auto& key : s.focus) if (states_.contains(key)) focused.try_emplace(key);
   std::map<std::string,FocusEvidence> samples;
   std::map<std::string,std::pair<double,int>> speeds;
   std::size_t plan=0;
@@ -336,7 +340,17 @@ bool TrainingEngineV3::append(const SessionRecord& s) {
       if (it==states_.end()) continue;
       const auto phase=it->second.phase;
       const bool verifying=phase==Phase::PendingVerify || phase==Phase::ReviewDue;
-      if (verifying?!held:std::find(s.focus.begin(),s.focus.end(),key)==s.focus.end()) continue;
+      const bool timed = ev.ok && dirty != ev.pos-1 && ev.latMs.value_or(0) > 0;
+      const double latency = timed ? std::clamp(*ev.latMs,20.,2000.) : 0;
+      auto focus = focused.find(key);
+      if (focus != focused.end()) {
+        auto& stats = focus->second;
+        ++stats.attempts;
+        stats.errors += !ev.ok;
+        stats.timed += timed;
+        stats.sum += latency;
+      }
+      if (verifying ? !held : focus == focused.end()) continue;
       auto& e=samples[key];
       ++e.attempts;
       if (!ev.ok) ++e.errors;
@@ -344,9 +358,9 @@ bool TrainingEngineV3::append(const SessionRecord& s) {
         e.availableWords=availableWords(s.probePlan[plan]);
         e.holdout.push_back(KeyboardLayout::wordAt(s.text,ev.pos));
       }
-      if (ev.ok && dirty!=ev.pos-1 && ev.latMs.value_or(0)>0) {
+      if (timed) {
         auto& speed=speeds[key];
-        speed.first+=std::clamp(*ev.latMs,20.,2000.);
+        speed.first+=latency;
         ++speed.second;
       }
     }
@@ -361,6 +375,31 @@ bool TrainingEngineV3::append(const SessionRecord& s) {
     e.isolatedError=e.errors==1;
     e.speedPassed=n>0 && sum/n<=median+thresholdMs(median);
     states_[key]=reduceFocus(states_[key],e);
+  }
+  for (auto& [key,state] : states_) {
+    auto& run = runs_[key];
+    auto it = focused.find(key);
+    if (it == focused.end()) {
+      run.rounds = run.stalled = 0;
+      run.errorRate = -1;
+      if (++run.away >= 4) state.flags.resting = false;
+      continue;
+    }
+    run.away = 0;
+    ++run.rounds;
+    ++run.stalled;
+    const auto& stats = it->second;
+    if (stats.attempts) {
+      const double rate = double(stats.errors) / stats.attempts;
+      const double latency = stats.timed ? stats.sum / stats.timed : 0;
+      if (run.errorRate < 0 || rate < run.errorRate ||
+          (rate == run.errorRate && latency > 0 && (run.latency == 0 || latency < run.latency))) {
+        if (run.errorRate >= 0) run.stalled = 0;
+        run.errorRate = rate;
+        run.latency = latency;
+      }
+    }
+    if (run.rounds >= 8 || run.stalled >= 4) state.flags.resting = true;
   }
   return true;
 }

@@ -23,6 +23,10 @@ inline TrainingPolicy trainingPolicy(const SessionRecord& session) {
   return trainingPolicy(session.mode, session.drill);
 }
 
+inline bool isEnBaselineSession(const SessionRecord& s) {
+  return (s.track.empty() || s.track == "en") && s.source != "sandbox";
+}
+
 // Borrowed pointers remain valid until the caller moves or erases records.
 inline std::vector<const SessionRecord*> filterAdaptiveHistory(
     std::span<const SessionRecord> sessions,

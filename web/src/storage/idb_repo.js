@@ -7,6 +7,27 @@ function canonical(value) {
       ? Object.fromEntries(Object.keys(item).sort().map(k => [k, item[k]])) : item);
 }
 
+function mergeBank(old, next) {
+  if (!old) return next;
+  if (old.lang !== next.lang || old.kind !== next.kind ||
+      old.normalizerVersion !== next.normalizerVersion || old.tokenizerVersion !== next.tokenizerVersion ||
+      canonical(old.entries) !== canonical(next.entries)) throw Error('Immutable bank conflict');
+  return next.revision > old.revision ? next : old;
+}
+
+function mergeClock(old, next) {
+  const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+  if (Number.isFinite(old) && Number.isFinite(next)) return Math.max(old, next);
+  if (object(old) || object(next)) {
+    const fields = v => Number.isFinite(v) ? { maxTs: v } : object(v) ? v : {};
+    const previous = fields(old);
+    const updates = Object.entries(fields(next)).map(([key, value]) =>
+      [key, mergeClock(Object.hasOwn(previous, key) ? previous[key] : undefined, value)]);
+    return { ...previous, ...Object.fromEntries(updates) };
+  }
+  return Number.isFinite(old) ? old : next;
+}
+
 export function upgradeDatabase(db, tx) {
   for (const [name, keyPath] of [
     ['sessions', 'id'], ['word_banks', ['id','hash']], ['settings','key'],
@@ -187,10 +208,9 @@ export class IdbRepo {
     const banks = new Map();
     for (const bank of Array.isArray(extras) ? extras : extras.wordBanks ?? []) {
       const key = JSON.stringify([bank.id,bank.hash]);
-      if (banks.has(key) && canonical(banks.get(key)) !== canonical(bank))
-        throw Error('Immutable bank conflict');
-      banks.set(key,bank);
+      banks.set(key, mergeBank(banks.get(key), bank));
     }
+    let committedMeta;
     await new Promise((resolve, reject) => {
       const tx = db.transaction([STORE_NAME,'word_banks','meta'], 'readwrite');
       const sessions = tx.objectStore(STORE_NAME);
@@ -210,12 +230,15 @@ export class IdbRepo {
             }
           };
         }
-        for (const bank of banks.values()) {
+        for (const [key, bank] of banks) {
           const req = words.get([bank.id,bank.hash]);
           req.onsuccess = () => {
-            if (!req.result) words.add(bank);
-            else if (canonical(req.result) !== canonical(bank)) {
-              failure = Error('Immutable bank conflict');
+            try {
+              const winner = mergeBank(req.result, bank);
+              if (winner !== req.result) words.put(winner);
+              banks.set(key, winner);
+            } catch (err) {
+              failure = err;
               tx.abort();
             }
           };
@@ -224,9 +247,9 @@ export class IdbRepo {
         const read = meta.get('backup');
         read.onsuccess = () => {
           const value = read.result?.value ?? {};
-          for (const name of ['extensions','clockWatermarks']) {
-            if (extras[name]) value[name] = { ...value[name], ...extras[name] };
-          }
+          if (extras.extensions) value.extensions = { ...value.extensions, ...extras.extensions };
+          if (extras.clockWatermarks) value.clockWatermarks = mergeClock(value.clockWatermarks, extras.clockWatermarks);
+          committedMeta = value;
           meta.put({ key: 'backup', value });
         };
       } catch (err) {
@@ -238,9 +261,7 @@ export class IdbRepo {
     const combined = new Map((this.extras.wordBanks ?? []).map(b => [JSON.stringify([b.id,b.hash]), b]));
     for (const [key,bank] of banks) combined.set(key,bank);
     this.extras.wordBanks = [...combined.values()];
-    for (const name of ['extensions','clockWatermarks']) {
-      if (extras[name]) this.extras[name] = { ...this.extras[name], ...extras[name] };
-    }
+    Object.assign(this.extras, committedMeta);
     attachBackupExtras(result.inserted, this.extras);
     return result;
   }

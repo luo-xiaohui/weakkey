@@ -114,6 +114,20 @@ void migration() {
     catch (const std::runtime_error&) { rejected = true; }
     require(rejected && scalar(db, "PRAGMA user_version") == 0, "v0 writer prepare must precede upgrade");
   }
+  for (const int version : {1, 2}) {
+    const auto path = (temp.path / ("scalar" + std::to_string(version))).string();
+    SqliteDb db(path);
+    oldSchema(db);
+    if (version == 2) db.exec("ALTER TABLE sessions ADD COLUMN layout TEXT NOT NULL DEFAULT 'qwerty'");
+    db.exec("PRAGMA user_version=" + std::to_string(version));
+    db.exec(version == 1 ? "UPDATE keystrokes SET target=0xD800" : "UPDATE keystrokes SET typed=0x110000");
+    bool rejected = false;
+    try { SqliteSessionRepository invalid(path); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected && scalar(db, "PRAGMA user_version") == version &&
+            scalar(db, "SELECT count(*) FROM pragma_table_info('sessions') WHERE name='track'") == 0,
+            "invalid scalar must roll back schema migration");
+  }
   for (const int version : {0, 1}) {
     const auto broken = (temp.path / ("broken" + std::to_string(version))).string();
     SqliteDb db(broken);
@@ -234,7 +248,11 @@ void roundtrip() {
   fresh.id = "new";
   auto conflict = fresh;
   conflict.layout = Layout::Dvorak;
+  --conflict.startedAtMs;
   const auto batch = BackupCodec::exportBackupJson({changed, golden.sessions[0], fresh, fresh, conflict});
+  const auto unique = BackupCodec::parseBackupJson(batch);
+  require(unique.sessions.size() == 2 && unique.sessions.back() == fresh && unique.totalParsed == 2,
+          "first occurrence wins before timestamp sort");
   const auto report = ImportService::importJson(repo, batch);
   require(report.ok() && report.insertedIds == std::vector<std::string>{"new"} &&
           report.identicalSkipped == 2 && report.conflicts == 2 && repo.loadAllSessions().size() == 6,
@@ -302,6 +320,35 @@ void migrationV2() {
   }
 }
 
+void mergeExtras(ISessionRepository& repo, WordBankRecord bank) {
+  repo.saveWordBank(bank);
+  bank.name = "Local edit";
+  bank.sandbox = true;
+  repo.saveWordBank(bank);
+  require(repo.loadWordBanks().front() == bank, "local edit at same revision");
+  ++bank.revision;
+  bank.freqMode = "auto";
+  BackupExtras newer;
+  newer.wordBanks = {bank};
+  newer.clockWatermarks = {{"en","100"}, {"zh",R"({"maxTs":100,"day":2})"}};
+  repo.insertBackup({}, newer);
+  auto stale = newer;
+  stale.wordBanks.front().name = "tie";
+  stale.clockWatermarks = {{"en","10"}, {"zh",R"({"maxTs":80,"day":3})"}};
+  repo.insertBackup({}, stale);
+  --stale.wordBanks.front().revision;
+  repo.insertBackup({}, stale);
+  auto roundtrip = BackupCodec::parseBackupJson(BackupCodec::exportBackupJson({}, {}, repo.loadBackupExtras()));
+  require(roundtrip.ok() && roundtrip.wordBanks == newer.wordBanks &&
+          roundtrip.clockWatermarks == std::vector<ClockWatermark>{{"en","100"},{"zh",R"({"day":3,"maxTs":100})"}},
+          "bank revision and monotonic clock roundtrip");
+  stale.wordBanks.front().tokenizerVersion++;
+  bool rejected = false;
+  try { repo.insertBackup({}, stale); }
+  catch (const std::runtime_error& e) { rejected = std::string_view(e.what()) == "Immutable bank conflict"; }
+  require(rejected && repo.loadWordBanks() == newer.wordBanks, "immutable conflict even for stale revision");
+}
+
 void goldenV3() {
   const auto fixture = readFile("tests/fixtures/golden_v3_backup.json");
   const auto parsed = BackupCodec::parseBackupJson(fixture);
@@ -320,17 +367,36 @@ void goldenV3() {
   require(restored.ok() && restored.sessions == parsed.sessions && restored.wordBanks == parsed.wordBanks &&
           restored.clockWatermarks == parsed.clockWatermarks && restored.extensionsJson == parsed.extensionsJson &&
           restored.preferences == parsed.preferences, "v3 full roundtrip");
+  auto zh = parsed.wordBanks.front();
+  zh.lang = "zh";
+  zh.entries = {{R"({"w":"中","pinyin":"zhong","weight":2})"}, {R"({"word":"中","syllables":["zhong"]})"}};
+  const auto encoded = BackupCodec::encodeWordBank(zh);
+  require(BackupCodec::decodeWordBank(encoded).entries.size() == 2, "valid Chinese bank aliases");
+  auto invalid = encoded;
+  constexpr std::string_view syllables = R"(["zhong"])";
+  invalid.replace(invalid.find(syllables), syllables.size(), "[]");
+  bool rejected = false;
+  try { BackupCodec::decodeWordBank(invalid); }
+  catch (const std::runtime_error&) { rejected = true; }
+  require(rejected, "empty Chinese syllables");
   auto bank = parsed.wordBanks.front();
+  InMemorySessionRepository memory;
+  SqliteSessionRepository sqlite(":memory:");
+  mergeExtras(memory, bank);
+  mergeExtras(sqlite, bank);
   bank.hash = "rev-2";
   repo.saveWordBank(bank);
   require(repo.loadWordBanks().size() == 2, "immutable versions coexist");
   auto conflict = parsed;
-  conflict.wordBanks.front().name = "changed";
+  conflict.wordBanks.front().entries.front().json = R"({"text":"changed"})";
   conflict.sessions.front().id = "not inserted";
   require(!ImportService::importParsed(repo,conflict).ok() && repo.loadAllSessions() == sessions,
           "bank collision aborts session import");
   require(repo.deleteWordBank(bank.id,bank.hash) && repo.loadWordBanks() == parsed.wordBanks, "delete one revision");
 
+  auto old = sessions.front();
+  old.displayText.clear();
+  require(BackupCodec::encodeV2CompatBackup({old}).included == 1, "legacy empty displayText");
   auto cases = sessions;
   cases.push_back(sessions.front());
   cases.back().source = "sandbox";
@@ -349,6 +415,9 @@ void goldenV3() {
 
   for (const auto& [from,to] : std::vector<std::pair<std::string,std::string>>{
       {"\"version\": 3", "\"version\": 3, \"ver\\u0073ion\": 3"},
+      {R"("schemeId": "none")", R"("schemeId": "quanpin")"},
+      {R"({"text": "a🚀中", "count": 1})", "{}"},
+      {R"("count": 1)", R"("count": 0)"},
       {"\"up\": 170","\"up\": 1"}, {"\"go\"","\"\\ud800\""}, {"\"go\"","\"\xC0\xAF\""}}) {
     auto bad = fixture;
     bad.replace(bad.find(from),from.size(),to);
@@ -388,6 +457,22 @@ void compatibility() {
     for (std::size_t i = 1; i < count; ++i) array += ",0";
     return array + "]";
   };
+  const auto exportRejected = [](const std::vector<SessionRecord>& rows, std::string_view limit) {
+    try { BackupCodec::exportBackupJson(rows); }
+    catch (const std::runtime_error& e) { return std::string_view(e.what()).find(limit) != std::string_view::npos; }
+    return false;
+  };
+  std::vector<SessionRecord> rows(10001);
+  require(exportRejected(rows, "10000"), "export session count");
+  rows.resize(1);
+  rows.front().events.resize(25001);
+  require(exportRejected(rows, "25000"), "export per-session event count");
+  rows.front().events.resize(25000);
+  rows.resize(21, rows.front());
+  require(exportRejected(rows, "500000"), "export total event count");
+  rows.clear();
+  rows.emplace_back().displayText.assign(BackupCodec::kMaxFileBytes, 'x');
+  require(exportRejected(rows, "64 MiB"), "export byte count");
   reject(many(BackupCodec::kMaxSessions + 1), Code::TooManySessions);
   reject("[{\"events\":" + many(BackupCodec::kMaxEventsPerSession + 1) + "}]", Code::TooManyEvents);
   std::string large = "[";

@@ -52,6 +52,7 @@ void controls() {
   for (char c : generated.text)
     require(controller.handlePrintableKey(static_cast<unsigned char>(c)).correct, "custom input");
   const auto record = controller.finalizeRecord();
+  require(record.displayText == generated.text, "unprepared display text");
   require(controller.state() == SessionState::Done && record.events.front().dtMs == 0 &&
           record.events.front().tsMs == 0 && !record.events.front().latMs &&
           record.events.front().typed == U'🚀' && record.layout == settings.layout, "timing and layout");
@@ -73,6 +74,7 @@ void compare(const History& original, const History& mixed, HistoryCache& cache)
   HistoryCache baseline;
   baseline.sync(original);
   cache.sync(mixed);
+  require(cache.impact() == before, "cached baseline changed");
   require(cache.summaries().size() == mixed.size(), "cache did not track history");
   for (auto mode : {Mode::Letter, Mode::Bigram}) {
     const auto oldStatus = AdaptiveEngine::computeFocusStatus(mode, original, before);
@@ -121,6 +123,18 @@ void isolation() {
   std::sort(mixed.begin(), mixed.end(), chronological);
   HistoryCache cache;
   compare(original, original, cache);
+  History other = original;
+  for (std::size_t i = 0; i < other.size(); ++i) {
+    if (i % 2) other[i].source = "sandbox";
+    else {
+      other[i].track = "zh-quanpin";
+      other[i].schemeId = "quanpin";
+    }
+  }
+  compare({}, other, cache);
+  for (auto& s : other) s.id += "-other";
+  other.insert(other.begin(), original.begin(), original.end());
+  compare(original, other, cache);
   compare(original, mixed, cache);
   require(cache.prefixCount() > 0 && !cache.summaries().at("custom-0").probeWpm, "custom probe leakage");
   compare({}, custom, cache);
@@ -151,7 +165,29 @@ void isolation() {
 
 } // namespace
 
+void plateau() {
+  for (int limit : {4, 8}) {
+    TrainingEngineV3 engine;
+    SessionRecord s;
+    s.text = "a";
+    s.focus = {"a"};
+    s.events = {{0, 'a', U'a', true, true, false, 0, 300., 0}};
+    for (int i = 1; i <= limit; ++i) {
+      if (limit == 8) s.events.front().latMs = 300. - i;
+      require(engine.append(s) && engine.capsules().at("a").flags.resting == (i == limit),
+              "plateau threshold");
+    }
+    s.focus.clear();
+    s.drill = true;
+    engine.append(s);
+    s.drill = false;
+    for (int i = 1; i <= 4; ++i)
+      require(engine.append(s) && engine.capsules().at("a").flags.resting == (i < 4), "rest expiry");
+  }
+}
+
 void testV3() {
+  plateau();
   ParseOptions options;
   options.sandbox=true;
   auto bank=parseWordlistPreview("\u96f6\n\u4e2d\u56fd\n\u4eca\u5929",options).wordBankRecord;

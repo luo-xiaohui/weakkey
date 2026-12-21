@@ -75,6 +75,10 @@ export function normalizeLayout(raw) {
   return 'qwerty';
 }
 
+export function isEnBaselineSession(s) {
+  return (!s.track || s.track === 'en') && s.source !== 'sandbox';
+}
+
 export function isAdaptiveSession(session) {
   return Boolean(session) && session.mode !== 'custom';
 }

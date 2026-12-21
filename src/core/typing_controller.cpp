@@ -54,6 +54,7 @@ void TypingController::startNewSession(const GeneratedSession& gen, std::optiona
   record_.mode = gen.mode;
   record_.layout = gen.layout;
   record_.text = gen.text;
+  record_.displayText = gen.text;
   if (gen.prepared) {
     record_.text=gen.prepared->targetKeys;
     record_.displayText=gen.prepared->displayText;
