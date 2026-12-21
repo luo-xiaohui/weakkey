@@ -83,7 +83,7 @@ void appendUtf8(std::string& out, unsigned value) {
 
 class Parser {
  public:
-  Parser(std::string_view text, const ArrayGuard& guard) : text_(text), guard_(guard) {}
+  Parser(std::string_view text, const ArrayGuard& guard, bool strict) : text_(text), guard_(guard), strict_(strict) {}
 
   Value read() {
     if (text_.starts_with("\xEF\xBB\xBF")) pos_ = 3;
@@ -157,6 +157,7 @@ class Parser {
     do {
       skipWhitespace();
       auto key = readString();
+      if (strict_ && result.contains(key)) fail("duplicate key");
       skipWhitespace();
       expect(':');
       auto value = readValue(depth + 1, key);
@@ -258,6 +259,7 @@ class Parser {
 
   std::string_view text_;
   const ArrayGuard& guard_;
+  bool strict_;
   std::size_t pos_ = 0;
 };
 
@@ -352,8 +354,8 @@ const Value* Value::find(std::string_view key) const {
   return it == members->end() ? nullptr : &it->second;
 }
 
-Value parse(std::string_view text, const ArrayGuard& guard) {
-  return Parser(text, guard).read();
+Value parse(std::string_view text, const ArrayGuard& guard, bool strict) {
+  return Parser(text, guard, strict).read();
 }
 
 std::string stringify(const Value& value, int indent) {

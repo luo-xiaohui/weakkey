@@ -1,6 +1,7 @@
 #pragma once
 
 #include <compare>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -161,9 +162,53 @@ struct FocusExplanation {
   bool operator==(const FocusExplanation&) const = default;
 };
 
+enum class ShiftSide { L, R, Unknown };
+
+// Nested records have an open schema. Store their complete JSON, including
+// producer-specific annotations, without a dependency on the storage parser.
+struct TextUnit {
+  std::string json;
+  bool operator==(const TextUnit&) const = default;
+};
+struct ProbePlanEntry {
+  std::string json;
+  bool operator==(const ProbePlanEntry&) const = default;
+};
+struct WordBankEntry {
+  std::string json;
+  bool operator==(const WordBankEntry&) const = default;
+};
+struct ClockWatermark {
+  std::string scopeKey, json;
+  bool operator==(const ClockWatermark&) const = default;
+};
+struct WordBankRecord {
+  std::string id, hash, name, lang, kind = "list";
+  int revision = 1;
+  std::int64_t createdAt = 0;
+  int normalizerVersion = 1, tokenizerVersion = 1, tokenCount = 0;
+  std::string freqMode = "general";
+  bool sandbox = false;
+  std::vector<WordBankEntry> entries;
+  bool operator==(const WordBankRecord&) const = default;
+};
+
+// C++ list initialization forbids implicit narrowing in both directions.
+// v2 controller aggregates supply char and HistoryCache::Observation consumes
+// char. Keep the conversion local to this field and never truncate Unicode.
+struct TargetScalar {
+  char32_t value;
+  constexpr TargetScalar(char32_t c = 0) : value(c) {}
+  template<class T> requires std::same_as<T, char>
+  constexpr TargetScalar(T c) : value(static_cast<unsigned char>(c)) {}
+  constexpr operator char32_t() const { return value; }
+  template<class T> requires std::same_as<T, char>
+  constexpr operator T() const { return value < 128 ? static_cast<char>(value) : '\0'; }
+};
+
 struct KeystrokeEvent {
   int pos = 0;                 // Target index in text
-  char target = '\0';          // Expected character (' ' for space)
+  TargetScalar target = U'\0'; // Expected character (' ' for space)
   char32_t typed = '\0';       // Typed character ('\b' for backspace)
   bool ok = false;             // Matched target
   bool firstTry = false;       // First non-backspace attempt at pos
@@ -171,6 +216,9 @@ struct KeystrokeEvent {
   double dtMs = 0.0;           // Delta from previous keystroke, zero on the first
   std::optional<double> latMs; // Delta from previous correct keystroke (null if first/err/bs)
   double tsMs = 0.0;           // Milliseconds since first keystroke of session
+  std::optional<ShiftSide> shift{};
+  std::optional<double> upMs{};
+  bool nullDt = false;
   bool operator==(const KeystrokeEvent&) const = default;
 };
 
@@ -189,6 +237,16 @@ struct SessionRecord {
   int pos = 0;                    // Final completed character count
   std::vector<KeystrokeEvent> events;
   KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs;
+  std::string track = "en", schemeId = "none";
+  int schemeVersion = 1;
+  std::optional<std::string> bankId{}, bankHash{};
+  std::string source = "legacy", displayText{};
+  std::vector<TextUnit> units{};
+  int utcOffsetMin = 0;
+  std::int64_t seed = 0;
+  int policyVersion = 0, probeVersion = 0;
+  std::vector<ProbePlanEntry> probePlan{};
+  std::string legacyJson{};
   bool operator==(const SessionRecord&) const = default;
 };
 
@@ -395,6 +453,8 @@ struct AppSettings {
   std::optional<int> paceLock;
   ThemeMode theme = ThemeMode::Auto;
   int64_t backupTsMs = 0;
+  std::string track = "en", schemeId = "none", activeBankId, freqMode = "general";
+  std::string rubyLayout = "pinyin_top", hintMode = "always";
 };
 
 inline bool isLowerLetter(char c) {

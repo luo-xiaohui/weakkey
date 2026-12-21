@@ -42,7 +42,7 @@ ImportReport ImportService::importParsed(ISessionRepository& repo, ImportResult 
     // Let the repository's unique-key check handle both stored and same-file IDs.
     // Publish counts only after the complete batch commits.
     int identical = 0, conflicts = 0;
-    report.insertedIds = repo.insertSessions(parsed.sessions, [&](const auto& existing, const auto& incoming) {
+    report.insertedIds = repo.insertBackup(parsed.sessions, parsed, [&](const auto& existing, const auto& incoming) {
       if (existing == incoming) ++identical;
       else ++conflicts;
     });

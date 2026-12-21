@@ -113,43 +113,178 @@ std::optional<int> indexField(const Value& value, std::string_view key) {
   return static_cast<int>(*index);
 }
 
-std::optional<KeystrokeEvent> readEvent(const Value& value, std::string_view text, bool legacy) {
+std::u32string scalars(std::string_view text) {
+  std::u32string result;
+  while (!text.empty()) {
+    const auto first = static_cast<unsigned char>(text.front());
+    const unsigned n = first < 128 ? 1 : first < 224 ? 2 : first < 240 ? 3 : 4;
+    auto scalar = tryDecodeSingleUtf8(text.substr(0, n));
+    if (!scalar) throw std::runtime_error("Invalid UTF-8");
+    result.push_back(*scalar);
+    text.remove_prefix(n);
+  }
+  return result;
+}
+
+bool oneOf(std::string_view value, std::initializer_list<std::string_view> choices) {
+  return std::find(choices.begin(), choices.end(), value) != choices.end();
+}
+
+bool validTrack(std::string_view id) { return oneOf(id, {"en","zh-quanpin","zh-shuangpin"}); }
+bool validScheme(std::string_view id) {
+  return oneOf(id, {"none","quanpin","xiaohe","ziranma","microsoft","sogou","abc"});
+}
+bool validFreq(std::string_view id) { return oneOf(id, {"general","auto","bank_only"}); }
+
+template<class T>
+bool readItems(const Value* items, std::vector<T>& out) {
+  if (!items || !items->array()) return false;
+  for (const auto& item : *items->array()) {
+    if (!item.object()) return false;
+    out.push_back({json::stringify(item)});
+  }
+  return true;
+}
+
+template<class T>
+Array writeItems(const std::vector<T>& items) {
+  Array out;
+  for (const auto& item : items) out.push_back(json::parse(item.json, {}, true));
+  return out;
+}
+
+bool readMetadata(const Value& v, SessionRecord& s) {
+  const auto* track = textField(v,"track");
+  const auto* scheme = textField(v,"schemeId");
+  const auto* source = textField(v,"source");
+  const auto* display = textField(v,"displayText");
+  auto offset = numberField(v,"utcOffsetMin"), seed = numberField(v,"seed");
+  auto schemeVer = indexField(v,"schemeVersion"), policy = indexField(v,"policyVersion");
+  auto probe = indexField(v,"probeVersion");
+  if (!track || !validTrack(*track) || !scheme || !validScheme(*scheme) ||
+      !source || !oneOf(*source, {"builtin","installed","sandbox","temporary","legacy"}) ||
+      !schemeVer || !policy || !probe || !display || !offset || std::abs(*offset) > 1440 ||
+      *offset != std::trunc(*offset) || !seed || std::abs(*seed) > 9007199254740991. ||
+      *seed != std::trunc(*seed) || !readItems(v.find("units"), s.units) ||
+      !readItems(v.find("probePlan"), s.probePlan)) return false;
+  for (auto key : {"layout","focus","cold","manual","drill","pos","pace","paceKeep"})
+    if (!v.find(key)) return false;
+  const auto nullable = [&](const char* key, auto& field) {
+    const auto* item = v.find(key);
+    if (!item || (!item->string() && !item->isNull())) return false;
+    if (item->string()) field = *item->string();
+    return true;
+  };
+  if (!nullable("bankId", s.bankId) || !nullable("bankHash", s.bankHash)) return false;
+  s.track = *track;
+  s.schemeId = *scheme;
+  s.schemeVersion = *schemeVer;
+  s.source = *source;
+  s.displayText = *display;
+  s.utcOffsetMin = static_cast<int>(*offset);
+  s.seed = static_cast<std::int64_t>(*seed);
+  s.policyVersion = *policy;
+  s.probeVersion = *probe;
+  if (auto* legacy = v.find("legacy")) s.legacyJson = json::stringify(*legacy);
+  return true;
+}
+
+WordBankRecord readBank(const Value& v) {
+  WordBankRecord b;
+  const auto text = [&](const char* key) {
+    const auto* field = textField(v, key);
+    if (!field || field->empty()) throw std::runtime_error("Invalid bank text");
+    return *field;
+  };
+  const auto integer = [&](const char* key) {
+    auto n = indexField(v, key);
+    if (!n) throw std::runtime_error("Invalid bank integer");
+    return *n;
+  };
+  b.id = text("id");
+  b.hash = text("hash");
+  b.name = text("name");
+  b.lang = text("lang");
+  b.kind = text("kind");
+  b.freqMode = text("freqMode");
+  b.revision = integer("revision");
+  b.normalizerVersion = integer("normalizerVersion");
+  b.tokenizerVersion = integer("tokenizerVersion");
+  b.tokenCount = integer("tokenCount");
+  auto time = numberField(v,"createdAt");
+  const auto* sandbox = v.find("sandbox");
+  if (!time || *time < 0 || *time > kMaxDateMs || *time != std::trunc(*time) ||
+      !sandbox || !sandbox->boolean() || !oneOf(b.kind, {"list","corpus"}) ||
+      !validFreq(b.freqMode) || !readItems(v.find("entries"), b.entries) || b.entries.size() > 100000)
+    throw std::runtime_error("Invalid word bank");
+  b.createdAt = static_cast<std::int64_t>(*time);
+  b.sandbox = *sandbox->boolean();
+  return b;
+}
+
+Value bankJson(const WordBankRecord& b) {
+  return Object{{"id",b.id},{"hash",b.hash},{"name",b.name},{"lang",b.lang},{"kind",b.kind},
+    {"revision",b.revision},{"createdAt",b.createdAt},{"normalizerVersion",b.normalizerVersion},
+    {"tokenizerVersion",b.tokenizerVersion},{"tokenCount",b.tokenCount},{"freqMode",b.freqMode},
+    {"sandbox",b.sandbox},{"entries",writeItems(b.entries)}};
+}
+
+std::optional<KeystrokeEvent> readEvent(const Value& value, std::u32string_view text, bool legacy, bool v3) {
   const auto pos = indexField(value, "p");
   const auto* target = textField(value, "t");
   const auto* key = textField(value, "k");
+  const auto expected = target ? tryDecodeSingleUtf8(*target) : std::nullopt;
   const auto typed = key ? tryDecodeSingleUtf8(*key) : std::nullopt;
   const auto ts = numberField(value, "ts");
   const auto ok = eventFlag(value, "ok", legacy);
   const auto ft = eventFlag(value, "ft", legacy);
   const auto bs = eventFlag(value, "bs", legacy);
-  if (!pos || static_cast<std::size_t>(*pos) >= text.size() || !target || target->size() != 1 ||
-      target->front() != text[static_cast<std::size_t>(*pos)] || !typed || !ok || !ft || !bs ||
+  if (!pos || static_cast<std::size_t>(*pos) >= text.size() || !expected ||
+      *expected != text[static_cast<std::size_t>(*pos)] || !typed || !ok || !ft || !bs ||
       !ts || *ts < 0 || *ts > std::numeric_limits<int>::max() - 0.5 ||
       !validOptionalNumber(value, "dt") || !validOptionalNumber(value, "lat")) return std::nullopt;
   const auto dt = numberField(value, "dt").value_or(0.0);
   const auto lat = numberField(value, "lat");
   if (dt < 0 || (lat && *lat < 0)) return std::nullopt;
-  return KeystrokeEvent{*pos, target->front(), *typed, *ok, *ft, *bs, dt, lat, *ts};
+  KeystrokeEvent event{*pos, *expected, *typed, *ok, *ft, *bs, dt, lat, *ts};
+  event.nullDt = !numberField(value, "dt");
+  if (v3 && value.find("sh")) {
+    const auto* side = textField(value, "sh");
+    if (!side || !oneOf(*side, {"L","R","Unknown"})) return std::nullopt;
+    event.shift = *side == "L" ? ShiftSide::L : *side == "R" ? ShiftSide::R : ShiftSide::Unknown;
+  }
+  if (v3 && value.find("up")) {
+    event.upMs = numberField(value, "up");
+    if (!event.upMs || *event.upMs < *ts) return std::nullopt;
+  }
+  return event;
 }
 
-std::optional<SessionRecord> readSession(const Value& value, bool legacy, bool custom) {
+std::optional<SessionRecord> readSession(const Value& value, bool legacy, bool custom, bool v3 = false) {
   const auto* id = textField(value, "id");
-  const auto* text = textField(value, "text");
+  const auto* text = textField(value, v3 ? "targetKeys" : "text");
+  const auto keys = text ? scalars(*text) : std::u32string{};
   const auto* parts = textField(value, "parts");
   const auto* events = value.find("events");
   const auto timestamp = numberField(value, "startedAt");
   const auto* raw = textField(value, "mode");
   const auto mode = raw ? tryParseMode(*raw) : std::nullopt;
   if (!mode || (*mode == Mode::Custom) != custom || !id || id->empty() || !text || text->empty() ||
-      !parts || (!(legacy && parts->empty()) && parts->size() != text->size()) ||
+      !parts || ((v3 || !parts->empty()) && parts->size() != keys.size()) ||
       !events || !events->array() || !timestamp || *timestamp != std::trunc(*timestamp) ||
-      (!legacy && *timestamp < 0) || std::abs(*timestamp) > kMaxDateMs ||
+      (!legacy && !v3 && *timestamp < 0) || std::abs(*timestamp) > kMaxDateMs ||
       !validOptionalNumber(value, "pace") || !validOptionalNumber(value, "paceKeep")) return std::nullopt;
 
-  if ((custom && text->size() > kMaxCustomChars) ||
-      !std::all_of(text->begin(), text->end(), [](char c) { return c >= ' ' && c <= '~'; }) ||
-      parts->find_first_not_of(custom ? "c" : "pte") != std::string::npos) return std::nullopt;
+  if ((!v3 && ((custom && keys.size() > kMaxCustomChars) ||
+      !std::all_of(text->begin(), text->end(), [](char c) { return c >= ' ' && c <= '~'; }))) ||
+      parts->find_first_not_of(v3 ? "ptec" : custom ? "c" : "pte") != std::string::npos) return std::nullopt;
   SessionRecord session;
+  if (v3) {
+    if (*raw == "practice" || !readMetadata(value, session)) return std::nullopt;
+  } else {
+    session.displayText = *text;
+    if (custom) session.source = "temporary";
+  }
   session.id = *id;
   session.mode = *mode;
   if (const auto* field = value.find("layout")) {
@@ -159,7 +294,7 @@ std::optional<SessionRecord> readSession(const Value& value, bool legacy, bool c
   }
   session.startedAtMs = static_cast<std::int64_t>(*timestamp);
   session.text = *text;
-  session.parts = parts->empty() ? std::string(text->size(), 'p') : *parts;
+  session.parts = parts->empty() ? std::string(keys.size(), custom ? 'c' : 'p') : *parts;
   if (const auto* focus = value.find("focus"); focus && !stringList(*focus, session.focus)) return std::nullopt;
   const auto readBool = [&](std::string_view name, bool& destination) {
     const auto* field = value.find(name);
@@ -181,14 +316,14 @@ std::optional<SessionRecord> readSession(const Value& value, bool legacy, bool c
   session.events.reserve(events->array()->size());
   int correct = 0;
   for (const auto& element : *events->array()) {
-    auto event = readEvent(element, session.text, legacy);
+    auto event = readEvent(element, keys, legacy, v3);
     if (!event) return std::nullopt;
     if (event->ok && !event->isBackspace) ++correct;
     session.events.push_back(*event);
   }
   const auto pos = indexField(value, "pos");
-  if (value.find("pos") && (!pos || (!legacy && static_cast<std::size_t>(*pos) > text->size()))) return std::nullopt;
-  session.pos = std::min(pos.value_or(correct), static_cast<int>(text->size()));
+  if (value.find("pos") && (!pos || (!legacy && static_cast<std::size_t>(*pos) > keys.size()))) return std::nullopt;
+  session.pos = std::min(pos.value_or(correct), static_cast<int>(keys.size()));
   return session;
 }
 
@@ -220,11 +355,48 @@ std::optional<BackupPreferences> readPreferences(const Value& v) {
     if (const auto* pairs = manual->find("bigram"); pairs && !stringList(*pairs, p.manualBigram.emplace()))
       return std::nullopt;
   }
+  auto extras = *v.object();
+  for (auto key : {"targetAcc","sessionLen","paceOn","layout","statsRange","manual"}) extras.erase(key);
+  auto field = [&](const char* key, auto& attr) {
+    if (!v.find(key)) return true;
+    if (!textField(v,key)) return false;
+    attr = *textField(v,key);
+    extras.erase(key);
+    return true;
+  };
+  if (!field("track",p.track) ||
+      !field("schemeId",p.schemeId) ||
+      !field("activeBankId",p.activeBankId) ||
+      !field("freqMode",p.freqMode) ||
+      !field("rubyLayout",p.rubyLayout) ||
+      !field("hintMode",p.hintMode) ||
+      !field("statsTab",p.statsTab)) return std::nullopt;
+  if (p.statsTab == "letters" || p.statsTab == "bigrams") p.statsTab = "weakness";
+  if ((p.track && !validTrack(*p.track)) || (p.schemeId && !validScheme(*p.schemeId)) ||
+      (p.freqMode && !validFreq(*p.freqMode)) ||
+      (p.rubyLayout && !oneOf(*p.rubyLayout, {"pinyin_top","hanzi_top"})) ||
+      (p.hintMode && !oneOf(*p.hintMode, {"always","smart_fade","error_only"})) ||
+      (p.statsTab && !oneOf(*p.statsTab, {"overview","trend","weakness","errors","records"})))
+    return std::nullopt;
+  if (!extras.empty()) p.extraJson = json::stringify(extras);
   return p;
 }
 
 Value preferencesJson(const BackupPreferences& p) {
   Object obj, manual;
+  if (!p.extraJson.empty()) {
+    const auto extra = json::parse(p.extraJson, {}, true);
+    if (!extra.object()) throw std::runtime_error("Invalid preference metadata");
+    obj = *extra.object();
+  }
+  if (p.track) obj["track"] = *p.track;
+  if (p.schemeId) obj["schemeId"] = *p.schemeId;
+  if (p.activeBankId) obj["activeBankId"] = *p.activeBankId;
+  if (p.freqMode) obj["freqMode"] = *p.freqMode;
+  if (p.rubyLayout) obj["rubyLayout"] = *p.rubyLayout;
+  if (p.hintMode) obj["hintMode"] = *p.hintMode;
+  if (p.statsTab) obj["statsTab"] = *p.statsTab;
+
   if (p.targetAcc) obj["targetAcc"] = *p.targetAcc;
   if (p.sessionLen) obj["sessionLen"] = *p.sessionLen;
   if (p.paceOn) obj["paceOn"] = *p.paceOn;
@@ -242,26 +414,49 @@ Value optionalNumber(std::optional<double> value) {
 
 bool hasDeltaTime(std::size_t sequence, const KeystrokeEvent& event) {
   // The native record uses zero for the first event's absent interval.
-  return sequence != 0 || event.dtMs != 0.0;
+  return !event.nullDt && (sequence != 0 || event.dtMs != 0.0);
 }
 
-Value sessionJson(const SessionRecord& session) {
+Value sessionJson(const SessionRecord& session, bool v3 = true) {
   Array events;
   events.reserve(session.events.size());
   for (std::size_t i = 0; i < session.events.size(); ++i) {
     const auto& event = session.events[i];
-    events.emplace_back(Object{
-        {"p", event.pos}, {"t", std::string(1, event.target)}, {"k", utf8FromCodepoint(event.typed)},
+    Object row{
+        {"p", event.pos}, {"t", utf8FromCodepoint(event.target)}, {"k", utf8FromCodepoint(event.typed)},
         {"ok", static_cast<int>(event.ok)}, {"ft", static_cast<int>(event.firstTry)},
-        {"bs", static_cast<int>(event.isBackspace)}, {"dt", hasDeltaTime(i, event) ? Value(event.dtMs) : Value{}},
-        {"lat", optionalNumber(event.latMs)}, {"ts", event.tsMs}});
+        {"bs", static_cast<int>(event.isBackspace)}, {"dt", !event.nullDt ? Value(event.dtMs) : Value{}},
+        {"lat", optionalNumber(event.latMs)}, {"ts", event.tsMs}};
+    if (v3 && event.shift) row["sh"] = *event.shift == ShiftSide::L ? "L" :
+                                      *event.shift == ShiftSide::R ? "R" : "Unknown";
+    if (v3 && event.upMs) row["up"] = *event.upMs;
+    events.emplace_back(std::move(row));
   }
-  return Object{{"id", session.id}, {"mode", modeToString(session.mode)}, {"layout", layoutToString(session.layout)},
+  Object out{{"id", session.id}, {"mode", modeToString(session.mode)}, {"layout", layoutToString(session.layout)},
       {"startedAt", session.startedAtMs}, {"text", session.text}, {"parts", session.parts},
       {"focus", Array(session.focus.begin(), session.focus.end())}, {"cold", session.cold},
       {"manual", session.manual}, {"drill", session.drill}, {"pos", session.pos},
       {"events", std::move(events)}, {"pace", optionalNumber(session.pace)},
       {"paceKeep", optionalNumber(session.paceKeep)}};
+  if (v3) {
+    out.erase("text");
+    out["targetKeys"] = session.text;
+    out["displayText"] = session.displayText.empty() ? session.text : session.displayText;
+    out["track"] = session.track;
+    out["schemeId"] = session.schemeId;
+    out["schemeVersion"] = session.schemeVersion;
+    out["bankId"] = session.bankId ? Value(*session.bankId) : Value{};
+    out["bankHash"] = session.bankHash ? Value(*session.bankHash) : Value{};
+    out["source"] = session.source;
+    out["units"] = writeItems(session.units);
+    out["probePlan"] = writeItems(session.probePlan);
+    out["utcOffsetMin"] = session.utcOffsetMin;
+    out["seed"] = session.seed;
+    out["policyVersion"] = session.policyVersion;
+    out["probeVersion"] = session.probeVersion;
+    if (!session.legacyJson.empty()) out["legacy"] = json::parse(session.legacyJson, {}, true);
+  }
+  return out;
 }
 
 Value kindCounts(const std::map<ErrorKind, int>& counts) {
@@ -457,10 +652,19 @@ std::string csvNumber(std::optional<double> value) {
 
 BackupPreferences BackupPreferences::fromSettings(const AppSettings& settings) {
   return {settings.targetAcc, settings.len, settings.paceOn, settings.layout, settings.statsRange,
-          settings.manualLetter, settings.manualBigram};
+          settings.manualLetter, settings.manualBigram, settings.track, settings.schemeId,
+          settings.activeBankId, settings.freqMode, settings.rubyLayout, settings.hintMode,
+          oneOf(settings.statsTab, {"letters","bigrams"}) ? "weakness" : settings.statsTab, {}};
 }
 
 void BackupPreferences::applyTo(AppSettings& settings) const {
+  if (track) settings.track = *track;
+  if (schemeId) settings.schemeId = *schemeId;
+  if (activeBankId) settings.activeBankId = *activeBankId;
+  if (freqMode) settings.freqMode = *freqMode;
+  if (rubyLayout) settings.rubyLayout = *rubyLayout;
+  if (hintMode) settings.hintMode = *hintMode;
+  if (statsTab) settings.statsTab = *statsTab;
   if (targetAcc) settings.targetAcc = *targetAcc;
   if (sessionLen) settings.len = *sessionLen;
   if (paceOn) settings.paceOn = *paceOn;
@@ -480,7 +684,7 @@ ImportResult BackupCodec::parseBackupJson(std::string_view jsonText) {
   };
   if (jsonText.size() > kMaxFileBytes) return fail(Code::FileTooLarge, std::to_string(kMaxFileBytes));
   ImportResult result;
-  std::size_t sessionCount = 0, eventCount = 0;
+  std::size_t sessionCount = 0, eventCount = 0, units = 0, entries = 0;
   try {
     // Enforce limits while parsing, before allocating unbounded arrays.
     const auto root = json::parse(jsonText, [&](std::size_t depth, std::string_view name, std::size_t index) {
@@ -488,17 +692,21 @@ ImportResult BackupCodec::parseBackupJson(std::string_view jsonText) {
         if (++sessionCount > kMaxSessions) throw Code::TooManySessions;
       } else if (name == "events") {
         if (index >= kMaxEventsPerSession || ++eventCount > kMaxEvents) throw Code::TooManyEvents;
+      } else if (name == "units" || name == "probePlan") {
+        if (index >= kMaxEventsPerSession || ++units > kMaxEvents) throw Code::FileTooLarge;
+      } else if (name == "entries") {
+        if (++entries > 100000) throw Code::FileTooLarge;
       } else if (index >= kMaxEvents) {
         throw Code::FileTooLarge;
       }
-    });
+    }, true);
     const auto* type = textField(root, "type");
     if ((type && *type == "summary") || root.find("overall") || root.find("impact_model") || root.find("field_docs"))
       return fail(Code::SummaryFile);
 
     const auto* version = root.find("version");
     if (!version && !root.array()) return fail(Code::InvalidEnvelope, "version");
-    if (version && (!version->isNumber() || (version->number() != 1 && version->number() != 2)))
+    if (version && (!version->isNumber() || (version->number() != 1 && version->number() != 2 && version->number() != 3)))
       return fail(Code::UnsupportedVersion, json::stringify(*version));
     if (const auto* app = root.find("app"); app && (!app->string() ||
         (*app->string() != kAppName && *app->string() != kLegacyApp)))
@@ -514,17 +722,44 @@ ImportResult BackupCodec::parseBackupJson(std::string_view jsonText) {
     if (!records) return fail(Code::InvalidEnvelope, "sessions");
     const auto* ext = root.find("extensions");
     if (ext && !ext->object()) return fail(Code::InvalidEnvelope, "extensions");
-    const auto* custom = ext ? ext->find("custom_sessions") : nullptr;
+    const bool v3 = version && version->number() == 3;
+    if (ext) {
+      Object unknown;
+      for (const auto& [key,item] : *ext->object()) {
+        if (v3 && key == "custom_sessions") return fail(Code::InvalidEnvelope);
+        if (!v3 && oneOf(key, {"custom_sessions","preferences"})) continue;
+        unknown.emplace(key,item);
+      }
+      if (!unknown.empty()) result.extensionsJson = json::stringify(unknown);
+    }
+    if (v3) {
+      const auto* banks = root.find("word_banks");
+      const auto* settings = root.find("settings");
+      if (!textField(root,"app") || *textField(root,"app") != kAppName ||
+          indexField(root,"schema_revision") != 1 || !textField(root,"exported_at") ||
+          !textField(root,"app_version") || !banks || !banks->array() || !settings)
+        return fail(Code::InvalidEnvelope);
+      if (json::stringify(*banks).size() > 16 * 1024 * 1024) return fail(Code::FileTooLarge);
+      for (const auto& bank : *banks->array()) result.wordBanks.push_back(readBank(bank));
+      result.preferences = readPreferences(*settings);
+      if (!result.preferences) return fail(Code::InvalidPreferences);
+      if (const auto* clocks = root.find("clockWatermarks")) {
+        if (!clocks->object()) return fail(Code::InvalidEnvelope);
+        for (const auto& [key,item] : *clocks->object())
+          result.clockWatermarks.push_back({key,json::stringify(item)});
+      }
+    }
+    const auto* custom = !v3 && ext ? ext->find("custom_sessions") : nullptr;
     if (custom && !custom->array()) return fail(Code::InvalidEnvelope, "custom_sessions");
-    if (const auto* prefs = ext ? ext->find("preferences") : nullptr) {
+    if (const auto* prefs = !v3 && ext ? ext->find("preferences") : nullptr) {
       result.preferences = readPreferences(*prefs);
       if (!result.preferences) return fail(Code::InvalidPreferences);
     }
     const auto read = [&](const Array& entries, bool isCustom) {
       for (const auto& entry : entries) {
         const auto* mode = textField(entry, "mode");
-        const bool bareCustom = root.array() && mode && *mode == "custom";
-        if (auto session = readSession(entry, legacy, isCustom || bareCustom)) {
+        const bool bareCustom = (legacy || v3) && mode && *mode == "custom";
+        if (auto session = readSession(entry, legacy, isCustom || bareCustom, v3)) {
           result.sessions.push_back(std::move(*session));
         } else {
           ++result.invalidSkipped;
@@ -537,7 +772,8 @@ ImportResult BackupCodec::parseBackupJson(std::string_view jsonText) {
       return std::tie(a.startedAtMs, a.id) < std::tie(b.startedAtMs, b.id);
     });
     result.totalParsed = static_cast<int>(result.sessions.size());
-    if (result.sessions.empty()) result.errorCode = Code::NoValidSessions;
+    if (v3 && result.invalidSkipped) return fail(Code::InvalidEnvelope, "sessions");
+    if (result.sessions.empty() && !v3) result.errorCode = Code::NoValidSessions;
   } catch (Code code) {
     const auto limit = code == Code::TooManySessions ? kMaxSessions :
                        code == Code::FileTooLarge ? kMaxFileBytes :
@@ -549,24 +785,66 @@ ImportResult BackupCodec::parseBackupJson(std::string_view jsonText) {
   return result;
 }
 
+std::string BackupCodec::encodeWordBank(const WordBankRecord& bank) {
+  auto value = bankJson(bank);
+  readBank(value);
+  return json::stringify(value);
+}
+
+WordBankRecord BackupCodec::decodeWordBank(std::string_view text) {
+  return readBank(json::parse(text, {}, true));
+}
+
 std::string BackupCodec::exportBackupJson(const std::vector<SessionRecord>& sessions,
-                                          const std::optional<BackupPreferences>& preferences) {
-  Array records, custom;
-  for (const auto& session : sessions) {
-    (session.mode == Mode::Custom ? custom : records).push_back(sessionJson(session));
+                                          const std::optional<BackupPreferences>& preferences,
+                                          const BackupExtras& extras) {
+  Array records, banks;
+  for (const auto& session : sessions) records.push_back(sessionJson(session));
+  std::size_t count = 0;
+  for (const auto& bank : extras.wordBanks) {
+    if ((count += bank.entries.size()) > 100000) throw std::runtime_error("Too many bank entries");
+    banks.push_back(bankJson(bank));
   }
-  Object extensions;
-  extensions["custom_sessions"] = std::move(custom);
-  if (preferences) extensions["preferences"] = preferencesJson(*preferences);
-  Object root;
-  root["app"] = kAppName;
-  root["version"] = 2;
-  root["schema_revision"] = 1;
-  root["app_version"] = WEAKKEY_VERSION;
-  root["exported_at"] = exportedAt();
+  if (json::stringify(banks).size() > 16 * 1024 * 1024) throw std::runtime_error("Banks too large");
+  Object root{{"app",kAppName},{"version",3},{"schema_revision",1},{"app_version",WEAKKEY_VERSION},
+              {"exported_at",exportedAt()},{"settings",preferences ? preferencesJson(*preferences) : Object{}}};
   root["sessions"] = std::move(records);
-  root["extensions"] = std::move(extensions);
+  root["word_banks"] = std::move(banks);
+  if (!extras.extensionsJson.empty()) root["extensions"] = json::parse(extras.extensionsJson, {}, true);
+  Object clocks;
+  for (const auto& clock : extras.clockWatermarks) clocks[clock.scopeKey] = json::parse(clock.json, {}, true);
+  if (!clocks.empty()) root["clockWatermarks"] = std::move(clocks);
   return json::stringify(root);
+}
+
+V2CompatExport BackupCodec::encodeV2CompatBackup(const std::vector<SessionRecord>& sessions) {
+  V2CompatExport result;
+  Array records;
+  for (const auto& s : sessions) {
+    if (s.track != "en") ++result.excludedZh;
+    else if (s.source == "sandbox") ++result.excludedSandbox;
+    else if (s.mode == Mode::Custom || s.source == "temporary") ++result.excludedCustom;
+    else if (s.schemeId != "none" || !oneOf(s.source, {"builtin","legacy"}) ||
+             s.displayText != s.text ||
+             s.parts.size() != s.text.size() || s.parts.find_first_not_of("pte") != s.parts.npos)
+      ++result.excludedOther;
+    else {
+      auto row = sessionJson(s, false);
+      if (!readSession(row, false, false)) ++result.excludedOther;
+      else records.push_back(std::move(row));
+    }
+  }
+  result.included = static_cast<int>(records.size());
+  result.excluded = static_cast<int>(sessions.size()) - result.included;
+  Object root{{"app",kAppName},{"version",2},{"schema_revision",1},{"app_version",WEAKKEY_VERSION},
+              {"exported_at",exportedAt()}};
+  root["sessions"] = std::move(records);
+  result.payload = json::stringify(root);
+  return result;
+}
+
+V2CompatExport BackupCodec::previewV2CompatExport(const std::vector<SessionRecord>& sessions) {
+  return encodeV2CompatBackup(sessions);
 }
 
 std::string BackupCodec::exportSummaryJson(
@@ -623,7 +901,7 @@ std::string BackupCodec::exportKeystrokesCsv(const std::vector<SessionRecord>& s
           session.id, mode, timestamp, session.mode == Mode::Custom ? "custom" :
               charAt(session.parts, event.pos) == 't' ? "target" :
               charAt(session.parts, event.pos) == 'e' ? "exploration" : "probe",
-          std::to_string(i), std::to_string(event.pos), KeyboardLayout::encodeChar(static_cast<unsigned char>(event.target)),
+          std::to_string(i), std::to_string(event.pos), KeyboardLayout::encodeChar(static_cast<char32_t>(event.target)),
           KeyboardLayout::encodeChar(event.typed), event.ok ? "1" : "0", event.firstTry ? "1" : "0",
           event.isBackspace ? "1" : "0", event.ok || event.isBackspace ? "" :
               errorKindToString(KeyboardLayout::classifyError(session.text, event.pos, event.typed, session.layout)),

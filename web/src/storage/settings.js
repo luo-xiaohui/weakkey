@@ -3,6 +3,12 @@ import { STATS_RANGES, normalizeLayout, normalizeMode } from '../core/constants.
 export const SETTINGS_STORAGE_KEY = 'tt.settings.v1';
 
 export const DEFAULT_SETTINGS = Object.freeze({
+  track: 'en',
+  schemeId: 'none',
+  activeBankId: '',
+  freqMode: 'general',
+  rubyLayout: 'pinyin_top',
+  hintMode: 'always',
   mode: 'letter',
   len: 40,
   targetAcc: 96,
@@ -52,6 +58,15 @@ export function normalizeStatsRange(raw) {
   return STATS_RANGES.includes(mapped) ? mapped : 'all';
 }
 
+export const V3_CHOICES = Object.freeze({
+  track: ['en', 'zh-quanpin', 'zh-shuangpin'],
+  schemeId: ['none', 'quanpin', 'xiaohe', 'ziranma', 'microsoft', 'sogou', 'abc'],
+  freqMode: ['general', 'auto', 'bank_only'],
+  rubyLayout: ['pinyin_top', 'hanzi_top'],
+  hintMode: ['always', 'smart_fade', 'error_only'],
+  statsTab: ['overview', 'trend', 'weakness', 'errors', 'records'],
+});
+
 export function migrateSettings(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const merged = { ...DEFAULT_SETTINGS, ...src };
@@ -71,9 +86,11 @@ export function migrateSettings(raw) {
   if (!['all', 'letter', 'bigram', 'test', 'custom'].includes(merged.statsMode)) {
     merged.statsMode = 'all';
   }
-  if (!['overview', 'trend', 'letters', 'bigrams', 'errors', 'records'].includes(merged.statsTab)) {
-    merged.statsTab = 'overview';
+  if (['letters', 'bigrams'].includes(src.statsTab ?? src.tab)) merged.statsTab = 'weakness';
+  for (const [key, choices] of Object.entries(V3_CHOICES)) {
+    if (!choices.includes(merged[key])) merged[key] = DEFAULT_SETTINGS[key];
   }
+  if (typeof merged.activeBankId !== 'string') merged.activeBankId = '';
 
   // Migrate legacy manual format { letter: [...], bigram: [...] }
   if (src.manual && typeof src.manual === 'object') {

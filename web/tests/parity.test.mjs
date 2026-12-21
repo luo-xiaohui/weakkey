@@ -1676,3 +1676,151 @@ test('12e. 100 seeds, 12 rounds of 40 words, 190 ms log-normal median and sigma 
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
 if (failed > 0) process.exit(1);
+
+// S1 is deliberately appended after the v2 suite's summary and exit check.
+import { encodeV2CompatBackup, previewV2CompatExport } from '../src/storage/backup_codec.js';
+import { DB_VERSION, IdbRepo, upgradeDatabase } from '../src/storage/idb_repo.js';
+import { migrateSettings } from '../src/storage/settings.js';
+
+const v3Text = fs.readFileSync(path.join(ROOT, 'tests/fixtures/golden_v3_backup.json'), 'utf8');
+const goldenV3 = JSON.parse(v3Text);
+
+test('S1.1 v3 unified roundtrip including scalar offsets, shift, banks and extensions', () => {
+  const parsed = parseBackupJson(v3Text);
+  assert.ok(parsed.ok, parsed.errorMessage);
+  const exported = JSON.parse(exportBackupJson(parsed.sessions, parsed.settings));
+  assert.deepEqual({ ...exported, exported_at: goldenV3.exported_at }, goldenV3);
+  assert.equal(parsed.sessions[2].events[1].t, ';');
+  assert.equal(parsed.sessions[3].events[2].t, '中');
+  assert.equal(parsed.sessions[3].events[1].dt, null);
+  assert.deepEqual(parseBackupJson(JSON.stringify(exported)).sessions, parsed.sessions);
+});
+
+test('S1.2 bare, v1 and v2 normalization survives v3', () => {
+  const custom = { id: 'c', mode: 'custom', text: 'go', parts: '', events: [], startedAt: 1 };
+  const v1 = { version: 1, sessions: [{ ...custom, mode: 'practice' }] };
+  for (const old of [JSON.stringify([custom]), JSON.stringify(v1),
+      fs.readFileSync(path.join(ROOT, 'tests/fixtures/golden_v2.json'), 'utf8')]) {
+    const before = parseBackupJson(old);
+    assert.ok(before.ok, before.errorMessage);
+    assert.equal(before.invalidSkipped, 0);
+    const after = parseBackupJson(exportBackupJson(before.sessions, before.preferences));
+    assert.deepEqual(after.sessions, before.sessions);
+    assert.deepEqual(after.preferences, before.preferences ?? {});
+  }
+  assert.equal(parseBackupJson(JSON.stringify([custom])).sessions[0].parts, 'cc');
+  assert.equal(parseBackupJson(JSON.stringify(v1)).sessions[0].parts, 'pp');
+});
+
+test('S1.3 reject duplicate keys, invalid scalars, future versions and over-budget data', () => {
+  for (const text of [
+    v3Text.replace('"version": 3', '"version":3,"ver\\u0073ion":3'),
+    v3Text.replace('"go"', '"\\ud800"'), v3Text.replace('"go"', '"\udfff"'),
+    v3Text.replace('"up": 170', '"up": 1'), v3Text.replace('"version": 3', '"version": 4'),
+    JSON.stringify({ ...goldenV3, extra: { entries: Array(100001).fill(0) } }),
+    JSON.stringify({ ...goldenV3, extra: { units: Array(50001).fill(0) } }),
+  ]) {
+    assert.notEqual(text, v3Text);
+    assert.equal(parseBackupJson(text).ok, false);
+  }
+});
+
+test('S1.4 v2 compatibility intersection and legacy decoder', () => {
+  const records = goldenV3.sessions;
+  const sample = [...records, { ...records[0], source: 'sandbox' },
+    { ...records[0], displayText: 'different' }, { ...records[0], parts: 'cc' }];
+  const p = previewV2CompatExport(sample);
+  assert.deepEqual([p.included,p.excluded,p.excludedZh,p.excludedCustom,p.excludedSandbox,p.excludedOther],
+    [1,6,2,1,1,2]);
+  const { payload } = encodeV2CompatBackup(sample);
+  const v2 = JSON.parse(payload);
+  assert.equal(v2.version, 2);
+  assert.equal(v2.sessions[0].text, 'go');
+  assert.ok(!('word_banks' in v2) && !('targetKeys' in v2.sessions[0]));
+  assert.ok(!('sh' in v2.sessions[0].events[1]) && !('up' in v2.sessions[0].events[1]));
+  assert.equal(parseBackupJson(payload).totalParsed, 1);
+});
+
+test('S1.5 IDB v3 store keys and in-transaction cursor upgrade', () => {
+  assert.equal(DB_VERSION, 3);
+  const stores = new Map([['sessions','id']]);
+  const requests = {};
+  const db = {
+    objectStoreNames: { contains: name => stores.has(name) },
+    createObjectStore: (name, {keyPath}) => stores.set(name,keyPath),
+  };
+  const tx = { objectStore: name => ({ openCursor: () => (requests[name] = {}) }) };
+  upgradeDatabase(db,tx);
+  assert.deepEqual([...stores], [['sessions','id'],['word_banks',['id','hash']],
+    ['settings','key'],['derived_cache',['scopeKey','algoVersion']],['meta','key']]);
+  let updated, continued = false;
+  requests.sessions.result = {
+    value: { id: 'c', mode: 'custom', text: 'ab', parts: '' },
+    update: row => { updated = row; }, continue: () => { continued = true; },
+  };
+  requests.sessions.onsuccess();
+  assert.ok(continued);
+  assert.deepEqual([updated.track,updated.schemeId,updated.displayText,updated.bankHash,updated.source,updated.parts],
+    ['en','none','ab',null,'temporary','cc']);
+  for (const statsTab of ['letters','bigrams']) assert.equal(migrateSettings({statsTab}).statsTab,'weakness');
+});
+
+// Stage cloned stores until all queued requests succeed.
+async function testIdbAtomicImport() {
+  const repo = new IdbRepo();
+  let stores = { sessions: new Map(), word_banks: new Map(), meta: new Map() };
+  repo.db = { transaction(names) {
+    assert.deepEqual(names, ['sessions','word_banks','meta']);
+    const staged = structuredClone(stores);
+    const queue = [];
+    let aborted = false;
+    const tx = {
+      abort() { aborted = true; },
+      objectStore(name) {
+        const map = staged[name];
+        return {
+          get(key) {
+            const request = { result: map.get(JSON.stringify(key)) };
+            queue.push(request);
+            return request;
+          },
+          add(row) {
+            const key = JSON.stringify(name === 'sessions' ? row.id : [row.id,row.hash]);
+            assert.ok(!map.has(key));
+            map.set(key, row);
+          },
+          put(row) { map.set(JSON.stringify(row.key),row); },
+        };
+      },
+    };
+    queueMicrotask(() => {
+      for (const req of queue) {
+        if (aborted) break;
+        req.onsuccess();
+      }
+      if (aborted) tx.onabort();
+      else { stores = staged; tx.oncomplete(); }
+    });
+    return tx;
+  } };
+  const parsed = parseBackupJson(v3Text);
+  const first = await repo.importSessionsAtomic(parsed.sessions);
+  assert.equal(first.inserted.length,4);
+  assert.equal(stores.word_banks.size,1);
+  const replay = await repo.importSessionsAtomic(parsed.sessions);
+  assert.equal(replay.identicalSkipped,4);
+  const changed = await repo.importSessionsAtomic([{ ...parsed.sessions[0], pos: 0 }]);
+  assert.equal(changed.conflicts,1);
+  await assert.rejects(repo.importSessionsAtomic([{ ...parsed.sessions[0], id: 'rollback' }],
+    new Set(), [{ ...parsed.wordBanks[0], name: 'collision' }]), /Immutable bank conflict/);
+  assert.equal(stores.sessions.size,4);
+  const sameFile = parseBackupJson(JSON.stringify({ ...goldenV3, sessions:
+    [goldenV3.sessions[0], { ...goldenV3.sessions[0], pos: 0 }] }));
+  assert.equal(sameFile.conflictsInFile,1);
+}
+await testIdbAtomicImport();
+passed++;
+console.log('  [PASS] S1.6 IDB atomic import, duplicate classification and bank rollback');
+
+console.log('Including S1: ' + passed + ' passed, ' + failed + ' failed.');
+if (failed) process.exit(1);

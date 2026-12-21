@@ -1,5 +1,36 @@
+import { attachBackupExtras, backupExtras, canonicalSession, upgradeSession } from './backup_codec.js';
+import { migrateSettings } from './settings.js';
+
+function canonical(value) {
+  return JSON.stringify(value, (_, item) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(Object.keys(item).sort().map(k => [k, item[k]])) : item);
+}
+
+export function upgradeDatabase(db, tx) {
+  for (const [name, keyPath] of [
+    ['sessions', 'id'], ['word_banks', ['id','hash']], ['settings','key'],
+    ['derived_cache', ['scopeKey','algoVersion']], ['meta','key'],
+  ]) {
+    if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath });
+  }
+  // Only IDB requests inside the versionchange transaction. An exception
+  // or failed cursor update aborts the entire upgrade.
+  for (const name of ['sessions','settings']) {
+    const request = tx.objectStore(name).openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const row = cursor.value;
+      if (name === 'sessions') cursor.update(upgradeSession(row));
+      else if (row.key === 'app') cursor.update({ ...row, value: migrateSettings(row.value) });
+      cursor.continue();
+    };
+  }
+}
+
 const DB_NAME = 'typing-trainer';
-const DB_VERSION = 1;
+export const DB_VERSION = 3;
 const STORE_NAME = 'sessions';
 
 export class IdbRepo {
@@ -8,6 +39,7 @@ export class IdbRepo {
     this.unavailable = false;
     this.pendingQueue = new Map(); // id -> session
     this.onPendingChange = null;
+    this.extras = {};
   }
 
   async open() {
@@ -19,13 +51,26 @@ export class IdbRepo {
     try {
       this.db = await new Promise((resolve, reject) => {
         const req = indexedDB.open(DB_NAME, DB_VERSION);
-        req.onupgradeneeded = () => {
-          const db = req.result;
-          if (!db.objectStoreNames.contains(STORE_NAME)) {
-            db.createObjectStore(STORE_NAME, { keyPath: 'id' });
-          }
+        let blocked = false;
+        req.onblocked = () => {
+          blocked = true;
+          reject(new Error('Close other WeakKey tabs before upgrading'));
+          this.onBlocked?.();
         };
-        req.onsuccess = () => resolve(req.result);
+        req.onupgradeneeded = () => {
+          if (blocked) req.transaction.abort();
+          else upgradeDatabase(req.result, req.transaction);
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          if (blocked) return db.close();
+          db.onversionchange = () => {
+            db.close();
+            if (this.db === db) this.db = null;
+            this.onVersionChange?.();
+          };
+          resolve(db);
+        };
         req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
       });
       this.unavailable = false;
@@ -61,7 +106,8 @@ export class IdbRepo {
       if (ta !== tb) return ta - tb;
       return String(a.id || '') < String(b.id || '') ? -1 : String(a.id || '') > String(b.id || '') ? 1 : 0;
     });
-    return list;
+    Object.assign(this.extras, await this.loadBackupExtras());
+    return attachBackupExtras(list, this.extras);
   }
 
   async saveSession(session) {
@@ -74,7 +120,7 @@ export class IdbRepo {
     try {
       await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).put(session);
+        tx.objectStore(STORE_NAME).put(upgradeSession(session));
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
         tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
@@ -97,7 +143,7 @@ export class IdbRepo {
       await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
-        for (const item of items) store.put(item);
+        for (const item of items) store.put(upgradeSession(item));
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error || new Error('Retry failed'));
         tx.onabort = () => reject(tx.error || new Error('Retry aborted'));
@@ -110,57 +156,93 @@ export class IdbRepo {
     }
   }
 
-  /**
-   * Atomically imports new sessions into IndexedDB.
-   * Deduplicates against existingIds, within the batch itself, AND against
-   * IndexedDB inside the same readwrite transaction (never overwrites existing records).
-   * Resolves ONLY after tx.oncomplete.
-   */
-  async importSessionsAtomic(records, existingIds = new Set()) {
-    const seen = new Set(existingIds);
-    const candidates = [];
-    let skippedDuplicate = 0;
-
-    for (const rec of records) {
-      if (!rec || !rec.id) continue;
-      if (seen.has(rec.id)) {
-        skippedDuplicate++;
-        continue;
-      }
-      seen.add(rec.id);
-      candidates.push(rec);
-    }
-
-    if (!candidates.length) {
-      return { inserted: [], skippedDuplicate };
-    }
-
+  async loadBackupExtras() {
     const db = await this.open();
-    if (!db) {
-      throw new Error('IndexedDB unavailable');
-    }
-
-    const inserted = [];
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      for (const rec of candidates) {
-        const checkReq = store.get(rec.id);
-        checkReq.onsuccess = () => {
-          if (checkReq.result === undefined) {
-            store.add(rec);
-            inserted.push(rec);
-          } else {
-            skippedDuplicate++;
-          }
-        };
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Atomic import failed'));
-      tx.onabort = () => reject(tx.error || new Error('Atomic import aborted'));
+    if (!db) throw Error('IndexedDB unavailable');
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(['word_banks','meta'], 'readonly');
+      const banks = tx.objectStore('word_banks').getAll();
+      const meta = tx.objectStore('meta').get('backup');
+      tx.oncomplete = () => resolve({ wordBanks: banks.result, ...meta.result?.value });
+      tx.onabort = () => reject(tx.error || Error('Metadata read failed'));
     });
+  }
 
-    return { inserted, skippedDuplicate };
+  async importSessionsAtomic(records, existingIds = new Set(), extras = backupExtras(records)) {
+    const db = await this.open();
+    if (!db) throw Error('IndexedDB unavailable');
+    const result = { inserted: [], skippedDuplicate: 0, identicalSkipped: 0, conflicts: 0 };
+    const incoming = new Map();
+    const duplicate = (a,b) => {
+      result.skippedDuplicate++;
+      if (canonicalSession(a) === canonicalSession(b)) result.identicalSkipped++;
+      else result.conflicts++;
+    };
+    for (const record of records) {
+      if (!record?.id) continue;
+      const row = upgradeSession(record);
+      if (incoming.has(row.id)) duplicate(incoming.get(row.id), row);
+      else incoming.set(row.id, row);
+    }
+    const banks = new Map();
+    for (const bank of Array.isArray(extras) ? extras : extras.wordBanks ?? []) {
+      const key = JSON.stringify([bank.id,bank.hash]);
+      if (banks.has(key) && canonical(banks.get(key)) !== canonical(bank))
+        throw Error('Immutable bank conflict');
+      banks.set(key,bank);
+    }
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_NAME,'word_banks','meta'], 'readwrite');
+      const sessions = tx.objectStore(STORE_NAME);
+      const words = tx.objectStore('word_banks');
+      let failure;
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(failure || tx.error || Error('Atomic import aborted'));
+      try {
+        for (const row of incoming.values()) {
+          const req = sessions.get(row.id);
+          req.onsuccess = () => {
+            if (req.result) duplicate(upgradeSession(req.result), row);
+            else if (existingIds.has(row.id)) result.skippedDuplicate++;
+            else {
+              sessions.add(row);
+              result.inserted.push(row);
+            }
+          };
+        }
+        for (const bank of banks.values()) {
+          const req = words.get([bank.id,bank.hash]);
+          req.onsuccess = () => {
+            if (!req.result) words.add(bank);
+            else if (canonical(req.result) !== canonical(bank)) {
+              failure = Error('Immutable bank conflict');
+              tx.abort();
+            }
+          };
+        }
+        const meta = tx.objectStore('meta');
+        const read = meta.get('backup');
+        read.onsuccess = () => {
+          const value = read.result?.value ?? {};
+          for (const name of ['extensions','clockWatermarks']) {
+            if (extras[name]) value[name] = { ...value[name], ...extras[name] };
+          }
+          meta.put({ key: 'backup', value });
+        };
+      } catch (err) {
+        failure = err;
+        tx.abort();
+      }
+    });
+    // Keep arrays already handed to the UI in sync only after commit.
+    const combined = new Map((this.extras.wordBanks ?? []).map(b => [JSON.stringify([b.id,b.hash]), b]));
+    for (const [key,bank] of banks) combined.set(key,bank);
+    this.extras.wordBanks = [...combined.values()];
+    for (const name of ['extensions','clockWatermarks']) {
+      if (extras[name]) this.extras[name] = { ...this.extras[name], ...extras[name] };
+    }
+    attachBackupExtras(result.inserted, this.extras);
+    return result;
   }
 
   async deleteSession(id) {
@@ -184,8 +266,9 @@ export class IdbRepo {
     const db = await this.open();
     if (!db) return false;
     await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).clear();
+      const stores = [STORE_NAME,'word_banks','derived_cache','meta'];
+      const tx = db.transaction(stores, 'readwrite');
+      for (const name of stores) tx.objectStore(name).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Clear failed'));
       tx.onabort = () => reject(tx.error || new Error('Clear aborted'));

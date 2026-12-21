@@ -24,6 +24,13 @@ class SqliteSessionRepository final : public ISessionRepository {
   void saveSession(const core::SessionRecord& session) override;
   std::vector<std::string> insertSessions(
       const std::vector<core::SessionRecord>& sessions, const DuplicateHandler& onDuplicate = {}) override;
+  std::vector<std::string> insertBackup(const std::vector<core::SessionRecord>& sessions,
+      const BackupExtras& extras, const DuplicateHandler& onDuplicate = {}) override;
+  BackupExtras loadBackupExtras() override;
+  bool deleteWordBank(const std::string& id, const std::string& hash) override;
+  void saveDerivedCache(const std::string& scope, int version, const std::string& data) override;
+  std::optional<std::string> loadDerivedCache(const std::string& scope, int version) override;
+  void clearDerivedCache() override;
   bool deleteSession(const std::string& sessionId) override;
 
   core::AppSettings loadSettings() override;

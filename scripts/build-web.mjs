@@ -22,8 +22,12 @@ const CSS_FILES = [
 
 const JS_MODULES = [
   'core/constants.js',
+  'core/canonical_v3.js',
   'core/keyboard_layout.js',
   'core/word_bank.js',
+  'core/pinyin_tables.js',
+  'core/zh_word_bank.js',
+  'core/zh_fmm_annotator.js',
   'core/metrics_engine.js',
   'core/adaptive_engine.js',
   'core/session_gen.js',
@@ -234,7 +238,7 @@ function main() {
   );
 
   let html = template
-    .replaceAll('/*__APP_ICON_DATA_URI__*/', iconDataUri)
+    .replace('/*__APP_ICON_DATA_URI__*/', () => iconDataUri)
     .replace('/*__INLINE_CSS__*/', () => inlineCss)
     .replace('/*__APP_VERSION_JSON__*/ "2.0.0"', () => JSON.stringify(version))
     .replace('/*__DEMO_FIXTURE_JSON__*/ null', () => fixtureJson)
@@ -254,11 +258,17 @@ function main() {
   fs.writeFileSync(ogOut, buildOgCoverSvg(version), 'utf8');
 
   const stat = fs.statSync(indexPath);
+  const MAX_WEB_BUNDLE_BYTES = 1_300_000;
   console.log(`Built WeakKey v${version} Web Edition:`);
-  console.log(`  - ${path.relative(ROOT, indexPath)} (${stat.size} bytes)`);
+  console.log(`  - ${path.relative(ROOT, indexPath)} (${stat.size} bytes / budget ${MAX_WEB_BUNDLE_BYTES} bytes)`);
   console.log(`  - ${path.relative(ROOT, offlinePath)} (${stat.size} bytes)`);
   console.log(`  - ${path.relative(ROOT, manifestOut)} (${fs.statSync(manifestOut).size} bytes)`);
   console.log(`  - ${path.relative(ROOT, ogOut)} (${fs.statSync(ogOut).size} bytes)`);
+  if (stat.size > MAX_WEB_BUNDLE_BYTES) {
+    throw new Error(
+      `Web single-file bundle exceeded hard budget: ${stat.size} > ${MAX_WEB_BUNDLE_BYTES} bytes`
+    );
+  }
 }
 
 main();

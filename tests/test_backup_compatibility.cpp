@@ -93,7 +93,7 @@ void migration() {
     require(rows.size() == 1 && rows[0].mode == Mode::Bigram && rows[0].layout == Layout::QwertyUs &&
             rows[0].events.size() == 1 && rows[0].events[0].typed == 'a' &&
             upgraded.loadSettings().statsRange == StatsRange::Last7Days, "v1 payload migration");
-    require(scalar(old, "PRAGMA user_version") == 2 && upgraded.deleteSession("old"), "v2 commit");
+    require(scalar(old, "PRAGMA user_version") == 3 && upgraded.deleteSession("old"), "v3 commit");
   }
   require(std::filesystem::is_regular_file(path + ".v1-backup"), "backup missing");
   SqliteDb snapshot(path + ".v1-backup");
@@ -217,13 +217,15 @@ void roundtrip() {
   const auto root = json::parse(exported);
   std::string release = readFile("VERSION");
   release.erase(release.find_last_not_of(" \r\n\t") + 1);
-  require(*root.find("app")->string() == "weakkey" && root.find("version")->number() == 2 &&
+  require(*root.find("app")->string() == "weakkey" && root.find("version")->number() == 3 &&
           root.find("schema_revision")->number() == 1 && *root.find("app_version")->string() == release &&
-          root.find("sessions")->array()->size() == 4 &&
-          root.find("extensions")->find("custom_sessions")->array()->size() == 1, "v2 envelope");
+          root.find("sessions")->array()->size() == 5 && root.find("settings")->object() &&
+          root.find("word_banks")->array()->empty(), "v3 envelope");
   const auto again = BackupCodec::parseBackupJson(exported);
-  require(again.sessions == golden.sessions && again.preferences == golden.preferences, "lossless v2 roundtrip");
-  const auto legacy = BackupCodec::parseBackupJson(json::stringify(*root.find("sessions")));
+  require(again.sessions == golden.sessions && again.preferences == BackupPreferences::fromSettings(settings), "lossless v2 roundtrip");
+  const auto compat = BackupCodec::encodeV2CompatBackup(golden.sessions);
+  require(compat.included == 4 && compat.excludedCustom == 1, "v2 compatible subset");
+  const auto legacy = BackupCodec::parseBackupJson(json::stringify(*json::parse(compat.payload).find("sessions")));
   require(legacy.sessions.size() == 4 && std::none_of(legacy.sessions.begin(), legacy.sessions.end(),
           [](const auto& s) { return s.mode == Mode::Custom; }), "legacy client sees only standard records");
   auto changed = golden.sessions[0];
@@ -266,6 +268,98 @@ void roundtrip() {
           static_cast<std::ptrdiff_t>(csv.find('\n')), ',') == 18, "safe 19-column CSV");
 }
 
+void migrationV2() {
+  TestDirectory temp;
+  for (bool abort : {false,true}) {
+    const auto path = (temp.path / (abort ? "abort.db" : "normal.db")).string();
+    SqliteDb db(path);
+    oldSchema(db);
+    db.exec("ALTER TABLE sessions ADD COLUMN layout TEXT NOT NULL DEFAULT 'qwerty';"
+            "UPDATE sessions SET mode='custom',parts=''; PRAGMA user_version=2");
+    if (abort) db.exec("CREATE TRIGGER stop BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT,'stop'); END");
+    bool failed = false;
+    try { SqliteSessionRepository upgraded(path); }
+    catch (const std::runtime_error&) { failed = true; }
+    require(failed == abort, "v2 trigger rollback");
+    require(std::filesystem::exists(path + ".v2-backup"), "v2 snapshot missing");
+    SqliteDb snapshot(path + ".v2-backup", SqliteDb::Access::ReadOnly);
+    require(scalar(snapshot,"PRAGMA user_version") == 2 &&
+            scalar(snapshot,"SELECT count(*) FROM keystrokes") == 1, "snapshot count");
+    require(scalar(db,"PRAGMA user_version") == (abort ? 2 : 3) &&
+            scalar(db,"SELECT count(*) FROM pragma_table_info('sessions') WHERE name='track'") == !abort &&
+            scalar(db,"SELECT count(*) FROM pragma_table_info('keystrokes') WHERE name='up_ms'") == !abort &&
+            scalar(db,"SELECT count(*) FROM sqlite_master WHERE name IN ('word_banks','derived_cache')") ==
+              (abort ? 0 : 2), "transactional DDL");
+    if (abort) {
+      SqliteStmt journal(db,"PRAGMA journal_mode");
+      require(journal.step() && journal.columnText(0) == "delete", "failed migration changed journal");
+    } else {
+      require(scalar(db,"SELECT count(*) FROM sessions WHERE source='temporary' AND bank_hash IS NULL "
+                        "AND track='en' AND scheme_id='none' AND display_text=text AND parts='c'") == 1, "v2 backfill");
+      require(scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='index' "
+                        "AND name IN ('sessions_by_scope_time','sessions_by_bank')") == 2, "scope indexes");
+    }
+  }
+}
+
+void goldenV3() {
+  const auto fixture = readFile("tests/fixtures/golden_v3_backup.json");
+  const auto parsed = BackupCodec::parseBackupJson(fixture);
+  require(parsed.ok() && parsed.sessions.size() == 4 && parsed.wordBanks.size() == 1 &&
+          parsed.clockWatermarks.size() == 1 && parsed.preferences, "v3 golden import");
+  SqliteSessionRepository repo(":memory:");
+  const auto report = ImportService::importParsed(repo, parsed);
+  require(report.ok() && report.insertedIds.size() == 4, "v3 atomic import");
+  const auto sessions = repo.loadAllSessions();
+  require(sessions == parsed.sessions && sessions[2].events[1].target == U';' &&
+          sessions[3].events[1].target == U'\U0001F680' && sessions[3].events[1].typed == U'\u4F60' &&
+          sessions[3].events[1].nullDt && sessions[3].events[2].shift == ShiftSide::R &&
+          sessions[3].events[2].upMs == 320, "scalar index and key release");
+  const auto extras = repo.loadBackupExtras();
+  const auto restored = BackupCodec::parseBackupJson(BackupCodec::exportBackupJson(sessions,report.preferences,extras));
+  require(restored.ok() && restored.sessions == parsed.sessions && restored.wordBanks == parsed.wordBanks &&
+          restored.clockWatermarks == parsed.clockWatermarks && restored.extensionsJson == parsed.extensionsJson &&
+          restored.preferences == parsed.preferences, "v3 full roundtrip");
+  auto bank = parsed.wordBanks.front();
+  bank.hash = "rev-2";
+  repo.saveWordBank(bank);
+  require(repo.loadWordBanks().size() == 2, "immutable versions coexist");
+  auto conflict = parsed;
+  conflict.wordBanks.front().name = "changed";
+  conflict.sessions.front().id = "not inserted";
+  require(!ImportService::importParsed(repo,conflict).ok() && repo.loadAllSessions() == sessions,
+          "bank collision aborts session import");
+  require(repo.deleteWordBank(bank.id,bank.hash) && repo.loadWordBanks() == parsed.wordBanks, "delete one revision");
+
+  auto cases = sessions;
+  cases.push_back(sessions.front());
+  cases.back().source = "sandbox";
+  cases.push_back(sessions.front());
+  cases.back().displayText = "different";
+  const auto preview = BackupCodec::previewV2CompatExport(cases);
+  const auto compat = BackupCodec::encodeV2CompatBackup(cases);
+  require(preview.included == 1 && compat.excluded == 5 && compat.excludedZh == 2 &&
+          compat.excludedCustom == 1 && compat.excludedSandbox == 1 && compat.excludedOther == 1,
+          "compatibility breakdown");
+  const auto v2 = json::parse(compat.payload);
+  const auto& row = v2.find("sessions")->array()->front();
+  require(v2.find("version")->number() == 2 && !v2.find("word_banks") && row.find("text") &&
+          !row.find("targetKeys") && !row.find("events")->array()->back().find("sh") &&
+          BackupCodec::parseBackupJson(compat.payload).sessions.size() == 1, "clean v2 payload");
+
+  for (const auto& [from,to] : std::vector<std::pair<std::string,std::string>>{
+      {"\"version\": 3", "\"version\": 3, \"ver\\u0073ion\": 3"},
+      {"\"up\": 170","\"up\": 1"}, {"\"go\"","\"\\ud800\""}, {"\"go\"","\"\xC0\xAF\""}}) {
+    auto bad = fixture;
+    bad.replace(bad.find(from),from.size(),to);
+    require(!BackupCodec::parseBackupJson(bad).ok(), "unsafe v3 input accepted");
+  }
+  auto legacy = BackupCodec::parseBackupJson(R"([{"id":"c","mode":"custom","startedAt":1,
+    "text":"hi","parts":"","events":[]}])");
+  require(legacy.ok() && legacy.sessions.front().parts == "cc" &&
+          legacy.sessions.front().source == "temporary", "legacy custom repair");
+}
+
 void compatibility() {
   const auto v1 = R"({"version":1,"app":"WeakKey Native 1.1","sessions":[{"id":"v1","mode":"practice",
     "text":"a","parts":"p","startedAt":0,"events":[{"p":0,"k":"\ud83d\ude80","t":"a","ok":0,
@@ -280,7 +374,7 @@ void compatibility() {
     require(result.errorCode == code && result.sessions.empty(), "wrong rejection reason");
   };
   reject(R"({"sessions":[]})", Code::InvalidEnvelope);
-  reject(R"({"version":3,"sessions":[]})", Code::UnsupportedVersion);
+  reject(R"({"version":4,"sessions":[]})", Code::UnsupportedVersion);
   reject(R"({"version":"2","sessions":[]})", Code::UnsupportedVersion);
   reject(R"({"version":2,"app":"other","sessions":[]})", Code::UnsupportedApp);
   reject(R"({"version":2,"sessions":[],"extensions":{"preferences":{"targetAcc":89}}})", Code::InvalidPreferences);
@@ -314,6 +408,8 @@ void compatibility() {
 int main() {
   try {
     migration();
+    migrationV2();
+    goldenV3();
     compatibility();
     roundtrip();
   } catch (const std::exception& e) {

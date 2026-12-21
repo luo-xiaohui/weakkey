@@ -20,6 +20,20 @@ inline constexpr int kChipRadius = 6;
 inline constexpr int kScatterHeaderHeight = 32;
 inline constexpr int kRecordRowHeight = 32;
 inline constexpr int kBarHeight = 8;
+inline constexpr int kRubyLineHeight = 72;
+inline constexpr int kRubyVisibleLines = 3;
+inline constexpr int kRubyCanvasHeight = 272;
+inline constexpr int kRubyPinyinFontPx = 15;
+inline constexpr int kRubyHanziFontPx = 24;
+inline constexpr int kRubyInnerGap = 4;
+inline constexpr int kRubyWordGap = 14;
+inline constexpr int kRubyWrongCorridor = 14;
+inline constexpr int kDeckCapsuleMinWidth = 124;
+inline constexpr int kDeckCapsuleMaxWidth = 210;
+inline constexpr int kDeckPopoverWidth = 340;
+inline constexpr int kKeyShuangpinH = 48;
+inline constexpr int kKeyHomingClearance = 2;
+inline constexpr int kSubTabHeight = 30;
 
 struct TokenColors {
   QColor bg;
@@ -66,6 +80,20 @@ struct TokenColors {
   QColor typingDone;
   QColor navSelected;
   QColor trendGrid;
+  QColor verify;
+  QColor verifySoft;
+  QColor verifyText;
+  QColor reviewSoft;
+  QColor reviewText;
+  QColor restSoft;
+  QColor restText;
+  QColor sandboxBg;
+  QColor sandboxText;
+  QColor keyHeatContrastInk;
+  QColor keyHeatBadgeBg;
+  QColor rubyPinyinMuted;
+  QColor crossTrackBadgeBg;
+  QColor crossTrackBadgeText;
 };
 
 inline TokenColors light() {
@@ -114,6 +142,20 @@ inline TokenColors light() {
   t.typingDone = QColor(QStringLiteral("#a8a8ae"));
   t.navSelected = QColor(QStringLiteral("#ffffff"));
   t.trendGrid = QColor(QStringLiteral("#e6e6ea"));
+  t.verify = QColor(QStringLiteral("#2563eb"));
+  t.verifySoft = QColor(37, 99, 235, 36);
+  t.verifyText = QColor(QStringLiteral("#1d4ed8"));
+  t.reviewSoft = QColor(180, 83, 9, 36);
+  t.reviewText = QColor(QStringLiteral("#92400e"));
+  t.restSoft = QColor(QStringLiteral("#ebebe8"));
+  t.restText = QColor(QStringLiteral("#6e6e73"));
+  t.sandboxBg = QColor(124, 58, 237, 31);
+  t.sandboxText = QColor(QStringLiteral("#6d28d9"));
+  t.keyHeatContrastInk = QColor(QStringLiteral("#ffffff"));
+  t.keyHeatBadgeBg = QColor(29, 29, 31, 199);
+  t.rubyPinyinMuted = QColor(QStringLiteral("#6e6e73"));
+  t.crossTrackBadgeBg = QColor(232, 137, 47, 36);
+  t.crossTrackBadgeText = QColor(QStringLiteral("#a44e09"));
   return t;
 }
 
@@ -163,6 +205,20 @@ inline TokenColors dark() {
   t.typingDone = QColor(QStringLiteral("#7a7b80"));
   t.navSelected = QColor(QStringLiteral("#3a3b40"));
   t.trendGrid = QColor(QStringLiteral("#2f3036"));
+  t.verify = QColor(QStringLiteral("#60a5fa"));
+  t.verifySoft = QColor(96, 165, 250, 46);
+  t.verifyText = QColor(QStringLiteral("#93c5fd"));
+  t.reviewSoft = QColor(251, 191, 36, 46);
+  t.reviewText = QColor(QStringLiteral("#fcd34d"));
+  t.restSoft = QColor(QStringLiteral("#2f3034"));
+  t.restText = QColor(QStringLiteral("#9a9aa0"));
+  t.sandboxBg = QColor(167, 139, 250, 41);
+  t.sandboxText = QColor(QStringLiteral("#c4b5fd"));
+  t.keyHeatContrastInk = QColor(QStringLiteral("#1a1a1a"));
+  t.keyHeatBadgeBg = QColor(236, 236, 238, 217);
+  t.rubyPinyinMuted = QColor(QStringLiteral("#9a9aa0"));
+  t.crossTrackBadgeBg = QColor(240, 149, 58, 46);
+  t.crossTrackBadgeText = QColor(QStringLiteral("#f5a553"));
   return t;
 }
 

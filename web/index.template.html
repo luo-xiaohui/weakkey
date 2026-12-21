@@ -32,9 +32,10 @@ try {
 <body>
 <header class="toolbar" id="toolbar">
   <button type="button" class="brand" id="brandHome">
-    <img class="brand-icon" id="brandIcon" alt="WeakKey" src="/*__APP_ICON_DATA_URI__*/">
+    <img class="brand-icon" id="brandIcon" alt="WeakKey" src="">
     <span class="brand-name">WeakKey</span>
   </button>
+  <script>try{var _ic=document.querySelector('link[rel="icon"]');var _bi=document.getElementById('brandIcon');if(_ic&&_bi)_bi.src=_ic.href;}catch(e){}</script>
 
   <div class="ctl" data-prac>
     <select id="selMode" aria-label="Mode"></select>

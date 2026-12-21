@@ -28,6 +28,9 @@ endfunction()
 add_library(weakkey_core STATIC
   src/core/keyboard_layout.cpp
   src/core/word_bank.cpp
+  src/core/pinyin_tables.cpp
+  src/core/zh_word_bank.cpp
+  src/core/zh_fmm_annotator.cpp
   src/core/metrics_engine.cpp
   src/core/adaptive_engine.cpp
   src/core/session_generator.cpp

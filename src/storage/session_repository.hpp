@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/types.hpp"
+#include "storage/backup_codec.hpp"
 
 #include <functional>
 #include <string>
@@ -23,6 +23,19 @@ class ISessionRepository {
   int saveSessions(const std::vector<core::SessionRecord>& sessions) {
     return static_cast<int>(insertSessions(sessions).size());
   }
+  virtual std::vector<std::string> insertBackup(const std::vector<core::SessionRecord>& sessions,
+      const BackupExtras& extras, const DuplicateHandler& onDuplicate = {}) = 0;
+  virtual BackupExtras loadBackupExtras() = 0;
+  virtual bool deleteWordBank(const std::string& id, const std::string& hash) = 0;
+  virtual void saveDerivedCache(const std::string& scope, int version, const std::string& data) = 0;
+  virtual std::optional<std::string> loadDerivedCache(const std::string& scope, int version) = 0;
+  virtual void clearDerivedCache() = 0;
+  void saveWordBank(const core::WordBankRecord& bank) {
+    BackupExtras extras;
+    extras.wordBanks.push_back(bank);
+    insertBackup({}, extras);
+  }
+  std::vector<core::WordBankRecord> loadWordBanks() { return loadBackupExtras().wordBanks; }
   virtual bool deleteSession(const std::string& sessionId) = 0;
 
   virtual core::AppSettings loadSettings() = 0;
@@ -36,6 +49,13 @@ class InMemorySessionRepository final : public ISessionRepository {
   void saveSession(const core::SessionRecord& session) override;
   std::vector<std::string> insertSessions(
       const std::vector<core::SessionRecord>& sessions, const DuplicateHandler& onDuplicate = {}) override;
+  std::vector<std::string> insertBackup(const std::vector<core::SessionRecord>& sessions,
+      const BackupExtras& extras, const DuplicateHandler& onDuplicate = {}) override;
+  BackupExtras loadBackupExtras() override;
+  bool deleteWordBank(const std::string& id, const std::string& hash) override;
+  void saveDerivedCache(const std::string& scope, int version, const std::string& data) override;
+  std::optional<std::string> loadDerivedCache(const std::string& scope, int version) override;
+  void clearDerivedCache() override;
   bool deleteSession(const std::string& sessionId) override;
 
   core::AppSettings loadSettings() override;
@@ -44,6 +64,8 @@ class InMemorySessionRepository final : public ISessionRepository {
  private:
   std::vector<core::SessionRecord> sessions_;
   core::AppSettings settings_;
+  BackupExtras extras_;
+  std::map<std::pair<std::string, int>, std::string> cache_;
 };
 
 } // namespace weakkey::storage

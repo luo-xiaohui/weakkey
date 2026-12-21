@@ -1,6 +1,7 @@
 import {
   HALF_LIFE_SESSIONS,
   SMOOTHING_K,
+  STATS_RANGES,
   isAdaptiveSession,
   isLowerLetter,
   normalizeLayout,
@@ -10,6 +11,8 @@ import { computeFocusStatus, selectAutoFocus } from '../core/adaptive_engine.js'
 import { classifyError, encodeChar, relationKind, wordAt } from '../core/keyboard_layout.js';
 import { computeSummary, isInWordTransition } from '../core/metrics_engine.js';
 
+import { V3_CHOICES } from './settings.js';
+
 const MAX_DATE_MS = 8640000000000000;
 const MAX_INT32 = 2147483647;
 const MAX_CUSTOM_CHARS = 10000;
@@ -17,6 +20,7 @@ const VALID_MODES = new Set(['letter', 'bigram', 'test', 'custom']);
 const VALID_LAYOUTS = new Set(['qwerty', 'colemak', 'colemak-dh', 'dvorak']);
 
 function tryParseMode(raw) {
+  if (raw === 'practice') return 'bigram';
   return typeof raw === 'string' && VALID_MODES.has(raw) ? raw : null;
 }
 
@@ -60,16 +64,17 @@ function isoDate(ms) {
 
 function singleUnicodeScalar(str) {
   if (typeof str !== 'string' || !str.length) return null;
+  if (str.length > 2 || /[\uD800-\uDFFF]/u.test(str)) return null;
   const cps = [...str];
   if (cps.length !== 1) return null;
   return cps[0];
 }
 
-function readEvent(raw, text, legacy) {
+function readEvent(raw, text, legacy, v3) {
   if (!raw || typeof raw !== 'object') return null;
   const p = raw.p;
   if (typeof p !== 'number' || !Number.isInteger(p) || p < 0 || p >= text.length) return null;
-  const t = typeof raw.t === 'string' && raw.t.length === 1 && raw.t === text[p] ? raw.t : null;
+  const t = singleUnicodeScalar(raw.t) && raw.t === text[p] ? raw.t : null;
   const k = singleUnicodeScalar(raw.k);
   const ts = typeof raw.ts === 'number' && Number.isFinite(raw.ts) ? raw.ts : null;
   const ok = readEventFlag(raw.ok, legacy);
@@ -90,7 +95,11 @@ function readEvent(raw, text, legacy) {
     lat = raw.lat;
   }
 
+  if (v3 && raw.sh !== undefined && !['L', 'R', 'Unknown'].includes(raw.sh)) return null;
+  if (v3 && raw.up !== undefined && (!Number.isFinite(raw.up) || raw.up < ts)) return null;
   return {
+    ...(v3 && raw.sh !== undefined && { sh: raw.sh }),
+    ...(v3 && raw.up !== undefined && { up: raw.up }),
     p,
     t,
     k,
@@ -103,10 +112,13 @@ function readEvent(raw, text, legacy) {
   };
 }
 
-function readSession(raw, legacy, forceCustom = false) {
+function readSession(raw, legacy, forceCustom = false, v3 = false) {
   if (!raw || typeof raw !== 'object') return null;
   const id = typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : null;
-  const text = typeof raw.text === 'string' && raw.text.length > 0 ? raw.text : null;
+  const text = v3 ? raw.targetKeys : raw.text;
+  if (typeof text !== 'string' || !text.length) return null;
+  const keys = v3 ? Array.from(text) : text;
+  if (v3 && !validMetadata(raw)) return null;
   const parts = typeof raw.parts === 'string' ? raw.parts : null;
   const startedAt =
     typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) && Number.isInteger(raw.startedAt)
@@ -120,19 +132,19 @@ function readSession(raw, legacy, forceCustom = false) {
     !id ||
     !text ||
     parts === null ||
-    (!(legacy && parts.length === 0) && parts.length !== text.length) ||
+    ((v3 || parts.length > 0) && parts.length !== keys.length) ||
     !Array.isArray(raw.events) ||
     startedAt === null ||
-    (!legacy && startedAt < 0) ||
+    (!legacy && !v3 && startedAt < 0) ||
     Math.abs(startedAt) > MAX_DATE_MS
   ) {
     return null;
   }
 
-  if ((forceCustom && text.length > MAX_CUSTOM_CHARS) || !isPrintableAscii(text)) {
+  if (!v3 && ((forceCustom && text.length > MAX_CUSTOM_CHARS) || !isPrintableAscii(text))) {
     return null;
   }
-  const allowedParts = forceCustom ? /^c*$/ : /^[pte]*$/;
+  const allowedParts = v3 ? /^[ptec]*$/ : forceCustom ? /^c*$/ : /^[pte]*$/;
   if (!allowedParts.test(parts)) return null;
 
   let layout = 'qwerty';
@@ -173,7 +185,7 @@ function readSession(raw, legacy, forceCustom = false) {
   const events = [];
   let correct = 0;
   for (const evRaw of raw.events) {
-    const ev = readEvent(evRaw, text, legacy);
+    const ev = readEvent(evRaw, keys, legacy, v3);
     if (!ev) return null;
     if (ev.ok && !ev.bs) correct++;
     events.push(ev);
@@ -182,17 +194,19 @@ function readSession(raw, legacy, forceCustom = false) {
   let rawPos = correct;
   if (raw.pos !== undefined) {
     if (typeof raw.pos !== 'number' || !Number.isInteger(raw.pos) || raw.pos < 0) return null;
-    if (!legacy && raw.pos > text.length) return null;
+    if (!legacy && raw.pos > keys.length) return null;
     rawPos = raw.pos;
   }
-  const pos = Math.min(rawPos, text.length);
+  const pos = Math.min(rawPos, keys.length);
 
   return {
+    ...metadata(raw, text, !v3),
     id,
     mode,
     layout,
     startedAt: Math.trunc(startedAt),
     text,
+    targetKeys: text,
     parts: parts.length === 0 ? (forceCustom ? 'c' : 'p').repeat(text.length) : parts,
     focus,
     cold: coldField.value,
@@ -205,6 +219,155 @@ function readSession(raw, legacy, forceCustom = false) {
   };
 }
 
+const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const indexNumber = n => Number.isInteger(n) && n >= 0 && n <= MAX_INT32;
+const items = a => Array.isArray(a) && a.every(isObject);
+const bytes = s => new TextEncoder().encode(s).length;
+
+// Check decoded keys before JSON.parse can collapse duplicate members. Count
+// array elements while scanning so oversized files never build a JS tree.
+function strictParse(input) {
+  const text = input.replace(/^\uFEFF/, '');
+  if (bytes(text) > 64 * 1024 * 1024) throw Error('Backup too large');
+  let i = 0, sessions = 0, events = 0, units = 0, entries = 0;
+  const space = () => { while (i < text.length && /\s/.test(text[i])) i++; };
+  function string() {
+    const start = i;
+    if (text[i++] !== '"') throw Error('Expected string');
+    while (i < text.length && text[i] !== '"') {
+      if (text[i] === '\\') i++;
+      i++;
+    }
+    const decoded = JSON.parse(text.slice(start, ++i));
+    if (/[\uD800-\uDFFF]/u.test(decoded)) throw Error('Unpaired surrogate');
+    return decoded;
+  }
+  function value(depth, name) {
+    if (depth > 256) throw Error('Nesting limit');
+    space();
+    if (text[i] === '"') return string();
+    if (text[i] === '{') {
+      i++;
+      const seen = new Set();
+      space();
+      while (text[i] !== '}') {
+        const key = string();
+        if (seen.has(key)) throw Error('Duplicate key');
+        seen.add(key);
+        space();
+        if (text[i++] !== ':') throw Error('Expected colon');
+        value(depth + 1, key);
+        space();
+        if (text[i] !== ',') break;
+        i++;
+        space();
+      }
+      if (text[i++] !== '}') throw Error('Expected object end');
+    } else if (text[i] === '[') {
+      i++;
+      space();
+      let count = 0;
+      while (text[i] !== ']') {
+        if (++count > 500000) throw Error('Array limit');
+        if ((!depth || name === 'sessions' || name === 'custom_sessions') && ++sessions > 10000)
+          throw Error('Session limit');
+        if (name === 'events' && (count > 50000 || ++events > 500000)) throw Error('Event limit');
+        if ((name === 'units' || name === 'probePlan') && (count > 50000 || ++units > 500000))
+          throw Error('Unit limit');
+        if (name === 'entries' && ++entries > 100000) throw Error('Entry limit');
+        value(depth + 1);
+        space();
+        if (text[i] !== ',') break;
+        i++;
+        space();
+      }
+      if (text[i++] !== ']') throw Error('Expected array end');
+    } else {
+      const start = i;
+      while (i < text.length && !/[\s,}\]]/.test(text[i])) i++;
+      const token = text.slice(start, i);
+      if (!token || (!['null','true','false'].includes(token) && !Number.isFinite(Number(token))))
+        throw Error('Invalid token');
+    }
+  }
+  value(0);
+  return JSON.parse(text);
+}
+
+function validMetadata(s) {
+  return s.mode !== 'practice' && V3_CHOICES.track.includes(s.track) &&
+    V3_CHOICES.schemeId.includes(s.schemeId) && indexNumber(s.schemeVersion) &&
+    ['builtin','installed','sandbox','temporary','legacy'].includes(s.source) &&
+    [s.bankId, s.bankHash].every(x => x === null || typeof x === 'string') &&
+    typeof s.displayText === 'string' && items(s.units) && items(s.probePlan) &&
+    Number.isInteger(s.utcOffsetMin) && Math.abs(s.utcOffsetMin) <= 1440 &&
+    Number.isSafeInteger(s.seed) && indexNumber(s.policyVersion) && indexNumber(s.probeVersion) &&
+    ['layout','focus','cold','manual','drill','pos','pace','paceKeep'].every(k => Object.hasOwn(s,k));
+}
+
+function metadata(s, text, old = false) {
+  const v = old ? {} : s;
+  return {
+    track: v.track ?? 'en', schemeId: v.schemeId ?? 'none', schemeVersion: v.schemeVersion ?? 1,
+    bankId: v.bankId ?? null, bankHash: v.bankHash ?? null,
+    source: v.source ?? (s.mode === 'custom' ? 'temporary' : 'legacy'),
+    displayText: v.displayText ?? text, units: v.units ?? [], probePlan: v.probePlan ?? [],
+    utcOffsetMin: v.utcOffsetMin ?? 0, seed: v.seed ?? 0,
+    policyVersion: v.policyVersion ?? 0, probeVersion: v.probeVersion ?? 0,
+    ...(v.legacy !== undefined && { legacy: v.legacy }),
+  };
+}
+
+function validBanks(banks) {
+  let count = 0;
+  return items(banks) && banks.every(b =>
+    ['id','hash','name','lang'].every(k => typeof b[k] === 'string' && b[k].length) &&
+    ['list','corpus'].includes(b.kind) && V3_CHOICES.freqMode.includes(b.freqMode) &&
+    ['revision','normalizerVersion','tokenizerVersion','tokenCount'].every(k => indexNumber(b[k])) &&
+    Number.isSafeInteger(b.createdAt) && b.createdAt >= 0 && b.createdAt <= MAX_DATE_MS &&
+    typeof b.sandbox === 'boolean' && items(b.entries) && (count += b.entries.length) <= 100000
+  ) && bytes(JSON.stringify(banks)) <= 16 * 1024 * 1024;
+}
+
+function preferences(raw) {
+  if (!isObject(raw)) throw Error('Invalid settings');
+  const out = { ...raw };
+  if (['letters','bigrams'].includes(out.statsTab)) out.statsTab = 'weakness';
+  for (const [key, choices] of Object.entries(V3_CHOICES)) {
+    if (key in out && !choices.includes(out[key])) throw Error('Invalid ' + key);
+  }
+  for (const [key,min,max] of [['targetAcc',90,99],['sessionLen',10,200]]) {
+    if (key in out && (!Number.isInteger(out[key]) || out[key] < min || out[key] > max)) throw Error(key);
+  }
+  if (('layout' in out && !tryParseLayout(out.layout)) ||
+      ('statsRange' in out && !STATS_RANGES.includes(out.statsRange)) ||
+      ('activeBankId' in out && typeof out.activeBankId !== 'string') ||
+      ('paceOn' in out && typeof out.paceOn !== 'boolean') ||
+      ('manual' in out && (!isObject(out.manual) || ['letter','bigram'].some(k =>
+        k in out.manual && (!Array.isArray(out.manual[k]) || out.manual[k].some(x => typeof x !== 'string'))))))
+    throw Error('Invalid preferences');
+  return out;
+}
+
+// Existing UI passes the array alone. Keep associated backup metadata out
+// of session objects and release it with the array.
+const extrasBySessions = new WeakMap();
+export function attachBackupExtras(sessions, extras) {
+  extrasBySessions.set(sessions, extras);
+  for (const row of sessions) extrasBySessions.set(row, extras);
+  return sessions;
+}
+export function backupExtras(sessions) {
+  const direct = extrasBySessions.get(sessions);
+  if (direct) return direct;
+  // UI deletion uses Array.filter(), retaining the same record identities.
+  for (const row of sessions) {
+    const extras = extrasBySessions.get(row);
+    if (extras) return extras;
+  }
+  return {};
+}
+
 export function parseBackupJson(jsonText) {
   const result = {
     ok: false,
@@ -213,6 +376,7 @@ export function parseBackupJson(jsonText) {
     totalParsed: 0,
     invalidSkipped: 0,
     duplicatesInFile: 0,
+    conflictsInFile: 0,
     errorMessage: '',
     isSummaryFile: false,
     futureVersion: false,
@@ -220,7 +384,9 @@ export function parseBackupJson(jsonText) {
 
   let root;
   try {
-    root = JSON.parse(jsonText);
+    const text = typeof jsonText === 'string' ? jsonText :
+      new TextDecoder('utf-8', { fatal: true }).decode(jsonText);
+    root = strictParse(text);
   } catch (err) {
     result.errorMessage = `JSON parse error: ${err.message}`;
     return result;
@@ -247,12 +413,12 @@ export function parseBackupJson(jsonText) {
       result.errorMessage = 'Invalid or missing backup version.';
       return result;
     }
-    if (root.version > 2) {
+    if (root.version > 3) {
       result.futureVersion = true;
-      result.errorMessage = `Unsupported backup version ${root.version} (max supported: 2).`;
+      result.errorMessage = `Unsupported backup version ${root.version} (max supported: 3).`;
       return result;
     }
-    if (root.version !== 1 && root.version !== 2) {
+    if (![1, 2, 3].includes(root.version)) {
       result.errorMessage = `Unsupported backup version ${root.version}.`;
       return result;
     }
@@ -289,6 +455,36 @@ export function parseBackupJson(jsonText) {
     }
   }
 
+  if ((root.schema_revision !== undefined && (!indexNumber(root.schema_revision) || root.schema_revision < 1)) ||
+      (root.exported_at !== undefined && typeof root.exported_at !== 'string') ||
+      (root.app_version !== undefined && typeof root.app_version !== 'string')) {
+    result.errorMessage = 'Invalid envelope metadata';
+    return result;
+  }
+  const v3 = root.version === 3;
+  if (v3 && (root.app !== 'weakkey' || root.schema_revision !== 1 ||
+      typeof root.app_version !== 'string' || typeof root.exported_at !== 'string' ||
+      !validBanks(root.word_banks) || root.extensions?.custom_sessions !== undefined ||
+      (root.clockWatermarks !== undefined && !isObject(root.clockWatermarks)))) {
+    result.errorMessage = 'Invalid v3 envelope';
+    return result;
+  }
+  result.wordBanks = root.word_banks ?? [];
+  result.extensions = { ...root.extensions };
+  result.clockWatermarks = root.clockWatermarks ?? {};
+  if (!v3) {
+    result.wordBanks = [];
+    delete result.extensions.custom_sessions;
+    delete result.extensions.preferences;
+  }
+  try {
+    if (v3 || root.extensions?.preferences !== undefined)
+      result.preferences = preferences(v3 ? root.settings : root.extensions.preferences);
+  } catch (err) {
+    result.errorMessage = err.message;
+    return result;
+  }
+  result.settings = result.preferences;
   const primaryList = isBareArray ? root : root.sessions;
   const customList =
     !isBareArray &&
@@ -297,24 +493,21 @@ export function parseBackupJson(jsonText) {
       ? root.extensions.custom_sessions
       : [];
 
-  if (!isBareArray && root.extensions && root.extensions.preferences) {
-    result.preferences = root.extensions.preferences;
-  }
-
-  const seenIds = new Set();
+  const seenIds = new Map();
   const processList = (list, forceCustom) => {
     for (const entry of list) {
-      const bareCustom = isBareArray && entry && entry.mode === 'custom';
-      const parsed = readSession(entry, legacy, forceCustom || bareCustom);
+      const bareCustom = (legacy || v3) && entry && entry.mode === 'custom';
+      const parsed = readSession(entry, legacy, forceCustom || bareCustom, v3);
       if (!parsed) {
         result.invalidSkipped++;
         continue;
       }
       if (seenIds.has(parsed.id)) {
         result.duplicatesInFile++;
+        if (canonicalSession(seenIds.get(parsed.id)) !== canonicalSession(parsed)) result.conflictsInFile++;
         continue;
       }
-      seenIds.add(parsed.id);
+      seenIds.set(parsed.id,parsed);
       result.sessions.push(parsed);
     }
   };
@@ -328,12 +521,20 @@ export function parseBackupJson(jsonText) {
   });
   result.totalParsed = result.sessions.length;
 
-  if (!result.sessions.length) {
+  if (v3 && result.invalidSkipped) {
+    result.sessions = [];
+    result.errorMessage = 'Invalid v3 session';
+    return result;
+  }
+  if (!v3 && !result.sessions.length) {
     result.errorMessage =
       'No valid sessions found in file (requires a full backup JSON, not summary.json).';
     return result;
   }
 
+  attachBackupExtras(result.sessions, {
+    wordBanks: result.wordBanks, extensions: result.extensions, clockWatermarks: result.clockWatermarks,
+  });
   result.ok = true;
   return result;
 }
@@ -344,7 +545,7 @@ function serializeSession(session) {
     mode: session.mode,
     layout: normalizeLayout(session.layout),
     startedAt: session.startedAt,
-    text: session.text,
+    text: session.targetKeys ?? session.text,
     parts: session.parts,
     focus: (session.focus || []).slice(),
     cold: Boolean(session.cold),
@@ -353,21 +554,21 @@ function serializeSession(session) {
     pos: session.pos || 0,
     pace: session.pace != null ? session.pace : null,
     paceKeep: session.paceKeep != null ? session.paceKeep : null,
-    events: (session.events || []).map((ev, idx) => ({
+    events: (session.events || []).map(ev => ({
       p: ev.p,
       t: ev.t,
       k: ev.k,
       ok: ev.ok ? 1 : 0,
       ft: ev.ft ? 1 : 0,
       bs: ev.bs ? 1 : 0,
-      dt: idx === 0 && (ev.dt === 0 || ev.dt == null) ? null : ev.dt ?? null,
+      dt: ev.dt ?? null,
       lat: ev.lat != null ? ev.lat : null,
       ts: ev.ts,
     })),
   };
 }
 
-export function exportBackupJson(sessions, settings = null, appVersion = '2.2.0') {
+function exportLegacyEnvelope(sessions, settings, appVersion) {
   const adaptiveSessions = [];
   const customSessions = [];
   for (const s of sessions) {
@@ -402,6 +603,91 @@ export function exportBackupJson(sessions, settings = null, appVersion = '2.2.0'
   }
 
   return JSON.stringify(payload);
+}
+
+export function upgradeSession(session) {
+  const text = session.targetKeys ?? session.text;
+  const parts = session.parts || (session.mode === 'custom' ? 'c' : 'p').repeat(Array.from(text).length);
+  return {
+    ...session, ...metadata(session, text), text, targetKeys: text, parts,
+    mode: session.mode === 'practice' ? 'bigram' : session.mode,
+    layout: session.layout ?? 'qwerty',
+  };
+}
+
+function v3Session(session) {
+  const s = upgradeSession(session);
+  const { text, ...row } = serializeSession(s);
+  row.events.forEach((ev, i) => {
+    if (s.events[i].sh !== undefined) ev.sh = s.events[i].sh;
+    if (s.events[i].up !== undefined) ev.up = s.events[i].up;
+  });
+  return { ...row, ...metadata(s, text), targetKeys: text };
+}
+
+export function canonicalSession(s) {
+  return JSON.stringify(v3Session(s), (_, item) =>
+    isObject(item) ? Object.fromEntries(Object.keys(item).sort().map(k => [k, item[k]])) : item);
+}
+
+function envelope(version, appVersion) {
+  return { app: 'weakkey', version, schema_revision: 1, app_version: appVersion,
+    exported_at: new Date().toISOString() };
+}
+
+export function exportBackupJson(sessions, settings = null, appVersion = '3.0.0', extras = backupExtras(sessions)) {
+  // Explicit v2 producers still use the original split-envelope API. Never
+  // route v3 settings, banks or non-legacy records through this path.
+  if (/^2\./.test(appVersion) && !settings?.track && !extras.wordBanks?.length &&
+      !Object.keys(extras.extensions ?? {}).length && !Object.keys(extras.clockWatermarks ?? {}).length &&
+      sessions.every(s => (!s.track || s.track === 'en') &&
+        (!s.source || ['legacy','temporary'].includes(s.source)) &&
+        !s.bankId && !s.bankHash && !s.units?.length && !s.probePlan?.length &&
+        !s.events?.some(e => e.sh !== undefined || e.up !== undefined))) {
+    return exportLegacyEnvelope(sessions, settings, appVersion);
+  }
+  const banks = extras.wordBanks ?? extras.word_banks ?? [];
+  if (!validBanks(banks)) throw Error('Invalid word banks');
+  const prefs = { ...settings };
+  if (settings?.len !== undefined) prefs.sessionLen = settings.len;
+  if (settings?.manualLetter || settings?.manualBigram) {
+    prefs.manual = { letter: settings.manualLetter ?? [], bigram: settings.manualBigram ?? [] };
+  }
+  const payload = {
+    ...envelope(3, appVersion), sessions: sessions.map(v3Session),
+    word_banks: banks, settings: preferences(prefs),
+  };
+  if (extras.clockWatermarks) payload.clockWatermarks = extras.clockWatermarks;
+  if (extras.extensions) payload.extensions = extras.extensions;
+  return JSON.stringify(payload);
+}
+
+export function encodeV2CompatBackup(sessions, appVersion = '3.0.0') {
+  const result = { included: 0, excluded: 0, excludedZh: 0, excludedCustom: 0,
+    excludedSandbox: 0, excludedOther: 0 };
+  const rows = [];
+  for (const input of sessions) {
+    const s = upgradeSession(input);
+    if (s.track !== 'en') result.excludedZh++;
+    else if (s.source === 'sandbox') result.excludedSandbox++;
+    else if (s.mode === 'custom' || s.source === 'temporary') result.excludedCustom++;
+    else if (s.schemeId !== 'none' || !['builtin','legacy'].includes(s.source) ||
+        !['letter','bigram','test'].includes(s.mode) || s.displayText !== s.targetKeys ||
+        !/^[pte]*$/.test(input.parts) || input.parts?.length !== s.text.length) result.excludedOther++;
+    else {
+      const row = serializeSession(s);
+      if (readSession(row, false)) rows.push(row);
+      else result.excludedOther++;
+    }
+  }
+  result.included = rows.length;
+  result.excluded = sessions.length - rows.length;
+  result.payload = JSON.stringify({ ...envelope(2, appVersion), sessions: rows });
+  return result;
+}
+
+export function previewV2CompatExport(sessions, appVersion) {
+  return encodeV2CompatBackup(sessions, appVersion);
 }
 
 function escapeCsvCell(val) {

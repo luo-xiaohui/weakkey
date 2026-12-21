@@ -1,0 +1,95 @@
+{
+  "version": "3.0.0",
+  "description": "WeakKey v3.0 frozen canonical enums and valid combinations shared by C++20 and Web ESM.",
+  "enums": {
+    "track": [
+      "en",
+      "zh-quanpin",
+      "zh-shuangpin"
+    ],
+    "schemeId": [
+      "none",
+      "quanpin",
+      "xiaohe",
+      "ziranma",
+      "microsoft",
+      "sogou",
+      "abc"
+    ],
+    "source": [
+      "builtin",
+      "installed",
+      "sandbox",
+      "temporary",
+      "legacy"
+    ],
+    "focusState": [
+      "active",
+      "pending_verify",
+      "done",
+      "review_due",
+      "relapsed"
+    ],
+    "freqMode": [
+      "general",
+      "auto",
+      "bank_only"
+    ],
+    "lexiconKind": [
+      "list",
+      "corpus"
+    ],
+    "rubyLayout": [
+      "pinyin_top",
+      "hanzi_top"
+    ],
+    "hintMode": [
+      "always",
+      "smart_fade",
+      "error_only"
+    ],
+    "statsTab": [
+      "overview",
+      "trend",
+      "weakness",
+      "errors",
+      "records"
+    ]
+  },
+  "weaknessSubTab": {
+    "en": [
+      "letters",
+      "bigrams"
+    ],
+    "zh-quanpin": [
+      "keys",
+      "initials_finals",
+      "syllables"
+    ],
+    "zh-shuangpin": [
+      "key_slots",
+      "sp_pairs",
+      "cross_char"
+    ]
+  },
+  "validTrackSchemes": {
+    "en": [
+      "none"
+    ],
+    "zh-quanpin": [
+      "quanpin"
+    ],
+    "zh-shuangpin": [
+      "xiaohe",
+      "ziranma",
+      "microsoft",
+      "sogou",
+      "abc"
+    ]
+  },
+  "defaultSchemeByTrack": {
+    "en": "none",
+    "zh-quanpin": "quanpin",
+    "zh-shuangpin": "xiaohe"
+  }
+}

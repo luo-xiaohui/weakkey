@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/luo-xiaohui/weakkey/spec/backup-v3.schema.json",
+  "title": "WeakKey v3 backup",
+  "type": "object",
+  "required": [
+    "app",
+    "version",
+    "schema_revision",
+    "app_version",
+    "exported_at",
+    "sessions",
+    "word_banks",
+    "settings"
+  ],
+  "properties": {
+    "app": {"const": "weakkey"},
+    "version": {"const": 3},
+    "schema_revision": {"const": 1},
+    "app_version": {"type": "string"},
+    "exported_at": {"type": "string", "format": "date-time"},
+    "sessions": {"type": "array", "items": {"$ref": "#/$defs/session"}, "maxItems": 10000},
+    "word_banks": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/wordBank"},
+      "description": "Across all banks, at most 100000 entries and 16 MiB of compact UTF-8 JSON."
+    },
+    "settings": {"$ref": "#/$defs/settings"},
+    "clockWatermarks": {"type": "object"},
+    "extensions": {"type": "object", "not": {"required": ["custom_sessions"]}}
+  },
+  "$defs": {
+    "track": {"enum": ["en", "zh-quanpin", "zh-shuangpin"]},
+    "schemeId": {"enum": ["none", "quanpin", "xiaohe", "ziranma", "microsoft", "sogou", "abc"]},
+    "source": {"enum": ["builtin", "installed", "sandbox", "temporary", "legacy"]},
+    "freqMode": {"enum": ["general", "auto", "bank_only"]},
+    "lexiconKind": {"enum": ["list", "corpus"]},
+    "rubyLayout": {"enum": ["pinyin_top", "hanzi_top"]},
+    "hintMode": {"enum": ["always", "smart_fade", "error_only"]},
+    "statsTab": {"enum": ["overview", "trend", "weakness", "errors", "records"]},
+    "layoutId": {
+      "type": "string",
+      "enum": ["qwerty", "colemak", "colemak-dh", "dvorak"],
+      "default": "qwerty"
+    },
+    "scalar": {"type": "string", "minLength": 1, "maxLength": 1, "pattern": "^[^\\uD800-\\uDFFF]$"},
+    "settings": {
+      "type": "object",
+      "properties": {
+        "targetAcc": {"type": "integer", "minimum": 90, "maximum": 99},
+        "sessionLen": {"type": "integer", "minimum": 10, "maximum": 200},
+        "paceOn": {"type": "boolean"},
+        "layout": {"$ref": "#/$defs/layoutId"},
+        "statsRange": {
+          "type": "string",
+          "enum": [
+            "all",
+            "today",
+            "last_7_days",
+            "last_30_days",
+            "last_10_sessions",
+            "last_30_sessions"
+          ]
+        },
+        "manual": {
+          "type": "object",
+          "properties": {
+            "letter": {"type": "array", "items": {"type": "string"}},
+            "bigram": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "track": {"$ref": "#/$defs/track"},
+        "schemeId": {"$ref": "#/$defs/schemeId"},
+        "freqMode": {"$ref": "#/$defs/freqMode"},
+        "rubyLayout": {"$ref": "#/$defs/rubyLayout"},
+        "hintMode": {"$ref": "#/$defs/hintMode"},
+        "statsTab": {"$ref": "#/$defs/statsTab"},
+        "activeBankId": {"type": "string"}
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": ["p", "t", "k", "ok", "ft", "bs", "ts"],
+      "properties": {
+        "p": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647,
+          "description": "Zero-based Unicode scalar offset in targetKeys. The target must equal t."
+        },
+        "t": {"$ref": "#/$defs/scalar"},
+        "k": {"$ref": "#/$defs/scalar"},
+        "ok": {"type": "integer", "enum": [0, 1]},
+        "ft": {"type": "integer", "enum": [0, 1]},
+        "bs": {"type": "integer", "enum": [0, 1]},
+        "dt": {"type": ["number", "null"], "minimum": 0},
+        "lat": {"type": ["number", "null"], "minimum": 0},
+        "ts": {"type": "number", "minimum": 0},
+        "sh": {"enum": ["L", "R", "Unknown"]},
+        "up": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Must be at least ts. Checked by the decoder."
+        }
+      }
+    },
+    "session": {
+      "type": "object",
+      "required": [
+        "id",
+        "mode",
+        "layout",
+        "track",
+        "schemeId",
+        "schemeVersion",
+        "bankId",
+        "bankHash",
+        "source",
+        "startedAt",
+        "utcOffsetMin",
+        "displayText",
+        "targetKeys",
+        "parts",
+        "units",
+        "probePlan",
+        "focus",
+        "cold",
+        "manual",
+        "drill",
+        "pos",
+        "pace",
+        "paceKeep",
+        "seed",
+        "policyVersion",
+        "probeVersion",
+        "events"
+      ],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "mode": {"enum": ["letter", "bigram", "test", "custom"]},
+        "layout": {"$ref": "#/$defs/layoutId"},
+        "track": {"$ref": "#/$defs/track"},
+        "schemeId": {"$ref": "#/$defs/schemeId"},
+        "schemeVersion": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+        "bankId": {"type": ["string", "null"]},
+        "bankHash": {"type": ["string", "null"]},
+        "source": {"$ref": "#/$defs/source"},
+        "startedAt": {"type": "integer", "minimum": -8640000000000000, "maximum": 8640000000000000},
+        "utcOffsetMin": {"type": "integer", "minimum": -1440, "maximum": 1440},
+        "displayText": {"type": "string"},
+        "targetKeys": {"type": "string", "minLength": 1},
+        "parts": {
+          "type": "string",
+          "pattern": "^[ptec]*$",
+          "description": "One marker per Unicode scalar of targetKeys."
+        },
+        "units": {"type": "array", "items": {"type": "object"}, "maxItems": 50000},
+        "probePlan": {"type": "array", "items": {"type": "object"}, "maxItems": 50000},
+        "focus": {"type": "array", "items": {"type": "string"}},
+        "cold": {"type": "boolean"},
+        "manual": {"type": "boolean"},
+        "drill": {"type": "boolean"},
+        "pos": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+        "pace": {"type": ["number", "null"]},
+        "paceKeep": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "seed": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991},
+        "policyVersion": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+        "probeVersion": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+        "events": {"type": "array", "items": {"$ref": "#/$defs/event"}, "maxItems": 50000},
+        "legacy": {}
+      }
+    },
+    "wordBank": {
+      "type": "object",
+      "required": [
+        "id",
+        "hash",
+        "name",
+        "lang",
+        "kind",
+        "revision",
+        "createdAt",
+        "normalizerVersion",
+        "tokenizerVersion",
+        "tokenCount",
+        "freqMode",
+        "sandbox",
+        "entries"
+      ],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "hash": {"type": "string", "minLength": 1},
+        "name": {"type": "string", "minLength": 1},
+        "lang": {"type": "string", "minLength": 1},
+        "kind": {"$ref": "#/$defs/lexiconKind"},
+        "revision": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+        "createdAt": {"type": "integer", "minimum": 0, "maximum": 8640000000000000},
+        "normalizerVersion": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+        "tokenizerVersion": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+        "tokenCount": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+        "freqMode": {"$ref": "#/$defs/freqMode"},
+        "sandbox": {"type": "boolean"},
+        "entries": {"type": "array", "items": {"type": "object"}, "maxItems": 100000}
+      }
+    }
+  }
+}

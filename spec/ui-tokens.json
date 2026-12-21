@@ -1,6 +1,6 @@
 {
-  "version": "2.2.0",
-  "description": "WeakKey v2.1 single-source UI design tokens shared by Desktop (Qt) and Web (CSS).",
+  "version": "3.0.0",
+  "description": "WeakKey v3.0 single-source UI design tokens shared by Desktop (Qt) and Web (CSS).",
   "metrics": {
     "toolbarHeight": 50,
     "controlHeight": 30,
@@ -15,7 +15,21 @@
     "chipRadius": 6,
     "scatterHeaderHeight": 32,
     "recordRowHeight": 32,
-    "barHeight": 8
+    "barHeight": 8,
+    "rubyLineHeight": 72,
+    "rubyVisibleLines": 3,
+    "rubyCanvasHeight": 272,
+    "rubyPinyinFontPx": 15,
+    "rubyHanziFontPx": 24,
+    "rubyInnerGap": 4,
+    "rubyWordGap": 14,
+    "rubyWrongCorridor": 14,
+    "deckCapsuleMinWidth": 124,
+    "deckCapsuleMaxWidth": 210,
+    "deckPopoverWidth": 340,
+    "keyShuangpinH": 48,
+    "keyHomingClearance": 2,
+    "subTabHeight": 30
   },
   "light": {
     "bg": "#f2f2f0",
@@ -62,7 +76,21 @@
     "shadow": "0 10px 30px rgba(0, 0, 0, 0.12)",
     "typingDone": "#a8a8ae",
     "navSelected": "#ffffff",
-    "trendGrid": "#e6e6ea"
+    "trendGrid": "#e6e6ea",
+    "verify": "#2563eb",
+    "verifySoft": "rgba(37, 99, 235, 0.14)",
+    "verifyText": "#1d4ed8",
+    "reviewSoft": "rgba(180, 83, 9, 0.14)",
+    "reviewText": "#92400e",
+    "restSoft": "#ebebe8",
+    "restText": "#6e6e73",
+    "sandboxBg": "rgba(124, 58, 237, 0.12)",
+    "sandboxText": "#6d28d9",
+    "keyHeatContrastInk": "#ffffff",
+    "keyHeatBadgeBg": "rgba(29, 29, 31, 0.78)",
+    "rubyPinyinMuted": "#6e6e73",
+    "crossTrackBadgeBg": "rgba(232, 137, 47, 0.14)",
+    "crossTrackBadgeText": "#a44e09"
   },
   "dark": {
     "bg": "#161719",
@@ -109,6 +137,20 @@
     "shadow": "0 12px 32px rgba(0, 0, 0, 0.45)",
     "typingDone": "#7a7b80",
     "navSelected": "#3a3b40",
-    "trendGrid": "#2f3036"
+    "trendGrid": "#2f3036",
+    "verify": "#60a5fa",
+    "verifySoft": "rgba(96, 165, 250, 0.18)",
+    "verifyText": "#93c5fd",
+    "reviewSoft": "rgba(251, 191, 36, 0.18)",
+    "reviewText": "#fcd34d",
+    "restSoft": "#2f3034",
+    "restText": "#9a9aa0",
+    "sandboxBg": "rgba(167, 139, 250, 0.16)",
+    "sandboxText": "#c4b5fd",
+    "keyHeatContrastInk": "#1a1a1a",
+    "keyHeatBadgeBg": "rgba(236, 236, 238, 0.85)",
+    "rubyPinyinMuted": "#9a9aa0",
+    "crossTrackBadgeBg": "rgba(240, 149, 58, 0.18)",
+    "crossTrackBadgeText": "#f5a553"
   }
 }

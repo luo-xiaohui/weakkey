@@ -235,6 +235,12 @@ bool sameRecord(const SessionRecord& a, const SessionRecord& b) {
 }
 
 void testRepository(ISessionRepository& repo) {
+  repo.saveDerivedCache("en", 1, "old");
+  repo.saveDerivedCache("en", 2, "new");
+  check(repo.loadDerivedCache("en",1) == "old" && repo.loadDerivedCache("en",2) == "new" &&
+        !repo.loadDerivedCache("other",1), "derived cache scope and version");
+  repo.clearDerivedCache();
+  check(!repo.loadDerivedCache("en",1), "clear derived cache");
   check(repo.loadAllSessions().empty(), "new repository is empty");
   checkSettings(repo.loadSettings(), {});
   const auto late = sample("late", 2001);
@@ -252,7 +258,19 @@ void testRepository(ISessionRepository& repo) {
   const auto left = repo.loadAllSessions();
   check(left.size() == 2 && left[0].id == late.id && left[1].id == "same timestamp",
         "stable chronological order for equal timestamps");
-  const auto settings = sampleSettings();
+  auto settings = sampleSettings();
+  settings.track = "zh-shuangpin";
+  settings.schemeId = "microsoft";
+  settings.activeBankId = "mine";
+  settings.freqMode = "bank_only";
+  settings.rubyLayout = "hanzi_top";
+  settings.hintMode = "error_only";
+  repo.saveSettings(settings);
+  const auto stored = repo.loadSettings();
+  check(stored.track == settings.track && stored.schemeId == settings.schemeId &&
+        stored.activeBankId == settings.activeBankId && stored.freqMode == settings.freqMode &&
+        stored.rubyLayout == settings.rubyLayout && stored.hintMode == settings.hintMode, "v3 settings");
+  settings = sampleSettings();
   repo.saveSettings(settings);
   checkSettings(repo.loadSettings(), settings);
   repo.saveSettings({});
@@ -283,7 +301,7 @@ void testStorage() {
   {
     SqliteStmt journal(inspection, "PRAGMA journal_mode");
     check(journal.step() && journal.columnText(0) == "wal" &&
-          scalar(inspection, "PRAGMA user_version") == 2, "WAL and schema version are persistent");
+          scalar(inspection, "PRAGMA user_version") == 3, "WAL and schema version are persistent");
   }
   check(scalar(inspection, "SELECT count(*) FROM keystrokes") == 5 &&
         scalar(inspection, "SELECT count(*) FROM pragma_foreign_key_check") == 0,
@@ -379,9 +397,9 @@ void testUnversionedSchema() {
   SqliteSessionRepository upgraded(path);
   const auto sessions = upgraded.loadAllSessions();
   SqliteDb inspection(path);
-  check(scalar(inspection, "PRAGMA user_version") == 2 && sessions.size() == 1 &&
+  check(scalar(inspection, "PRAGMA user_version") == 3 && sessions.size() == 1 &&
         sessions.front().id == "existing" && sessions.front().startedAtMs == 42,
-        "complete v0 schema advances to v2 and keeps existing sessions");
+        "complete v0 schema advances to v3 and keeps existing sessions");
 }
 
 void testFutureSchema() {
@@ -391,13 +409,13 @@ void testFutureSchema() {
   {
     SqliteDb future(path);
     future.exec("PRAGMA journal_mode=DELETE; CREATE TABLE marker(value INTEGER); "
-                "INSERT INTO marker VALUES(42); PRAGMA user_version=3");
+                "INSERT INTO marker VALUES(42); PRAGMA user_version=4");
   }
   checkThrows([&] { SqliteSessionRepository unsupported(path); }, "future schema rejected");
   checkThrows([&] { backupSqliteFile(path, path + ".staging"); }, "future schema rejected before publication");
   SqliteDb inspection(path);
   SqliteStmt journal(inspection, "PRAGMA journal_mode");
-  check(scalar(inspection, "PRAGMA user_version") == 3 && scalar(inspection, "SELECT value FROM marker") == 42 &&
+  check(scalar(inspection, "PRAGMA user_version") == 4 && scalar(inspection, "SELECT value FROM marker") == 42 &&
         scalar(inspection, "SELECT COUNT(*) FROM sqlite_master WHERE type='table'") == 1 &&
         journal.step() && journal.columnText(0) == "delete", "future database and journal remain untouched");
 }

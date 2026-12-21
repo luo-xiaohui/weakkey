@@ -25,9 +25,24 @@ struct BackupPreferences {
   std::optional<std::vector<std::string>> manualLetter;
   std::optional<std::vector<std::string>> manualBigram;
 
+  std::optional<std::string> track, schemeId, activeBankId, freqMode, rubyLayout, hintMode, statsTab;
+  std::string extraJson;
+
   static BackupPreferences fromSettings(const core::AppSettings& settings);
   void applyTo(core::AppSettings& settings) const;
   bool operator==(const BackupPreferences&) const = default;
+};
+
+struct BackupExtras {
+  std::vector<core::WordBankRecord> wordBanks;
+  std::vector<core::ClockWatermark> clockWatermarks;
+  std::string extensionsJson;
+};
+
+struct V2CompatExport {
+  int included = 0, excluded = 0, excludedZh = 0, excludedCustom = 0;
+  int excludedSandbox = 0, excludedOther = 0;
+  std::string payload;
 };
 
 struct ImportStatus {
@@ -39,7 +54,7 @@ struct ImportStatus {
   bool ok() const { return errorCode == BackupErrorCode::None; }
 };
 
-struct ImportResult : ImportStatus {
+struct ImportResult : ImportStatus, BackupExtras {
   std::vector<core::SessionRecord> sessions;
 };
 
@@ -54,7 +69,12 @@ class BackupCodec {
 
   static std::string exportBackupJson(
       const std::vector<core::SessionRecord>& sessions,
-      const std::optional<BackupPreferences>& preferences = std::nullopt);
+      const std::optional<BackupPreferences>& preferences = std::nullopt,
+      const BackupExtras& extras = {});
+  static V2CompatExport previewV2CompatExport(const std::vector<core::SessionRecord>& sessions);
+  static V2CompatExport encodeV2CompatBackup(const std::vector<core::SessionRecord>& sessions);
+  static std::string encodeWordBank(const core::WordBankRecord& bank);
+  static core::WordBankRecord decodeWordBank(std::string_view json);
 
   static std::string exportSummaryJson(
       const core::AppSettings& settings,

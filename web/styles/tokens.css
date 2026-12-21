@@ -14,6 +14,20 @@
   --scatter-head-h: 32px;
   --record-row-h: 32px;
   --bar-h: 8px;
+  --ruby-line-h: 72px;
+  --ruby-visible-lines: 3;
+  --ruby-canvas-h: 272px;
+  --ruby-pinyin-font: 15px;
+  --ruby-hanzi-font: 24px;
+  --ruby-inner-gap: 4px;
+  --ruby-word-gap: 14px;
+  --ruby-wrong-corridor: 14px;
+  --deck-capsule-min-w: 124px;
+  --deck-capsule-max-w: 210px;
+  --deck-popover-w: 340px;
+  --key-shuangpin-h: 48px;
+  --key-homing-clearance: 2px;
+  --sub-tab-h: 30px;
   --bg: #f2f2f0;
   --surface: #ffffff;
   --card: var(--surface);
@@ -68,6 +82,20 @@
   --typing-done: #a8a8ae;
   --nav-selected: #ffffff;
   --trend-grid: #e6e6ea;
+  --verify: #2563eb;
+  --verify-soft: rgba(37, 99, 235, 0.14);
+  --verify-text: #1d4ed8;
+  --review-soft: rgba(180, 83, 9, 0.14);
+  --review-text: #92400e;
+  --rest-soft: #ebebe8;
+  --rest-text: #6e6e73;
+  --sandbox-bg: rgba(124, 58, 237, 0.12);
+  --sandbox-text: #6d28d9;
+  --key-heat-contrast-ink: #ffffff;
+  --key-heat-badge-bg: rgba(29, 29, 31, 0.78);
+  --ruby-pinyin-muted: #6e6e73;
+  --cross-track-badge-bg: rgba(232, 137, 47, 0.14);
+  --cross-track-badge-text: #a44e09;
   color-scheme: light dark;
 }
 
@@ -131,6 +159,20 @@
     --typing-done: #7a7b80;
     --nav-selected: #3a3b40;
     --trend-grid: #2f3036;
+    --verify: #60a5fa;
+    --verify-soft: rgba(96, 165, 250, 0.18);
+    --verify-text: #93c5fd;
+    --review-soft: rgba(251, 191, 36, 0.18);
+    --review-text: #fcd34d;
+    --rest-soft: #2f3034;
+    --rest-text: #9a9aa0;
+    --sandbox-bg: rgba(167, 139, 250, 0.16);
+    --sandbox-text: #c4b5fd;
+    --key-heat-contrast-ink: #1a1a1a;
+    --key-heat-badge-bg: rgba(236, 236, 238, 0.85);
+    --ruby-pinyin-muted: #9a9aa0;
+    --cross-track-badge-bg: rgba(240, 149, 58, 0.18);
+    --cross-track-badge-text: #f5a553;
     color-scheme: dark;
   }
 }
@@ -190,5 +232,19 @@
   --typing-done: #7a7b80;
   --nav-selected: #3a3b40;
   --trend-grid: #2f3036;
+  --verify: #60a5fa;
+  --verify-soft: rgba(96, 165, 250, 0.18);
+  --verify-text: #93c5fd;
+  --review-soft: rgba(251, 191, 36, 0.18);
+  --review-text: #fcd34d;
+  --rest-soft: #2f3034;
+  --rest-text: #9a9aa0;
+  --sandbox-bg: rgba(167, 139, 250, 0.16);
+  --sandbox-text: #c4b5fd;
+  --key-heat-contrast-ink: #1a1a1a;
+  --key-heat-badge-bg: rgba(236, 236, 238, 0.85);
+  --ruby-pinyin-muted: #9a9aa0;
+  --cross-track-badge-bg: rgba(240, 149, 58, 0.18);
+  --cross-track-badge-text: #f5a553;
   color-scheme: dark;
 }
