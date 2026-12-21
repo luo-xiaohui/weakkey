@@ -20,20 +20,21 @@ QString mode(core::Mode m) {
 }
 
 QString modeForTrack(core::Mode m, v3::Track track) {
-  if (track==v3::Track::Code && m==core::Mode::Letter) return L("Symbols","符号");
-  if (track==v3::Track::Code && m==core::Mode::Bigram) return L("Operators","运算符");
-  if (!v3::capabilities(track).isChinese) {
-    return mode(m);
+  if (track == v3::Track::Code) {
+    switch (m) {
+      case core::Mode::Letter: return L("Symbols Drill", "符号专项");
+      case core::Mode::Bigram: return L("Code Pairs", "代码组合");
+      case core::Mode::Test: return T("mode.test");
+      case core::Mode::Custom: return L("Paste Code", "粘贴代码");
+    }
   }
-  switch (m) {
-    case core::Mode::Letter:
-      return track == v3::Track::ZhShuangpin ? L("Key Slots", "双拼键位") : L("Initials & Finals", "声韵专练");
-    case core::Mode::Bigram:
-      return track == v3::Track::ZhShuangpin ? L("Shuangpin Pairs", "双拼连打") : L("Syllables", "音节连打");
-    case core::Mode::Test:
-      return T("mode.test");
-    case core::Mode::Custom:
-      return T("mode.custom");
+  if (v3::capabilities(track).isChinese) {
+    switch (m) {
+      case core::Mode::Letter: return L("Smart Practice", "智能练习");
+      case core::Mode::Bigram: return L("Syllables", "音节连打");
+      case core::Mode::Test: return T("mode.test");
+      case core::Mode::Custom: return T("mode.custom");
+    }
   }
   return mode(m);
 }

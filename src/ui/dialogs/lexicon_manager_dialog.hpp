@@ -7,10 +7,13 @@
 #include <array>
 #include <vector>
 
-class QCheckBox;
+class QAbstractButton;
+class QAction;
+class QFrame;
 class QLabel;
 class QListWidget;
 class QListWidgetItem;
+class QMenu;
 class QPushButton;
 class QStackedWidget;
 class QWidget;
@@ -25,6 +28,7 @@ class LexiconManagerDialog : public QDialog {
 
   void setWordBanks(const std::vector<core::WordBankRecord>& customBanks,
                     const QString& activeBankId);
+  void selectBankById(const QString& bankId);
 
  signals:
   void activeBankChanged(const QString& bankId);
@@ -59,32 +63,48 @@ class LexiconManagerDialog : public QDialog {
   QString selectedBankId_;
   bool updatingUi_ = false;
   bool lastStatusOk_ = true;
+  bool detailsExpanded_ = false;
 
   // Left pane
   QListWidget* bankList_ = nullptr;
   QPushButton* importBtn_ = nullptr;
 
-  // Right pane
+  // Right pane card
+  QFrame* detailCard_ = nullptr;
   QStackedWidget* detailStack_ = nullptr;
 
   // Built-in detail page (index 0)
   QLabel* builtinTitleLabel_ = nullptr;
-  QLabel* builtinReadonlyBadge_ = nullptr;
   QLabel* builtinMetaLabel_ = nullptr;
-  QPushButton* exportTsvTemplateBtn_ = nullptr;
-  QPushButton* exportCsvTemplateBtn_ = nullptr;
+  QLabel* builtinDescLabel_ = nullptr;
+  QLabel* builtinPreviewHeading_ = nullptr;
+  QFrame* builtinPreviewBox_ = nullptr;
+  QLabel* builtinPreviewLabel_ = nullptr;
+  QPushButton* exportTemplateBtn_ = nullptr;
+  QMenu* exportTemplateMenu_ = nullptr;
+  QAction* exportTsvAction_ = nullptr;
+  QAction* exportCsvAction_ = nullptr;
   QPushButton* setBuiltinActiveBtn_ = nullptr;
+  QLabel* builtinActiveBadge_ = nullptr;
 
   // Custom detail page (index 1)
   QLabel* customTitleLabel_ = nullptr;
   QLabel* customMetaLabel_ = nullptr;
   QPushButton* renameBtn_ = nullptr;
   QPushButton* deleteBtn_ = nullptr;
+  QLabel* customPreviewHeading_ = nullptr;
+  QFrame* customPreviewBox_ = nullptr;
+  QLabel* customPreviewLabel_ = nullptr;
   QLabel* freqHeadingLabel_ = nullptr;
+  QFrame* freqSegFrame_ = nullptr;
   std::array<QPushButton*, 3> freqBtns_{};
-  QLabel* provenanceLabel_ = nullptr;
-  QCheckBox* sandboxCheck_ = nullptr;
+  QLabel* sandboxTitleLabel_ = nullptr;
+  QLabel* sandboxSubLabel_ = nullptr;
+  QAbstractButton* sandboxSwitch_ = nullptr;
+  QPushButton* detailsToggleBtn_ = nullptr;
+  QLabel* detailsBodyLabel_ = nullptr;
   QPushButton* setCustomActiveBtn_ = nullptr;
+  QLabel* customActiveBadge_ = nullptr;
   QPushButton* exportCustomBtn_ = nullptr;
 
   QLabel* statusLabel_ = nullptr;

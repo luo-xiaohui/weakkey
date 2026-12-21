@@ -51,6 +51,15 @@ class MainWindow : public QMainWindow {
   void openV3DetailDialogFor(const QString& unitKey, const DetailDialog::V3Context& ctx);
   void openLexiconManager();
 
+  // Automation / screenshot-capture helpers (used by --capture-v3-samples).
+  void selectTrackForAutomation(v3::Track track);
+  void selectSchemeForAutomation(v3::SchemeId scheme);
+  QWidget* openDeckPickerForAutomation();
+  QWidget* openDisplayPopoverForAutomation();
+  bool advancePracticeToShiftedSymbol();
+  void scrollStatsWeaknessToTable();
+  void injectDemoCustomBankForAutomation(const core::WordBankRecord& bank);
+
   // Demo Mode: synthetic history in a throw-away InMemorySessionRepository. Nothing reaches the
   // real repository while it is active; leaving restores the real history and settings.
   void enterDemoMode();

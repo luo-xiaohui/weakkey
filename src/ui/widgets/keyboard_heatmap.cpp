@@ -44,6 +44,41 @@ QColor over(const QColor& base, const QColor& top) {
   return mix(base, QColor(top.red(), top.green(), top.blue()), top.alphaF());
 }
 
+struct ShiftedKeyInfo {
+  bool needsShift = false;
+  char baseKey = '\0';
+};
+
+ShiftedKeyInfo resolveShiftedKey(char ch) {
+  if (ch >= 'A' && ch <= 'Z') {
+    return {true, static_cast<char>(ch - 'A' + 'a')};
+  }
+  switch (ch) {
+    case '~': return {true, '`'};
+    case '!': return {true, '1'};
+    case '@': return {true, '2'};
+    case '#': return {true, '3'};
+    case '$': return {true, '4'};
+    case '%': return {true, '5'};
+    case '^': return {true, '6'};
+    case '&': return {true, '7'};
+    case '*': return {true, '8'};
+    case '(': return {true, '9'};
+    case ')': return {true, '0'};
+    case '_': return {true, '-'};
+    case '+': return {true, '='};
+    case '{': return {true, '['};
+    case '}': return {true, ']'};
+    case '|': return {true, '\\'};
+    case ':': return {true, ';'};
+    case '"': return {true, '\''};
+    case '<': return {true, ','};
+    case '>': return {true, '.'};
+    case '?': return {true, '/'};
+    default: return {false, ch};
+  }
+}
+
 QColor alpha(QColor c, double a) {
   c.setAlphaF(static_cast<float>(std::clamp(a, 0.0, 1.0)));
   return c;
@@ -281,6 +316,12 @@ void KeyboardHeatmapWidget::setDimmed(bool dimmed) {
   update();
 }
 
+void KeyboardHeatmapWidget::setShiftGuideEnabled(bool enabled) {
+  if (shiftGuideEnabled_ == enabled) return;
+  shiftGuideEnabled_ = enabled;
+  update();
+}
+
 void KeyboardHeatmapWidget::populateDefaultShuangpinOverlays(weakkey::v3::SchemeId scheme) {
   shuangpinOverlays_.clear();
   if (!v3::isShuangpinScheme(scheme)) return;
@@ -431,9 +472,14 @@ void KeyboardHeatmapWidget::rebuildKeyGeometry() {
     const double unit = (availW - gap * (static_cast<double>(row.size()) - 1.0)) / weightSum;
     double x = left;
     const double y = top + r * (keyH + gap);
-    for (const auto& k : row) {
+    for (size_t c = 0; c < row.size(); ++c) {
+      const auto& k = row[c];
       const double w = unit * k.widthWeight;
-      drawnKeys_.push_back({k, QRectF(x, y, w, keyH), platformKeyLabel(k.label)});
+      const bool isShift = (k.label == "shift");
+      const bool isLShift = isShift && c == 0;
+      const bool isRShift = isShift && c > 0;
+      const bool isRet = (k.label == "return" || k.label == "enter");
+      drawnKeys_.push_back({k, QRectF(x, y, w, keyH), platformKeyLabel(k.label), isLShift, isRShift, isRet});
       x += w + gap;
     }
   }
@@ -518,12 +564,41 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
   const bool spUsesSemi = spActive && v3::schemeUsesSemicolon(shuangpinScheme_);
   const bool altHeld = altReveal_ || ((QGuiApplication::keyboardModifiers() & Qt::AltModifier) != 0);
 
+  // Opposite-hand Shift dual-key highlight state
+  bool nextNeedsShift = false;
+  char nextBaseKey = '\0';
+  bool nextIsReturn = false;
+  bool highlightLeftShift = false;
+  bool highlightRightShift = false;
+  if (nextExpectedKey_.has_value()) {
+    const char rawNext = *nextExpectedKey_;
+    if (rawNext == '\n' || rawNext == '\r') {
+      nextIsReturn = true;
+    } else {
+      const ShiftedKeyInfo info = resolveShiftedKey(rawNext);
+      nextNeedsShift = info.needsShift;
+      nextBaseKey = info.baseKey;
+      if (nextNeedsShift && shiftGuideEnabled_) {
+        const auto h = core::KeyboardLayout::hand(static_cast<unsigned char>(nextBaseKey), layout_);
+        if (h.has_value()) {
+          if (*h == core::Hand::Right) {
+            highlightLeftShift = true;
+          } else {
+            highlightRightShift = true;
+          }
+        }
+      }
+    }
+  }
+
   for (const auto& dk : drawnKeys_) {
     const auto& spec = dk.spec;
     QRectF r = dk.rect.adjusted(0.5, 0.5, -0.5, -0.5);
     const bool hasCode = spec.printable && spec.code != '\0';
     const char code = spec.code;
-    const bool isNext = hasCode && nextExpectedKey_.has_value() && *nextExpectedKey_ == code;
+    const bool isNext = (hasCode && nextExpectedKey_.has_value() && !nextIsReturn && code == nextBaseKey) ||
+                        (nextIsReturn && dk.isReturn);
+    const bool isLinkedShift = (dk.isLeftShift && highlightLeftShift) || (dk.isRightShift && highlightRightShift);
     const bool isFocus = hasCode && code != ' ' && focusChars.count(code) > 0;
     const bool flashing = hasCode && flashFrames_ > 0 && flashChar_ == static_cast<unsigned char>(code);
     const double flashT = flashing ? static_cast<double>(flashFrames_) / kFlashFrames : 0.0;
@@ -543,19 +618,21 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
     if (isNext) {
       // Next key: solid warm accent fill (#e8892f light) + inverted legend (#ffffff light)
       fill = pal.accent;
+    } else if (isLinkedShift) {
+      fill = ThemeManager::blendOver(pal.accentSoft, pal.surface);
     } else if (flashing && flashOk_) {
       fill = over(fill, alpha(pal.accent, 0.22 * flashT));
     } else if (hovered) {
       fill = over(fill, alpha(pal.text, pal.dark ? 0.06 : 0.035));
     }
 
-    QColor border = isNext ? pal.accent : pal.keyBorder;
-    if (dimmed_ && !isNext && !flashing) {
+    QColor border = isNext || isLinkedShift ? pal.accent : pal.keyBorder;
+    if (dimmed_ && !isNext && !isLinkedShift && !flashing) {
       fill = mix(pal.surface, fill, 0.35);
       border = mix(pal.surface, border, 0.55);
     }
     p.setBrush(fill);
-    p.setPen(QPen(border, 1.0));
+    p.setPen(QPen(border, isLinkedShift ? 1.5 : 1.0));
     p.drawRoundedRect(r, radius, radius);
 
     if (flashing && !flashOk_) {  // wrong key: 2px inset error ring
@@ -612,7 +689,7 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
           QColor badgeBg = pal.accentSoft;
           QColor badgeFg = pal.accentText;
           if (isNext) {
-            badgeBg = alpha(nextInk, 0.22);
+            badgeBg = pal.dark ? QColor(26, 26, 26, 42) : QColor(255, 255, 255, 58);
             badgeFg = nextInk;
           } else if (highHeat) {
             badgeBg = pal.keyHeatBadgeBg;
@@ -666,9 +743,23 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
         }
       }
     } else if (hasCode && code != ' ') {
-      p.setFont(isNext ? letterBold : letterFont);
-      p.setPen(isNext ? nextInk : inkNow);
-      p.drawText(r, Qt::AlignCenter, QString(QChar::fromLatin1(code)));
+      if (isNext && nextNeedsShift && nextExpectedKey_.has_value()) {
+        // Shifted symbol prominently centered; unshifted base key dimmed bottom-left
+        p.setFont(letterBold);
+        p.setPen(nextInk);
+        p.drawText(r.adjusted(0, -2.0 * scale, 0, -2.0 * scale), Qt::AlignCenter,
+                   QString(QChar::fromLatin1(*nextExpectedKey_)));
+        QFont baseFont = letterFont;
+        baseFont.setPixelSize(std::max(8, static_cast<int>(std::lround(10.0 * scale))));
+        p.setFont(baseFont);
+        p.setPen(alpha(nextInk, 0.58));
+        p.drawText(r.adjusted(7.0 * scale, 0, -2.0, -5.0 * scale), Qt::AlignLeft | Qt::AlignBottom,
+                   QString(QChar::fromLatin1(code)));
+      } else {
+        p.setFont(isNext ? letterBold : letterFont);
+        p.setPen(isNext ? nextInk : inkNow);
+        p.drawText(r, Qt::AlignCenter, QString(QChar::fromLatin1(code)));
+      }
     } else if (!label.trimmed().isEmpty()) {
       // Non-printable keys: small muted legend, bottom-left. Long legends (Backspace, Enter,
       // Shift on narrow boards) step the font down to 8px before eliding as a last resort.
@@ -676,13 +767,13 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
       QFont specialFont;
       int px = specialPx;
       specialFont.setPixelSize(px);
-      if (isNext) specialFont.setWeight(QFont::DemiBold);
+      if (isNext || isLinkedShift) specialFont.setWeight(QFont::DemiBold);
       while (px > 8 && QFontMetricsF(specialFont).horizontalAdvance(label) > textRect.width()) {
         specialFont.setPixelSize(--px);
       }
       const QString shown = QFontMetricsF(specialFont).elidedText(label, Qt::ElideRight, textRect.width());
       p.setFont(specialFont);
-      p.setPen(isNext ? nextInk : pal.textMuted);
+      p.setPen(isNext ? nextInk : (isLinkedShift ? pal.accentText : pal.textMuted));
       p.drawText(textRect, Qt::AlignLeft | Qt::AlignBottom, shown);
     }
 
@@ -715,10 +806,24 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
 
     if (nextExpectedKey_.has_value()) {
       const char nk = *nextExpectedKey_;
-      const QString finger = fmt::fingerForKey(static_cast<unsigned char>(nk), layout_);
-      const QString nextHint = finger.isEmpty()
-                                   ? L("Next  %1", "下一键 %1").arg(keyDisplayName(nk))
-                                   : L("Next  %1 → %2", "下一键 %1 → %2").arg(keyDisplayName(nk), finger);
+      QString nextHint;
+      if (nextIsReturn) {
+        nextHint = L("Next  Return · Right pinky", "下一键 ↵ · 右手小指");
+      } else if (nextNeedsShift && shiftGuideEnabled_) {
+        const QString finger = fmt::fingerForKey(static_cast<unsigned char>(nextBaseKey), layout_);
+        const QString shiftLabel = highlightLeftShift
+            ? L("Left Shift", "左 Shift")
+            : (highlightRightShift ? L("Right Shift", "右 Shift") : QStringLiteral("Shift"));
+        nextHint = finger.isEmpty()
+            ? L("Next %1 · %2", "下一键 %1 · %2").arg(QString(QChar::fromLatin1(nk)), shiftLabel)
+            : L("Next %1 · %2 + %3", "下一键 %1 · %2 + %3")
+                  .arg(QString(QChar::fromLatin1(nk)), shiftLabel, finger);
+      } else {
+        const QString finger = fmt::fingerForKey(static_cast<unsigned char>(nextBaseKey), layout_);
+        nextHint = finger.isEmpty()
+            ? L("Next  %1", "下一键 %1").arg(keyDisplayName(nk))
+            : L("Next  %1 → %2", "下一键 %1 → %2").arg(keyDisplayName(nk), finger);
+      }
       p.setPen(pal.textMuted);
       p.drawText(QPointF(boardLeft, y + fm.ascent()), nextHint);
     }

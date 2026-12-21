@@ -1,27 +1,39 @@
 #include "ui/dialogs/lexicon_manager_dialog.hpp"
 
+#include "core/word_bank.hpp"
 #include "core/wordlist_codec.hpp"
+#include "core/zh_word_bank.hpp"
 #include "ui/dialogs/lexicon_import_dialog.hpp"
 #include "ui/generated_tokens.hpp"
 #include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
 
-#include <QCheckBox>
+#include <QAbstractButton>
+#include <QAction>
 #include <QDir>
 #include <QFileDialog>
+#include <QFontMetricsF>
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScreen>
+#include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStandardPaths>
+#include <QStyledItemDelegate>
 #include <QVBoxLayout>
+#include <QVariantAnimation>
 
 #include <algorithm>
 #include <array>
@@ -33,8 +45,19 @@ namespace weakkey::ui {
 namespace {
 
 constexpr std::array<const char*, 3> kFreqModeKeys = {"general", "auto", "bank_only"};
+
+enum ItemKind {
+  kKindHeader = 0,
+  kKindBank = 1,
+  kKindEmptyGuide = 2,
+};
+
 constexpr int kRoleBankId = Qt::UserRole + 1;
-constexpr int kRoleIsHeader = Qt::UserRole + 2;
+constexpr int kRoleKind = Qt::UserRole + 2;
+constexpr int kRoleWordCount = Qt::UserRole + 3;
+constexpr int kRoleIsActive = Qt::UserRole + 4;
+constexpr int kRoleIsSecondGroup = Qt::UserRole + 5;
+constexpr int kRoleSubtext = Qt::UserRole + 6;
 
 QString defaultExportPath(const QString& fileName) {
   QString dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
@@ -65,16 +88,269 @@ bool isBuiltinId(const QString& id) {
   return id == QStringLiteral("builtin:en") || id == QStringLiteral("builtin:zh");
 }
 
+QString stripPinyinTones(const QString& raw) {
+  QString out;
+  out.reserve(raw.size());
+  for (const QChar ch : raw) {
+    if (ch >= QLatin1Char('1') && ch <= QLatin1Char('5')) continue;
+    out.append(ch);
+  }
+  return out.trimmed();
+}
+
+QString buildBuiltinPreviewText(bool isZh) {
+  QStringList parts;
+  if (isZh) {
+    const auto& entries = core::ZhWordBank::instance().entries();
+    const std::size_t n = std::min<std::size_t>(10, entries.size());
+    for (std::size_t i = 0; i < n; ++i) {
+      const QString w = QString::fromStdString(entries[i].word);
+      const QString py = stripPinyinTones(QString::fromStdString(entries[i].pinyin));
+      parts.append(py.isEmpty() ? w : QStringLiteral("%1 (%2)").arg(w, py));
+    }
+  } else {
+    const auto& words = core::WordBank::instance().words();
+    const std::size_t n = std::min<std::size_t>(10, words.size());
+    for (std::size_t i = 0; i < n; ++i) {
+      parts.append(QString::fromStdString(words[i]));
+    }
+  }
+  return parts.join(QStringLiteral("  ·  "));
+}
+
+QString buildCustomPreviewText(const core::WordBankRecord& bank) {
+  QStringList parts;
+  const std::size_t n = std::min<std::size_t>(10, bank.entries.size());
+  for (std::size_t i = 0; i < n; ++i) {
+    const auto& e = bank.entries[i];
+    QString w;
+    QString rawPy;
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(e.json));
+    if (doc.isObject()) {
+      const QJsonObject obj = doc.object();
+      w = obj.value(QStringLiteral("word")).toString();
+      if (w.isEmpty()) w = obj.value(QStringLiteral("text")).toString();
+      if (w.isEmpty()) w = obj.value(QStringLiteral("surface")).toString();
+      rawPy = obj.value(QStringLiteral("pinyin")).toString();
+    } else {
+      w = QString::fromStdString(e.json).trimmed();
+    }
+    if (w.isEmpty()) continue;
+    if (bank.lang == "zh" && !rawPy.isEmpty()) {
+      const QString py = stripPinyinTones(rawPy);
+      parts.append(py.isEmpty() ? w : QStringLiteral("%1 (%2)").arg(w, py));
+    } else {
+      parts.append(w);
+    }
+  }
+  return parts.isEmpty() ? L("No entries", "暂无词条") : parts.join(QStringLiteral("  ·  "));
+}
+
+class LexiconSwitchButton final : public QAbstractButton {
+ public:
+  explicit LexiconSwitchButton(QWidget* parent = nullptr) : QAbstractButton(parent) {
+    setCheckable(true);
+    setCursor(Qt::PointingHandCursor);
+    setFocusPolicy(Qt::NoFocus);
+    setFixedSize(38, 22);
+    anim_ = new QVariantAnimation(this);
+    anim_->setDuration(140);
+    anim_->setEasingCurve(QEasingCurve::OutCubic);
+    connect(anim_, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+      pos_ = v.toReal();
+      update();
+    });
+    connect(this, &QAbstractButton::toggled, this, [this](bool on) {
+      anim_->stop();
+      anim_->setStartValue(pos_);
+      anim_->setEndValue(on ? 1.0 : 0.0);
+      anim_->start();
+    });
+  }
+
+  void setCheckedImmediate(bool on) {
+    const QSignalBlocker block(this);
+    setChecked(on);
+    pos_ = on ? 1.0 : 0.0;
+    update();
+  }
+
+ protected:
+  void paintEvent(QPaintEvent* /*event*/) override {
+    const ThemePalette& pal = ThemeManager::instance().palette();
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF track = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
+    const QColor off = pal.dark ? QColor("#3a3b40") : QColor("#dcdce0");
+    QColor fill = off;
+    const double t = std::clamp(pos_, 0.0, 1.0);
+    fill.setRgbF(static_cast<float>(off.redF() + (pal.accent.redF() - off.redF()) * t),
+                 static_cast<float>(off.greenF() + (pal.accent.greenF() - off.greenF()) * t),
+                 static_cast<float>(off.blueF() + (pal.accent.blueF() - off.blueF()) * t));
+    p.setPen(Qt::NoPen);
+    p.setBrush(fill);
+    p.drawRoundedRect(track, track.height() / 2.0, track.height() / 2.0);
+    const double d = track.height() - 4.0;
+    const double x = track.left() + 2.0 + (track.width() - d - 4.0) * t;
+    const QRectF knob(x, track.top() + 2.0, d, d);
+    p.setBrush(Qt::white);
+    p.drawEllipse(knob);
+  }
+
+ private:
+  QVariantAnimation* anim_ = nullptr;
+  double pos_ = 0.0;
+};
+
+class LexiconListDelegate final : public QStyledItemDelegate {
+ public:
+  explicit LexiconListDelegate(QObject* parent = nullptr) : QStyledItemDelegate(parent) {}
+
+  QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+    const int kind = index.data(kRoleKind).toInt();
+    const int w = option.rect.width() > 0 ? option.rect.width() : 216;
+    if (kind == kKindHeader) {
+      const bool second = index.data(kRoleIsSecondGroup).toBool();
+      return QSize(w, second ? 34 : 24);
+    }
+    if (kind == kKindEmptyGuide) {
+      return QSize(w, 84);
+    }
+    return QSize(w, 40);
+  }
+
+  void paint(QPainter* painter, const QStyleOptionViewItem& option,
+             const QModelIndex& index) const override {
+    const auto& pal = ThemeManager::instance().palette();
+    const int kind = index.data(kRoleKind).toInt();
+
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+
+    if (kind == kKindHeader) {
+      const bool second = index.data(kRoleIsSecondGroup).toBool();
+      QRectF r = option.rect;
+      if (second) {
+        painter->setPen(QPen(pal.hair, 1.0));
+        painter->drawLine(QPointF(r.left() + 8, r.top() + 5.5),
+                          QPointF(r.right() - 8, r.top() + 5.5));
+        r.setTop(r.top() + 10);
+      }
+      QFont f = option.font;
+      f.setPixelSize(11);
+      f.setWeight(QFont::DemiBold);
+      painter->setFont(f);
+      painter->setPen(pal.textMuted);
+      painter->drawText(r.adjusted(10, 2, -8, -2), Qt::AlignLeft | Qt::AlignVCenter,
+                        index.data(Qt::DisplayRole).toString());
+      painter->restore();
+      return;
+    }
+
+    if (kind == kKindEmptyGuide) {
+      const QRectF box = QRectF(option.rect).adjusted(6, 6, -6, -4);
+      QPen dashPen(pal.borderStrong, 1.0, Qt::DashLine);
+      painter->setPen(dashPen);
+      painter->setBrush(pal.surfaceAlt);
+      painter->drawRoundedRect(box, 8.0, 8.0);
+
+      QFont titleF = option.font;
+      titleF.setPixelSize(12);
+      titleF.setWeight(QFont::Medium);
+      painter->setFont(titleF);
+      painter->setPen(pal.text2);
+      painter->drawText(box.adjusted(10, 12, -10, -34), Qt::AlignHCenter | Qt::AlignBottom,
+                        index.data(Qt::DisplayRole).toString());
+
+      QFont subF = option.font;
+      subF.setPixelSize(11);
+      subF.setWeight(QFont::Normal);
+      painter->setFont(subF);
+      painter->setPen(pal.textMuted);
+      painter->drawText(box.adjusted(10, 42, -10, -10), Qt::AlignHCenter | Qt::AlignTop,
+                        index.data(kRoleSubtext).toString());
+
+      painter->restore();
+      return;
+    }
+
+    // Bank item row (height 38px inside 40px slot, 8px radius)
+    const bool selected = (option.state & QStyle::State_Selected) != 0;
+    const bool hovered = (option.state & QStyle::State_MouseOver) != 0;
+    const bool isActive = index.data(kRoleIsActive).toBool();
+    const int wordCount = index.data(kRoleWordCount).toInt();
+
+    const QRectF rowRect = QRectF(option.rect).adjusted(4, 1, -4, -1);
+    if (selected) {
+      QColor border = pal.accent;
+      border.setAlpha(61);
+      painter->setBrush(pal.sel);
+      painter->setPen(QPen(border, 1.0));
+      painter->drawRoundedRect(rowRect, 8.0, 8.0);
+    } else if (hovered) {
+      painter->setBrush(pal.surfaceAlt);
+      painter->setPen(Qt::NoPen);
+      painter->drawRoundedRect(rowRect, 8.0, 8.0);
+    }
+
+    int rightEdge = static_cast<int>(rowRect.right()) - 10;
+
+    // Right-aligned monospace word count
+    const QString countStr = groupedNumber(wordCount);
+    QFont monoF = option.font;
+    monoF.setFamilies({QStringLiteral("SF Mono"), QStringLiteral("Menlo"), QStringLiteral("Consolas"),
+                       QStringLiteral("JetBrains Mono"), QStringLiteral("monospace")});
+    monoF.setPixelSize(11);
+    monoF.setWeight(QFont::Normal);
+    painter->setFont(monoF);
+    const QFontMetricsF mfm(monoF);
+    const int cw = static_cast<int>(std::ceil(mfm.horizontalAdvance(countStr))) + 2;
+    painter->setPen(pal.textMuted);
+    painter->drawText(QRectF(rightEdge - cw, rowRect.top(), cw, rowRect.height()),
+                      Qt::AlignRight | Qt::AlignVCenter, countStr);
+    rightEdge -= cw + 6;
+
+    // Accent checkmark on the right when this bank is the active lexicon
+    if (isActive) {
+      const qreal cx = rightEdge - 6.0;
+      const qreal cy = rowRect.center().y();
+      QPainterPath check;
+      check.moveTo(cx - 4.0, cy + 0.3);
+      check.lineTo(cx - 1.2, cy + 3.2);
+      check.lineTo(cx + 4.4, cy - 3.0);
+      QPen pen(pal.accent, 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+      painter->setPen(pen);
+      painter->setBrush(Qt::NoBrush);
+      painter->drawPath(check);
+      rightEdge -= 16;
+    }
+
+    // Title left-aligned, elided
+    const int leftX = static_cast<int>(rowRect.left()) + 10;
+    const int titleW = std::max(24, rightEdge - leftX);
+    QFont titleF = option.font;
+    titleF.setPixelSize(13);
+    titleF.setWeight((selected || isActive) ? QFont::DemiBold : QFont::Normal);
+    painter->setFont(titleF);
+    const QFontMetricsF tfm(titleF);
+    const QString title = tfm.elidedText(index.data(Qt::DisplayRole).toString(), Qt::ElideRight, titleW);
+    painter->setPen(pal.text);
+    painter->drawText(QRectF(leftX, rowRect.top(), titleW, rowRect.height()),
+                      Qt::AlignLeft | Qt::AlignVCenter, title);
+
+    painter->restore();
+  }
+};
+
 } // namespace
 
 LexiconManagerDialog::LexiconManagerDialog(QWidget* parent) : QDialog(parent) {
-  // Fit 760x520 while respecting short 1366x768@125% screens (540px ceiling).
   QScreen* scr = parent ? parent->screen() : nullptr;
   if (!scr) scr = QGuiApplication::primaryScreen();
   const int availH = scr ? scr->availableGeometry().height() : 800;
-  const int maxH = std::max(420, std::min(540, availH - 48));
-  setMinimumSize(680, std::min(460, maxH));
-  resize(760, std::min(520, maxH));
+  const int maxH = std::max(460, std::min(560, availH - 48));
+  setMinimumSize(720, std::min(480, maxH));
+  resize(780, std::min(530, maxH));
 
   setupUi();
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, &LexiconManagerDialog::refreshTheme);
@@ -87,77 +363,110 @@ LexiconManagerDialog::LexiconManagerDialog(QWidget* parent) : QDialog(parent) {
 void LexiconManagerDialog::setupUi() {
   auto* root = new QVBoxLayout(this);
   root->setContentsMargins(20, 18, 20, 16);
-  root->setSpacing(12);
+  root->setSpacing(14);
 
   auto* split = new QHBoxLayout();
   split->setSpacing(16);
 
-  // Left sidebar: grouped Built-in + Custom list + Import button
+  // Left sidebar: custom-painted grouped list + Import button
   auto* leftCol = new QVBoxLayout();
-  leftCol->setSpacing(8);
+  leftCol->setSpacing(10);
+
   bankList_ = new QListWidget(this);
-  bankList_->setFixedWidth(230);
+  bankList_->setObjectName(QStringLiteral("lexiconBankList"));
+  bankList_->setFixedWidth(244);
   bankList_->setSelectionMode(QAbstractItemView::SingleSelection);
+  bankList_->setMouseTracking(true);
+  bankList_->setFrameShape(QFrame::NoFrame);
+  bankList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  bankList_->setItemDelegate(new LexiconListDelegate(bankList_));
   connect(bankList_, &QListWidget::currentItemChanged, this, &LexiconManagerDialog::onSelectionChanged);
   leftCol->addWidget(bankList_, 1);
 
   importBtn_ = new QPushButton(this);
   importBtn_->setAutoDefault(false);
   importBtn_->setCursor(Qt::PointingHandCursor);
+  importBtn_->setFixedHeight(34);
   importBtn_->setProperty("variant", QStringLiteral("primary"));
   connect(importBtn_, &QPushButton::clicked, this, &LexiconManagerDialog::onOpenImportWizard);
   leftCol->addWidget(importBtn_);
   split->addLayout(leftCol);
 
-  // Right detail pane
+  // Right detail pane wrapped in a rounded card
   auto* rightCol = new QVBoxLayout();
   rightCol->setSpacing(10);
-  detailStack_ = new QStackedWidget(this);
+
+  detailCard_ = new QFrame(this);
+  detailCard_->setObjectName(QStringLiteral("lexiconDetailCard"));
+  auto* cardLayout = new QVBoxLayout(detailCard_);
+  cardLayout->setContentsMargins(20, 20, 20, 20);
+  cardLayout->setSpacing(0);
+
+  detailStack_ = new QStackedWidget(detailCard_);
 
   // Page 0: Built-in bank detail
   {
     auto* page = new QWidget(detailStack_);
     auto* ly = new QVBoxLayout(page);
-    ly->setContentsMargins(8, 4, 4, 4);
+    ly->setContentsMargins(0, 0, 0, 0);
     ly->setSpacing(12);
 
-    auto* hdrRow = new QHBoxLayout();
-    hdrRow->setSpacing(8);
     builtinTitleLabel_ = new QLabel(page);
     builtinTitleLabel_->setProperty("role", QStringLiteral("headline"));
-    builtinReadonlyBadge_ = new QLabel(page);
-    hdrRow->addWidget(builtinTitleLabel_);
-    hdrRow->addWidget(builtinReadonlyBadge_);
-    hdrRow->addStretch(1);
-    ly->addLayout(hdrRow);
+    ly->addWidget(builtinTitleLabel_);
 
     builtinMetaLabel_ = new QLabel(page);
-    builtinMetaLabel_->setWordWrap(true);
     builtinMetaLabel_->setProperty("role", QStringLiteral("muted"));
     ly->addWidget(builtinMetaLabel_);
 
-    auto* tplRow = new QHBoxLayout();
-    tplRow->setSpacing(8);
-    exportTsvTemplateBtn_ = new QPushButton(page);
-    exportTsvTemplateBtn_->setAutoDefault(false);
-    exportTsvTemplateBtn_->setCursor(Qt::PointingHandCursor);
-    exportCsvTemplateBtn_ = new QPushButton(page);
-    exportCsvTemplateBtn_->setAutoDefault(false);
-    exportCsvTemplateBtn_->setCursor(Qt::PointingHandCursor);
-    connect(exportTsvTemplateBtn_, &QPushButton::clicked, this, [this]() { onExportBuiltinTemplate(false); });
-    connect(exportCsvTemplateBtn_, &QPushButton::clicked, this, [this]() { onExportBuiltinTemplate(true); });
-    tplRow->addWidget(exportTsvTemplateBtn_);
-    tplRow->addWidget(exportCsvTemplateBtn_);
-    tplRow->addStretch(1);
-    ly->addLayout(tplRow);
+    builtinDescLabel_ = new QLabel(page);
+    builtinDescLabel_->setWordWrap(true);
+    ly->addWidget(builtinDescLabel_);
+
+    builtinPreviewHeading_ = new QLabel(page);
+    ly->addWidget(builtinPreviewHeading_);
+
+    builtinPreviewBox_ = new QFrame(page);
+    builtinPreviewBox_->setObjectName(QStringLiteral("lexiconPreviewBox"));
+    auto* pvLy = new QVBoxLayout(builtinPreviewBox_);
+    pvLy->setContentsMargins(12, 10, 12, 10);
+    builtinPreviewLabel_ = new QLabel(builtinPreviewBox_);
+    builtinPreviewLabel_->setWordWrap(true);
+    builtinPreviewLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    pvLy->addWidget(builtinPreviewLabel_);
+    ly->addWidget(builtinPreviewBox_);
+    ly->addSpacing(8);
 
     auto* actRow = new QHBoxLayout();
+    actRow->setSpacing(10);
+
     setBuiltinActiveBtn_ = new QPushButton(page);
     setBuiltinActiveBtn_->setAutoDefault(false);
     setBuiltinActiveBtn_->setCursor(Qt::PointingHandCursor);
+    setBuiltinActiveBtn_->setFixedHeight(32);
     setBuiltinActiveBtn_->setProperty("variant", QStringLiteral("primary"));
     connect(setBuiltinActiveBtn_, &QPushButton::clicked, this, &LexiconManagerDialog::onSetCurrentBank);
+
+    builtinActiveBadge_ = new QLabel(page);
+    builtinActiveBadge_->setObjectName(QStringLiteral("lexiconActiveBadge"));
+    builtinActiveBadge_->setAlignment(Qt::AlignCenter);
+    builtinActiveBadge_->setFixedHeight(32);
+
+    exportTemplateBtn_ = new QPushButton(page);
+    exportTemplateBtn_->setObjectName(QStringLiteral("lexiconExportBtn"));
+    exportTemplateBtn_->setAutoDefault(false);
+    exportTemplateBtn_->setCursor(Qt::PointingHandCursor);
+    exportTemplateBtn_->setFixedHeight(32);
+    exportTemplateMenu_ = new QMenu(exportTemplateBtn_);
+    exportTsvAction_ = exportTemplateMenu_->addAction(QString());
+    exportCsvAction_ = exportTemplateMenu_->addAction(QString());
+    connect(exportTsvAction_, &QAction::triggered, this, [this]() { onExportBuiltinTemplate(false); });
+    connect(exportCsvAction_, &QAction::triggered, this, [this]() { onExportBuiltinTemplate(true); });
+    exportTemplateBtn_->setMenu(exportTemplateMenu_);
+
     actRow->addWidget(setBuiltinActiveBtn_);
+    actRow->addWidget(builtinActiveBadge_);
+    actRow->addWidget(exportTemplateBtn_);
     actRow->addStretch(1);
     ly->addLayout(actRow);
     ly->addStretch(1);
@@ -169,8 +478,8 @@ void LexiconManagerDialog::setupUi() {
   {
     auto* page = new QWidget(detailStack_);
     auto* ly = new QVBoxLayout(page);
-    ly->setContentsMargins(8, 4, 4, 4);
-    ly->setSpacing(10);
+    ly->setContentsMargins(0, 0, 0, 0);
+    ly->setSpacing(12);
 
     auto* hdrRow = new QHBoxLayout();
     hdrRow->setSpacing(8);
@@ -179,9 +488,12 @@ void LexiconManagerDialog::setupUi() {
     renameBtn_ = new QPushButton(page);
     renameBtn_->setAutoDefault(false);
     renameBtn_->setCursor(Qt::PointingHandCursor);
+    renameBtn_->setFixedHeight(28);
     deleteBtn_ = new QPushButton(page);
     deleteBtn_->setAutoDefault(false);
     deleteBtn_->setCursor(Qt::PointingHandCursor);
+    deleteBtn_->setFixedHeight(28);
+    deleteBtn_->setProperty("variant", QStringLiteral("danger"));
     connect(renameBtn_, &QPushButton::clicked, this, &LexiconManagerDialog::onRenameCustomBank);
     connect(deleteBtn_, &QPushButton::clicked, this, &LexiconManagerDialog::onDeleteCustomBank);
     hdrRow->addWidget(customTitleLabel_, 1);
@@ -190,58 +502,119 @@ void LexiconManagerDialog::setupUi() {
     ly->addLayout(hdrRow);
 
     customMetaLabel_ = new QLabel(page);
-    customMetaLabel_->setWordWrap(true);
     customMetaLabel_->setProperty("role", QStringLiteral("muted"));
     ly->addWidget(customMetaLabel_);
 
-    freqHeadingLabel_ = new QLabel(page);
-    ly->addWidget(freqHeadingLabel_);
+    customPreviewHeading_ = new QLabel(page);
+    ly->addWidget(customPreviewHeading_);
 
-    auto* freqRow = new QHBoxLayout();
-    freqRow->setSpacing(6);
+    customPreviewBox_ = new QFrame(page);
+    customPreviewBox_->setObjectName(QStringLiteral("lexiconPreviewBox"));
+    auto* pvLy = new QVBoxLayout(customPreviewBox_);
+    pvLy->setContentsMargins(12, 10, 12, 10);
+    customPreviewLabel_ = new QLabel(customPreviewBox_);
+    customPreviewLabel_->setWordWrap(true);
+    customPreviewLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    pvLy->addWidget(customPreviewLabel_);
+    ly->addWidget(customPreviewBox_);
+
+    // Human-friendly "选词依据" segmented control
+    auto* freqBlock = new QHBoxLayout();
+    freqBlock->setSpacing(12);
+    freqHeadingLabel_ = new QLabel(page);
+    freqBlock->addWidget(freqHeadingLabel_);
+    freqBlock->addStretch(1);
+
+    freqSegFrame_ = new QFrame(page);
+    freqSegFrame_->setObjectName(QStringLiteral("lexiconFreqSeg"));
+    auto* freqSegLy = new QHBoxLayout(freqSegFrame_);
+    freqSegLy->setContentsMargins(3, 3, 3, 3);
+    freqSegLy->setSpacing(3);
     for (std::size_t i = 0; i < freqBtns_.size(); ++i) {
-      auto* btn = new QPushButton(page);
+      auto* btn = new QPushButton(freqSegFrame_);
       btn->setCheckable(true);
       btn->setAutoDefault(false);
       btn->setCursor(Qt::PointingHandCursor);
+      btn->setFixedHeight(26);
       const std::string modeKey = kFreqModeKeys[i];
       connect(btn, &QPushButton::clicked, this, [this, modeKey]() { onCustomFreqModeClicked(modeKey); });
-      freqRow->addWidget(btn);
+      freqSegLy->addWidget(btn, 1);
       freqBtns_[i] = btn;
     }
-    freqRow->addStretch(1);
-    ly->addLayout(freqRow);
+    freqBlock->addWidget(freqSegFrame_);
+    ly->addLayout(freqBlock);
 
-    provenanceLabel_ = new QLabel(page);
-    provenanceLabel_->setWordWrap(true);
-    provenanceLabel_->setProperty("role", QStringLiteral("muted"));
-    ly->addWidget(provenanceLabel_);
+    // Human-friendly "独立统计" row with SwitchButton
+    auto* sbRow = new QHBoxLayout();
+    sbRow->setSpacing(12);
+    auto* sbTextCol = new QVBoxLayout();
+    sbTextCol->setSpacing(2);
+    sandboxTitleLabel_ = new QLabel(page);
+    sandboxSubLabel_ = new QLabel(page);
+    sandboxSubLabel_->setWordWrap(true);
+    sbTextCol->addWidget(sandboxTitleLabel_);
+    sbTextCol->addWidget(sandboxSubLabel_);
+    sbRow->addLayout(sbTextCol, 1);
 
-    sandboxCheck_ = new QCheckBox(page);
-    connect(sandboxCheck_, &QCheckBox::toggled, this, &LexiconManagerDialog::onCustomSandboxToggled);
-    ly->addWidget(sandboxCheck_);
+    auto* sw = new LexiconSwitchButton(page);
+    sandboxSwitch_ = sw;
+    connect(sw, &QAbstractButton::toggled, this, &LexiconManagerDialog::onCustomSandboxToggled);
+    sbRow->addWidget(sw, 0, Qt::AlignVCenter);
+    ly->addLayout(sbRow);
+
+    // Collapsible technical details (rev / id / provenance)
+    detailsToggleBtn_ = new QPushButton(page);
+    detailsToggleBtn_->setObjectName(QStringLiteral("lexiconDetailsToggle"));
+    detailsToggleBtn_->setFlat(true);
+    detailsToggleBtn_->setAutoDefault(false);
+    detailsToggleBtn_->setCursor(Qt::PointingHandCursor);
+    connect(detailsToggleBtn_, &QPushButton::clicked, this, [this]() {
+      detailsExpanded_ = !detailsExpanded_;
+      refreshDetailPane();
+    });
+    auto* detHdr = new QHBoxLayout();
+    detHdr->addWidget(detailsToggleBtn_);
+    detHdr->addStretch(1);
+    ly->addLayout(detHdr);
+
+    detailsBodyLabel_ = new QLabel(page);
+    detailsBodyLabel_->setWordWrap(true);
+    detailsBodyLabel_->hide();
+    ly->addWidget(detailsBodyLabel_);
+
+    ly->addStretch(1);
 
     auto* actRow = new QHBoxLayout();
-    actRow->setSpacing(8);
+    actRow->setSpacing(10);
     setCustomActiveBtn_ = new QPushButton(page);
     setCustomActiveBtn_->setAutoDefault(false);
     setCustomActiveBtn_->setCursor(Qt::PointingHandCursor);
+    setCustomActiveBtn_->setFixedHeight(32);
     setCustomActiveBtn_->setProperty("variant", QStringLiteral("primary"));
+    connect(setCustomActiveBtn_, &QPushButton::clicked, this, &LexiconManagerDialog::onSetCurrentBank);
+
+    customActiveBadge_ = new QLabel(page);
+    customActiveBadge_->setObjectName(QStringLiteral("lexiconActiveBadge"));
+    customActiveBadge_->setAlignment(Qt::AlignCenter);
+    customActiveBadge_->setFixedHeight(32);
+
     exportCustomBtn_ = new QPushButton(page);
     exportCustomBtn_->setAutoDefault(false);
     exportCustomBtn_->setCursor(Qt::PointingHandCursor);
-    connect(setCustomActiveBtn_, &QPushButton::clicked, this, &LexiconManagerDialog::onSetCurrentBank);
+    exportCustomBtn_->setFixedHeight(32);
     connect(exportCustomBtn_, &QPushButton::clicked, this, &LexiconManagerDialog::onExportCustomBank);
+
     actRow->addWidget(setCustomActiveBtn_);
+    actRow->addWidget(customActiveBadge_);
     actRow->addWidget(exportCustomBtn_);
     actRow->addStretch(1);
     ly->addLayout(actRow);
-    ly->addStretch(1);
 
     detailStack_->addWidget(page);
   }
 
-  rightCol->addWidget(detailStack_, 1);
+  cardLayout->addWidget(detailStack_, 1);
+  rightCol->addWidget(detailCard_, 1);
 
   statusLabel_ = new QLabel(this);
   statusLabel_->setWordWrap(true);
@@ -257,6 +630,7 @@ void LexiconManagerDialog::setupUi() {
   closeBtn_ = new QPushButton(this);
   closeBtn_->setAutoDefault(false);
   closeBtn_->setCursor(Qt::PointingHandCursor);
+  closeBtn_->setFixedHeight(30);
   connect(closeBtn_, &QPushButton::clicked, this, &QDialog::accept);
   footer->addWidget(closeBtn_);
   root->addLayout(footer);
@@ -272,41 +646,58 @@ void LexiconManagerDialog::setWordBanks(const std::vector<core::WordBankRecord>&
   rebuildList();
 }
 
+void LexiconManagerDialog::selectBankById(const QString& bankId) {
+  for (int i = 0; i < bankList_->count(); ++i) {
+    auto* item = bankList_->item(i);
+    if (item && item->data(kRoleBankId).toString() == bankId) {
+      bankList_->setCurrentItem(item);
+      selectedBankId_ = bankId;
+      refreshDetailPane();
+      return;
+    }
+  }
+}
+
 void LexiconManagerDialog::rebuildList() {
   updatingUi_ = true;
   bankList_->clear();
 
-  auto addGroupHeader = [this](const QString& title) {
+  auto addGroupHeader = [this](const QString& title, bool secondGroup) {
     auto* item = new QListWidgetItem(title, bankList_);
     item->setFlags(Qt::NoItemFlags);
-    item->setData(kRoleIsHeader, true);
-    QFont f = item->font();
-    f.setBold(true);
-    f.setPixelSize(11);
-    item->setFont(f);
+    item->setData(kRoleKind, kKindHeader);
+    item->setData(kRoleIsSecondGroup, secondGroup);
   };
 
-  auto addBankItem = [this](const QString& id, const QString& label) {
-    auto* item = new QListWidgetItem(label, bankList_);
+  auto addBankItem = [this](const QString& id, const QString& title, int wordCount) {
+    auto* item = new QListWidgetItem(title, bankList_);
+    item->setData(kRoleKind, kKindBank);
     item->setData(kRoleBankId, id);
-    item->setData(kRoleIsHeader, false);
+    item->setData(kRoleWordCount, wordCount);
+    item->setData(kRoleIsActive, id == activeBankId_);
     if (id == selectedBankId_) {
       bankList_->setCurrentItem(item);
     }
   };
 
-  addGroupHeader(T("source.builtin"));
-  const QString enPrefix = activeBankId_ == QStringLiteral("builtin:en") ? QStringLiteral("● ") : QString();
-  const QString zhPrefix = activeBankId_ == QStringLiteral("builtin:zh") ? QStringLiteral("● ") : QString();
-  addBankItem(QStringLiteral("builtin:en"), enPrefix + L("English Common (3,300)", "英文常用词 (3,300)"));
-  addBankItem(QStringLiteral("builtin:zh"), zhPrefix + L("Chinese Common (3,000)", "中文常用词 (3,000)"));
+  const int enCount = static_cast<int>(core::WordBank::instance().words().size());
+  const int zhCount = static_cast<int>(core::ZhWordBank::instance().entries().size());
 
-  addGroupHeader(L("Custom Lexicons", "自定义词库"));
-  for (const auto& bank : customBanks_) {
-    const QString id = QString::fromStdString(bank.id);
-    const QString prefix = (id == activeBankId_) ? QStringLiteral("● ") : QString();
-    const QString suffix = bank.sandbox ? L(" [Sandbox]", " [沙盒]") : QString();
-    addBankItem(id, prefix + QString::fromStdString(bank.name) + suffix);
+  addGroupHeader(L("Built-in", "内置"), false);
+  addBankItem(QStringLiteral("builtin:en"), L("English Common Words", "英文常用词"), enCount);
+  addBankItem(QStringLiteral("builtin:zh"), L("Chinese Common Words", "中文常用词"), zhCount);
+
+  addGroupHeader(L("My Lexicons", "我的词库"), true);
+  if (customBanks_.empty()) {
+    auto* guide = new QListWidgetItem(L("No custom lexicons yet", "还没有自定义词库"), bankList_);
+    guide->setFlags(Qt::NoItemFlags);
+    guide->setData(kRoleKind, kKindEmptyGuide);
+    guide->setData(kRoleSubtext, L("Click below to import", "点击下方导入"));
+  } else {
+    for (const auto& bank : customBanks_) {
+      const QString id = QString::fromStdString(bank.id);
+      addBankItem(id, QString::fromStdString(bank.name), static_cast<int>(bank.entries.size()));
+    }
   }
 
   if (!bankList_->currentItem() && bankList_->count() > 1) {
@@ -319,8 +710,9 @@ void LexiconManagerDialog::rebuildList() {
 
 void LexiconManagerDialog::onSelectionChanged(QListWidgetItem* current, QListWidgetItem* /*previous*/) {
   if (updatingUi_ || !current) return;
-  if (current->data(kRoleIsHeader).toBool()) return;
+  if (current->data(kRoleKind).toInt() != kKindBank) return;
   selectedBankId_ = current->data(kRoleBankId).toString();
+  detailsExpanded_ = false;
   refreshDetailPane();
 }
 
@@ -344,20 +736,25 @@ void LexiconManagerDialog::refreshDetailPane() {
   if (isBuiltinId(selectedBankId_) || !selectedCustomBank()) {
     detailStack_->setCurrentIndex(0);
     const bool isZh = selectedBankId_ == QStringLiteral("builtin:zh");
-    builtinTitleLabel_->setText(isZh ? L("Chinese Common Words", "中文常用词库")
-                                     : L("English Common Words", "英文常用词库"));
-    builtinReadonlyBadge_->setText(L("Built-in · Read-only", "内置词库 · 只读"));
+    const int count = isZh ? static_cast<int>(core::ZhWordBank::instance().entries().size())
+                           : static_cast<int>(core::WordBank::instance().words().size());
+    builtinTitleLabel_->setText(isZh ? L("Chinese Common Words", "中文常用词")
+                                     : L("English Common Words", "英文常用词"));
     builtinMetaLabel_->setText(
-        isZh ? L("Built-in offline Chinese lexicon (~3,000 high-frequency words with FMM pinyin). "
-                 "Export as a template to edit and re-import as a custom lexicon.",
-                 "内置离线中文高频词库（约 3,000 词，含离线拼音标注）。可导出为模板编辑后再导入为自定义词库。")
-             : L("Built-in offline English lexicon (~3,300 frequency-ranked words). "
-                 "Export as a template to edit and re-import as a custom lexicon.",
-                 "内置离线英文高频词库（约 3,300 词，按语言频率排序）。可导出为模板编辑后再导入为自定义词库。"));
+        L("%1 · %2 · Built-in", "%1 · %2 · 内置")
+            .arg(isZh ? L("Chinese", "中文") : L("English", "英文"), wordsText(count)));
+    builtinDescLabel_->setText(
+        isZh ? L("Offline high-frequency Chinese lexicon with toneless pinyin annotations. Covers daily words for Quanpin and all 5 Shuangpin schemes, used for weakness diagnosis, speed benchmarks, and adaptive drills. Export a template below to customize and re-import.",
+                 "离线高频中文词库，自带标准无声调拼音标注。覆盖日常高频词组，适用于全拼与 5 种主流双拼方案的弱点诊断、60 秒测速及自适应强化训练；可导出下方模板二次编辑后导入。")
+             : L("Offline frequency-ranked English lexicon covering the 3,300 most common modern words. Used for letter/bigram weakness diagnosis, 60s speed benchmarks, and adaptive drills. Export a template below to customize and re-import.",
+                 "按真实词频排序的离线英文高频词库，覆盖现代英语最常用 3,300 词。适用于字母/双字母弱点诊断、60 秒基准测速与自适应强化训练；可导出下方模板二次编辑后导入。"));
+    builtinPreviewLabel_->setText(buildBuiltinPreviewText(isZh));
+
     const bool alreadyActive = selectedBankId_ == activeBankId_;
-    setBuiltinActiveBtn_->setEnabled(!alreadyActive);
-    setBuiltinActiveBtn_->setText(
-        alreadyActive ? L("Current Active Lexicon", "当前正在使用") : L("Set as Current Lexicon", "设为当前词库"));
+    setBuiltinActiveBtn_->setVisible(!alreadyActive);
+    builtinActiveBadge_->setVisible(alreadyActive);
+    setBuiltinActiveBtn_->setText(L("Set as Current Lexicon", "设为当前词库"));
+    builtinActiveBadge_->setText(L("✓ Active", "✓ 正在使用"));
     return;
   }
 
@@ -368,12 +765,11 @@ void LexiconManagerDialog::refreshDetailPane() {
   updatingUi_ = true;
   customTitleLabel_->setText(QString::fromStdString(bank->name));
   const QString langTxt = (bank->lang == "zh") ? L("Chinese", "中文") : L("English", "英文");
-  const QString kindTxt =
-      (bank->kind == "corpus") ? T("lexicon.kind.corpus") : T("lexicon.kind.list");
+  const QString kindTxt = (bank->kind == "corpus") ? T("lexicon.kind.corpus") : T("lexicon.kind.list");
   customMetaLabel_->setText(
-      L("%1 · %2 · %3 · rev %4", "%1 · %2 · %3 · 版本 %4")
-          .arg(langTxt, kindTxt, wordsText(static_cast<long long>(bank->entries.size())))
-          .arg(bank->revision));
+      L("%1 · %2 · %3", "%1 · %2 · %3")
+          .arg(langTxt, wordsText(static_cast<long long>(bank->entries.size())), kindTxt));
+  customPreviewLabel_->setText(buildCustomPreviewText(*bank));
 
   const auto eff = core::computeEffectiveFrequencies(*bank, bank->freqMode);
   for (std::size_t i = 0; i < freqBtns_.size(); ++i) {
@@ -382,26 +778,34 @@ void LexiconManagerDialog::refreshDetailPane() {
     freqBtns_[i]->setChecked(eff.provenance.effectiveMode == kFreqModeKeys[i]);
     if (isBankOnly && !eff.provenance.bankOnlyAllowed) {
       freqBtns_[i]->setToolTip(
-          L("Disabled for unweighted word lists — only weighted lists or corpus articles can use Deck Only frequency.",
-            "无显式权重的词表不支持「仅按此词库」，仅带权重词表或语料文章可启用。"));
+          L("Disabled for unweighted word lists — only weighted lists or corpus articles can use This Only.",
+            "无显式权重的词表不支持「仅此词库」，仅带权重词表或语料文章可启用。"));
     } else {
       freqBtns_[i]->setToolTip(QString());
     }
   }
 
-  const int shrinkPct = static_cast<int>(std::lround(eff.provenance.shrinkagePct));
-  provenanceLabel_->setText(
-      L("Provenance: %1 · %2 tokens · deck blend %3%",
-        "频度溯源：%1 · %2 词次 · 词库融合占比 %3%")
-          .arg(QString::fromStdString(eff.provenance.sourceName))
-          .arg(groupedNumber(eff.provenance.tokenCount))
-          .arg(shrinkPct));
+  if (auto* sw = static_cast<LexiconSwitchButton*>(sandboxSwitch_)) {
+    sw->setCheckedImmediate(bank->sandbox);
+  }
 
-  sandboxCheck_->setChecked(bank->sandbox);
+  const int shrinkPct = static_cast<int>(std::lround(eff.provenance.shrinkagePct));
+  detailsToggleBtn_->setText(detailsExpanded_ ? L("Hide Details", "收起详细信息")
+                                              : L("Details", "详细信息"));
+  detailsBodyLabel_->setText(
+      L("Revision: %1  ·  ID: %2\nProvenance: %3 · %4 tokens · blend %5%",
+        "版本：%1  ·  标识：%2\n频度溯源：%3 · %4 词次 · 词库占比 %5%")
+          .arg(bank->revision)
+          .arg(QString::fromStdString(bank->id), QString::fromStdString(eff.provenance.sourceName),
+               groupedNumber(eff.provenance.tokenCount))
+          .arg(shrinkPct));
+  detailsBodyLabel_->setVisible(detailsExpanded_);
+
   const bool alreadyActive = QString::fromStdString(bank->id) == activeBankId_;
-  setCustomActiveBtn_->setEnabled(!alreadyActive);
-  setCustomActiveBtn_->setText(
-      alreadyActive ? L("Current Active Lexicon", "当前正在使用") : L("Set as Current Lexicon", "设为当前词库"));
+  setCustomActiveBtn_->setVisible(!alreadyActive);
+  customActiveBadge_->setVisible(alreadyActive);
+  setCustomActiveBtn_->setText(L("Set as Current Lexicon", "设为当前词库"));
+  customActiveBadge_->setText(L("✓ Active", "✓ 正在使用"));
   updatingUi_ = false;
 }
 
@@ -568,43 +972,104 @@ void LexiconManagerDialog::showStatusMessage(bool ok, const QString& text) {
 }
 
 void LexiconManagerDialog::retranslateUi() {
-  setWindowTitle(L("Custom Lexicon Manager", "自定义词库管理"));
-  importBtn_->setText(L("+ Import New Lexicon…", "+ 导入新词库…"));
-  exportTsvTemplateBtn_->setText(L("Export Template (TSV)", "导出模板 (TSV)"));
-  exportCsvTemplateBtn_->setText(L("Export Template (CSV · Excel)", "导出模板 (CSV · Excel)"));
+  setWindowTitle(L("Lexicon Manager", "词库管理"));
+  importBtn_->setText(L("Import Lexicon…", "导入新词库…"));
+  builtinPreviewHeading_->setText(L("Word Preview", "词条预览"));
+  customPreviewHeading_->setText(L("Word Preview", "词条预览"));
+  exportTemplateBtn_->setText(L("Export Template", "导出模板"));
+  exportTsvAction_->setText(L("TSV Template (.tsv)", "TSV 模板 (.tsv)"));
+  exportCsvAction_->setText(L("Excel CSV Template (.csv)", "Excel CSV 模板 (.csv)"));
   renameBtn_->setText(L("Rename", "重命名"));
   deleteBtn_->setText(L("Delete", "删除"));
-  freqHeadingLabel_->setText(L("Frequency weighting", "词频统计模式"));
-  freqBtns_[0]->setText(L("General Language", "通用语言频率"));
-  freqBtns_[1]->setText(L("Auto Blend", "自动混合"));
-  freqBtns_[2]->setText(L("This Lexicon Only", "仅按此词库"));
-  sandboxCheck_->setText(L("Full sandbox isolation (excluded from long-term weakness model)",
-                           "完全沙盒隔离（不计入长期弱点模型）"));
-  exportCustomBtn_->setText(L("Export Lexicon…", "导出词库…"));
+  freqHeadingLabel_->setText(L("Word Weighting", "选词依据"));
+  freqBtns_[0]->setText(L("General", "通用"));
+  freqBtns_[1]->setText(L("Blend", "混合"));
+  freqBtns_[2]->setText(L("This Only", "仅此词库"));
+  sandboxTitleLabel_->setText(L("Isolated Stats", "独立统计"));
+  sandboxSubLabel_->setText(
+      L("Practice in this lexicon does not affect your daily weakness analysis.",
+        "本词库练习不影响日常弱点分析"));
+  exportCustomBtn_->setText(L("Export…", "导出词库…"));
   closeBtn_->setText(L("Close", "关闭"));
   rebuildList();
 }
 
 void LexiconManagerDialog::refreshTheme() {
   const auto& pal = ThemeManager::instance().palette();
-  builtinReadonlyBadge_->setStyleSheet(
-      QStringLiteral("QLabel { background: %1; color: %2; border-radius: 6px; padding: 2px 8px; "
-                     "font-size: 11px; font-weight: 600; }")
-          .arg(pal.pill.name(), pal.textMuted.name()));
 
-  const QString freqStyle =
-      QStringLiteral("QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; "
-                     "padding: 4px 10px; font-size: 12px; } "
-                     "QPushButton:checked { background: %4; color: %5; border-color: %6; font-weight: 600; }")
-          .arg(pal.surfaceAlt.name(), pal.text2.name(), pal.border.name(),
-               ThemeManager::cssColor(pal.accentSoft), pal.accentText.name(), pal.accent.name());
-  for (auto* b : freqBtns_) b->setStyleSheet(freqStyle);
+  bankList_->setStyleSheet(
+      QStringLiteral("QListWidget#lexiconBankList { background: %1; border: 1px solid %2; "
+                     "border-radius: 12px; padding: 6px 2px; outline: none; } "
+                     "QListWidget#lexiconBankList::item { border: none; background: transparent; }")
+          .arg(pal.surface.name(), pal.border.name()));
+
+  detailCard_->setStyleSheet(
+      QStringLiteral("QFrame#lexiconDetailCard { background: %1; border: 1px solid %2; border-radius: 12px; } "
+                     "QPushButton#lexiconExportBtn { padding: 0 28px 0 12px; } "
+                     "QPushButton#lexiconExportBtn::menu-indicator { subcontrol-origin: padding; "
+                     "subcontrol-position: right center; right: 10px; width: 10px; }")
+          .arg(pal.surface.name(), pal.border.name()));
+
+  const QString previewBoxCss =
+      QStringLiteral("QFrame#lexiconPreviewBox { background: %1; border: 1px solid %2; border-radius: 8px; }")
+          .arg(pal.surfaceAlt.name(), pal.hair.name());
+  builtinPreviewBox_->setStyleSheet(previewBoxCss);
+  customPreviewBox_->setStyleSheet(previewBoxCss);
+
+  const QString headingCss =
+      QStringLiteral("QLabel { color: %1; font-size: 11px; font-weight: 600; }").arg(pal.textMuted.name());
+  builtinPreviewHeading_->setStyleSheet(headingCss);
+  customPreviewHeading_->setStyleSheet(headingCss);
+
+  const QString pvTextCss =
+      QStringLiteral("QLabel { color: %1; font-size: 12px; line-height: 1.5; }").arg(pal.text2.name());
+  builtinPreviewLabel_->setStyleSheet(pvTextCss);
+  customPreviewLabel_->setStyleSheet(pvTextCss);
+
+  builtinDescLabel_->setStyleSheet(
+      QStringLiteral("QLabel { color: %1; font-size: 13px; }").arg(pal.text2.name()));
+
+  const QColor activeBg = ThemeManager::blendOver(pal.okSoft, pal.surface);
+  const QString activeBadgeCss =
+      QStringLiteral("QLabel#lexiconActiveBadge { background: %1; color: %2; border-radius: 8px; "
+                     "padding: 0 12px; font-size: 12px; font-weight: 600; }")
+          .arg(activeBg.name(), pal.ok.name());
+  builtinActiveBadge_->setStyleSheet(activeBadgeCss);
+  customActiveBadge_->setStyleSheet(activeBadgeCss);
+
+  freqHeadingLabel_->setStyleSheet(
+      QStringLiteral("QLabel { color: %1; font-size: 13px; font-weight: 500; }").arg(pal.text.name()));
+
+  freqSegFrame_->setStyleSheet(
+      QStringLiteral("QFrame#lexiconFreqSeg { background: %1; border-radius: 8px; } "
+                     "QFrame#lexiconFreqSeg QPushButton { background: transparent; border: none; "
+                     "border-radius: 6px; color: %2; font-size: 12px; font-weight: 500; padding: 0 10px; } "
+                     "QFrame#lexiconFreqSeg QPushButton:checked { background: %3; color: %4; font-weight: 600; } "
+                     "QFrame#lexiconFreqSeg QPushButton:disabled { color: %5; }")
+          .arg(pal.pill.name(), pal.text2.name(), pal.navSelected.name(), pal.text.name(),
+               pal.textMuted.name()));
+
+  sandboxTitleLabel_->setStyleSheet(
+      QStringLiteral("QLabel { color: %1; font-size: 13px; font-weight: 500; }").arg(pal.text.name()));
+  sandboxSubLabel_->setStyleSheet(
+      QStringLiteral("QLabel { color: %1; font-size: 11px; }").arg(pal.textMuted.name()));
+
+  detailsToggleBtn_->setStyleSheet(
+      QStringLiteral("QPushButton#lexiconDetailsToggle { background: transparent; border: none; "
+                     "color: %1; font-size: 12px; font-weight: 500; padding: 2px 0; } "
+                     "QPushButton#lexiconDetailsToggle:hover { color: %2; }")
+          .arg(pal.textMuted.name(), pal.text.name()));
+  detailsBodyLabel_->setStyleSheet(
+      QStringLiteral("QLabel { color: %1; font-size: 11px; background: %2; border-radius: 6px; padding: 8px 10px; }")
+          .arg(pal.textMuted.name(), pal.surfaceAlt.name()));
+
   if (statusLabel_ && statusLabel_->isVisible()) {
     const QColor bg = ThemeManager::blendOver(lastStatusOk_ ? pal.okSoft : pal.errSoft, pal.bg);
     statusLabel_->setStyleSheet(
         QStringLiteral("QLabel { background: %1; color: %2; border-radius: 8px; padding: 6px 10px; font-size: 12px; }")
             .arg(bg.name(), (lastStatusOk_ ? pal.ok : pal.err).name()));
   }
+  bankList_->viewport()->update();
   update();
 }
 

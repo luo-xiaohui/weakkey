@@ -18,11 +18,13 @@ namespace weakkey::ui {
 struct DeckItem {
   QString bankId;
   QString name;
-  QString lang;  // "en" | "zh"
+  QString lang;  // "en" | "zh" | "code"
   int wordCount = 0;
   bool isBuiltin = false;
   bool sandbox = false;
 };
+
+class DeckRowWidget;
 
 class DeckPickerPopover : public QFrame {
   Q_OBJECT
@@ -46,7 +48,6 @@ class DeckPickerPopover : public QFrame {
 
  protected:
   void keyPressEvent(QKeyEvent* event) override;
-  void paintEvent(QPaintEvent* event) override;
 
  private:
   void setupUi();
@@ -64,12 +65,15 @@ class DeckPickerPopover : public QFrame {
   std::vector<DeckItem> customDecks_;
 
   QWidget* card_ = nullptr;
-  std::array<QPushButton*, 4> trackBtns_{};
-  QWidget* schemeSection_ = nullptr;
-  std::array<QPushButton*, 5> schemeBtns_{};
+  std::array<QPushButton*, 3> modeBtns_{};       // En | Zh | Code
+  QWidget* zhSchemeSection_ = nullptr;
+  std::array<QPushButton*, 6> zhSchemeBtns_{};   // Quanpin + 5 Shuangpin (3+3)
   QLabel* layoutHintBanner_ = nullptr;
+  QWidget* codeSchemeSection_ = nullptr;
+  std::array<QPushButton*, 5> codeSchemeBtns_{}; // 5 Code packs (3+2)
 
-  QPushButton* builtinRowBtn_ = nullptr;
+  QLabel* builtinHeaderLabel_ = nullptr;
+  DeckRowWidget* builtinRow_ = nullptr;
   QLabel* customHeaderLabel_ = nullptr;
   QWidget* customListContainer_ = nullptr;
   QVBoxLayout* customListLayout_ = nullptr;

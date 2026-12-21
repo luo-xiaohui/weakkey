@@ -32,8 +32,10 @@ constexpr double kPadBottom = 46.0;
 constexpr double kCompactRubyPadBottom = 34.0;
 constexpr int kCompactScreenMaxH = 610;
 constexpr int kVisibleLines = 4;
-constexpr double kLineHeight = 48.0;  // .text line-height 1.85 × 26px
-constexpr int kFontPx = 26;           // .text font-size
+constexpr double kLineHeight = 48.0;      // .text line-height 1.85 × 26px
+constexpr int kFontPx = 26;               // .text font-size
+constexpr double kCodeLineHeight = 38.5;  // code line-height 1.75 × 22px
+constexpr int kCodeFontPx = 22;           // code font-size
 constexpr int kShakeTicks = 16;
 
 // Ruby 3-line geometry (all primary constants sourced from generated_tokens.hpp)
@@ -43,11 +45,17 @@ constexpr double kRubyHanziBandH = 29.0;
 constexpr double kRubyAlphaThreshold = 0.15;
 
 // Always resolve directly from ThemeManager::monoFont so global QSS `QWidget { font-size: 13px; }`
-// can never shrink the 26px typing font.
-QFont typingMonoFont(QFont::Weight weight = QFont::Normal) {
-  QFont f = ThemeManager::monoFont(kFontPx, weight);
-  f.setLetterSpacing(QFont::PercentageSpacing, 101.0);
+// can never shrink the 26px/22px typing font.
+QFont typingMonoFont(QFont::Weight weight = QFont::Normal, bool codeMode = false) {
+  QFont f = ThemeManager::monoFont(codeMode ? kCodeFontPx : kFontPx, weight);
+  if (!codeMode) f.setLetterSpacing(QFont::PercentageSpacing, 101.0);
   return f;
+}
+
+bool isCodeSymbolChar(char ch) {
+  const unsigned char u = static_cast<unsigned char>(ch);
+  if (u < 33 || u > 126) return false;
+  return !((u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9') || u == '_');
 }
 
 // Explicit family: QPainter::setFont resolves unset attributes against the widget font,
@@ -459,6 +467,43 @@ void TypingCanvasWidget::setLookaheadEnabled(bool enabled) {
   update();
 }
 
+void TypingCanvasWidget::setCodeMode(bool enabled) {
+  if (codeMode_ == enabled) return;
+  codeMode_ = enabled;
+  lineHeight_ = codeMode_ ? kCodeLineHeight : kLineHeight;
+  if (!rubyMode_) {
+    computeLayout();
+    ensureCursorVisible();
+    scrollOffsetY_ = targetScrollY_;
+    const QPointF p = caretPosForIndex(cells_, cursorPos_);
+    smoothCaretX_ = p.x();
+    smoothCaretY_ = p.y();
+    updateGeometry();
+  }
+  update();
+}
+
+void TypingCanvasWidget::snapCaret() {
+  if (rubyMode_) {
+    const bool usePinyinAnchor =
+        (rubyLayout_ == v3::RubyLayout::HanziTop) || (pyAlpha_ >= kRubyAlphaThreshold);
+    const CaretAnchor target = rubyCaretAnchorForKey(cursorPos_, usePinyinAnchor);
+    smoothCaretX_ = target.x;
+    smoothCaretY_ = target.y;
+    smoothCaretW_ = target.w;
+    caretInitialized_ = true;
+    scrollOffsetY_ = targetScrollY_;
+  } else {
+    ensureCursorVisible();
+    scrollOffsetY_ = targetScrollY_;
+    const QPointF p = caretPosForIndex(cells_, cursorPos_);
+    smoothCaretX_ = p.x();
+    smoothCaretY_ = p.y();
+    caretInitialized_ = true;
+  }
+  update();
+}
+
 void TypingCanvasWidget::setCapsLockWarning(bool active) {
   if (capsWarning_ == active) {
     return;
@@ -576,7 +621,8 @@ void TypingCanvasWidget::computeLayout() {
   if (text_.empty()) {
     return;
   }
-  const QFontMetricsF fm(typingMonoFont());
+  lineHeight_ = codeMode_ ? kCodeLineHeight : kLineHeight;
+  const QFontMetricsF fm(typingMonoFont(QFont::Normal, codeMode_));
   const double cw = std::max(1.0, fm.horizontalAdvance(QLatin1Char('M')));
   const double avail = std::max(cw * 8.0, width() - 2.0 * kPadX);
   const int maxCols = std::max(8, static_cast<int>(std::floor(avail / cw)));
@@ -595,6 +641,13 @@ void TypingCanvasWidget::computeLayout() {
   size_t i = 0;
   const size_t n = text_.size();
   while (i < n) {
+    if (text_[i] == '\n') {
+      place(i);
+      ++line;
+      col = 0;
+      ++i;
+      continue;
+    }
     if (text_[i] == ' ') {
       // Spaces hang at the end of a line (like CSS white-space: normal) so the
       // next word starts flush left.
@@ -603,7 +656,7 @@ void TypingCanvasWidget::computeLayout() {
       continue;
     }
     size_t j = i;
-    while (j < n && text_[j] != ' ') {
+    while (j < n && text_[j] != ' ' && text_[j] != '\n') {
       ++j;
     }
     const int wordLen = static_cast<int>(j - i);
@@ -1069,7 +1122,7 @@ void TypingCanvasWidget::paintRubyCanvas(QPainter& p) {
     const double w = std::min(maxPillW, bfm.horizontalAdvance(imeWarning_) + 28.0);
     const QRectF r((width() - w) / 2.0, bannerY, w, kPillH);
     const QColor bg = pal.dark ? ThemeManager::blendOver(pal.focusSoft, pal.surface) : pal.focusSoft;
-    const QColor fg = pal.dark ? QColor("#c4c4c8") : QColor("#48484d");
+    const QColor fg = pal.text2;
     drawPill(p, r, bg, fg, bfm.elidedText(imeWarning_, Qt::ElideRight, w - 24.0), bannerFont);
   }
 }
@@ -1087,14 +1140,15 @@ void TypingCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
   const ThemePalette& pal = ThemeManager::instance().palette();
   const QRectF card = QRectF(rect());
   const QRectF textArea(0.0, kTextTop, width(), kVisibleLines * lineHeight_);
-  const QFont mono = typingMonoFont(QFont::Normal);
+  const QFont mono = typingMonoFont(QFont::Normal, codeMode_);
   const QFontMetricsF fm(mono);
+  const int activeFontPx = codeMode_ ? kCodeFontPx : kFontPx;
   // Geometry relative to a line's top edge
   const double baselineOff = (lineHeight_ + fm.ascent() - fm.descent()) / 2.0;
   const double boxTop = baselineOff - fm.ascent();      // inline .c span box
   const double boxBottom = baselineOff + fm.descent();
   // .c.cur::after { bottom: -.2em; height: 3px }
-  const double underlineTop = std::min(boxBottom + 0.2 * kFontPx - 3.0, lineHeight_ - 3.5);
+  const double underlineTop = std::min(boxBottom + 0.2 * activeFontPx - 3.0, lineHeight_ - 3.5);
 
   if (cells_.empty()) {
     p.setPen(pal.textMuted);
@@ -1188,13 +1242,15 @@ void TypingCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
       }
     }
 
-    // 3) Glyphs
+    // 3) Glyphs (drawn strictly one character at a time so ligatures like != -> => never form)
     QFont monoBold = mono;
     monoBold.setWeight(QFont::Bold);  // .c.look { font-weight: 700 } — monospace keeps advance width
+    QFont monoMedium = mono;
+    monoMedium.setWeight(QFont::Medium);
     const QColor doneColor = pal.typingDone;
     int lookFrom = -1;
     int lookTo = -1;
-    if (lookaheadEnabled_) {
+    if (lookaheadEnabled_ && !codeMode_) {
       lookFrom = lookaheadStart(text_, cursorPos_);
       if (lookFrom >= 0) {
         lookTo = lookFrom;
@@ -1217,12 +1273,33 @@ void TypingCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
       if (isCur && lastKeyWrong_) {
         r.translate(shakeOffset_, 0.0);
       }
+      if (cell.ch == '\n') {
+        if (codeMode_) {
+          QColor retColor = pal.dark ? pal.text2 : pal.textMuted;
+          const float baseAlpha = pal.dark ? 0.62f : 0.42f;
+          const float doneAlpha = pal.dark ? 0.36f : 0.25f;
+          retColor.setAlphaF(done ? (missed ? 0.88f : doneAlpha) : (isCur ? 0.92f : baseAlpha));
+          if (done && missed) retColor = pal.err;
+          QFont retFont = uiFont(14, QFont::Normal);
+          p.setFont(retFont);
+          p.setPen(retColor);
+          p.drawText(QRectF(r.left(), r.top() + boxTop, r.width(), boxBottom - boxTop),
+                     Qt::AlignCenter, QStringLiteral("↵"));
+        }
+        continue;
+      }
       QColor color = pal.text;
       if (done) {
         color = missed ? pal.err : doneColor;  // .c.d / .c.d.e
       }
       const bool look = i >= lookFrom && i < lookTo;
-      p.setFont(look ? monoBold : mono);
+      if (look) {
+        p.setFont(monoBold);
+      } else if (codeMode_ && !done && isCodeSymbolChar(cell.ch)) {
+        p.setFont(monoMedium);
+      } else {
+        p.setFont(mono);
+      }
       p.setPen(color);
       p.drawText(QPointF(r.left(), r.top() + baselineOff), QString(QChar::fromLatin1(cell.ch)));
     }

@@ -47,6 +47,7 @@ class KeyboardHeatmapWidget : public QWidget {
   core::KeyboardLayoutId layoutId() const { return layout_; }
   // Dim: keys fade to a low-contrast outline so the board stays available without pulling focus.
   void setDimmed(bool dimmed);
+  void setShiftGuideEnabled(bool enabled);
 
   // v3.0 Shuangpin 3-zone micro-grid keycap API (including 27th key ';' for Microsoft/Sogou).
   // Passing SchemeId::None or SchemeId::Quanpin restores the English/Quanpin single-letter baseline.
@@ -73,6 +74,9 @@ class KeyboardHeatmapWidget : public QWidget {
     core::KeyCapSpec spec;
     QRectF rect;
     QString label;  // platform-specific caption for non-printable keys
+    bool isLeftShift = false;
+    bool isRightShift = false;
+    bool isReturn = false;
   };
 
   void rebuildKeyGeometry();
@@ -90,6 +94,7 @@ class KeyboardHeatmapWidget : public QWidget {
   core::Mode mode_ = core::Mode::Letter;
   core::KeyboardLayoutId layout_ = core::KeyboardLayoutId::QwertyUs;
   bool dimmed_ = false;
+  bool shiftGuideEnabled_ = true;
 
   // Shuangpin 3-zone overlay & 4-level progressive fade state
   weakkey::v3::SchemeId shuangpinScheme_ = weakkey::v3::SchemeId::None;

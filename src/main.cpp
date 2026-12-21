@@ -2,6 +2,7 @@
 #include "storage/sqlite_repository.hpp"
 #include "ui/dialogs/about_dialog.hpp"
 #include "ui/dialogs/detail_dialog.hpp"
+#include "ui/dialogs/lexicon_manager_dialog.hpp"
 #include "ui/i18n.hpp"
 #include "ui/main_window.hpp"
 #include "ui/theme_manager.hpp"
@@ -17,6 +18,8 @@
 #include <QFileDevice>
 #include <QFileInfo>
 #include <QObject>
+#include <QPainter>
+#include <QPixmap>
 #include <QPointer>
 #include <QSettings>
 #include <QStandardPaths>
@@ -62,6 +65,83 @@ bool saveWidgetShot(QWidget& widget, const QString& path) {
   std::cerr << "[WeakKey] Cannot save screenshot: " << path.toStdString() << '\n';
   return false;
 }
+
+bool saveCompositedShot(QWidget& base, QWidget* overlay, const QString& path, bool centerOverlay = false) {
+  if (!base.isVisible()) {
+    std::cerr << "[WeakKey] Base window not visible for screenshot: " << path.toStdString() << '\n';
+    return false;
+  }
+  QPixmap canvas = base.grab();
+  if (overlay && overlay->isVisible()) {
+    QPixmap ov = overlay->grab();
+    QPainter p(&canvas);
+    if (centerOverlay) {
+      p.fillRect(QRect(QPoint(0, 0), base.size()), QColor(0, 0, 0, 48));
+      const int x = std::max(0, (base.width() - overlay->width()) / 2);
+      const int y = std::max(0, (base.height() - overlay->height()) / 2);
+      p.drawPixmap(QPoint(x, y), ov);
+    } else {
+      QPoint rel = base.mapFromGlobal(overlay->mapToGlobal(QPoint(0, 0)));
+      const int maxX = std::max(0, base.width() - overlay->width());
+      const int maxY = std::max(0, base.height() - overlay->height());
+      rel.setX(std::clamp(rel.x(), 0, maxX));
+      rel.setY(std::clamp(rel.y(), 0, maxY));
+      p.drawPixmap(rel, ov);
+    }
+    p.end();
+  }
+  if (canvas.save(path, "PNG") && QFileInfo(path).size() > 0) return true;
+  std::cerr << "[WeakKey] Cannot save composited screenshot: " << path.toStdString() << '\n';
+  return false;
+}
+
+class LexiconDialogCapture final : public QObject {
+ public:
+  bool capture(weakkey::ui::MainWindow& window, const QString& path, const QString& selectBankId = {}) {
+    window_ = &window;
+    path_ = path;
+    selectBankId_ = selectBankId;
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    connect(&timeout, &QTimer::timeout, this, [this] {
+      timedOut_ = true;
+      if (dialog_) dialog_->reject();
+      else if (auto* modal = QApplication::activeModalWidget()) modal->close();
+    });
+    qApp->installEventFilter(this);
+    timeout.start(10000);
+    window.openLexiconManager();
+    qApp->removeEventFilter(this);
+    return saved_ && !timedOut_;
+  }
+
+ protected:
+  bool eventFilter(QObject* object, QEvent* event) override {
+    if (event->type() == QEvent::Show && !dialog_) {
+      dialog_ = qobject_cast<weakkey::ui::LexiconManagerDialog*>(object);
+      if (dialog_) {
+        QTimer::singleShot(40, this, [this] {
+          if (!dialog_ || timedOut_ || !window_) return;
+          if (!selectBankId_.isEmpty()) {
+            dialog_->selectBankById(selectBankId_);
+          }
+          pumpUiEvents(4);
+          saved_ = saveCompositedShot(*window_, dialog_, path_, /*centerOverlay=*/true);
+          dialog_->accept();
+        });
+      }
+    }
+    return false;
+  }
+
+ private:
+  QPointer<weakkey::ui::MainWindow> window_;
+  QPointer<weakkey::ui::LexiconManagerDialog> dialog_;
+  QString path_;
+  QString selectBankId_;
+  bool saved_ = false;
+  bool timedOut_ = false;
+};
 
 class DetailCapture final : public QObject {
  public:
@@ -219,15 +299,19 @@ int main(int argc, char* argv[]) try {
   const QCommandLineOption shotsOpt(QStringLiteral("capture-shots"),
                                     QStringLiteral("Render UI screenshots into directory (in-memory database)"),
                                     QStringLiteral("dir"));
+  const QCommandLineOption v3SamplesOpt(QStringLiteral("capture-v3-samples"),
+                                        QStringLiteral("Render WeakKey v3.0 Wave B-1 sample screenshots into directory"),
+                                        QStringLiteral("dir"));
   parser.addOption(smokeOpt);
   parser.addOption(dbOpt);
   parser.addOption(importOpt);
   parser.addOption(themeOpt);
   parser.addOption(langOpt);
   parser.addOption(shotsOpt);
+  parser.addOption(v3SamplesOpt);
   parser.process(app);
 
-  const bool exerciseViews = parser.isSet(smokeOpt) || parser.isSet(shotsOpt);
+  const bool exerciseViews = parser.isSet(smokeOpt) || parser.isSet(shotsOpt) || parser.isSet(v3SamplesOpt);
   const bool automated = exerciseViews || parser.isSet(importOpt);
 
   // Automation never touches the user's settings or history: isolated temporary QSettings and an
@@ -304,6 +388,162 @@ int main(int argc, char* argv[]) try {
         weakkey::ui::ThemeManager::instance().applyToApplication(&app);
       }
     }
+  }
+
+  if (parser.isSet(v3SamplesOpt)) {
+    const QString outDir = parser.value(v3SamplesOpt);
+    if (outDir.isEmpty() || !QDir().mkpath(outDir)) {
+      std::cerr << "[WeakKey] Cannot create v3 sample directory: " << outDir.toStdString() << '\n';
+      return 1;
+    }
+    const QDir dir(outDir);
+    const auto applyTheme = [&](weakkey::core::ThemeMode mode) {
+      auto& theme = weakkey::ui::ThemeManager::instance();
+      theme.setThemeMode(mode);
+      theme.applyToApplication(&app);
+      pumpUiEvents(6);
+    };
+
+    i18n.setLanguage(weakkey::ui::Language::Chinese, /*persist=*/false);
+    applyTheme(weakkey::core::ThemeMode::Light);
+    window.setWindowState(Qt::WindowNoState);
+    window.resize(1280, 800);
+    window.show();
+    pumpUiEvents(8);
+
+    // Seed demo history so StatsView weakness page has realistic data.
+    if (!window.hasHistory()) {
+      window.enterDemoMode();
+      pumpUiEvents(8);
+    }
+
+    // 01: Topbar English light
+    window.switchToPracticeView();
+    window.selectTrackForAutomation(weakkey::v3::Track::En);
+    pumpUiEvents(8);
+    if (!saveWidgetShot(window, dir.filePath(QStringLiteral("01_topbar_en_light.png")))) return 1;
+
+    // 02: DeckPickerPopover English light
+    if (QWidget* pop = window.openDeckPickerForAutomation()) {
+      pumpUiEvents(8);
+      const bool ok = saveCompositedShot(window, pop, dir.filePath(QStringLiteral("02_deck_picker_en_light.png")));
+      pop->close();
+      pumpUiEvents(6);
+      if (!ok) return 1;
+    } else {
+      return 1;
+    }
+
+    // 03: DeckPickerPopover Chinese light
+    window.selectTrackForAutomation(weakkey::v3::Track::ZhQuanpin);
+    pumpUiEvents(6);
+    if (QWidget* pop = window.openDeckPickerForAutomation()) {
+      pumpUiEvents(8);
+      const bool ok = saveCompositedShot(window, pop, dir.filePath(QStringLiteral("03_deck_picker_zh_light.png")));
+      pop->close();
+      pumpUiEvents(6);
+      if (!ok) return 1;
+    } else {
+      return 1;
+    }
+
+    // 04: DeckPickerPopover Code light
+    window.selectSchemeForAutomation(weakkey::v3::SchemeId::CodeCpp);
+    pumpUiEvents(6);
+    if (QWidget* pop = window.openDeckPickerForAutomation()) {
+      pumpUiEvents(8);
+      const bool ok = saveCompositedShot(window, pop, dir.filePath(QStringLiteral("04_deck_picker_code_light.png")));
+      pop->close();
+      pumpUiEvents(6);
+      if (!ok) return 1;
+    } else {
+      return 1;
+    }
+
+    // 05: LexiconManagerDialog light (built-in bank selected)
+    window.selectTrackForAutomation(weakkey::v3::Track::En);
+    pumpUiEvents(6);
+    if (!LexiconDialogCapture().capture(window, dir.filePath(QStringLiteral("05_lexicon_manager_light.png")))) {
+      std::cerr << "[WeakKey] Lexicon manager capture failed or timed out.\n";
+      return 1;
+    }
+    pumpUiEvents(6);
+
+    // 05b: LexiconManagerDialog light with a temporary demo custom lexicon selected
+    {
+      weakkey::core::WordBankRecord demoCustom;
+      demoCustom.id = "demo-custom-terms";
+      demoCustom.hash = "demo-hash-01";
+      demoCustom.name = "计算机专业术语";
+      demoCustom.lang = "en";
+      demoCustom.kind = "list";
+      demoCustom.revision = 1;
+      demoCustom.createdAt = 1766000000000;
+      demoCustom.tokenCount = 10;
+      demoCustom.freqMode = "blend";
+      demoCustom.sandbox = true;
+      demoCustom.entries = {
+          {"{\"word\":\"algorithm\",\"weight\":1}"},
+          {"{\"word\":\"concurrency\",\"weight\":1}"},
+          {"{\"word\":\"mutex\",\"weight\":1}"},
+          {"{\"word\":\"pipeline\",\"weight\":1}"},
+          {"{\"word\":\"scheduler\",\"weight\":1}"},
+          {"{\"word\":\"throughput\",\"weight\":1}"},
+          {"{\"word\":\"allocator\",\"weight\":1}"},
+          {"{\"word\":\"coroutine\",\"weight\":1}"},
+          {"{\"word\":\"serialize\",\"weight\":1}"},
+          {"{\"word\":\"template\",\"weight\":1}"},
+      };
+      window.injectDemoCustomBankForAutomation(demoCustom);
+      pumpUiEvents(4);
+      if (!LexiconDialogCapture().capture(window,
+                                          dir.filePath(QStringLiteral("05b_lexicon_manager_custom_light.png")),
+                                          QStringLiteral("demo-custom-terms"))) {
+        std::cerr << "[WeakKey] Custom lexicon manager capture failed or timed out.\n";
+        return 1;
+      }
+      pumpUiEvents(6);
+    }
+
+    // 06: StatsView Weakness light (with demo English history)
+    window.switchToStatsTab(2);
+    pumpUiEvents(10);
+    if (!saveWidgetShot(window, dir.filePath(QStringLiteral("06_stats_weakness_light.png")))) return 1;
+
+    // 06b: StatsView Weakness scrolled down to All Letters table
+    window.scrollStatsWeaknessToTable();
+    pumpUiEvents(8);
+    if (!saveWidgetShot(window, dir.filePath(QStringLiteral("06b_stats_weakness_table_light.png")))) return 1;
+
+    // 07: Code C++ Practice light (cursor on '{' or '(' showing opposite-hand Shift dual-key)
+    window.switchToPracticeView();
+    window.selectSchemeForAutomation(weakkey::v3::SchemeId::CodeCpp);
+    pumpUiEvents(8);
+    window.advancePracticeToShiftedSymbol();
+    pumpUiEvents(8);
+    if (!saveWidgetShot(window, dir.filePath(QStringLiteral("07_code_practice_light.png")))) return 1;
+
+    // 08: Code C++ Practice dark (same cursor on '{' or '(')
+    applyTheme(weakkey::core::ThemeMode::Dark);
+    pumpUiEvents(8);
+    if (!saveWidgetShot(window, dir.filePath(QStringLiteral("08_code_practice_dark.png")))) return 1;
+
+    // 09: DisplayPopover Code light (zero grayed Chinese options)
+    applyTheme(weakkey::core::ThemeMode::Light);
+    pumpUiEvents(6);
+    if (QWidget* pop = window.openDisplayPopoverForAutomation()) {
+      pumpUiEvents(8);
+      const bool ok = saveCompositedShot(window, pop, dir.filePath(QStringLiteral("09_display_popover_code_light.png")));
+      pop->close();
+      pumpUiEvents(6);
+      if (!ok) return 1;
+    } else {
+      return 1;
+    }
+
+    window.exitDemoMode();
+    window.close();
+    return 0;
   }
 
   if (exerciseViews) {

@@ -1,16 +1,26 @@
 #include "ui/widgets/deck_picker_popover.hpp"
 
+#include "core/generated_code_packs.hpp"
 #include "core/pinyin_tables.hpp"
+#include "core/word_bank.hpp"
+#include "core/zh_word_bank.hpp"
 #include "ui/generated_tokens.hpp"
 #include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
 
+#include <QEnterEvent>
+#include <QFont>
+#include <QFontMetricsF>
 #include <QFrame>
+#include <QGraphicsDropShadowEffect>
+#include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
@@ -18,18 +28,14 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 
 namespace weakkey::ui {
 
 namespace {
 
-constexpr std::array<v3::Track, 4> kTrackOrder = {
-    v3::Track::En,
-    v3::Track::ZhQuanpin,
-    v3::Track::ZhShuangpin,v3::Track::Code,
-};
-
-constexpr std::array<v3::SchemeId, 5> kShuangpinSchemes = {
+constexpr std::array<v3::SchemeId, 6> kZhSchemes = {
+    v3::SchemeId::Quanpin,
     v3::SchemeId::Xiaohe,
     v3::SchemeId::Ziranma,
     v3::SchemeId::Microsoft,
@@ -37,53 +43,250 @@ constexpr std::array<v3::SchemeId, 5> kShuangpinSchemes = {
     v3::SchemeId::Abc,
 };
 
-constexpr std::array codeSchemes{v3::SchemeId::CodeSymbols,v3::SchemeId::CodeCpp,v3::SchemeId::CodePython,
-  v3::SchemeId::CodeJsts,v3::SchemeId::CodeJava};
+constexpr std::array<v3::SchemeId, 5> kCodeSchemes = {
+    v3::SchemeId::CodeSymbols,
+    v3::SchemeId::CodeCpp,
+    v3::SchemeId::CodePython,
+    v3::SchemeId::CodeJsts,
+    v3::SchemeId::CodeJava,
+};
 
-QString shortTrackName(v3::Track track) {
-  switch (track) {
-    case v3::Track::Code: return L("Code","编程");
-    case v3::Track::En: return L("English", "英文");
-    case v3::Track::ZhQuanpin: return L("Quanpin", "全拼");
-    case v3::Track::ZhShuangpin: return L("Shuangpin", "双拼");
-  }
-  return L("English", "英文");
-}
-
-QString shortSchemeChipName(v3::SchemeId scheme) {
+QString zhSchemeChipName(v3::SchemeId scheme) {
   switch (scheme) {
-    case v3::SchemeId::CodeSymbols: return L("Symbols","符号");
-    case v3::SchemeId::CodeCpp: return QStringLiteral("C++");
-    case v3::SchemeId::CodePython: return QStringLiteral("Python");
-    case v3::SchemeId::CodeJsts: return QStringLiteral("JS/TS");
-    case v3::SchemeId::CodeJava: return QStringLiteral("Java");
+    case v3::SchemeId::Quanpin: return L("Quanpin", "全拼");
     case v3::SchemeId::Xiaohe: return L("Xiaohe", "小鹤");
     case v3::SchemeId::Ziranma: return L("Ziranma", "自然码");
     case v3::SchemeId::Microsoft: return L("Microsoft", "微软");
     case v3::SchemeId::Sogou: return L("Sogou", "搜狗");
     case v3::SchemeId::Abc: return L("Smart ABC", "智能ABC");
-    case v3::SchemeId::None:
-    case v3::SchemeId::Quanpin:
-      break;
+    default: return schemeLabel(scheme);
   }
-  return schemeLabel(scheme);
+}
+
+QString codeSchemeChipName(v3::SchemeId scheme) {
+  switch (scheme) {
+    case v3::SchemeId::CodeSymbols: return L("Symbols", "高频符号");
+    case v3::SchemeId::CodeCpp: return QStringLiteral("C/C++");
+    case v3::SchemeId::CodePython: return QStringLiteral("Python");
+    case v3::SchemeId::CodeJsts: return QStringLiteral("JS/TS");
+    case v3::SchemeId::CodeJava: return QStringLiteral("Java");
+    default: return schemeLabel(scheme);
+  }
+}
+
+QString codeBuiltinTitle(v3::SchemeId scheme) {
+  switch (scheme) {
+    case v3::SchemeId::CodeSymbols: return L("High-Frequency Symbols", "高频编程符号");
+    case v3::SchemeId::CodeCpp: return L("C/C++ Snippets", "C/C++ 常用片段");
+    case v3::SchemeId::CodePython: return L("Python Snippets", "Python 常用片段");
+    case v3::SchemeId::CodeJsts: return L("JS / TS Snippets", "JS / TS 常用片段");
+    case v3::SchemeId::CodeJava: return L("Java Snippets", "Java 常用片段");
+    default: return L("Code Pack", "编程内置语料");
+  }
 }
 
 QString builtinBankIdForTrack(v3::Track track) {
-  if(track==v3::Track::Code) return QStringLiteral("builtin:code");
-  return track == v3::Track::En ? QStringLiteral("builtin:en") : QStringLiteral("builtin:zh");
+  if (track == v3::Track::Code) return QStringLiteral("builtin:code");
+  return v3::capabilities(track).isChinese ? QStringLiteral("builtin:zh") : QStringLiteral("builtin:en");
 }
 
-int builtinWordCountForTrack(v3::Track track) {
-  return track == v3::Track::En ? 3300 : 3000;
+int builtinEntryCountForTrack(v3::Track track, v3::SchemeId scheme) {
+  if (track == v3::Track::Code) {
+    const auto pack = core::codePack(v3::toString(scheme));
+    return static_cast<int>(pack.size());
+  }
+  if (v3::capabilities(track).isChinese) {
+    return static_cast<int>(core::ZhWordBank::instance().entries().size());
+  }
+  return static_cast<int>(core::WordBank::instance().words().size());
 }
+
+QString formatSnippetCount(int count) {
+  return L("%1 lines", "%1 条").arg(count);
+}
+
+class PopoverCardWidget final : public QWidget {
+ public:
+  explicit PopoverCardWidget(QWidget* parent = nullptr) : QWidget(parent) {}
+
+ protected:
+  void paintEvent(QPaintEvent* /*event*/) override {
+    const auto& pal = ThemeManager::instance().palette();
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    p.setBrush(pal.surface);
+    p.setPen(QPen(pal.borderStrong, 1.0));
+    p.drawRoundedRect(r, tokens::kCardRadius, tokens::kCardRadius);
+  }
+};
 
 } // namespace
+
+class DeckRowWidget final : public QWidget {
+ public:
+  explicit DeckRowWidget(QWidget* parent = nullptr) : QWidget(parent) {
+    setFixedHeight(38);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover, true);
+    setMouseTracking(true);
+  }
+
+  void configure(const QString& title, const QString& countText, bool active, bool sandbox,
+                 std::function<void()> onClick) {
+    title_ = title;
+    countText_ = countText;
+    active_ = active;
+    sandbox_ = sandbox;
+    onClick_ = std::move(onClick);
+    update();
+  }
+
+ protected:
+  void enterEvent(QEnterEvent* event) override {
+    hovered_ = true;
+    update();
+    QWidget::enterEvent(event);
+  }
+
+  void leaveEvent(QEvent* event) override {
+    hovered_ = false;
+    pressed_ = false;
+    update();
+    QWidget::leaveEvent(event);
+  }
+
+  void mousePressEvent(QMouseEvent* event) override {
+    if (event->button() == Qt::LeftButton) {
+      pressed_ = true;
+      update();
+      event->accept();
+      return;
+    }
+    QWidget::mousePressEvent(event);
+  }
+
+  void mouseReleaseEvent(QMouseEvent* event) override {
+    if (event->button() == Qt::LeftButton && pressed_) {
+      pressed_ = false;
+      const bool inside = rect().contains(event->pos());
+      update();
+      if (inside && onClick_) onClick_();
+      event->accept();
+      return;
+    }
+    QWidget::mouseReleaseEvent(event);
+  }
+
+  void paintEvent(QPaintEvent* /*event*/) override {
+    const auto& pal = ThemeManager::instance().palette();
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    QColor bg(Qt::transparent);
+    QColor border(Qt::transparent);
+    if (active_) {
+      bg = pal.sel;
+      border = pal.accent;
+      border.setAlpha(61);  // ~0.24 alpha subtle accent ring
+    } else if (hovered_ || pressed_) {
+      bg = pal.surfaceAlt;
+    }
+
+    if (bg.alpha() > 0 || border.alpha() > 0) {
+      p.setBrush(bg);
+      p.setPen(border.alpha() > 0 ? QPen(border, 1.0) : Qt::NoPen);
+      p.drawRoundedRect(r, tokens::kControlRadius, tokens::kControlRadius);
+    }
+
+    constexpr int kPadX = 10;
+    constexpr int kCheckSlot = 16;
+    constexpr int kCheckGap = 8;
+
+    // Fixed 16px checkmark slot on the left so all row titles align 100% vertically
+    if (active_) {
+      const qreal cx = kPadX + kCheckSlot * 0.5;
+      const qreal cy = height() * 0.5;
+      QPainterPath check;
+      check.moveTo(cx - 4.5, cy + 0.3);
+      check.lineTo(cx - 1.3, cy + 3.6);
+      check.lineTo(cx + 5.0, cy - 3.4);
+      QPen pen(pal.accent, 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+      p.setPen(pen);
+      p.setBrush(Qt::NoBrush);
+      p.drawPath(check);
+    }
+
+    int rightEdge = width() - kPadX;
+
+    // Right-aligned monospace count
+    if (!countText_.isEmpty()) {
+      QFont monoFont = font();
+      monoFont.setFamilies({QStringLiteral("SF Mono"), QStringLiteral("Menlo"), QStringLiteral("Consolas"),
+                            QStringLiteral("JetBrains Mono"), QStringLiteral("monospace")});
+      monoFont.setPixelSize(11);
+      monoFont.setWeight(QFont::Normal);
+      p.setFont(monoFont);
+      const QFontMetricsF mfm(monoFont);
+      const int cw = static_cast<int>(std::ceil(mfm.horizontalAdvance(countText_))) + 2;
+      const QRectF countRect(rightEdge - cw, 0, cw, height());
+      p.setPen(pal.textMuted);
+      p.drawText(countRect, Qt::AlignRight | Qt::AlignVCenter, countText_);
+      rightEdge -= cw + 8;
+    }
+
+    // Soft neutral sandbox badge ("独立统计")
+    if (sandbox_) {
+      const QString badgeText = L("Isolated", "独立统计");
+      QFont bf = font();
+      bf.setPixelSize(11);
+      bf.setWeight(QFont::Medium);
+      p.setFont(bf);
+      const QFontMetricsF bfm(bf);
+      const int bw = static_cast<int>(std::ceil(bfm.horizontalAdvance(badgeText))) + 12;
+      const int bh = 18;
+      const QRectF badgeRect(rightEdge - bw, (height() - bh) * 0.5, bw, bh);
+      p.setPen(Qt::NoPen);
+      p.setBrush(pal.pill);
+      p.drawRoundedRect(badgeRect, 4.0, 4.0);
+      p.setPen(pal.text2);
+      p.drawText(badgeRect, Qt::AlignCenter, badgeText);
+      rightEdge -= bw + 8;
+    }
+
+    // Primary title (13px, pal.text, weight 600 when active, never all-orange)
+    const int titleLeft = kPadX + kCheckSlot + kCheckGap;
+    const int titleWidth = std::max(24, rightEdge - titleLeft);
+    QFont tf = font();
+    tf.setPixelSize(13);
+    tf.setWeight(active_ ? QFont::DemiBold : QFont::Normal);
+    p.setFont(tf);
+    const QFontMetricsF tfm(tf);
+    const QString elided = tfm.elidedText(title_, Qt::ElideRight, titleWidth);
+    p.setPen(pal.text);
+    p.drawText(QRectF(titleLeft, 0, titleWidth, height()), Qt::AlignLeft | Qt::AlignVCenter, elided);
+  }
+
+ private:
+  QString title_;
+  QString countText_;
+  bool active_ = false;
+  bool sandbox_ = false;
+  bool hovered_ = false;
+  bool pressed_ = false;
+  std::function<void()> onClick_;
+};
 
 DeckPickerPopover::DeckPickerPopover(QWidget* parent)
     : QFrame(parent, Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint) {
   setAttribute(Qt::WA_TranslucentBackground, true);
-  setFixedWidth(tokens::kDeckPopoverWidth);
+#ifdef Q_OS_WIN
+  constexpr int kShadowPad = 0;
+#else
+  constexpr int kShadowPad = 12;
+#endif
+  setFixedWidth(tokens::kDeckPopoverWidth + kShadowPad * 2);
   setupUi();
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, &DeckPickerPopover::refreshTheme);
   connect(&I18n::instance(), &I18n::languageChanged, this, &DeckPickerPopover::retranslateUi);
@@ -92,38 +295,63 @@ DeckPickerPopover::DeckPickerPopover(QWidget* parent)
 }
 
 void DeckPickerPopover::setupUi() {
+#ifdef Q_OS_WIN
+  constexpr int kShadowPad = 0;
+#else
+  constexpr int kShadowPad = 12;
+#endif
   auto* outer = new QVBoxLayout(this);
-  outer->setContentsMargins(0, 0, 0, 0);
+  outer->setContentsMargins(kShadowPad, kShadowPad, kShadowPad, kShadowPad);
   outer->setSpacing(0);
 
-  card_ = new QWidget(this);
+  card_ = new PopoverCardWidget(this);
+  card_->setObjectName(QStringLiteral("deckPopoverCard"));
+#ifndef Q_OS_WIN
+  auto* shadow = new QGraphicsDropShadowEffect(card_);
+  shadow->setBlurRadius(22);
+  shadow->setOffset(0, 6);
+  shadow->setColor(QColor(0, 0, 0, 34));
+  card_->setGraphicsEffect(shadow);
+#endif
+
   auto* root = new QVBoxLayout(card_);
-  root->setContentsMargins(14, 14, 14, 14);
+  root->setContentsMargins(14, 14, 14, 12);
   root->setSpacing(10);
 
-  // 1) 3-segment Track switcher (English / Quanpin / Shuangpin)
+  // 1) Top 3-segment mode switcher: English | Chinese | Code
   auto* segFrame = new QFrame(card_);
   segFrame->setObjectName(QStringLiteral("deckTrackSeg"));
   auto* segLayout = new QHBoxLayout(segFrame);
   segLayout->setContentsMargins(3, 3, 3, 3);
   segLayout->setSpacing(3);
-  for (std::size_t i = 0; i < kTrackOrder.size(); ++i) {
+  for (int i = 0; i < 3; ++i) {
     auto* btn = new QPushButton(segFrame);
     btn->setCheckable(true);
     btn->setAutoDefault(false);
     btn->setCursor(Qt::PointingHandCursor);
     btn->setFixedHeight(28);
-    const v3::Track tr = kTrackOrder[i];
-    connect(btn, &QPushButton::clicked, this, [this, tr]() {
-      if (track_ == tr) return;
-      track_ = tr;
-      if(track_==v3::Track::Code) scheme_=v3::SchemeId::CodeSymbols;
-      if (track_ == v3::Track::ZhShuangpin && !v3::isShuangpinScheme(scheme_)) {
-        scheme_ = v3::SchemeId::Xiaohe;
+    connect(btn, &QPushButton::clicked, this, [this, i]() {
+      v3::Track targetTrack = v3::Track::En;
+      if (i == 0) {
+        targetTrack = v3::Track::En;
+      } else if (i == 1) {
+        targetTrack = v3::capabilities(track_).isChinese ? track_ : v3::Track::ZhQuanpin;
+      } else {
+        targetTrack = v3::Track::Code;
+      }
+      if (track_ == targetTrack) {
+        updateTrackSelection();
+        return;
+      }
+      track_ = targetTrack;
+      if (track_ == v3::Track::En) {
+        scheme_ = v3::SchemeId::None;
       } else if (track_ == v3::Track::ZhQuanpin) {
         scheme_ = v3::SchemeId::Quanpin;
-      } else if (track_ == v3::Track::En) {
-        scheme_ = v3::SchemeId::None;
+      } else if (track_ == v3::Track::ZhShuangpin && !v3::isShuangpinScheme(scheme_)) {
+        scheme_ = v3::SchemeId::Xiaohe;
+      } else if (track_ == v3::Track::Code && !v3::isValidTrackScheme(v3::Track::Code, scheme_)) {
+        scheme_ = v3::SchemeId::CodeSymbols;
       }
       updateTrackSelection();
       updateSchemeSelection();
@@ -131,60 +359,104 @@ void DeckPickerPopover::setupUi() {
       emit trackSelected(track_);
     });
     segLayout->addWidget(btn, 1);
-    trackBtns_[i] = btn;
+    modeBtns_[static_cast<std::size_t>(i)] = btn;
   }
   root->addWidget(segFrame);
 
-  // 2) Shuangpin 5-scheme chip row + non-QWERTY inline advisory banner
-  schemeSection_ = new QWidget(card_);
-  auto* spLayout = new QVBoxLayout(schemeSection_);
-  spLayout->setContentsMargins(0, 0, 0, 0);
-  spLayout->setSpacing(6);
+  // 2a) Chinese input scheme chips: 2 rows (3 + 3)
+  zhSchemeSection_ = new QWidget(card_);
+  auto* zhLayout = new QVBoxLayout(zhSchemeSection_);
+  zhLayout->setContentsMargins(0, 0, 0, 0);
+  zhLayout->setSpacing(6);
 
-  auto* chipRow = new QHBoxLayout();
-  chipRow->setContentsMargins(0, 0, 0, 0);
-  chipRow->setSpacing(4);
-  for (std::size_t i = 0; i < kShuangpinSchemes.size(); ++i) {
-    auto* chip = new QPushButton(schemeSection_);
+  auto* zhGrid = new QGridLayout();
+  zhGrid->setContentsMargins(0, 0, 0, 0);
+  zhGrid->setHorizontalSpacing(6);
+  zhGrid->setVerticalSpacing(6);
+  for (std::size_t i = 0; i < kZhSchemes.size(); ++i) {
+    auto* chip = new QPushButton(zhSchemeSection_);
     chip->setCheckable(true);
     chip->setAutoDefault(false);
     chip->setCursor(Qt::PointingHandCursor);
-    chip->setFixedHeight(26);
-    connect(chip, &QPushButton::clicked, this, [this, i]() {
-      const auto sc=track_==v3::Track::Code?codeSchemes[i]:kShuangpinSchemes[i];
-      if (scheme_ == sc) return;
-      scheme_ = sc;
-      updateSchemeSelection();
-      rebuildDynamicSections();
-      emit schemeSelected(scheme_);
+    chip->setFixedHeight(28);
+    const v3::SchemeId sc = kZhSchemes[i];
+    connect(chip, &QPushButton::clicked, this, [this, sc]() {
+      if (sc == v3::SchemeId::Quanpin) {
+        if (track_ == v3::Track::ZhQuanpin && scheme_ == v3::SchemeId::Quanpin) {
+          updateSchemeSelection();
+          return;
+        }
+        track_ = v3::Track::ZhQuanpin;
+        scheme_ = v3::SchemeId::Quanpin;
+        updateTrackSelection();
+        updateSchemeSelection();
+        rebuildDynamicSections();
+        emit trackSelected(v3::Track::ZhQuanpin);
+      } else {
+        if (track_ == v3::Track::ZhShuangpin && scheme_ == sc) {
+          updateSchemeSelection();
+          return;
+        }
+        track_ = v3::Track::ZhShuangpin;
+        scheme_ = sc;
+        updateTrackSelection();
+        updateSchemeSelection();
+        rebuildDynamicSections();
+        emit schemeSelected(sc);
+      }
     });
-    chipRow->addWidget(chip, 1);
-    schemeBtns_[i] = chip;
+    zhGrid->addWidget(chip, static_cast<int>(i / 3), static_cast<int>(i % 3));
+    zhSchemeBtns_[i] = chip;
   }
-  spLayout->addLayout(chipRow);
+  for (int col = 0; col < 3; ++col) zhGrid->setColumnStretch(col, 1);
+  zhLayout->addLayout(zhGrid);
 
-  layoutHintBanner_ = new QLabel(schemeSection_);
+  layoutHintBanner_ = new QLabel(zhSchemeSection_);
   layoutHintBanner_->setWordWrap(true);
   layoutHintBanner_->setTextFormat(Qt::PlainText);
   layoutHintBanner_->hide();
-  spLayout->addWidget(layoutHintBanner_);
-  root->addWidget(schemeSection_);
+  zhLayout->addWidget(layoutHintBanner_);
+  root->addWidget(zhSchemeSection_);
 
-  // 3) Single compact built-in featured deck row
-  builtinRowBtn_ = new QPushButton(card_);
-  builtinRowBtn_->setAutoDefault(false);
-  builtinRowBtn_->setCursor(Qt::PointingHandCursor);
-  builtinRowBtn_->setFixedHeight(36);
-  connect(builtinRowBtn_, &QPushButton::clicked, this, [this]() {
-    const QString id = builtinBankIdForTrack(track_);
-    activeBankId_ = id;
-    rebuildDynamicSections();
-    emit deckSelected(id);
-    close();
-  });
-  root->addWidget(builtinRowBtn_);
+  // 2b) Code language pack chips: 2 rows (3 + 2)
+  codeSchemeSection_ = new QWidget(card_);
+  auto* codeGrid = new QGridLayout(codeSchemeSection_);
+  codeGrid->setContentsMargins(0, 0, 0, 0);
+  codeGrid->setHorizontalSpacing(6);
+  codeGrid->setVerticalSpacing(6);
+  for (std::size_t i = 0; i < kCodeSchemes.size(); ++i) {
+    auto* chip = new QPushButton(codeSchemeSection_);
+    chip->setCheckable(true);
+    chip->setAutoDefault(false);
+    chip->setCursor(Qt::PointingHandCursor);
+    chip->setFixedHeight(28);
+    const v3::SchemeId sc = kCodeSchemes[i];
+    connect(chip, &QPushButton::clicked, this, [this, sc]() {
+      if (track_ == v3::Track::Code && scheme_ == sc) {
+        updateSchemeSelection();
+        return;
+      }
+      track_ = v3::Track::Code;
+      scheme_ = sc;
+      updateTrackSelection();
+      updateSchemeSelection();
+      rebuildDynamicSections();
+      emit schemeSelected(sc);
+    });
+    codeGrid->addWidget(chip, static_cast<int>(i / 3), static_cast<int>(i % 3));
+    codeSchemeBtns_[i] = chip;
+  }
+  for (int col = 0; col < 3; ++col) codeGrid->setColumnStretch(col, 1);
+  root->addWidget(codeSchemeSection_);
 
-  // 4) Custom word banks section
+  // 3) Built-in deck group
+  builtinHeaderLabel_ = new QLabel(card_);
+  root->addWidget(builtinHeaderLabel_);
+
+  builtinRow_ = new DeckRowWidget(card_);
+  root->addWidget(builtinRow_);
+
+  // 4) Custom word banks group
   customHeaderLabel_ = new QLabel(card_);
   root->addWidget(customHeaderLabel_);
 
@@ -192,7 +464,7 @@ void DeckPickerPopover::setupUi() {
   scroll->setWidgetResizable(true);
   scroll->setFrameShape(QFrame::NoFrame);
   scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  scroll->setMaximumHeight(180);
+  scroll->setMaximumHeight(168);
   scroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
 
   customListContainer_ = new QWidget(scroll);
@@ -203,9 +475,10 @@ void DeckPickerPopover::setupUi() {
   scroll->setWidget(customListContainer_);
   root->addWidget(scroll);
 
-  // 5) Full-width footer button
+  // 5) Clean footer action bar
   auto* divider = new QFrame(card_);
   divider->setFrameShape(QFrame::HLine);
+  divider->setFixedHeight(1);
   divider->setObjectName(QStringLiteral("deckPopoverDivider"));
   root->addWidget(divider);
 
@@ -239,21 +512,27 @@ void DeckPickerPopover::setState(weakkey::v3::Track track,
 }
 
 void DeckPickerPopover::showBelow(QWidget* anchor) {
+#ifdef Q_OS_WIN
+  constexpr int kShadowPad = 0;
+#else
+  constexpr int kShadowPad = 12;
+#endif
   if (!anchor) {
     show();
     return;
   }
   adjustSize();
-  QPoint pos = anchor->mapToGlobal(QPoint(0, anchor->height() + 6));
+  QPoint pos = anchor->mapToGlobal(QPoint(-kShadowPad, anchor->height() + 6 - kShadowPad));
   QScreen* scr = anchor->screen();
   if (!scr) scr = QGuiApplication::primaryScreen();
   if (scr) {
     const QRect avail = scr->availableGeometry();
-    if (pos.x() + width() > avail.right() - 8) {
-      pos.setX(std::max(avail.left() + 8, avail.right() - width() - 8));
+    if (pos.x() + width() > avail.right() - 4) {
+      pos.setX(std::max(avail.left() + 4, avail.right() - width() - 4));
     }
-    if (pos.y() + height() > avail.bottom() - 8) {
-      pos.setY(std::max(avail.top() + 8, anchor->mapToGlobal(QPoint(0, 0)).y() - height() - 6));
+    if (pos.y() + height() > avail.bottom() - 4) {
+      pos.setY(std::max(avail.top() + 4,
+                        anchor->mapToGlobal(QPoint(0, 0)).y() - height() - 6 + kShadowPad));
     }
   }
   move(pos);
@@ -271,42 +550,58 @@ void DeckPickerPopover::keyPressEvent(QKeyEvent* event) {
   QFrame::keyPressEvent(event);
 }
 
-void DeckPickerPopover::paintEvent(QPaintEvent* /*event*/) {
-  const auto& pal = ThemeManager::instance().palette();
-  QPainter p(this);
-  p.setRenderHint(QPainter::Antialiasing);
-  const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-  p.setBrush(pal.surface);
-  p.setPen(QPen(pal.borderStrong, 1.0));
-  p.drawRoundedRect(r, tokens::kCardRadius, tokens::kCardRadius);
-}
-
 void DeckPickerPopover::retranslateUi() {
-  for (std::size_t i = 0; i < kTrackOrder.size(); ++i) {
-    trackBtns_[i]->setText(shortTrackName(kTrackOrder[i]));
+  modeBtns_[0]->setText(L("English", "英文"));
+  modeBtns_[1]->setText(L("Chinese", "中文"));
+  modeBtns_[2]->setText(L("Code", "编程"));
+
+  for (std::size_t i = 0; i < kZhSchemes.size(); ++i) {
+    zhSchemeBtns_[i]->setText(zhSchemeChipName(kZhSchemes[i]));
   }
-  for (std::size_t i = 0; i < kShuangpinSchemes.size(); ++i) {
-    schemeBtns_[i]->setText(shortSchemeChipName(kShuangpinSchemes[i]));
+  for (std::size_t i = 0; i < kCodeSchemes.size(); ++i) {
+    codeSchemeBtns_[i]->setText(codeSchemeChipName(kCodeSchemes[i]));
   }
+
+  builtinHeaderLabel_->setText(L("Built-in Lexicon", "内置词库"));
   customHeaderLabel_->setText(L("My Lexicons", "我的词库"));
-  manageBtn_->setText(L("+ Import / Manage Custom Lexicons…", "+ 导入 / 管理自定义词库…"));
+  manageBtn_->setText(L("Manage Lexicons…", "管理词库…"));
+
   updateSchemeSelection();
   rebuildDynamicSections();
 }
 
 void DeckPickerPopover::updateTrackSelection() {
-  for (std::size_t i = 0; i < kTrackOrder.size(); ++i) {
-    trackBtns_[i]->setChecked(kTrackOrder[i] == track_);
-  }
-  schemeSection_->setVisible(track_ == v3::Track::ZhShuangpin || track_==v3::Track::Code);
+  const bool isZh = v3::capabilities(track_).isChinese;
+  const bool isCode = track_ == v3::Track::Code;
+  modeBtns_[0]->setChecked(track_ == v3::Track::En);
+  modeBtns_[1]->setChecked(isZh);
+  modeBtns_[2]->setChecked(isCode);
+
+  zhSchemeSection_->setVisible(isZh);
+  codeSchemeSection_->setVisible(isCode);
 }
 
 void DeckPickerPopover::updateSchemeSelection() {
-  for (std::size_t i = 0; i < kShuangpinSchemes.size(); ++i) {
-    const auto id=track_==v3::Track::Code?codeSchemes[i]:kShuangpinSchemes[i];
-    schemeBtns_[i]->setText(shortSchemeChipName(id));
-    schemeBtns_[i]->setChecked(id==scheme_);
+  const bool isZh = v3::capabilities(track_).isChinese;
+  const bool isCode = track_ == v3::Track::Code;
+
+  for (std::size_t i = 0; i < kZhSchemes.size(); ++i) {
+    const v3::SchemeId sc = kZhSchemes[i];
+    bool checked = false;
+    if (isZh) {
+      if (sc == v3::SchemeId::Quanpin) {
+        checked = (track_ == v3::Track::ZhQuanpin);
+      } else {
+        checked = (track_ == v3::Track::ZhShuangpin && scheme_ == sc);
+      }
+    }
+    zhSchemeBtns_[i]->setChecked(checked);
   }
+
+  for (std::size_t i = 0; i < kCodeSchemes.size(); ++i) {
+    codeSchemeBtns_[i]->setChecked(isCode && scheme_ == kCodeSchemes[i]);
+  }
+
   const bool showNonQwertyHint =
       track_ == v3::Track::ZhShuangpin &&
       layout_ != core::KeyboardLayoutId::QwertyUs &&
@@ -322,85 +617,76 @@ void DeckPickerPopover::updateSchemeSelection() {
 
 void DeckPickerPopover::rebuildDynamicSections() {
   const auto& pal = ThemeManager::instance().palette();
+  const bool isCode = track_ == v3::Track::Code;
   const QString builtinId = builtinBankIdForTrack(track_);
-  const bool builtinActive = activeBankId_.isEmpty() || activeBankId_ == builtinId;
-  const int wc = builtinWordCountForTrack(track_);
-  const QString dot = builtinActive ? QStringLiteral("● ") : QStringLiteral("○ ");
-  builtinRowBtn_->setText(
-      L("%1Common Words  [Built-in]  %2", "%1常用词  [内置]  %2").arg(dot, wordsText(wc)));
+  const bool builtinActive = activeBankId_.isEmpty() || activeBankId_ == builtinId || isCode;
+  const int entryCount = builtinEntryCountForTrack(track_, scheme_);
 
-  // Clear custom rows
+  builtinHeaderLabel_->setText(
+      isCode ? L("Built-in Corpus", "内置语料") : L("Built-in Lexicon", "内置词库"));
+
+  const QString builtinTitle = isCode
+      ? codeBuiltinTitle(scheme_)
+      : (v3::capabilities(track_).isChinese ? L("Chinese Common Words", "中文常用词")
+                                            : L("English Common Words", "英文常用词"));
+  const QString builtinCount = isCode ? formatSnippetCount(entryCount) : wordsText(entryCount);
+
+  builtinRow_->configure(builtinTitle, builtinCount, builtinActive, false, [this, builtinId]() {
+    activeBankId_ = builtinId;
+    rebuildDynamicSections();
+    emit deckSelected(builtinId);
+    close();
+  });
+
+  // Clear custom rows immediately so no stale QLabel paints at (0,0) before deferred deletion.
   while (QLayoutItem* item = customListLayout_->takeAt(0)) {
-    if (QWidget* w = item->widget()) w->deleteLater();
+    if (QWidget* w = item->widget()) {
+      w->hide();
+      w->setParent(nullptr);
+      w->deleteLater();
+    }
     delete item;
   }
 
-  builtinRowBtn_->setVisible(track_!=v3::Track::Code);
-  const QString wantLang = v3::capabilities(track_).isChinese ? QStringLiteral("zh") : QStringLiteral("en");
+  const QString wantLang = isCode
+      ? QStringLiteral("code")
+      : (v3::capabilities(track_).isChinese ? QStringLiteral("zh") : QStringLiteral("en"));
   std::vector<DeckItem> filtered;
   for (const auto& d : customDecks_) {
-    if (track_!=v3::Track::Code && (d.lang.isEmpty() || d.lang == wantLang)) {
+    if (isCode) {
+      if (d.lang == QStringLiteral("code")) filtered.push_back(d);
+    } else if (d.lang.isEmpty() || d.lang == wantLang) {
       filtered.push_back(d);
     }
   }
 
   if (filtered.empty()) {
     auto* emptyLabel = new QLabel(
-        L("No custom lexicons yet — import TSV, CSV, TXT, or .wkpack.json below.",
-          "暂无自定义词库，可在下方导入 TSV / CSV / TXT 或词库包。"),
+        isCode
+            ? L("Use Paste Code mode or import a custom code snippet pack.",
+                "可在顶部切换「粘贴代码」模式，或在词库管理中导入自定义代码库。")
+            : L("No custom lexicons yet — import TSV, CSV, TXT, or .wkpack.json.",
+                "暂无自定义词库，可点击下方导入词表或词库包。"),
         customListContainer_);
     emptyLabel->setWordWrap(true);
-    emptyLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding: 6px 4px;")
+    emptyLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding: 2px 4px;")
                                   .arg(pal.textMuted.name()));
     customListLayout_->addWidget(emptyLabel);
   } else {
     for (const auto& deck : filtered) {
       const bool active = deck.bankId == activeBankId_;
-      auto* rowWidget = new QFrame(customListContainer_);
-      rowWidget->setCursor(Qt::PointingHandCursor);
-      auto* hl = new QHBoxLayout(rowWidget);
-      hl->setContentsMargins(8, 4, 8, 4);
-      hl->setSpacing(6);
-
-      auto* selectBtn = new QPushButton(rowWidget);
-      selectBtn->setAutoDefault(false);
-      selectBtn->setFlat(true);
-      selectBtn->setCursor(Qt::PointingHandCursor);
-      selectBtn->setText((active ? QStringLiteral("● ") : QStringLiteral("○ ")) + deck.name);
-      selectBtn->setStyleSheet(
-          QStringLiteral("QPushButton { text-align: left; border: none; background: transparent; "
-                         "color: %1; font-weight: %2; font-size: 13px; padding: 2px 0; }")
-              .arg(active ? pal.accentText.name() : pal.text.name(),
-                   active ? QStringLiteral("600") : QStringLiteral("400")));
       const QString id = deck.bankId;
-      connect(selectBtn, &QPushButton::clicked, this, [this, id]() {
+      auto* row = new DeckRowWidget(customListContainer_);
+      row->configure(deck.name, wordsText(deck.wordCount), active, deck.sandbox, [this, id]() {
         activeBankId_ = id;
         rebuildDynamicSections();
         emit deckSelected(id);
         close();
       });
-      hl->addWidget(selectBtn, 1);
-
-      if (deck.sandbox) {
-        auto* badge = new QLabel(L("Sandbox", "沙盒"), rowWidget);
-        badge->setStyleSheet(
-            QStringLiteral("QLabel { background: %1; color: %2; border-radius: 4px; "
-                           "padding: 1px 6px; font-size: 11px; font-weight: 600; }")
-                .arg(ThemeManager::cssColor(pal.sandboxBg), pal.sandboxText.name()));
-        hl->addWidget(badge);
-      }
-
-      auto* countLabel = new QLabel(wordsText(deck.wordCount), rowWidget);
-      countLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 11px;").arg(pal.textMuted.name()));
-      hl->addWidget(countLabel);
-
-      rowWidget->setStyleSheet(
-          QStringLiteral("QFrame { background: %1; border-radius: 8px; } "
-                         "QFrame:hover { background: %2; }")
-              .arg(active ? pal.sel.name() : QStringLiteral("transparent"), pal.surfaceAlt.name()));
-      customListLayout_->addWidget(rowWidget);
+      customListLayout_->addWidget(row);
     }
   }
+
   applyThemeStyles();
   adjustSize();
 }
@@ -411,58 +697,61 @@ void DeckPickerPopover::refreshTheme() {
 
 void DeckPickerPopover::applyThemeStyles() {
   const auto& pal = ThemeManager::instance().palette();
+#ifndef Q_OS_WIN
+  if (auto* eff = qobject_cast<QGraphicsDropShadowEffect*>(card_->graphicsEffect())) {
+    eff->setColor(pal.dark ? QColor(0, 0, 0, 128) : QColor(0, 0, 0, 34));
+  }
+#endif
+
   if (auto* seg = card_->findChild<QFrame*>(QStringLiteral("deckTrackSeg"))) {
     seg->setStyleSheet(
         QStringLiteral("QFrame#deckTrackSeg { background: %1; border-radius: 8px; } "
                        "QFrame#deckTrackSeg QPushButton { background: transparent; border: none; "
                        "border-radius: 6px; color: %2; font-size: 12px; font-weight: 500; } "
+                       "QFrame#deckTrackSeg QPushButton:hover { color: %4; } "
                        "QFrame#deckTrackSeg QPushButton:checked { background: %3; color: %4; font-weight: 600; }")
             .arg(pal.pill.name(), pal.text2.name(), pal.navSelected.name(), pal.text.name()));
   }
 
+  QColor softBorder = pal.accent;
+  softBorder.setAlpha(110);
   const QString chipStyle =
       QStringLiteral("QPushButton { background: %1; color: %2; border: 1px solid %3; "
-                     "border-radius: %4px; font-size: 11px; padding: 2px 4px; } "
+                     "border-radius: %4px; font-size: 12px; font-weight: 500; padding: 2px 6px; } "
+                     "QPushButton:hover { background: %8; border-color: %9; color: %10; } "
                      "QPushButton:checked { background: %5; color: %6; border-color: %7; font-weight: 600; }")
-          .arg(pal.surfaceAlt.name(), pal.text2.name(), pal.border.name())
+          .arg(pal.surface.name(), pal.text2.name(), pal.border.name())
           .arg(tokens::kChipRadius)
-          .arg(ThemeManager::cssColor(pal.accentSoft), pal.accentText.name(), pal.accent.name());
-  for (auto* chip : schemeBtns_) {
-    chip->setStyleSheet(chipStyle);
-  }
+          .arg(ThemeManager::cssColor(pal.accentSoft), pal.accentText.name(), ThemeManager::cssColor(softBorder),
+               pal.surfaceAlt.name(), pal.borderStrong.name(), pal.text.name());
+  for (auto* chip : zhSchemeBtns_) chip->setStyleSheet(chipStyle);
+  for (auto* chip : codeSchemeBtns_) chip->setStyleSheet(chipStyle);
 
   layoutHintBanner_->setStyleSheet(
       QStringLiteral("QLabel { background: %1; color: %2; border-radius: 6px; "
                      "padding: 6px 8px; font-size: 11px; }")
           .arg(ThemeManager::cssColor(pal.reviewSoft), pal.reviewText.name()));
 
-  const QString builtinId = builtinBankIdForTrack(track_);
-  const bool builtinActive = activeBankId_.isEmpty() || activeBankId_ == builtinId;
-  builtinRowBtn_->setStyleSheet(
-      QStringLiteral("QPushButton { text-align: left; padding: 6px 10px; border-radius: 8px; "
-                     "background: %1; color: %2; border: 1px solid %3; font-size: 13px; font-weight: %4; } "
-                     "QPushButton:hover { background: %5; }")
-          .arg(builtinActive ? pal.sel.name() : pal.surfaceAlt.name(),
-               builtinActive ? pal.accentText.name() : pal.text.name(),
-               builtinActive ? pal.accent.name() : pal.border.name(),
-               builtinActive ? QStringLiteral("600") : QStringLiteral("500"),
-               pal.sel.name()));
-
-  customHeaderLabel_->setStyleSheet(
-      QStringLiteral("QLabel { color: %1; font-size: 11px; font-weight: 600; padding-top: 2px; }")
-          .arg(pal.textMuted.name()));
+  const QString headerStyle =
+      QStringLiteral("QLabel { color: %1; font-size: 11px; font-weight: 600; padding: 2px 2px 0 2px; }")
+          .arg(pal.textMuted.name());
+  builtinHeaderLabel_->setStyleSheet(headerStyle);
+  customHeaderLabel_->setStyleSheet(headerStyle);
 
   if (auto* div = card_->findChild<QFrame*>(QStringLiteral("deckPopoverDivider"))) {
-    div->setStyleSheet(QStringLiteral("color: %1;").arg(pal.hair.name()));
+    div->setStyleSheet(QStringLiteral("QFrame#deckPopoverDivider { background: %1; border: none; }")
+                           .arg(pal.hair.name()));
   }
 
   manageBtn_->setStyleSheet(
-      QStringLiteral("QPushButton { background: %1; color: %2; border: 1px solid %3; "
-                     "border-radius: %4px; font-size: 12px; font-weight: 600; } "
-                     "QPushButton:hover { background: %5; }")
-          .arg(pal.surfaceAlt.name(), pal.accentText.name(), pal.border.name())
+      QStringLiteral("QPushButton { background: transparent; color: %1; border: none; "
+                     "border-radius: %2px; font-size: 12px; font-weight: 500; padding: 4px 8px; } "
+                     "QPushButton:hover { background: %3; color: %4; }")
+          .arg(pal.text2.name())
           .arg(tokens::kControlRadius)
-          .arg(pal.sel.name()));
+          .arg(pal.surfaceAlt.name(), pal.text.name()));
+
+  card_->update();
   update();
 }
 

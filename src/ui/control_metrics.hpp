@@ -136,13 +136,16 @@ inline void fitDeckCapsuleWidth(QAbstractButton* button, int fixedHeight = 0) {
   button->ensurePolished();
   if (fixedHeight > 0) button->setFixedHeight(fixedHeight);
   const QFontMetricsF fm(button->font(), button);
-  const qreal textW = detail::measureTextExtent(fm, button->text());
+  QString displayText = button->text();
+  displayText.replace(QStringLiteral("&&"), QStringLiteral("&"));
+  const qreal textW = detail::measureTextExtent(fm, displayText);
   const int iconW = button->icon().isNull() ? 0 : (button->iconSize().width() + 6);
-  // Horizontal padding (12px * 2) + dropdown chevron allowance (12px).
+  // Horizontal padding (10px left + 8px right) + gap (6px) + custom 10px chevron.
   constexpr int kCapsuleChrome = 36;
+  constexpr int kMinCapsuleWidth = 56;
   const int desired = static_cast<int>(std::ceil(textW)) + iconW + kCapsuleChrome;
-  const int clamped = std::clamp(desired, tokens::kDeckCapsuleMinWidth, tokens::kDeckCapsuleMaxWidth);
-  button->setMinimumWidth(tokens::kDeckCapsuleMinWidth);
+  const int clamped = std::clamp(desired, kMinCapsuleWidth, tokens::kDeckCapsuleMaxWidth);
+  button->setMinimumWidth(kMinCapsuleWidth);
   button->setMaximumWidth(tokens::kDeckCapsuleMaxWidth);
   button->setFixedWidth(clamped);
 }

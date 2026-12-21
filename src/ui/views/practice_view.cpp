@@ -32,6 +32,7 @@ QT_WARNING_POP
 #include <QLabel>
 #include <QLayoutItem>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollArea>
@@ -43,6 +44,7 @@ QT_WARNING_POP
 #include <QStyle>
 #include <QTextBrowser>
 #include <QTextDocument>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -474,6 +476,37 @@ void PracticeView::setupUi() {
   statusLabel_ = new QLabel(card);
   statusLabel_->setTextFormat(Qt::RichText);
   headerRow->addWidget(statusLabel_);
+
+  class CalibrationBarWidget final : public QWidget {
+   public:
+    explicit CalibrationBarWidget(QWidget* parent = nullptr) : QWidget(parent) {
+      setFixedSize(48, 12);
+      setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    }
+   protected:
+    void paintEvent(QPaintEvent*) override {
+      QPainter p(this);
+      p.setRenderHint(QPainter::Antialiasing, true);
+      const auto& pal = ThemeManager::instance().palette();
+      const int total = std::max(1, property("total").toInt());
+      const int done = std::max(0, property("done").toInt());
+      const qreal gap = 3.0;
+      const qreal segW = (width() - gap * (total - 1)) / static_cast<qreal>(total);
+      const qreal segH = 4.0;
+      const qreal y = (height() - segH) * 0.5;
+      p.setPen(Qt::NoPen);
+      for (int i = 0; i < total; ++i) {
+        const qreal x = i * (segW + gap);
+        p.setBrush(i < done ? pal.accent : pal.border);
+        p.drawRoundedRect(QRectF(x, y, segW, segH), 2.0, 2.0);
+      }
+    }
+  };
+  calibrationBar_ = new CalibrationBarWidget(card);
+  calibrationBar_->setProperty("done", 0);
+  calibrationBar_->setProperty("total", core::kColdSessions);
+  calibrationBar_->hide();
+  headerRow->addWidget(calibrationBar_);
 
   focusChipBar_ = new QWidget(card);
   auto* chipLayout = new QHBoxLayout(focusChipBar_);
@@ -1346,6 +1379,7 @@ void PracticeView::syncShuangpinKeyboard() {
 void PracticeView::applyCanvasForSession(const core::GeneratedSession& gen) {
   if (!canvas_) return;
   const v3::Track track = v3::parseTrack(gen.scope.track).value_or(v3::Track::En);
+  canvas_->setCodeMode(track == v3::Track::Code);
   if (gen.prepared && v3::capabilities(track).usesRuby && !gen.prepared->units.empty()) {
     const auto rubyWords = buildRubyWords(*gen.prepared, gen.highlightMask, settings_.highlightFocus);
     canvas_->setRubyContent(rubyWords,
@@ -1353,6 +1387,11 @@ void PracticeView::applyCanvasForSession(const core::GeneratedSession& gen) {
                             v3::parseHintMode(settings_.hintMode).value_or(v3::HintMode::Always));
   } else {
     canvas_->setSessionData(gen.text, gen.parts, gen.mode, gen.focus, settings_.highlightFocus,gen.highlightMask);
+  }
+  if (keyboard_) {
+    const auto cpIt = settings_.trackPrefs.find("code");
+    const bool shiftGuideOn = (cpIt != settings_.trackPrefs.end()) ? cpIt->second.codeShiftGuide : true;
+    keyboard_->setShiftGuideEnabled(shiftGuideOn);
   }
 }
 
@@ -1393,6 +1432,9 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
   }
   if (keyboard_) {
     keyboard_->setHeatmapMode(settings_.heatMode);
+    const auto cpIt = settings_.trackPrefs.find("code");
+    const bool shiftGuideOn = (cpIt != settings_.trackPrefs.end()) ? cpIt->second.codeShiftGuide : true;
+    keyboard_->setShiftGuideEnabled(shiftGuideOn);
     if (controller_.state() != core::SessionState::Running && !historyReplay_) {
       keyboard_->setLayoutId(settings_.layout);
       syncShuangpinKeyboard();
@@ -1506,6 +1548,67 @@ void PracticeView::refreshHistoryContext(
 bool PracticeView::isTimedTestRunning() const {
   return controller_.state() == core::SessionState::Running &&
          controller_.generated().mode == core::Mode::Test;
+}
+
+bool PracticeView::advanceToFirstShiftedSymbol() {
+  // In Code mode, avoid adjacent duplicate lines in the first 3 visible lines.
+  if (controller_.generated().scope.track == "code" && controller_.cursorPos() == 0) {
+    auto hasAdjacentDupLines = [](const std::string& t) {
+      std::vector<std::string> lines;
+      std::size_t start = 0;
+      while (start < t.size() && lines.size() < 4) {
+        const std::size_t nl = t.find('\n', start);
+        if (nl == std::string::npos) {
+          lines.push_back(t.substr(start));
+          break;
+        }
+        lines.push_back(t.substr(start, nl - start));
+        start = nl + 1;
+      }
+      for (std::size_t i = 1; i < lines.size(); ++i) {
+        if (!lines[i].empty() && lines[i] == lines[i - 1]) return true;
+      }
+      return false;
+    };
+    for (int attempt = 0; attempt < 8 && hasAdjacentDupLines(controller_.generated().text); ++attempt) {
+      startFreshSession(false);
+    }
+  }
+
+  const auto& text = controller_.generated().text;
+  if (text.empty()) return false;
+  auto isTarget = [](char32_t ch) {
+    return ch == U'{' || ch == U'(' || ch == U'}' || ch == U')';
+  };
+  auto isAnyShifted = [](char32_t ch) {
+    static const std::u32string shifted = U"~!@#$%^&*()_+{}|:\"<>?ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    return shifted.find(ch) != std::u32string::npos;
+  };
+  int targetPos = -1;
+  for (int i = controller_.cursorPos(); i < static_cast<int>(text.size()); ++i) {
+    if (isTarget(static_cast<char32_t>(static_cast<unsigned char>(text[static_cast<size_t>(i)])))) {
+      targetPos = i;
+      break;
+    }
+  }
+  if (targetPos < 0) {
+    for (int i = controller_.cursorPos(); i < static_cast<int>(text.size()); ++i) {
+      if (isAnyShifted(static_cast<char32_t>(static_cast<unsigned char>(text[static_cast<size_t>(i)])))) {
+        targetPos = i;
+        break;
+      }
+    }
+  }
+  if (targetPos < 0) return false;
+  const int startPos = controller_.cursorPos();
+  for (int i = startPos; i < targetPos; ++i) {
+    if (i > startPos) QThread::msleep(155);
+    controller_.handlePrintableKey(static_cast<char32_t>(static_cast<unsigned char>(text[static_cast<size_t>(i)])),
+                                   core::ShiftSide::Unknown);
+  }
+  syncTypingUi();
+  if (canvas_) canvas_->snapCaret();
+  return true;
 }
 
 void PracticeView::resetReplayUi() {
@@ -1781,8 +1884,17 @@ void PracticeView::keyPressEvent(QKeyEvent* event) {
     const auto k=event->nativeVirtualKey();
     shiftSide_=k==56?core::ShiftSide::L:k==60?core::ShiftSide::R:core::ShiftSide::Unknown;
 #elif defined(Q_OS_WIN)
-    const auto k=event->nativeScanCode();
-    shiftSide_=k==42?core::ShiftSide::L:k==54?core::ShiftSide::R:core::ShiftSide::Unknown;
+    const auto sc = event->nativeScanCode();
+    if (sc == 42) {
+      shiftSide_ = core::ShiftSide::L;
+    } else if (sc == 54) {
+      shiftSide_ = core::ShiftSide::R;
+    } else {
+      const auto vk = event->nativeVirtualKey();
+      shiftSide_ = vk == 0xA0 ? core::ShiftSide::L
+                 : vk == 0xA1 ? core::ShiftSide::R
+                              : core::ShiftSide::Unknown;
+    }
 #endif
   }
   if (event->key() == Qt::Key_Alt) {
@@ -2092,6 +2204,12 @@ void PracticeView::updateLiveBar() {
 
   const auto lm = controller_.liveMetrics();
   const bool isZh = lm.speedUnit!=v3::SpeedUnit::Wpm;
+  const int validKeys = controller_.cursorPos();
+  double elapsedMs = 0.0;
+  if (rec.events.size() >= 2) {
+    elapsedMs = rec.events.back().tsMs - rec.events.front().tsMs;
+  }
+  const bool speedReady = validKeys >= 3 && elapsedMs >= 300.0;
   QStringList parts;
   if (gen.mode == core::Mode::Test) {
     parts.push_back(QStringLiteral("<b style='color:%1'>%2s</b>")
@@ -2099,10 +2217,19 @@ void PracticeView::updateLiveBar() {
                         .arg(lm.remainingSec));
   }
   if (isZh && gen.prepared && !gen.prepared->units.empty()) {
-    const double cpm=lm.speed;
-    parts.push_back(QStringLiteral("<b>%1</b> %2").arg(std::round(cpm), 0, 'f', 0).arg(L("CPM", "字/分")));
+    if (speedReady) {
+      const double cpm = std::clamp(lm.speed, 0.0, 1500.0);
+      parts.push_back(QStringLiteral("<b>%1</b> %2").arg(std::round(cpm), 0, 'f', 0).arg(L("CPM", "字/分")));
+    } else {
+      parts.push_back(QStringLiteral("<b>—</b> %1").arg(L("CPM", "字/分")));
+    }
   } else {
-    parts.push_back(QStringLiteral("<b>%1</b> WPM").arg(std::round(lm.wpm), 0, 'f', 0));
+    if (speedReady) {
+      const double wpm = std::clamp(lm.wpm, 0.0, 300.0);
+      parts.push_back(QStringLiteral("<b>%1</b> WPM").arg(std::round(wpm), 0, 'f', 0));
+    } else {
+      parts.push_back(QStringLiteral("<b>—</b> WPM"));
+    }
   }
   parts.push_back(QStringLiteral("%1").arg(pctStr(lm.acc)));
   parts.push_back(L("streak %1", "连对 %1").arg(lm.streak));
@@ -2141,6 +2268,7 @@ void PracticeView::renderStatusBanner() {
                                (gen.mode == core::Mode::Letter || gen.mode == core::Mode::Bigram));
   }
   if (editTextBtn_) editTextBtn_->setVisible(!historyReplay_ && gen.mode == core::Mode::Custom);
+  if (calibrationBar_) calibrationBar_->hide();
 
   if (historyReplay_ && lastCompletedRecord_) {
     const auto& hr = *lastCompletedRecord_;
@@ -2183,11 +2311,18 @@ void PracticeView::renderStatusBanner() {
                                    sandboxPill));
   } else if (gen.cold) {
     const int current = std::min(calibrationRoundsDone() + 1, core::kColdSessions);
-    QString dots;
-    for (int i = 1; i <= core::kColdSessions; ++i) dots += i <= current ? QStringLiteral("●") : QStringLiteral("○");
-    statusLabel_->setText(QStringLiteral("<b>%1 <span style='color:%2;letter-spacing:2px;'>%3</span></b> · %4%5")
-                              .arg(L("Calibrating", "校准中"), pal.accentText.name(), dots,
-                                   L("common words to learn your hands", "先用常用词了解你的手感"), sandboxPill));
+    if (calibrationBar_) {
+      calibrationBar_->setProperty("done", current);
+      calibrationBar_->setProperty("total", core::kColdSessions);
+      calibrationBar_->show();
+      calibrationBar_->update();
+    }
+    const QString coldDesc =
+        (genTrack == v3::Track::Code)
+            ? L("common code snippets to learn your hands", "先用高频代码片段了解你的手感")
+            : L("common words to learn your hands", "先用常用词了解你的手感");
+    statusLabel_->setText(QStringLiteral("<b>%1</b> · %2%3")
+                              .arg(L("Calibrating", "校准中"), coldDesc, sandboxPill));
     statusLabel_->setToolTip(L("Round %1 of %2 — after three rounds WeakKey reveals your weakest keys.",
                                "第 %1 / %2 组——3 组后揭晓你最拖后腿的按键。").arg(current).arg(core::kColdSessions));
     return;

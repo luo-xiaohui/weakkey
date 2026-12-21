@@ -61,6 +61,9 @@ class PracticeView : public QWidget {
   void notifySessionDeleted(const QString& sessionId);
   // True while a 60 s standard test is counting down.
   bool isTimedTestRunning() const;
+  // Advances the current practice session cursor to the first shifted symbol (preferring '{' or '(')
+  // for deterministic screenshot capture / UI verification.
+  bool advanceToFirstShiftedSymbol();
 
  signals:
   void sessionCompleted(const core::SessionRecord& record);
@@ -170,6 +173,7 @@ class PracticeView : public QWidget {
   QPushButton* revealWhyBtn_ = nullptr;
   QPushButton* saveCustomBtn_ = nullptr;
   QLabel* statusLabel_ = nullptr;
+  QWidget* calibrationBar_ = nullptr;
   QLabel* liveStatsLabel_ = nullptr;
   QWidget* focusChipBar_ = nullptr;
   QStackedWidget* stageStack_ = nullptr;

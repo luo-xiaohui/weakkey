@@ -478,8 +478,9 @@ void checkV3DeckPickerAndPractice(MainWindow& window, weakkey::storage::ISession
   auto* practice = visibleChild<PracticeView>(window);
   auto* canvas = visibleChild<TypingCanvasWidget>(*practice);
   require(deckBtn && modeCombo && lenSpin && canvas, "v3 practice widgets");
-  require(deckBtn->width() >= tokens::kDeckCapsuleMinWidth && deckBtn->width() <= tokens::kDeckCapsuleMaxWidth,
-          "deck capsule width clamped to [124, 210]");
+  require(deckBtn->width() >= 56 && deckBtn->width() <= tokens::kDeckCapsuleMaxWidth,
+          "deck capsule width clamped to [56, 210]");
+  require(!deckBtn->text().contains(QChar(0x25BE)), "deck capsule avoids Unicode down-triangle");
   require(modeCombo->count() == 4, "mode combo keeps 4 items");
   require(!canvas->isRubyMode(), "english track uses standard canvas");
 
@@ -510,7 +511,28 @@ void checkV3DeckPickerAndPractice(MainWindow& window, weakkey::storage::ISession
   s = repo.loadSettings();
   require(s.track == "zh-shuangpin" && s.schemeId == "xiaohe", "shuangpin defaults to xiaohe");
   require(canvas->isRubyMode(), "shuangpin track activates Ruby canvas");
-  require(deckBtn->text().startsWith(QStringLiteral("双拼")), "deck capsule shows shuangpin prefix");
+  require(deckBtn->text().contains(QStringLiteral("小鹤")), "deck capsule shows shuangpin scheme");
+
+  // Switch to Code (C/C++) and verify Code DisplayPopover has shift guide switch & zero Chinese controls.
+  deckBtn->click();
+  settle();
+  pop = window.findChild<DeckPickerPopover*>();
+  require(pop && pop->isVisible(), "deck picker reopens for code");
+  emit pop->schemeSelected(weakkey::v3::SchemeId::CodeCpp);
+  pop->close();
+  settle();
+
+  s = repo.loadSettings();
+  require(s.track == "code" && s.schemeId == "code_cpp", "code cpp track and scheme persisted");
+  require(!canvas->isRubyMode(), "code track uses monospace code canvas");
+  require(deckBtn->text().contains(QStringLiteral("C++")), "deck capsule shows code language");
+  if (QWidget* dpop = window.openDisplayPopoverForAutomation()) {
+    settle();
+    auto* shiftSw = dpop->findChild<QWidget*>(QStringLiteral("codeShiftGuideSwitch"));
+    require(shiftSw && shiftSw->isVisible(), "code display popover shows opposite-hand Shift guide switch");
+    dpop->close();
+    settle();
+  }
 
   // Switch back to English track.
   deckBtn->click();
@@ -883,7 +905,7 @@ void checkWave2Regressions() {
     settle();
     require(!deckBtn->text().contains(QStringLiteral("My ZH Deck")),
             "demo mode isolates custom deck from capsule");
-    require(deckBtn->text().contains(QStringLiteral("EN")),
+    require(deckBtn->text().contains(QStringLiteral("English")) || deckBtn->text().contains(QStringLiteral("英文")),
             "demo mode switches track to EN");
 
     win.exitDemoMode();

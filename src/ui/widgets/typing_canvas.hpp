@@ -61,6 +61,8 @@ class TypingCanvasWidget : public QWidget {
   const QString& wrongCharHint() const { return wrongCharHint_; }
   void setHighlightFocus(bool enabled);
   void setLookaheadEnabled(bool enabled);
+  void setCodeMode(bool enabled);
+  void snapCaret();
   void setCapsLockWarning(bool active);
   void setImeWarning(const QString& message);
   void triggerErrorShake();
@@ -117,6 +119,7 @@ class TypingCanvasWidget : public QWidget {
   std::vector<std::optional<bool>> firstTry_;
   bool highlightFocus_ = true;
   bool lookaheadEnabled_ = true;
+  bool codeMode_ = false;
 
   int cursorPos_ = 0;
   bool lastKeyWrong_ = false;

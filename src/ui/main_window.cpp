@@ -47,6 +47,7 @@
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScreen>
@@ -117,6 +118,43 @@ void repolish(QWidget* w) {
   w->style()->polish(w);
   w->update();
 }
+
+// Unified toolbar deck picker button with a crisp 10x10 chevron matching QComboBox::down-arrow.
+class DeckPickerButton final : public QPushButton {
+ public:
+  explicit DeckPickerButton(QWidget* parent = nullptr) : QPushButton(parent) {}
+
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    QStyleOptionButton opt;
+    initStyleOption(&opt);
+    opt.text.clear();
+    QPainter p(this);
+    style()->drawControl(QStyle::CE_PushButton, &opt, &p, this);
+
+    const auto& pal = ThemeManager::instance().palette();
+    p.setRenderHint(QPainter::Antialiasing);
+
+    QString label = text();
+    label.replace(QStringLiteral("&&"), QStringLiteral("&"));
+    const int chevX = width() - 18;
+    const int chevY = (height() - 10) / 2;
+    const QRect textRect(10, 0, std::max(0, chevX - 14), height());
+    p.setFont(font());
+    p.setPen(isEnabled() ? pal.text : pal.textFaint);
+    p.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, label);
+
+    // 10x10 thin chevron identical to ThemeManager's ensureGlyph("chev-down", pal.textMuted, false).
+    QPen pen(isEnabled() ? pal.textMuted : pal.textFaint, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    QPainterPath chev;
+    chev.moveTo(chevX + 2.0, chevY + 3.5);
+    chev.lineTo(chevX + 5.0, chevY + 6.5);
+    chev.lineTo(chevX + 8.0, chevY + 3.5);
+    p.drawPath(chev);
+  }
+};
 
 // Keep the full button text accessible even though the shortcut is painted separately.
 class RoundButton final : public QPushButton {
@@ -337,7 +375,7 @@ void MainWindow::setupUi() {
   pracLayout->setContentsMargins(0, 0, 0, 0);
   pracLayout->setSpacing(8);
 
-  deckPickerBtn_ = new QPushButton(practiceToolbarGroup_);
+  deckPickerBtn_ = new DeckPickerButton(practiceToolbarGroup_);
   deckPickerBtn_->setObjectName(QStringLiteral("deckPickerBtn"));
   deckPickerBtn_->setFixedHeight(tokens::kControlHeight);
   deckPickerBtn_->setCursor(Qt::PointingHandCursor);
@@ -540,13 +578,13 @@ void MainWindow::setupUi() {
             "QPushButton#tbSegLeft:pressed, QPushButton#tbSegRight:pressed { background: %7; }"
             "QPushButton#displayBtn, QPushButton#dataBtn { padding: 0px 12px; }"
             "QPushButton#deckPickerBtn { background: %4; border: 1px solid %2; border-radius: 8px;"
-            "  padding: 0px 10px; color: %6; font-size: 12px; font-weight: 500; }"
-            "QPushButton#deckPickerBtn:hover { background: %5; border-color: %2; }"
+            "  padding: 0px 26px 0px 10px; color: %6; font-size: 13px; font-weight: 500; }"
+            "QPushButton#deckPickerBtn:hover { background: %4; border-color: %9; }"
             "QPushButton#deckPickerBtn:pressed, QPushButton#deckPickerBtn[popupOpen='true'] {"
-            "  background: %7; border-color: %2; }"
-            "QPushButton#displayBtn:hover, QPushButton#dataBtn:hover { background: %5; border-color: %2; }"
+            "  background: %5; border-color: %9; }"
+            "QPushButton#displayBtn:hover, QPushButton#dataBtn:hover { background: %5; border-color: %9; }"
             "QPushButton#displayBtn:pressed, QPushButton#dataBtn:pressed,"
-            "QPushButton#displayBtn[popupOpen='true'] { background: %7; border-color: %2; }"
+            "QPushButton#displayBtn[popupOpen='true'] { background: %5; border-color: %9; }"
             "QFrame#navSeg { background: %7; border: 1px solid %2; border-radius: 8px; }"
             "QPushButton[navSegBtn='true'] { border: none; border-radius: 6px; background: transparent;"
             "  color: %3; padding: 0px 10px; }"
@@ -554,7 +592,8 @@ void MainWindow::setupUi() {
             "QPushButton[navSegBtn='true']:checked { background: %8; color: %6; font-weight: 600;"
             "  border: 1px solid %2; }")
             .arg(tbBg.name(), pal.border.name(), pal.textMuted.name(),
-                 pal.surface.name(), pal.surfaceAlt.name(), pal.text.name(), pill.name(), segOn.name()));
+                 pal.surface.name(), pal.surfaceAlt.name(), pal.text.name(), pill.name(), segOn.name(),
+                 pal.borderStrong.name()));
     storageBanner_->setStyleSheet(
         QStringLiteral("QLabel#storageBanner { background: %1; color: %2; font-size: 12px; font-weight: 500; }")
             .arg(ThemeManager::blendOver(pal.errSoft, pal.surface).name(), pal.err.name()));
@@ -853,18 +892,36 @@ void MainWindow::setupActionsAndMenus() {
 
 void MainWindow::retranslateUi() {
   const v3::Track curTrack = v3::parseTrack(settings_.track).value_or(v3::Track::En);
-  const bool zhTrack = v3::capabilities(curTrack).isChinese;
+  const auto caps = v3::capabilities(curTrack);
+  const bool zhTrack = caps.isChinese;
+  const bool codeTrack = caps.isCode;
   const auto modeText = [curTrack](core::Mode m) {
-    return m == core::Mode::Custom ? T("mode.custom") + QStringLiteral("…") : fmt::modeForTrack(m, curTrack);
+    return m == core::Mode::Custom ? fmt::modeForTrack(m, curTrack) + QStringLiteral("…") : fmt::modeForTrack(m, curTrack);
   };
-  for (int i = 0; i < modeCombo_->count(); ++i) {
-    modeCombo_->setItemText(i, modeText(static_cast<core::Mode>(modeCombo_->itemData(i).toInt())));
+  {
+    const QSignalBlocker b(modeCombo_);
+    modeCombo_->clear();
+    if (zhTrack) {
+      for (core::Mode m : {core::Mode::Letter, core::Mode::Bigram, core::Mode::Test}) {
+        modeCombo_->addItem(modeText(m), static_cast<int>(m));
+      }
+    } else {
+      for (core::Mode m : {core::Mode::Letter, core::Mode::Bigram, core::Mode::Test, core::Mode::Custom}) {
+        modeCombo_->addItem(modeText(m), static_cast<int>(m));
+      }
+    }
+    const int mIdx = modeCombo_->findData(static_cast<int>(settings_.mode));
+    modeCombo_->setCurrentIndex(mIdx >= 0 ? mIdx : 0);
   }
   modeCombo_->setToolTip(L("Practice mode", "练习模式"));
-  lenSpin_->setSuffix(zhTrack
-                          ? (I18n::instance().isChinese() ? QStringLiteral(" 字") : QStringLiteral(" chars"))
-                          : (I18n::instance().isChinese() ? QStringLiteral(" 词") : QStringLiteral(" words")));
-  lenSpin_->setToolTip(zhTrack ? L("Characters per round", "每组字数") : L("Words per round", "每组词数"));
+  lenSpin_->setSuffix(codeTrack
+                          ? (I18n::instance().isChinese() ? QStringLiteral(" 字符") : QStringLiteral(" chars"))
+                          : zhTrack
+                                ? (I18n::instance().isChinese() ? QStringLiteral(" 字") : QStringLiteral(" chars"))
+                                : (I18n::instance().isChinese() ? QStringLiteral(" 词") : QStringLiteral(" words")));
+  lenSpin_->setToolTip(codeTrack ? L("Characters per round", "每组字符数")
+                                 : zhTrack ? L("Characters per round", "每组字数")
+                                           : L("Words per round", "每组词数"));
   updateDeckCapsuleLabel();
   targetAccCombo_->setToolTip(L("Target accuracy — the pacer and advice adapt to it", "目标准确率：领跑和建议会据此调整"));
   retryTbBtn_->setToolTip(L("Restart this round (Esc)", "重来本组（Esc）"));
@@ -1076,13 +1133,17 @@ void MainWindow::updateCompactToolbar() {
   }
   if (lenSpin_) {
     const v3::Track curTrack = v3::parseTrack(settings_.track).value_or(v3::Track::En);
-    const bool zhTrack = v3::capabilities(curTrack).isChinese;
+    const auto caps = v3::capabilities(curTrack);
+    const bool zhTrack = caps.isChinese;
+    const bool codeTrack = caps.isCode;
     const bool compactLen = practice && w <= 940;
-    const QString wantSuffix = compactLen
-                                   ? (zhTrack ? (I18n::instance().isChinese() ? QStringLiteral("字") : QStringLiteral("c"))
-                                              : (I18n::instance().isChinese() ? QStringLiteral("词") : QStringLiteral("w")))
-                                   : (zhTrack ? (I18n::instance().isChinese() ? QStringLiteral(" 字") : QStringLiteral(" chars"))
-                                              : (I18n::instance().isChinese() ? QStringLiteral(" 词") : QStringLiteral(" words")));
+    const QString wantSuffix =
+        compactLen
+            ? (codeTrack || zhTrack ? (I18n::instance().isChinese() ? QStringLiteral("字") : QStringLiteral("c"))
+                                    : (I18n::instance().isChinese() ? QStringLiteral("词") : QStringLiteral("w")))
+            : (codeTrack ? (I18n::instance().isChinese() ? QStringLiteral(" 字符") : QStringLiteral(" chars"))
+                         : zhTrack ? (I18n::instance().isChinese() ? QStringLiteral(" 字") : QStringLiteral(" chars"))
+                                   : (I18n::instance().isChinese() ? QStringLiteral(" 词") : QStringLiteral(" words")));
     if (lenSpin_->suffix() != wantSuffix) {
       lenSpin_->setSuffix(wantSuffix);
       fitSpinBoxWidth(lenSpin_, QString::number(lenSpin_->maximum()), tokens::kControlHeight);
@@ -1556,54 +1617,87 @@ void MainWindow::updateDeckCapsuleLabel() {
   if (!deckPickerBtn_) return;
   const v3::Track track = v3::parseTrack(settings_.track).value_or(v3::Track::En);
   const v3::SchemeId scheme = v3::parseSchemeId(settings_.schemeId).value_or(v3::defaultSchemeForTrack(track));
-  const QString prefix = trackShortLabel(track);
 
-  QString deckName;
-  bool isCustom = false;
+  auto shortSchemeName = [](v3::SchemeId sc) -> QString {
+    switch (sc) {
+      case v3::SchemeId::Xiaohe: return L("Xiaohe", "小鹤");
+      case v3::SchemeId::Ziranma: return L("Ziranma", "自然码");
+      case v3::SchemeId::Microsoft: return L("Microsoft", "微软");
+      case v3::SchemeId::Sogou: return L("Sogou", "搜狗");
+      case v3::SchemeId::Abc: return L("ABC", "智能ABC");
+      case v3::SchemeId::CodeSymbols: return L("Symbols", "符号");
+      case v3::SchemeId::CodeCpp: return QStringLiteral("C++");
+      case v3::SchemeId::CodePython: return QStringLiteral("Python");
+      case v3::SchemeId::CodeJsts: return QStringLiteral("JS/TS");
+      case v3::SchemeId::CodeJava: return QStringLiteral("Java");
+      default: return schemeLabel(sc);
+    }
+  };
+
+  QString customName;
   if (!settings_.activeBankId.empty()) {
     for (const auto& b : wordBanks_) {
       if (b.id == settings_.activeBankId) {
-        deckName = QString::fromStdString(b.name);
-        isCustom = true;
+        customName = QString::fromStdString(b.name);
         break;
       }
     }
   }
-  if (!isCustom) {
-    if (track==v3::Track::Code) deckName=schemeLabel(scheme);
-    else if (track == v3::Track::ZhShuangpin && v3::isShuangpinScheme(scheme)) {
-      const QString sKey = QStringLiteral("scheme.%1").arg(QString::fromLatin1(v3::toString(scheme).data(), static_cast<qsizetype>(v3::toString(scheme).size())));
-      deckName = T(sKey.toUtf8().constData());
+
+  QString prefix;
+  QString suffix;
+  if (track == v3::Track::En) {
+    prefix = L("English", "英文");
+    suffix = customName;
+  } else if (track == v3::Track::ZhQuanpin) {
+    prefix = L("Quanpin", "全拼");
+    suffix = customName;
+  } else if (track == v3::Track::ZhShuangpin) {
+    const QString spShort = shortSchemeName(v3::isShuangpinScheme(scheme) ? scheme : v3::SchemeId::Xiaohe);
+    if (customName.isEmpty()) {
+      prefix = L("Shuangpin", "双拼");
+      suffix = spShort;
     } else {
-      deckName = L("Built-in", "内置词库");
+      prefix = spShort;
+      suffix = customName;
     }
+  } else {
+    prefix = L("Code", "编程");
+    suffix = customName.isEmpty() ? shortSchemeName(scheme) : customName;
   }
 
   deckPickerBtn_->ensurePolished();
   const QFontMetricsF fm(deckPickerBtn_->font(), deckPickerBtn_);
   const QString sep = QStringLiteral(" · ");
-  const QString chevron = QStringLiteral(" ▾");
   const int winW = width();
   const int maxCapsule = (winW > 0 && winW <= 940)
-                             ? (I18n::instance().isChinese() ? 142 : tokens::kDeckCapsuleMinWidth)
+                             ? (I18n::instance().isChinese() ? 148 : 140)
                              : tokens::kDeckCapsuleMaxWidth;
-  const int maxNamePx = std::max(
-      24,
-      maxCapsule - 36 -
-          static_cast<int>(std::ceil(detail::measureTextExtent(fm, prefix + sep + chevron))));
-  const QString elidedName = fm.elidedText(deckName, Qt::ElideRight, maxNamePx);
-  deckPickerBtn_->setText(prefix + sep + elidedName + chevron);
+
+  QString finalLabel = prefix;
+  if (!suffix.isEmpty()) {
+    const int maxSuffixPx = std::max(
+        28,
+        maxCapsule - 36 - static_cast<int>(std::ceil(detail::measureTextExtent(fm, prefix + sep))));
+    finalLabel = prefix + sep + fm.elidedText(suffix, Qt::ElideRight, maxSuffixPx);
+  }
+  QString escaped = finalLabel;
+  escaped.replace(QLatin1Char('&'), QStringLiteral("&&"));
+  deckPickerBtn_->setText(escaped);
   fitDeckCapsuleWidth(deckPickerBtn_, tokens::kControlHeight);
   if (deckPickerBtn_->width() > maxCapsule) {
-    deckPickerBtn_->setFixedWidth(std::max(tokens::kDeckCapsuleMinWidth, maxCapsule));
+    deckPickerBtn_->setFixedWidth(maxCapsule);
   }
 
-  QString tip = L("Track: %1", "轨道：%1").arg(prefix);
+  QString tip = L("Mode: %1", "模式：%1").arg(trackLabel(track));
   if (track == v3::Track::ZhShuangpin && v3::isShuangpinScheme(scheme)) {
-    const QString sKey = QStringLiteral("scheme.%1").arg(QString::fromLatin1(v3::toString(scheme).data(), static_cast<qsizetype>(v3::toString(scheme).size())));
-    tip += QStringLiteral(" · ") + T(sKey.toUtf8().constData());
+    tip += QStringLiteral(" · ") + shortSchemeName(scheme);
+  } else if (track == v3::Track::Code) {
+    tip += QStringLiteral(" · ") + shortSchemeName(scheme);
   }
-  tip += QStringLiteral("\n") + L("Deck: %1", "词库：%1").arg(deckName);
+  if (!customName.isEmpty()) {
+    tip += QStringLiteral("\n") + L("Lexicon: %1", "词库：%1").arg(customName);
+  }
   deckPickerBtn_->setToolTip(tip);
 }
 
@@ -1984,7 +2078,7 @@ void MainWindow::openDisplayMenu() {
   auto makeRow = [&](std::function<QString()> title, std::function<QString()> hint) {
     auto* rowW = new QWidget(card);
     auto* row = new QHBoxLayout(rowW);
-    row->setContentsMargins(0, 7, 0, 7);
+    row->setContentsMargins(0, 5, 0, 5);
     row->setSpacing(10);
     auto* texts = new QVBoxLayout();
     texts->setSpacing(1);
@@ -2011,100 +2105,6 @@ void MainWindow::openDisplayMenu() {
     row->addWidget(sw, 0, Qt::AlignVCenter);
     return sw;
   };
-
-  // 1. Highlight focus
-  makeSwitch(makeRow([] { return L("Highlight focus", "标出重点"); },
-                     [] { return L("Tint this round's weak letters", "给本组重点字母着色"); }),
-             settings_.highlightFocus, [this, saveAndSync](bool on) {
-               settings_.highlightFocus = on;
-               saveAndSync();
-             });
-  addSep();
-
-  // 2. Lookahead
-  makeSwitch(makeRow([] { return L("Lookahead", "预读高亮"); },
-                     [] { return L("Softly mark the next word", "轻标下一个词，帮助提前看词"); }),
-             settings_.lookahead, [this, saveAndSync](bool on) {
-               settings_.lookahead = on;
-               saveAndSync();
-             });
-  addSep();
-
-  auto* mistakeRow = makeRow([] { return L("Show typed mistake", "显示错打字符"); },
-                             [] { return L("Show the wrong key pressed above the current character",
-                                           "按错时在字符上方显示实际按下的键"); });
-  auto* mistakeSwitch = makeSwitch(mistakeRow, settings_.wrongCharHint, [this, saveAndSync](bool on) {
-    settings_.wrongCharHint = on;
-    saveAndSync();
-  });
-  mistakeSwitch->setObjectName(QStringLiteral("wrongCharHint"));
-  addSep();
-
-  // 3. Pacer switch + speed control + optional ghost caret switch
-  auto* paceRow = makeRow([] { return T("metric.pacer"); },
-                          [] { return L("Show ahead/behind count vs target speed", "右上角显示领先或落后目标速度的字数"); });
-  auto* paceCtrlRow = new QHBoxLayout();
-  paceCtrlRow->setContentsMargins(0, 0, 0, 4);
-  paceCtrlRow->setSpacing(6);
-  auto* paceMinus = new QPushButton(QStringLiteral("−2"), card);
-  auto* paceMid = new QPushButton(card);
-  auto* pacePlus = new QPushButton(QStringLiteral("+2"), card);
-  for (QPushButton* b : {paceMinus, paceMid, pacePlus}) {
-    b->setProperty("segBtn", true);
-    b->setCursor(Qt::PointingHandCursor);
-    b->setFocusPolicy(Qt::NoFocus);
-  }
-  paceCtrlRow->addWidget(paceMinus);
-  paceCtrlRow->addWidget(paceMid, 1);
-  paceCtrlRow->addWidget(pacePlus);
-  v->addLayout(paceCtrlRow);
-
-  auto* paceCaretRow = makeRow([] { return L("Pacer caret", "领跑光标"); },
-                               [] { return L("Show a subtle moving marker in the text", "在打字区显示一条柔和移动的领跑下划线"); });
-  auto* paceCaretSwitch = makeSwitch(paceCaretRow, settings_.paceCaret, [this, saveAndSync](bool on) {
-    settings_.paceCaret = on;
-    saveAndSync();
-  });
-
-  auto refreshPaceUi = [this, paceMinus, paceMid, pacePlus, paceCaretSwitch]() {
-    const int autoP = core::AdaptiveEngine::computeAutoPace(settings_.mode, settings_, sessions_, summaries_);
-    paceMid->setText(settings_.paceLock ? L("Locked %1 WPM", "锁定 %1 WPM").arg(*settings_.paceLock)
-                                        : L("Auto %1 WPM", "自动 %1 WPM").arg(autoP));
-    paceMid->setToolTip(L("Click to lock or unlock the pacer speed", "点击锁定 / 解锁领跑速度"));
-    paceMid->setProperty("active", settings_.paceLock.has_value());
-    paceMinus->setEnabled(settings_.paceOn);
-    paceMid->setEnabled(settings_.paceOn);
-    pacePlus->setEnabled(settings_.paceOn);
-    paceCaretSwitch->setEnabled(settings_.paceOn);
-    repolish(paceMid);
-  };
-  bindText(refreshPaceUi);
-
-  makeSwitch(paceRow, settings_.paceOn, [this, saveAndSync, refreshPaceUi](bool on) {
-    settings_.paceOn = on;
-    saveAndSync();
-    refreshPaceUi();
-  });
-  connect(paceMid, &QPushButton::clicked, this, [this, saveAndSync, refreshPaceUi]() {
-    const int autoP = core::AdaptiveEngine::computeAutoPace(settings_.mode, settings_, sessions_, summaries_);
-    if (settings_.paceLock) {
-      settings_.paceLock.reset();
-    } else {
-      settings_.paceLock = std::clamp(autoP > 0 ? autoP : 45, 15, 200);
-    }
-    saveAndSync();
-    refreshPaceUi();
-  });
-  for (auto [btn, step] : {std::pair{paceMinus, -2}, std::pair{pacePlus, 2}}) {
-    connect(btn, &QPushButton::clicked, this, [this, saveAndSync, refreshPaceUi, step = step]() {
-      const int autoP = core::AdaptiveEngine::computeAutoPace(settings_.mode, settings_, sessions_, summaries_);
-      const int base = settings_.paceLock.value_or(autoP > 0 ? autoP : 45);
-      settings_.paceLock = std::clamp(base + step, 15, 200);
-      saveAndSync();
-      refreshPaceUi();
-    });
-  }
-  addSep();
 
   // Helper for segmented rows
   auto addSegmented = [&](std::function<QString()> title, std::function<QString()> hint,
@@ -2138,13 +2138,204 @@ void MainWindow::openDisplayMenu() {
     return selectSegment;
   };
 
-  // 4. On-screen keyboard
+  const v3::Track curTrack = v3::parseTrack(settings_.track).value_or(v3::Track::En);
+  const auto caps = v3::capabilities(curTrack);
+  const bool isZh = caps.isChinese;
+  const bool isCode = caps.isCode;
+  const bool isEn = !isZh && !isCode;
+
+  // Mode-specific section: completely independent per track, zero disabled irrelevant options.
+  if (isCode) {
+    auto& codePrefs = settings_.trackPrefs["code"];
+    auto* shiftGuideRow = makeRow(
+        [] { return L("Opposite-hand Shift guide", "异侧 Shift 双键高亮"); },
+        [] { return L("Highlight both the symbol key and opposite Shift", "同时高亮目标符号键与异侧 Shift 键"); });
+    auto* shiftGuideSw = makeSwitch(shiftGuideRow, codePrefs.codeShiftGuide, [this, saveAndSync](bool on) {
+      settings_.trackPrefs["code"].codeShiftGuide = on;
+      saveAndSync();
+    });
+    shiftGuideSw->setObjectName(QStringLiteral("codeShiftGuideSwitch"));
+    addSep();
+
+    const bool sameHandWarn = QSettings().value(QStringLiteral("v3/codeSameHandReminder"), true).toBool();
+    auto* sameHandRow = makeRow(
+        [] { return L("Same-hand Shift reminder", "同手 Shift 指法提醒"); },
+        [] { return L("Warn when pressing Shift with the same hand", "同手按 Shift 组合时给出指法提示"); });
+    auto* sameHandSw = makeSwitch(sameHandRow, sameHandWarn, [this, saveAndSync](bool on) {
+      if (!demoMode_) QSettings().setValue(QStringLiteral("v3/codeSameHandReminder"), on);
+      saveAndSync();
+    });
+    sameHandSw->setObjectName(QStringLiteral("codeSameHandReminderSwitch"));
+    addSep();
+
+    auto* indentRow = makeRow(
+        [] { return L("Auto-skip leading indent", "自动跳过前导缩进"); },
+        [] { return L("Jump past leading spaces after Enter", "换行后自动跳过行首缩进空格"); });
+    auto* indentSw = makeSwitch(indentRow, codePrefs.codeAutoSkipIndent, [this, saveAndSync](bool on) {
+      settings_.trackPrefs["code"].codeAutoSkipIndent = on;
+      saveAndSync();
+    });
+    indentSw->setObjectName(QStringLiteral("codeAutoSkipIndentSwitch"));
+    addSep();
+  } else if (isZh) {
+    const int curRuby = (settings_.rubyLayout == "hanzi_top") ? 1 : 0;
+    addSegmented(
+        [] { return L("Pinyin position", "注音位置"); },
+        [] { return L("Place pinyin above or below hanzi", "拼音与汉字的上下排布"); },
+        {{[] { return L("Pinyin top", "拼音在上"); }, 0},
+         {[] { return L("Hanzi top", "汉字在上"); }, 1}},
+        curRuby, [this, saveAndSync](int val) {
+          settings_.rubyLayout = (val == 1) ? "hanzi_top" : "pinyin_top";
+          saveAndSync();
+        });
+    addSep();
+
+    const int curHint = (settings_.hintMode == "smart_fade") ? 1 : (settings_.hintMode == "error_only" ? 2 : 0);
+    addSegmented(
+        [] { return L("Pinyin display", "注音显示"); },
+        [] { return L("Always show, fade completed, or show on error", "始终显示、淡化已完成或出错时显示"); },
+        {{[] { return L("Always", "始终显示"); }, 0},
+         {[] { return L("Fade done", "淡化已完成"); }, 1},
+         {[] { return L("On error", "出错时显示"); }, 2}},
+        curHint, [this, saveAndSync](int val) {
+          settings_.hintMode = (val == 1) ? "smart_fade" : (val == 2 ? "error_only" : "always");
+          saveAndSync();
+        });
+    addSep();
+
+    if (curTrack == v3::Track::ZhShuangpin) {
+      const int curSpHint = (settings_.trackPrefs["zh"].spHintMode == "smart_fade")
+                                ? 0
+                                : (settings_.trackPrefs["zh"].spHintMode == "error_only" ? 2 : 1);
+      addSegmented(
+          [] { return L("Shuangpin keycap hints", "双拼键帽提示"); },
+          [] { return L("Show rhyme legends on keys while practicing", "屏幕键盘上的双拼声韵提示"); },
+          {{[] { return L("Smart fade", "智能渐隐"); }, 0},
+           {[] { return L("Always", "常显"); }, 1},
+           {[] { return L("Hide", "隐藏"); }, 2}},
+          curSpHint, [this, saveAndSync](int val) {
+            const std::string mode = (val == 0) ? "smart_fade" : (val == 2 ? "error_only" : "always");
+            settings_.trackPrefs["zh"].spHintMode = mode;
+            settings_.hintMode = mode;
+            saveAndSync();
+          });
+      addSep();
+    }
+  }
+
+  // Highlight focus (shared, track-adapted hint)
+  makeSwitch(makeRow([] { return L("Highlight focus", "标出重点"); },
+                     [isCode, isZh] {
+                       if (isCode) return L("Tint this round's target symbols", "给本组重点符号轻着色");
+                       if (isZh) return L("Tint this round's focus characters", "给本组重点字词轻着色");
+                       return L("Tint this round's weak letters", "给本组重点字母着色");
+                     }),
+             settings_.highlightFocus, [this, saveAndSync](bool on) {
+               settings_.highlightFocus = on;
+               saveAndSync();
+             });
+  addSep();
+
+  // English-only lookahead
+  if (isEn) {
+    makeSwitch(makeRow([] { return L("Lookahead", "预读高亮"); },
+                       [] { return L("Softly mark the next word", "轻标下一个词，帮助提前看词"); }),
+               settings_.lookahead, [this, saveAndSync](bool on) {
+                 settings_.lookahead = on;
+                 saveAndSync();
+               });
+    addSep();
+  }
+
+  auto* mistakeRow = makeRow([] { return L("Show typed mistake", "显示错打字符"); },
+                             [] { return L("Show the wrong key pressed above the current character",
+                                           "按错时在字符上方显示实际按下的键"); });
+  auto* mistakeSwitch = makeSwitch(mistakeRow, settings_.wrongCharHint, [this, saveAndSync](bool on) {
+    settings_.wrongCharHint = on;
+    saveAndSync();
+  });
+  mistakeSwitch->setObjectName(QStringLiteral("wrongCharHint"));
+  addSep();
+
+  // Pacer (English & Chinese; hidden in Code mode to keep popover compact and focused)
+  if (!isCode) {
+    auto* paceRow = makeRow([] { return T("metric.pacer"); },
+                            [] { return L("Show ahead/behind count vs target speed", "右上角显示领先或落后目标速度的字数"); });
+    auto* paceCtrlRow = new QHBoxLayout();
+    paceCtrlRow->setContentsMargins(0, 0, 0, 4);
+    paceCtrlRow->setSpacing(6);
+    auto* paceMinus = new QPushButton(QStringLiteral("−2"), card);
+    auto* paceMid = new QPushButton(card);
+    auto* pacePlus = new QPushButton(QStringLiteral("+2"), card);
+    for (QPushButton* b : {paceMinus, paceMid, pacePlus}) {
+      b->setProperty("segBtn", true);
+      b->setCursor(Qt::PointingHandCursor);
+      b->setFocusPolicy(Qt::NoFocus);
+    }
+    paceCtrlRow->addWidget(paceMinus);
+    paceCtrlRow->addWidget(paceMid, 1);
+    paceCtrlRow->addWidget(pacePlus);
+    v->addLayout(paceCtrlRow);
+
+    QAbstractButton* paceCaretSwitch = nullptr;
+    if (isEn) {
+      auto* paceCaretRow = makeRow([] { return L("Pacer caret", "领跑光标"); },
+                                   [] { return L("Show a subtle moving marker in the text", "在打字区显示一条柔和移动的领跑下划线"); });
+      paceCaretSwitch = makeSwitch(paceCaretRow, settings_.paceCaret, [this, saveAndSync](bool on) {
+        settings_.paceCaret = on;
+        saveAndSync();
+      });
+    }
+
+    auto refreshPaceUi = [this, paceMinus, paceMid, pacePlus, paceCaretSwitch, isZh]() {
+      const int autoP = core::AdaptiveEngine::computeAutoPace(settings_.mode, settings_, sessions_, summaries_);
+      const QString unit = isZh ? L("CPM", "字/分") : QStringLiteral("WPM");
+      paceMid->setText(settings_.paceLock ? L("Locked %1 %2", "锁定 %1 %2").arg(*settings_.paceLock).arg(unit)
+                                          : L("Auto %1 %2", "自动 %1 %2").arg(autoP).arg(unit));
+      paceMid->setToolTip(L("Click to lock or unlock the pacer speed", "点击锁定 / 解锁领跑速度"));
+      paceMid->setProperty("active", settings_.paceLock.has_value());
+      paceMinus->setEnabled(settings_.paceOn);
+      paceMid->setEnabled(settings_.paceOn);
+      pacePlus->setEnabled(settings_.paceOn);
+      if (paceCaretSwitch) paceCaretSwitch->setEnabled(settings_.paceOn);
+      repolish(paceMid);
+    };
+    bindText(refreshPaceUi);
+
+    makeSwitch(paceRow, settings_.paceOn, [this, saveAndSync, refreshPaceUi](bool on) {
+      settings_.paceOn = on;
+      saveAndSync();
+      refreshPaceUi();
+    });
+    connect(paceMid, &QPushButton::clicked, this, [this, saveAndSync, refreshPaceUi]() {
+      const int autoP = core::AdaptiveEngine::computeAutoPace(settings_.mode, settings_, sessions_, summaries_);
+      if (settings_.paceLock) {
+        settings_.paceLock.reset();
+      } else {
+        settings_.paceLock = std::clamp(autoP > 0 ? autoP : 45, 15, 200);
+      }
+      saveAndSync();
+      refreshPaceUi();
+    });
+    for (auto [btn, step] : {std::pair{paceMinus, -2}, std::pair{pacePlus, 2}}) {
+      connect(btn, &QPushButton::clicked, this, [this, saveAndSync, refreshPaceUi, step = step]() {
+        const int autoP = core::AdaptiveEngine::computeAutoPace(settings_.mode, settings_, sessions_, summaries_);
+        const int base = settings_.paceLock.value_or(autoP > 0 ? autoP : 45);
+        settings_.paceLock = std::clamp(base + step, 15, 200);
+        saveAndSync();
+        refreshPaceUi();
+      });
+    }
+    addSep();
+  }
+
+  // On-screen keyboard
   addSegmented([] { return L("Keyboard", "屏幕键盘"); }, [] { return L("On-screen keyboard below the text", "文本下方的屏幕键盘"); },
                {{[] { return T("kb.show"); }, 0}, {[] { return T("kb.dim"); }, 1}, {[] { return T("kb.hide"); }, 2}},
                keyboardVisual(), [this](int visual) { setKeyboardVisual(visual); });
   addSep();
 
-  // 5. Physical layout
+  // Physical layout
   addSegmented([] { return L("Layout", "键位布局"); }, [] { return L("The layout you physically type on", "你实际使用的键盘布局"); },
                {{[] { return T("layout.qwerty"); }, static_cast<int>(core::KeyboardLayoutId::QwertyUs)},
                 {[] { return T("layout.colemak"); }, static_cast<int>(core::KeyboardLayoutId::Colemak)},
@@ -2156,7 +2347,7 @@ void MainWindow::openDisplayMenu() {
                });
   addSep();
 
-  // 6. Heatmap
+  // Heatmap
   addSegmented([] { return L("Heatmap", "热力图"); }, [] { return L("Colour keys by your history", "按历史数据给按键着色"); },
                {{[] { return L("Off", "关闭"); }, static_cast<int>(core::HeatmapMode::Off)},
                 {[] { return L("Time", "耗时"); }, static_cast<int>(core::HeatmapMode::Latency)},
@@ -2167,92 +2358,7 @@ void MainWindow::openDisplayMenu() {
                });
   addSep();
 
-  // 6b. Chinese Ruby layout & Pinyin hints (dimmed on English track)
-  {
-    const bool isZh = v3::capabilities(settings_.track).isChinese;
-    const int curRuby = (settings_.rubyLayout == "hanzi_top") ? 1 : 0;
-    auto* rubyRow = makeRow(
-        [] { return L("Ruby layout", "Ruby 排布"); },
-        [isZh] {
-          return isZh ? L("Position of pinyin relative to hanzi", "拼音与汉字的上下排布位置")
-                      : L("Available on Chinese tracks", "切换至中文轨道后可用");
-        });
-    rubyRow->setSpacing(4);
-    auto rubyBtns = std::make_shared<std::vector<QPushButton*>>();
-    auto selectRuby = [rubyBtns](int val) {
-      for (QPushButton* item : *rubyBtns) {
-        item->setProperty("active", item->property("segVal").toInt() == val);
-        repolish(item);
-      }
-    };
-    const std::vector<std::pair<std::function<QString()>, int>> rubyOpts = {
-        {[] { return L("Pinyin top", "拼音在上"); }, 0},
-        {[] { return L("Hanzi top", "汉字在上"); }, 1},
-    };
-    for (const auto& [label, val] : rubyOpts) {
-      auto* b = new QPushButton(card);
-      b->setProperty("segBtn", true);
-      b->setProperty("segVal", val);
-      b->setProperty("active", val == curRuby);
-      b->setEnabled(isZh);
-      b->setCursor(Qt::PointingHandCursor);
-      b->setFocusPolicy(Qt::NoFocus);
-      bindText([b, label = label]() { b->setText(label()); });
-      repolish(b);
-      rubyBtns->push_back(b);
-      rubyRow->addWidget(b, 0, Qt::AlignVCenter);
-      connect(b, &QPushButton::clicked, this, [this, selectRuby, val, saveAndSync]() {
-        selectRuby(val);
-        settings_.rubyLayout = (val == 1) ? "hanzi_top" : "pinyin_top";
-        saveAndSync();
-      });
-    }
-    if (auto* rw = rubyRow->parentWidget()) rw->setEnabled(isZh);
-    addSep();
-
-    const int curHint = (settings_.hintMode == "smart_fade") ? 1 : (settings_.hintMode == "error_only" ? 2 : 0);
-    auto* hintRow = makeRow(
-        [] { return L("Pinyin hints", "注音提示"); },
-        [isZh] {
-          return isZh ? L("Show or fade pinyin hints as you master slots", "随熟练度保持常显、渐隐或仅错显")
-                      : L("Available on Chinese tracks", "切换至中文轨道后可用");
-        });
-    hintRow->setSpacing(4);
-    auto hintBtns = std::make_shared<std::vector<QPushButton*>>();
-    auto selectHint = [hintBtns](int val) {
-      for (QPushButton* item : *hintBtns) {
-        item->setProperty("active", item->property("segVal").toInt() == val);
-        repolish(item);
-      }
-    };
-    const std::vector<std::pair<std::function<QString()>, int>> hintOpts = {
-        {[] { return L("Always", "常显"); }, 0},
-        {[] { return L("Smart fade", "渐隐"); }, 1},
-        {[] { return L("On error", "仅错显"); }, 2},
-    };
-    for (const auto& [label, val] : hintOpts) {
-      auto* b = new QPushButton(card);
-      b->setProperty("segBtn", true);
-      b->setProperty("segVal", val);
-      b->setProperty("active", val == curHint);
-      b->setEnabled(isZh);
-      b->setCursor(Qt::PointingHandCursor);
-      b->setFocusPolicy(Qt::NoFocus);
-      bindText([b, label = label]() { b->setText(label()); });
-      repolish(b);
-      hintBtns->push_back(b);
-      hintRow->addWidget(b, 0, Qt::AlignVCenter);
-      connect(b, &QPushButton::clicked, this, [this, selectHint, val, saveAndSync]() {
-        selectHint(val);
-        settings_.hintMode = (val == 1) ? "smart_fade" : (val == 2 ? "error_only" : "always");
-        saveAndSync();
-      });
-    }
-    if (auto* hw = hintRow->parentWidget()) hw->setEnabled(isZh);
-    addSep();
-  }
-
-  // 7. Theme
+  // Theme
   const auto selectTheme = addSegmented(
       [] { return L("Theme", "主题"); }, [] { return L("Light, dark or follow the system", "浅色、深色或跟随系统"); },
       {{[] { return T("theme.auto"); }, static_cast<int>(core::ThemeMode::Auto)},
@@ -2269,7 +2375,7 @@ void MainWindow::openDisplayMenu() {
   });
   addSep();
 
-  // 8. Language (switches live; the typing round, timers and replay keep going)
+  // Language (switches live; the typing round, timers and replay keep going)
   addSegmented([] { return L("Language", "语言"); }, [] { return L("Switches instantly, nothing restarts", "即时切换，不打断练习"); },
                {{[] { return T("lang.system"); }, static_cast<int>(Language::System)},
                 {[] { return T("lang.en"); }, static_cast<int>(Language::English)},
@@ -2631,6 +2737,46 @@ void MainWindow::exitDemoMode() {
   practiceView_->refreshSettings(settings_);
   pushHistoryToViews();
   practiceView_->startFreshSession(false);
+}
+
+void MainWindow::selectTrackForAutomation(v3::Track track) {
+  selectTrack(track);
+}
+
+void MainWindow::selectSchemeForAutomation(v3::SchemeId scheme) {
+  selectScheme(scheme);
+}
+
+QWidget* MainWindow::openDeckPickerForAutomation() {
+  if (deckPopover_ && deckPopover_->isVisible()) {
+    deckPopover_->close();
+  }
+  openDeckPicker();
+  return deckPopover_.data();
+}
+
+QWidget* MainWindow::openDisplayPopoverForAutomation() {
+  if (displayPopup_ && displayPopup_->isVisible()) {
+    displayPopup_->close();
+  }
+  openDisplayMenu();
+  return displayPopup_.data();
+}
+
+bool MainWindow::advancePracticeToShiftedSymbol() {
+  return practiceView_ ? practiceView_->advanceToFirstShiftedSymbol() : false;
+}
+
+void MainWindow::scrollStatsWeaknessToTable() {
+  if (statsView_) statsView_->scrollWeaknessToTable();
+}
+
+void MainWindow::injectDemoCustomBankForAutomation(const core::WordBankRecord& bank) {
+  wordBanks_.erase(std::remove_if(wordBanks_.begin(), wordBanks_.end(),
+                                  [&](const auto& b) { return b.id == bank.id; }),
+                   wordBanks_.end());
+  wordBanks_.push_back(bank);
+  pushWordBanksToViews();
 }
 
 } // namespace weakkey::ui

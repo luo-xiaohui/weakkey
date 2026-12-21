@@ -42,6 +42,7 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QPainterPath>
 #include <QStyle>
 #include <QStyledItemDelegate>
 #include <QTableView>
@@ -78,6 +79,7 @@ constexpr int kCompactTextRole = Qt::UserRole + 15;
 constexpr int kBarTextWidthRole = Qt::UserRole + 16;
 constexpr int kFocusColumn = 8;
 constexpr int kMatrixBgRole = Qt::UserRole + 20;
+constexpr int kV3StatusRole = Qt::UserRole + 21;  // 0=none, 1=practicing, 2=retest, 3=mastered
 const char* const kTrendMetricKey = "stats/trendMetric";
 const char* const kWheelTargetProp = "wkWheelTarget";
 constexpr int kFilterBarH = 32;
@@ -111,13 +113,21 @@ QIcon makeNavIcon(int tabIndex, const QColor& color) {
       p.drawPolyline(arrow, 3);
       break;
     }
-    case 2: {  // Weakness: target crosshair / diagnostic pulse
-      p.drawEllipse(QPointF(7.5, 7.5), 5.2, 5.2);
-      p.drawEllipse(QPointF(7.5, 7.5), 2.1, 2.1);
-      p.drawLine(QPointF(7.5, 1.2), QPointF(7.5, 3.6));
-      p.drawLine(QPointF(7.5, 11.4), QPointF(7.5, 13.8));
-      p.drawLine(QPointF(1.2, 7.5), QPointF(3.6, 7.5));
-      p.drawLine(QPointF(11.4, 7.5), QPointF(13.8, 7.5));
+    case 2: {  // Weakness: Focus Viewfinder (4 symmetric corners + center solid dot)
+      auto drawCorner = [&](QPointF a, QPointF b, QPointF c) {
+        QPainterPath path;
+        path.moveTo(a);
+        path.lineTo(b);
+        path.lineTo(c);
+        p.drawPath(path);
+      };
+      drawCorner({2.0, 5.2}, {2.0, 2.0}, {5.2, 2.0});
+      drawCorner({9.8, 2.0}, {13.0, 2.0}, {13.0, 5.2});
+      drawCorner({13.0, 9.8}, {13.0, 13.0}, {9.8, 13.0});
+      drawCorner({5.2, 13.0}, {2.0, 13.0}, {2.0, 9.8});
+      p.setPen(Qt::NoPen);
+      p.setBrush(color);
+      p.drawEllipse(QPointF(7.5, 7.5), 1.85, 1.85);
       break;
     }
     case 3:  // Errors: subtle circle alert mark
@@ -285,6 +295,71 @@ class MatrixCellDelegate final : public QStyledItemDelegate {
       painter->drawRect(QRectF(option.rect).adjusted(1.0, 1.0, -1.0, -1.0));
       painter->restore();
     }
+  }
+};
+
+class V3StatusDelegate final : public QStyledItemDelegate {
+ public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+
+  void paint(QPainter* painter, const QStyleOptionViewItem& option,
+             const QModelIndex& index) const override {
+    if (index.column() != 5) {
+      QStyledItemDelegate::paint(painter, option, index);
+      return;
+    }
+    const int status = index.data(kV3StatusRole).toInt();
+    QStyleOptionViewItem cell(option);
+    initStyleOption(&cell, index);
+    const QString label = cell.text;
+    cell.text.clear();
+
+    const auto& pal = ThemeManager::instance().palette();
+    painter->save();
+    const QStyle* style = cell.widget ? cell.widget->style() : QApplication::style();
+    style->drawControl(QStyle::CE_ItemViewItem, &cell, painter, cell.widget);
+    painter->setRenderHint(QPainter::Antialiasing, true);
+
+    const QRectF area = QRectF(cell.rect).adjusted(8, 0, -8, 0);
+    const qreal cy = area.center().y();
+    QFont f = cell.font;
+    f.setPixelSize(12);
+
+    if (status == 1) {  // Practicing: 6px solid accent dot
+      painter->setPen(Qt::NoPen);
+      painter->setBrush(pal.accent);
+      painter->drawEllipse(QPointF(area.left() + 4.0, cy), 3.0, 3.0);
+      f.setWeight(QFont::Medium);
+      painter->setFont(f);
+      painter->setPen(pal.text);
+      painter->drawText(area.adjusted(13, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, label);
+    } else if (status == 2) {  // Retest: 6px muted hollow ring
+      painter->setPen(QPen(pal.textMuted, 1.5));
+      painter->setBrush(Qt::NoBrush);
+      painter->drawEllipse(QPointF(area.left() + 4.0, cy), 3.0, 3.0);
+      f.setWeight(QFont::Normal);
+      painter->setFont(f);
+      painter->setPen(pal.text2);
+      painter->drawText(area.adjusted(13, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, label);
+    } else if (status == 3) {  // Mastered: green checkmark
+      QPainterPath check;
+      const qreal cx = area.left() + 4.5;
+      check.moveTo(cx - 3.5, cy + 0.2);
+      check.lineTo(cx - 1.0, cy + 2.8);
+      check.lineTo(cx + 3.8, cy - 2.6);
+      painter->setPen(QPen(pal.ok, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      painter->setBrush(Qt::NoBrush);
+      painter->drawPath(check);
+      f.setWeight(QFont::Medium);
+      painter->setFont(f);
+      painter->setPen(pal.ok);
+      painter->drawText(area.adjusted(13, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, label);
+    } else {
+      painter->setFont(f);
+      painter->setPen(pal.textMuted);
+      painter->drawText(area, Qt::AlignLeft | Qt::AlignVCenter, label);
+    }
+    painter->restore();
   }
 };
 
@@ -465,26 +540,21 @@ QString fmtDuration(int64_t totalMs) {
 }
 
 QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal) {
-  QColor bg = pal.surfaceAlt;
-  QColor fg = pal.textMuted;
   switch (st) {
     case core::FocusState::Active:
-      bg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
-      fg = pal.accentText;
-      break;
+      return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>&#9679;&nbsp;%2</span>")
+          .arg(pal.accent.name(), L("Practicing", "练习中"));
     case core::FocusState::Done:
-      bg = ThemeManager::blendOver(pal.okSoft, pal.surface);
-      fg = pal.ok;
-      break;
+      return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>&#10003;&nbsp;%2</span>")
+          .arg(pal.ok.name(), L("Mastered", "已攻克"));
     case core::FocusState::Rest:
-      bg = ThemeManager::blendOver(pal.focusSoft, pal.surface);
-      fg = pal.accentText;
-      break;
+      return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:500;'>&#9675;&nbsp;%2</span>")
+          .arg(pal.textMuted.name(), L("Retest", "待复测"));
     case core::FocusState::Past:
       break;
   }
-  return QStringLiteral("<span style='background:%1;color:%2;padding:1px 6px;border-radius:9px;font-size:11px;'>%3</span>")
-      .arg(bg.name(), fg.name(), fmt::focusState(st));
+  return QStringLiteral("<span style='color:%1;font-size:11px;'>%2</span>")
+      .arg(pal.textMuted.name(), fmt::focusState(st));
 }
 
 int tabNameToIndex(const std::string& name) {
@@ -889,12 +959,17 @@ void StatsView::setupUi() {
   statsNav_->setFixedHeight(kTabCount * (kNavItemH + 2) + 4);
   navCol->addWidget(statsNav_);
   navCol->addStretch(1);
-  navHint_ = new QLabel(pageHost);
-  navHint_->setTextFormat(Qt::RichText);
-  navHint_->setProperty("role", QStringLiteral("faint"));
-  navHint_->setWordWrap(true);
-  navHint_->setContentsMargins(10, 0, 0, 2);
-  repolishWidget(navHint_);
+  navHint_ = new QWidget(pageHost);
+  auto* nhLy = new QHBoxLayout(navHint_);
+  nhLy->setContentsMargins(10, 0, 4, 2);
+  nhLy->setSpacing(6);
+  navHintKey_ = new QLabel(QStringLiteral("Esc"), navHint_);
+  navHintKey_->setObjectName(QStringLiteral("navHintEscBadge"));
+  navHintKey_->setAlignment(Qt::AlignCenter);
+  navHintText_ = new QLabel(navHint_);
+  navHintText_->setTextFormat(Qt::PlainText);
+  nhLy->addWidget(navHintKey_);
+  nhLy->addWidget(navHintText_, 1);
   navCol->addWidget(navHint_);
   body->addLayout(navCol);
 
@@ -973,6 +1048,23 @@ void StatsView::setupUi() {
   connect(bankCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
     if (idx < 0) return;
     scopeBank_ = bankCombo_->itemData(idx).toString().toStdString();
+    if (scopeBank_ != "default") {
+      bool hasCurrentTrack = false;
+      std::string fallbackTrack;
+      for (const auto& s : allSessions_) {
+        if (s.bankId == scopeBank_) {
+          const std::string t = s.track.empty() ? std::string("en") : s.track;
+          if (t == scopeTrack_) {
+            hasCurrentTrack = true;
+            break;
+          }
+          fallbackTrack = t;
+        }
+      }
+      if (!hasCurrentTrack && !fallbackTrack.empty()) {
+        scopeTrack_ = fallbackTrack;
+      }
+    }
     syncScopeCombos();
     resetRecordScroll_ = true;
     rebuildFilteredViews();
@@ -1001,7 +1093,7 @@ void StatsView::setupUi() {
   connect(resetFilterBtn_, &QPushButton::clicked, this, [this]() {
     settings_.statsRange = core::StatsRange::All;
     settings_.statsMode = "all";
-    scopeTrack_ = "all";
+    scopeTrack_ = settings_.track.empty() ? "en" : settings_.track;
     scopeLayout_ = "all";
     scopeBank_ = "default";
     resetRecordScroll_ = true;
@@ -1302,48 +1394,52 @@ QWidget* StatsView::buildTrendPage() {
   return trendTab;
 }
 
-// Tab 2 · Weakness: unified Letters + Bigrams + Chinese v3 diagnostics with track-aware segmented bar.
+// Tab 2 · Weakness: unified Letters + Bigrams + v3 diagnostics with equal-width navSeg bar.
 QWidget* StatsView::buildWeaknessPage() {
   auto* container = new QWidget(pages_);
   auto* root = new QVBoxLayout(container);
   root->setContentsMargins(0, 0, 0, 0);
-  root->setSpacing(8);
+  root->setSpacing(10);
 
   auto* subBar = new QHBoxLayout();
   subBar->setContentsMargins(0, 0, 0, 0);
-  subBar->setSpacing(8);
+  subBar->setSpacing(10);
 
-  auto* segFrame = new QFrame(container);
-  segFrame->setProperty("segmented", true);
-  segFrame->setFixedHeight(kFilterBarH);
-  auto* segLay = new QHBoxLayout(segFrame);
-  segLay->setContentsMargins(0, 0, 0, 0);
-  segLay->setSpacing(0);
-  weaknessSubGroup_ = new QButtonGroup(segFrame);
+  weaknessSegFrame_ = new QFrame(container);
+  weaknessSegFrame_->setObjectName(QStringLiteral("weaknessNavSeg"));
+  weaknessSegFrame_->setFixedHeight(kFilterBarH);
+  auto* segLay = new QHBoxLayout(weaknessSegFrame_);
+  segLay->setContentsMargins(3, 3, 3, 3);
+  segLay->setSpacing(3);
+  weaknessSubGroup_ = new QButtonGroup(weaknessSegFrame_);
   for (int i = 0; i < 3; ++i) {
-    auto* btn = new QPushButton(segFrame);
+    auto* btn = new QPushButton(weaknessSegFrame_);
     btn->setObjectName(QStringLiteral("weaknessSub%1").arg(i));
     btn->setCursor(Qt::PointingHandCursor);
     btn->setCheckable(true);
     btn->setChecked(i == 0);
-    btn->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    btn->setAutoDefault(false);
+    btn->setMinimumWidth(68);
+    btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     weaknessSubGroup_->addButton(btn, i);
-    segLay->addWidget(btn);
+    segLay->addWidget(btn, 1);
     weaknessSubBtns_[static_cast<std::size_t>(i)] = btn;
   }
-  subBar->addWidget(segFrame);
+  subBar->addWidget(weaknessSegFrame_);
 
   weaknessLimitedBadge_ = new QLabel(container);
   weaknessLimitedBadge_->setObjectName(QStringLiteral("weaknessLimitedBadge"));
   weaknessLimitedBadge_->hide();
   subBar->addWidget(weaknessLimitedBadge_);
 
-  weaknessCapsulesLabel_ = new QLabel(container);
-  weaknessCapsulesLabel_->setTextFormat(Qt::RichText);
-  weaknessCapsulesLabel_->setWordWrap(false);
-  weaknessCapsulesLabel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-  weaknessCapsulesLabel_->hide();
-  subBar->addWidget(weaknessCapsulesLabel_, 1);
+  subBar->addStretch(1);
+
+  weaknessSummaryLabel_ = new QLabel(container);
+  weaknessSummaryLabel_->setObjectName(QStringLiteral("weaknessSummaryLabel"));
+  weaknessSummaryLabel_->setTextFormat(Qt::PlainText);
+  weaknessSummaryLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  weaknessSummaryLabel_->hide();
+  subBar->addWidget(weaknessSummaryLabel_);
 
   root->addLayout(subBar);
 
@@ -1375,6 +1471,7 @@ QWidget* StatsView::buildV3WeaknessPage() {
   v3WeaknessTable_->setObjectName(QStringLiteral("v3WeaknessTable"));
   configureDataTable(v3WeaknessTable_);
   configureExpandedTable(v3WeaknessTable_);
+  v3WeaknessTable_->setItemDelegate(new V3StatusDelegate(v3WeaknessTable_));
   v3WeaknessTable_->verticalHeader()->setDefaultSectionSize(tokens::kRecordRowHeight);
   v3WeaknessTable_->setProperty("clickableRows", true);
   repolishWidget(v3WeaknessTable_);
@@ -1714,6 +1811,12 @@ void StatsView::refreshData(
     const core::AggregateStats& globalAgg,
     const core::ImpactModel& globalImpact) {
   if (settings_.statsRange != settings.statsRange || settings_.statsMode != settings.statsMode) resetRecordScroll_ = true;
+  const std::string incomingTrack = settings.track.empty() ? "en" : settings.track;
+  if (scopeTrack_.empty() || incomingTrack != lastSettingsTrack_) {
+    scopeTrack_ = incomingTrack;
+    lastSettingsTrack_ = incomingTrack;
+    weaknessSubIdx_ = 0;
+  }
   settings_ = settings;
   allSessions_ = allSessions;
   summaries_ = summaries;
@@ -1761,21 +1864,26 @@ void StatsView::syncScopeCombos() {
     }
   }
 
-  // Track combo: shown ONLY when >= 2 tracks have history.
+  // Track combo: independent track selector (En / Quanpin / Shuangpin / Code), never mixing WPM & CPM.
   {
     const QSignalBlocker blk(trackCombo_);
     trackCombo_->clear();
-    trackCombo_->addItem(L("All tracks", "全部轨道"), QStringLiteral("all"));
-    for (const auto& tr : tracks) {
-      trackCombo_->addItem(trackLabel(v3::parseTrack(tr).value_or(v3::Track::En)), QString::fromStdString(tr));
+    const std::array<v3::Track, 4> kOrder = {
+        v3::Track::En, v3::Track::ZhQuanpin, v3::Track::ZhShuangpin, v3::Track::Code};
+    for (v3::Track tr : kOrder) {
+      const QString id = QString::fromUtf8(v3::toString(tr).data(), static_cast<qsizetype>(v3::toString(tr).size()));
+      trackCombo_->addItem(trackLabel(tr), id);
+    }
+    if (scopeTrack_.empty() || scopeTrack_ == "all") {
+      scopeTrack_ = settings_.track.empty() ? "en" : settings_.track;
     }
     int idx = trackCombo_->findData(QString::fromStdString(scopeTrack_));
     if (idx < 0) {
-      scopeTrack_ = "all";
+      scopeTrack_ = "en";
       idx = 0;
     }
     trackCombo_->setCurrentIndex(idx);
-    trackCombo_->setVisible(tracks.size() >= 2);
+    trackCombo_->setVisible(true);
   }
 
   // Layout combo
@@ -1919,24 +2027,24 @@ void StatsView::updateWeaknessSubTabs() {
   if (!weaknessSubGroup_) return;
   const v3::Track tr = effectiveStatsTrack();
   if (tr == v3::Track::En) {
-    weaknessSubBtns_[0]->setText(T("stats.subtab.letters"));
-    weaknessSubBtns_[1]->setText(T("stats.subtab.bigrams"));
+    weaknessSubBtns_[0]->setText(L("Letters", "字母"));
+    weaknessSubBtns_[1]->setText(L("Bigrams", "组合"));
     weaknessSubBtns_[2]->hide();
     if (weaknessSubIdx_ > 1) weaknessSubIdx_ = 0;
   } else if (tr == v3::Track::ZhQuanpin) {
-    weaknessSubBtns_[0]->setText(T("stats.subtab.keys"));
-    weaknessSubBtns_[1]->setText(T("stats.subtab.initials_finals"));
-    weaknessSubBtns_[2]->setText(T("stats.subtab.syllables"));
+    weaknessSubBtns_[0]->setText(L("Keys", "键位"));
+    weaknessSubBtns_[1]->setText(L("Sounds", "声韵"));
+    weaknessSubBtns_[2]->setText(L("Syllables", "音节"));
     weaknessSubBtns_[2]->show();
-  } else if(tr==v3::Track::Code) {
-    weaknessSubBtns_[0]->setText(L("Symbols","符号"));
-    weaknessSubBtns_[1]->setText(L("Operators","运算符"));
-    weaknessSubBtns_[2]->setText(QStringLiteral("Shift"));
+  } else if (tr == v3::Track::Code) {
+    weaknessSubBtns_[0]->setText(L("Symbols", "符号"));
+    weaknessSubBtns_[1]->setText(L("Pairs", "组合"));
+    weaknessSubBtns_[2]->setText(L("Shift", "移位"));
     weaknessSubBtns_[2]->show();
   } else {
-    weaknessSubBtns_[0]->setText(T("stats.subtab.key_slots"));
-    weaknessSubBtns_[1]->setText(T("stats.subtab.sp_pairs"));
-    weaknessSubBtns_[2]->setText(T("stats.subtab.cross_char"));
+    weaknessSubBtns_[0]->setText(L("Keys", "键位"));
+    weaknessSubBtns_[1]->setText(L("In-char", "字内"));
+    weaknessSubBtns_[2]->setText(L("Cross-char", "跨字"));
     weaknessSubBtns_[2]->show();
   }
   if (auto* btn = weaknessSubGroup_->button(weaknessSubIdx_)) {
@@ -2114,6 +2222,20 @@ void StatsView::restyleForTheme() {
     sandboxBadge_->setStyleSheet(
         QStringLiteral("background:%1; color:%2; padding:2px 8px; border-radius:9px; font-size:11px; font-weight:600;")
             .arg(ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.focus.name()));
+  }
+  if (weaknessSegFrame_) {
+    weaknessSegFrame_->setStyleSheet(
+        QStringLiteral("QFrame#weaknessNavSeg { background: %1; border-radius: 8px; } "
+                       "QFrame#weaknessNavSeg QPushButton { background: transparent; border: none; "
+                       "border-radius: 6px; color: %2; font-size: 12px; font-weight: 500; padding: 0 12px; } "
+                       "QFrame#weaknessNavSeg QPushButton:hover { color: %4; } "
+                       "QFrame#weaknessNavSeg QPushButton:checked { background: %3; color: %4; font-weight: 600; }")
+            .arg(pal.pill.name(), pal.text2.name(), pal.navSelected.name(), pal.text.name()));
+  }
+  if (weaknessSummaryLabel_) {
+    weaknessSummaryLabel_->setStyleSheet(
+        QStringLiteral("QLabel#weaknessSummaryLabel { color: %1; font-size: 12px; background: transparent; }")
+            .arg(pal.textMuted.name()));
   }
   if (weaknessLimitedBadge_) {
     weaknessLimitedBadge_->setStyleSheet(
@@ -2456,9 +2578,9 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
                                   : QStringLiteral("%1&nbsp;ms").arg(std::round(info.excess), 0, 'f', 0);
         chips.push_back(
             QStringLiteral("<span style='white-space:nowrap;'><a href='detail:%1:%2' style='text-decoration:none;color:%3;'>"
-                           "<span style=\"font-family:%7;font-weight:700;background:%4;padding:1px 6px;border-radius:6px;\">%2</span>"
-                           "&nbsp;<span style='font-size:11px;color:%5;'>%6</span></a></span>")
-                .arg(typeStr, htmlEsc(kq), pal.text.name(), pal.surfaceAlt.name(), pal.textMuted.name(), exTxt,
+                           "<span style=\"font-family:%6;font-weight:700;\">%2</span>"
+                           "&nbsp;<span style='font-size:11px;color:%4;'>%5</span></a></span>")
+                .arg(typeStr, htmlEsc(kq), pal.text.name(), pal.textMuted.name(), exTxt,
                      ThemeManager::monoCss()));
       }
       if (!chips.isEmpty()) {
@@ -2711,25 +2833,60 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
   for (const auto& s : cachedFiltered_) eng.append(s);
   const auto& capsules = eng.capsules();
 
+  auto matchesSubTab = [&](const std::string& uk) -> bool {
+    if (tr == v3::Track::En) {
+      // Single letters: length == 1 (or "key:x"/"char:x"); bigrams: length == 2 (or "bigram:xx").
+      const std::size_t colon = uk.rfind(':');
+      const std::string payload = (colon == std::string::npos) ? uk : uk.substr(colon + 1);
+      if (weaknessSubIdx_ == 0) {
+        return uk.rfind("bigram:", 0) != 0 && payload.size() == 1;
+      }
+      return uk.rfind("bigram:", 0) == 0 || payload.size() == 2;
+    }
+    if (tr == v3::Track::ZhQuanpin) {
+      if (weaknessSubIdx_ == 0) return uk.rfind("key:", 0) == 0;
+      if (weaknessSubIdx_ == 1) return uk.rfind("dim:", 0) == 0;
+      return uk.rfind("syl:", 0) == 0;
+    }
+    if (tr == v3::Track::ZhShuangpin) {
+      if (weaknessSubIdx_ == 0) {
+        return uk.rfind("sp:key:", 0) == 0 || uk.rfind("sp:initial:", 0) == 0 ||
+               uk.rfind("sp:final:", 0) == 0 || uk.rfind("final:", 0) == 0 || uk.rfind("key:", 0) == 0;
+      }
+      if (weaknessSubIdx_ == 1) return uk.rfind("sp:intra:", 0) == 0;
+      return uk.rfind("sp:cross:", 0) == 0;
+    }
+    // Code track
+    if (weaknessSubIdx_ == 0) return uk.rfind("sym:", 0) == 0;
+    if (weaknessSubIdx_ == 1) return uk.rfind("cpair:", 0) == 0;
+    return uk.rfind("shift:", 0) == 0;
+  };
+
   bool anyLimited = false;
-  QStringList capChips;
-  const auto& pal = ThemeManager::instance().palette();
+  QStringList practicingUnits;
+  int retestCount = 0;
   for (const auto& [unitKey, cap] : capsules) {
+    if (!matchesSubTab(unitKey)) continue;
     if (cap.flags.limitedCoverage) anyLimited = true;
-    if (capChips.size() < 6) {
-      capChips << QStringLiteral("<span style='background:%1;color:%2;padding:1px 6px;border-radius:8px;font-size:11px;'>%3 · %4</span>")
-                      .arg(ThemeManager::blendOver(pal.accentSoft, pal.surface).name(),
-                           pal.accentText.name(),
-                           htmlEsc(fmt::v3UnitLabel(unitKey)),
-                           htmlEsc(fmt::capsuleState(cap)));
+    if (cap.phase == core::Phase::Active || cap.phase == core::Phase::Relapsed) {
+      if (practicingUnits.size() < 3) practicingUnits << fmt::v3UnitLabel(unitKey);
+    } else if (cap.phase == core::Phase::PendingVerify || cap.phase == core::Phase::ReviewDue) {
+      ++retestCount;
     }
   }
   if (weaknessLimitedBadge_) {
     weaknessLimitedBadge_->setVisible(anyLimited);
   }
-  if (weaknessCapsulesLabel_) {
-    weaknessCapsulesLabel_->setVisible(!capChips.isEmpty());
-    weaknessCapsulesLabel_->setText(capChips.join(QStringLiteral(" ")));
+  if (weaknessSummaryLabel_) {
+    QStringList parts;
+    if (!practicingUnits.isEmpty()) {
+      parts << L("Practicing %1", "正在练 %1").arg(practicingUnits.join(L(", ", "、")));
+    }
+    if (retestCount > 0) {
+      parts << L("%1 to retest", "%1 项待复测").arg(retestCount);
+    }
+    weaknessSummaryLabel_->setText(parts.join(QStringLiteral(" · ")));
+    weaknessSummaryLabel_->setVisible(!parts.isEmpty());
   }
 
   if (tr == v3::Track::En) {
@@ -2742,13 +2899,21 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
     }
     return;
   }
-  if (tr == v3::Track::ZhQuanpin && weaknessSubIdx_ == 0) {
-    weaknessStack_->setCurrentIndex(0);
-    populateLettersTab(agg, imp, focusOnly);
-    return;
-  }
   weaknessStack_->setCurrentIndex(2);
   populateV3WeaknessTab(tr, weaknessSubIdx_);
+}
+
+void StatsView::scrollWeaknessToTable() {
+  if (!weaknessStack_) return;
+  const int idx = weaknessStack_->currentIndex();
+  QScrollArea* area = (idx == 0) ? lettersScroll_ : (idx == 1) ? bigramsScroll_ : v3WeaknessScroll_;
+  QTableWidget* tbl = (idx == 0) ? letterTable_ : (idx == 1) ? bigramTable_ : v3WeaknessTable_;
+  if (!area || !tbl) return;
+  area->ensureWidgetVisible(tbl, 0, 24);
+  if (QScrollBar* sb = area->verticalScrollBar()) {
+    const int y = tbl->mapTo(area->widget(), QPoint(0, 0)).y();
+    sb->setValue(std::max(0, y - 44));
+  }
 }
 
 void StatsView::populateV3WeaknessTab(v3::Track track, int subTab) {
@@ -2762,8 +2927,9 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab) {
   const bool isZh = v3::capabilities(track).isChinese;
 
   auto matchesSubTab = [track, subTab](const std::string& k) -> bool {
-    if(track==v3::Track::Code) return k.starts_with(subTab==0?"sym:":subTab==1?"cpair:":"shift:");
+    if (track == v3::Track::Code) return k.starts_with(subTab == 0 ? "sym:" : subTab == 1 ? "cpair:" : "shift:");
     if (track == v3::Track::ZhQuanpin) {
+      if (subTab == 0) return k.rfind("key:", 0) == 0;
       if (subTab == 1) return k.rfind("dim:", 0) == 0;
       if (subTab == 2) return k.rfind("syl:", 0) == 0;
     } else if (track == v3::Track::ZhShuangpin) {
@@ -2793,6 +2959,8 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab) {
 
   for (const auto& [k, causal] : impactV3.units) {
     if (!matchesSubTab(k)) continue;
+    // Hide zero-sample rows by default
+    if (!causal.hasSamples && causal.attempts <= 0.0) continue;
     V3Row r;
     r.key = k;
     r.label = fmt::v3UnitLabel(k);
@@ -2807,16 +2975,17 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab) {
     }
 
     DetailDialog::V3Context ctx;
-    ctx.scope=scope;
+    ctx.scope = scope;
     ctx.track = track;
     ctx.scheme = sc;
     ctx.displayLabel = r.label;
     ctx.capsule = r.capsule;
     ctx.causal = r.causal;
-    if(isZh && causal.errors>0) {
-      for(const auto& [w,cnt]:core::zhErrorCounts(cachedFiltered_,k,scope))
-        ctx.zhErrorExamples.push_back({QString::fromStdString(w),cnt});
-      std::sort(ctx.zhErrorExamples.begin(),ctx.zhErrorExamples.end(),[](auto& a,auto& b){return a.second>b.second;});
+    if (isZh && causal.errors > 0) {
+      for (const auto& [w, cnt] : core::zhErrorCounts(cachedFiltered_, k, scope))
+        ctx.zhErrorExamples.push_back({QString::fromStdString(w), cnt});
+      std::sort(ctx.zhErrorExamples.begin(), ctx.zhErrorExamples.end(),
+                [](auto& a, auto& b) { return a.second > b.second; });
     }
     ctx.shuangpinFadeLevel = r.fadeLevel;
     if (r.fadeLevel) ctx.shuangpinSlotKey = QString::fromStdString(k);
@@ -2825,7 +2994,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab) {
   }
 
   std::sort(rows.begin(), rows.end(), [](const V3Row& a, const V3Row& b) {
-    return core::impactBefore(a.causal,a.key,b.causal,b.key);
+    return core::impactBefore(a.causal, a.key, b.causal, b.key);
   });
 
   v3WeaknessTable_->setSortingEnabled(false);
@@ -2853,11 +3022,33 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab) {
     v3WeaknessTable_->setItem(i, 3, new NumericTableItem(fmtPct(errRate), errRate));
     const double impSec = r.causal.savedSecPerK;
     v3WeaknessTable_->setItem(i, 4, new NumericTableItem(QStringLiteral("%1 s").arg(impSec, 0, 'f', 1), impSec));
-    QString stStr = r.capsule ? fmt::capsuleState(*r.capsule) : QStringLiteral("—");
+
+    int statusCode = 0;
+    QString stStr = QStringLiteral("—");
+    if (r.capsule) {
+      switch (r.capsule->phase) {
+        case core::Phase::Active:
+        case core::Phase::Relapsed:
+          statusCode = 1;
+          stStr = L("Practicing", "练习中");
+          break;
+        case core::Phase::PendingVerify:
+        case core::Phase::ReviewDue:
+          statusCode = 2;
+          stStr = L("Retest", "待复测");
+          break;
+        case core::Phase::Done:
+          statusCode = 3;
+          stStr = L("Mastered", "已攻克");
+          break;
+      }
+    }
     if (r.fadeLevel) {
       stStr += QStringLiteral(" · L%1").arg(std::clamp(*r.fadeLevel, 0, 3));
     }
-    v3WeaknessTable_->setItem(i, 5, NumericTableItem::makeText(stStr, stStr));
+    auto* stItem = NumericTableItem::makeText(stStr, stStr);
+    stItem->setData(kV3StatusRole, statusCode);
+    v3WeaknessTable_->setItem(i, 5, stItem);
   }
   v3WeaknessTable_->resizeColumnsToContents();
   v3WeaknessTable_->setSortingEnabled(true);
@@ -3440,14 +3631,16 @@ void StatsView::updateNavWidth() {
 }
 
 void StatsView::updateNavHint() {
-  if (!navHint_) return;
+  if (!navHint_ || !navHintKey_ || !navHintText_) return;
   const auto& pal = ThemeManager::instance().palette();
-  const QString label = L("to practice", "返回练习");
-  navHint_->setText(
-      QStringLiteral("<span style=\"background:%1; border:1px solid %2; border-radius:4px; "
-                     "padding:1px 5px; color:%3; font-size:10px; font-weight:600;\">Esc</span>"
-                     "&nbsp;&nbsp;<span style=\"color:%4; font-size:11px;\">%5</span>")
-          .arg(pal.surfaceAlt.name(), pal.border.name(), pal.text2.name(), pal.textMuted.name(), label));
+  navHintKey_->setStyleSheet(
+      QStringLiteral("QLabel#navHintEscBadge { background: %1; border: 1px solid %2; border-radius: 4px; "
+                     "padding: 1px 5px; color: %3; font-size: 10px; font-weight: 600; }")
+          .arg(pal.surfaceAlt.name(), pal.border.name(), pal.text2.name()));
+  navHintText_->setText(L("to practice", "返回练习"));
+  navHintText_->setStyleSheet(
+      QStringLiteral("QLabel { color: %1; font-size: 11px; background: transparent; }")
+          .arg(pal.textMuted.name()));
 }
 
 void StatsView::refreshNavIcons() {

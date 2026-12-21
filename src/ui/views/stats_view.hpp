@@ -64,6 +64,7 @@ class StatsView : public QWidget {
   void setWordBanks(const std::vector<core::WordBankRecord>& banks);
   void setDemoMode(bool demo);
   void retranslateUi();
+  void scrollWeaknessToTable();
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -149,7 +150,8 @@ class StatsView : public QWidget {
   core::HistoryCache* historyCache_ = nullptr;
   std::vector<core::WordBankRecord> wordBanks_;
   bool demoMode_ = false;
-  std::string scopeTrack_ = "all";
+  std::string scopeTrack_;
+  std::string lastSettingsTrack_;
   std::string scopeLayout_ = "all";
   std::string scopeBank_ = "default";
   int weaknessSubIdx_ = 0;
@@ -186,7 +188,9 @@ class StatsView : public QWidget {
   QLabel* filterCountLabel_ = nullptr;
   QPushButton* resetFilterBtn_ = nullptr;
   QListWidget* statsNav_ = nullptr;
-  QLabel* navHint_ = nullptr;
+  QWidget* navHint_ = nullptr;
+  QLabel* navHintKey_ = nullptr;
+  QLabel* navHintText_ = nullptr;
   QStackedWidget* pages_ = nullptr;
 
   // Overview tab
@@ -224,11 +228,12 @@ class StatsView : public QWidget {
   QPushButton* trendResetZoomBtn_ = nullptr;
   TrendChartWidget* trendChart_ = nullptr;
 
-  // Weakness tab (unified Letters + Bigrams + Chinese v3 diagnostics)
+  // Weakness tab (unified Letters + Bigrams + v3 diagnostics)
+  QFrame* weaknessSegFrame_ = nullptr;
   QButtonGroup* weaknessSubGroup_ = nullptr;
   std::array<QPushButton*, 3> weaknessSubBtns_{};
   QLabel* weaknessLimitedBadge_ = nullptr;
-  QLabel* weaknessCapsulesLabel_ = nullptr;
+  QLabel* weaknessSummaryLabel_ = nullptr;
   QStackedWidget* weaknessStack_ = nullptr;
   QScrollArea* v3WeaknessScroll_ = nullptr;
   QLabel* v3WeaknessTitle_ = nullptr;
