@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <vector>
 
+class QFrame;
 class QLabel;
 class QPushButton;
 
@@ -46,6 +47,9 @@ class DataDialog : public QDialog {
   void showStatus(Status status, std::function<QString()> message, const QString& exportPath = {});
   void onImportBackup();
   void onExportBackup();
+  void onToggleV2CompatPreview();
+  void onConfirmExportV2Compat();
+  void refreshV2CompatPreview();
   void onExportSummary();
   void onExportCsv();
 
@@ -65,6 +69,11 @@ class DataDialog : public QDialog {
   QPushButton* exportCsvBtn_ = nullptr;
   QPushButton* exportSummaryBtn_ = nullptr;
   QPushButton* exportBackupBtn_ = nullptr;
+  QPushButton* exportV2BackupBtn_ = nullptr;
+  QFrame* v2ConfirmBar_ = nullptr;
+  QLabel* v2PreviewLabel_ = nullptr;
+  QPushButton* v2ConfirmExportBtn_ = nullptr;
+  QPushButton* v2CancelBtn_ = nullptr;
   QPushButton* revealExportBtn_ = nullptr;
   QPushButton* importBackupBtn_ = nullptr;
   QPushButton* closeBtn_ = nullptr;

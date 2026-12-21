@@ -54,6 +54,23 @@ void TypingController::startNewSession(const GeneratedSession& gen, std::optiona
   record_.mode = gen.mode;
   record_.layout = gen.layout;
   record_.text = gen.text;
+  if (gen.prepared) {
+    record_.text=gen.prepared->targetKeys;
+    record_.displayText=gen.prepared->displayText;
+    record_.track=gen.scope.track;
+    record_.schemeId=gen.scope.schemeId;
+    record_.source=!gen.scope.partitionId.empty()?"sandbox":gen.bankId?"installed":"builtin";
+    record_.bankId=gen.bankId;
+    record_.bankHash=gen.scope.partitionId.empty()?gen.bankHash:gen.scope.partitionId;
+    record_.seed=gen.seed;
+    record_.policyVersion=record_.probeVersion=3;
+    record_.probePlan=gen.probePlan;
+    for (auto& u:gen.prepared->units) {
+      record_.units.push_back({R"({"start":)"+std::to_string(u.start)+R"(,"length":)"+std::to_string(u.length)+
+        R"(,"end":)"+std::to_string(u.start+u.length)+R"(,"word":)"+std::to_string(u.word)+
+        R"(,"syllable":")"+u.syllable+R"("})"});
+    }
+  }
   record_.parts = gen.parts;
   record_.focus = gen.focus;
   record_.cold = gen.cold;
@@ -75,7 +92,7 @@ void TypingController::startNewSession(const GeneratedSession& gen, std::optiona
   activeMs_ = 0.0;
   hasStart_ = false;
   hasLastOk_ = false;
-  firstTry_.assign(gen.text.size(), std::nullopt);
+  firstTry_.assign(record_.text.size(), std::nullopt);
 }
 
 void TypingController::restartSameText() {

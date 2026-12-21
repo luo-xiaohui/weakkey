@@ -1,11 +1,47 @@
 import { buildAnsiRows, fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
+import { isShuangpinSchemeId } from '../core/canonical_v3.js';
+import { keyToFinals, keyToInitials, schemeUsesSemicolon } from '../core/pinyin_tables.js';
 import { getLang, t } from '../i18n/index.js';
+
+const HEAT_INVERT_THRESHOLD = 0.52;
+const SP_DELAY_MS = Object.freeze([0, 400, 800, Infinity]);
 
 function detectPlatform() {
   if (typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent || '')) {
     return 'windows';
   }
   return 'mac';
+}
+
+export function isShuangpinKey(key, usesSemicolon = false) {
+  if (!key || key.length !== 1) return false;
+  if (key >= 'a' && key <= 'z') return true;
+  return Boolean(usesSemicolon) && key === ';';
+}
+
+function resolveKeyHintLevel(map, key, def) {
+  if (!map) return def;
+  const r = map instanceof Map ? map.get(key) : map[key];
+  if (r == null) return def;
+  if (typeof r === 'object') {
+    if (Number.isInteger(r.level)) return Math.max(0, Math.min(3, r.level));
+    if (typeof r.mastery === 'number') return r.mastery >= 0.85 ? 3 : r.mastery >= 0.65 ? 2 : r.mastery >= 0.35 ? 1 : 0;
+  }
+  if (typeof r === 'number') {
+    if (r >= 0 && r <= 1 && !Number.isInteger(r)) return r >= 0.85 ? 3 : r >= 0.65 ? 2 : r >= 0.35 ? 1 : 0;
+    return Math.max(0, Math.min(3, Math.trunc(r)));
+  }
+  return def;
+}
+
+function formatShuangpinFinals(schemeId, key) {
+  const raw = keyToFinals(schemeId, key);
+  if (!raw.length) return [];
+  const f = raw.length > 1 ? raw.filter((x) => x !== key) : raw;
+  const list = f.length ? f : raw;
+  if (list.length <= 2) return [list.join('/')];
+  const m = Math.ceil(list.length / 2);
+  return [list.slice(0, m).join('/'), list.slice(m).join('/')];
 }
 
 export class KeyboardWidget {
@@ -19,10 +55,59 @@ export class KeyboardWidget {
     this.showTip = showTip || null;
     this.hideTip = hideTip || null;
     this.keyEls = new Map();
+    this.keySpecs = new Map();
     this.layoutId = 'qwerty';
     this.platform = detectPlatform();
     this.flashTimers = new Map();
     this.lastAggregate = null;
+    this.shuangpinScheme = null;
+    this.masteryMap = null;
+    this.defaultHintLevel = 0;
+    this.revealTimer = null;
+    this.revealedNextKey = null;
+
+    this._onKeyDown = (ev) => {
+      if (ev.key === 'Alt' && this.shuangpinScheme) {
+        this.gridEl.classList?.add('sp-peek');
+      }
+    };
+    this._onKeyUp = (ev) => {
+      if (ev.key === 'Alt') this.gridEl.classList?.remove('sp-peek');
+    };
+    this._onBlur = () => {
+      this.gridEl.classList?.remove('sp-peek');
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('keydown', this._onKeyDown);
+      window.addEventListener('keyup', this._onKeyUp);
+      window.addEventListener('blur', this._onBlur);
+    }
+  }
+
+  destroy() {
+    this._clearRevealTimer();
+    for (const timer of this.flashTimers.values()) clearTimeout(timer);
+    this.flashTimers.clear();
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('keydown', this._onKeyDown);
+      window.removeEventListener('keyup', this._onKeyUp);
+      window.removeEventListener('blur', this._onBlur);
+    }
+  }
+
+  _clearRevealTimer() {
+    if (this.revealTimer !== null) {
+      clearTimeout(this.revealTimer);
+      this.revealTimer = null;
+    }
+    if (this.revealedNextKey) {
+      const prevEl = this.keyEls.get(this.revealedNextKey);
+      if (prevEl && this.shuangpinScheme) {
+        const lvl = resolveKeyHintLevel(this.masteryMap, this.revealedNextKey, this.defaultHintLevel);
+        prevEl.classList.toggle('sp-hint-hidden', lvl > 0);
+      }
+      this.revealedNextKey = null;
+    }
   }
 
   formatKeyTooltip(ch) {
@@ -32,12 +117,27 @@ export class KeyboardWidget {
     const finger = info ? t(`finger.${info.finger}`) : '—';
     const keyLabel = ch === ' ' ? visibleChar(ch, getLang()) : ch.toUpperCase();
     const stat = this.lastAggregate?.letters?.[lower];
-    if (!stat || !stat.n) {
-      return t('kbd.tip_no_data', { key: keyLabel, finger });
+    let base = !stat || !stat.n
+      ? t('kbd.tip_no_data', { key: keyLabel, finger })
+      : t('kbd.tip_stats', {
+          key: keyLabel,
+          finger,
+          n: stat.n,
+          lat: stat.latN > 0 ? `${Math.round(stat.latSum / stat.latN)} ms` : '—',
+          err: ((stat.err / stat.n) * 100).toFixed(1),
+        });
+
+    if (this.shuangpinScheme && isShuangpinKey(lower, schemeUsesSemicolon(this.shuangpinScheme))) {
+      const inis = keyToInitials(this.shuangpinScheme, lower).filter((s) => s.length === 2);
+      const fins = keyToFinals(this.shuangpinScheme, lower);
+      const parts = [];
+      if (inis.length) parts.push(inis.join('/'));
+      if (fins.length) parts.push(fins.join('/'));
+      if (parts.length) {
+        base += ` · ${t('kbd.sp_map', { map: parts.join(' · ') })}`;
+      }
     }
-    const lat = stat.latN > 0 ? `${Math.round(stat.latSum / stat.latN)} ms` : '—';
-    const err = ((stat.err / stat.n) * 100).toFixed(1);
-    return t('kbd.tip_stats', { key: keyLabel, finger, n: stat.n, lat, err });
+    return base;
   }
 
   hideHoverTip() {
@@ -47,6 +147,8 @@ export class KeyboardWidget {
   renderLayout(layoutId = 'qwerty') {
     this.layoutId = layoutId;
     this.keyEls.clear();
+    this.keySpecs.clear();
+    this._clearRevealTimer();
     for (const timer of this.flashTimers.values()) clearTimeout(timer);
     this.flashTimers.clear();
     this.lastNextEl = null;
@@ -67,6 +169,7 @@ export class KeyboardWidget {
         if (spec.key) {
           keyEl.dataset.key = spec.key;
           this.keyEls.set(spec.key, keyEl);
+          this.keySpecs.set(spec.key, spec);
           if (!spec.special && spec.key.length === 1 && spec.key !== '\b') {
             const onHover = (ev) => {
               const tip = this.formatKeyTooltip(spec.key);
@@ -82,6 +185,84 @@ export class KeyboardWidget {
       frag.appendChild(rowEl);
     }
     this.gridEl.replaceChildren(frag);
+    if (this.shuangpinScheme) {
+      this._applyShuangpinKeycaps();
+    }
+  }
+
+  setShuangpinHintLevel(level = 0) {
+    this.defaultHintLevel = Math.max(0, Math.min(3, Math.trunc(Number(level) || 0)));
+    if (this.shuangpinScheme) this._applyShuangpinVisibility();
+  }
+
+  setShuangpinScheme(schemeId, masteryMap = null, defaultHintLevel = null) {
+    this._clearRevealTimer();
+    this.masteryMap = masteryMap || null;
+    if (defaultHintLevel != null) this.defaultHintLevel = Math.max(0, Math.min(3, Math.trunc(Number(defaultHintLevel) || 0)));
+    if (!isShuangpinSchemeId(schemeId)) {
+      this.shuangpinScheme = null;
+      this.gridEl.classList?.remove('sp-mode', 'sp-peek');
+      for (const [k, el] of this.keyEls.entries()) {
+        el.classList.remove('sp-key', 'sp-hint-hidden');
+        const s = this.keySpecs.get(k);
+        el.replaceChildren();
+        el.textContent = !s || s.label === ' ' ? '' : s.label;
+      }
+      return;
+    }
+    this.shuangpinScheme = schemeId;
+    this.gridEl.classList?.add('sp-mode');
+    this._applyShuangpinKeycaps();
+  }
+
+  _applyShuangpinKeycaps() {
+    const sid = this.shuangpinScheme;
+    if (!sid) return;
+    const semi = schemeUsesSemicolon(sid);
+    for (const [k, el] of this.keyEls.entries()) {
+      const s = this.keySpecs.get(k);
+      if (!isShuangpinKey(k, semi)) {
+        el.classList.remove('sp-key', 'sp-hint-hidden');
+        el.replaceChildren();
+        el.textContent = !s || s.label === ' ' ? '' : s.label;
+        continue;
+      }
+      el.classList.add('sp-key');
+      const f = document.createDocumentFragment();
+      const tl = document.createElement('span');
+      tl.className = 'key-tl';
+      tl.textContent = k === ';' ? ';' : k.toUpperCase();
+      f.appendChild(tl);
+      const ini = keyToInitials(sid, k).find((x) => x.length === 2);
+      if (ini) {
+        const tr = document.createElement('span');
+        tr.className = 'key-tr';
+        tr.textContent = ini;
+        f.appendChild(tr);
+      }
+      const fins = formatShuangpinFinals(sid, k);
+      if (fins.length) {
+        const fw = document.createElement('span');
+        fw.className = fins.length > 1 ? 'key-fin two-line' : 'key-fin';
+        for (const line of fins) {
+          const sp = document.createElement('span');
+          sp.textContent = line;
+          fw.appendChild(sp);
+        }
+        f.appendChild(fw);
+      }
+      el.replaceChildren(f);
+    }
+    this._applyShuangpinVisibility();
+  }
+
+  _applyShuangpinVisibility() {
+    if (!this.shuangpinScheme) return;
+    const semi = schemeUsesSemicolon(this.shuangpinScheme);
+    for (const [k, el] of this.keyEls.entries()) {
+      if (!isShuangpinKey(k, semi)) continue;
+      el.classList.toggle('sp-hint-hidden', resolveKeyHintLevel(this.masteryMap, k, this.defaultHintLevel) > 0);
+    }
   }
 
   setDisplayMode(kbMode) {
@@ -101,6 +282,7 @@ export class KeyboardWidget {
     this.lastAggregate = aggregateStats || null;
     for (const [k, el] of this.keyEls.entries()) {
       el.style.background = '';
+      el.classList.remove('heat-invert');
       el.classList.toggle('focus-key', focusSet.has(k));
     }
 
@@ -138,15 +320,21 @@ export class KeyboardWidget {
       const el = this.keyEls.get(ch);
       if (!el) continue;
       if (span <= 0 || val <= minVal) continue;
-      const pct = Math.round(((val - minVal) / span) * 65);
+      const norm = (val - minVal) / span;
+      const pct = Math.round(norm * 65);
       el.style.background = `color-mix(in srgb, var(--heat) ${pct}%, var(--key))`;
+      if (norm >= HEAT_INVERT_THRESHOLD) {
+        el.classList.add('heat-invert');
+      }
     }
   }
 
   highlightNext(ch) {
-    const hint = getLang() + ':' + ch;
+    const hint = getLang() + ':' + ch + ':' + (this.shuangpinScheme || '');
     if (this.lastHint === hint) return;
     this.lastHint = hint;
+    this._clearRevealTimer();
+
     const lower = ch?.toLowerCase();
     const el = this.keyEls.get(lower);
     if (el !== this.lastNextEl) {
@@ -154,6 +342,19 @@ export class KeyboardWidget {
       el?.classList.add('next');
       this.lastNextEl = el;
     }
+
+    if (el && this.shuangpinScheme && isShuangpinKey(lower, schemeUsesSemicolon(this.shuangpinScheme))) {
+      const lvl = resolveKeyHintLevel(this.masteryMap, lower, this.defaultHintLevel);
+      const delay = SP_DELAY_MS[lvl];
+      if (delay > 0 && Number.isFinite(delay)) {
+        this.revealedNextKey = lower;
+        this.revealTimer = setTimeout(() => {
+          this.revealTimer = null;
+          el.classList.remove('sp-hint-hidden');
+        }, delay);
+      }
+    }
+
     if (!ch) {
       this.fingerHintEl.textContent = '';
       return;

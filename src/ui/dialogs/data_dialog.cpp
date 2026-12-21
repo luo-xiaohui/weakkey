@@ -151,6 +151,37 @@ void DataDialog::setupUi() {
   bkRow->addStretch(1);
   root->addLayout(bkRow);
 
+  auto* v2Row = new QHBoxLayout();
+  v2Row->setContentsMargins(0, 0, 0, 0);
+  exportV2BackupBtn_ = new QPushButton(this);
+  exportV2BackupBtn_->setProperty("variant", QStringLiteral("link"));
+  exportV2BackupBtn_->setAutoDefault(false);
+  v2Row->addWidget(exportV2BackupBtn_);
+  v2Row->addStretch(1);
+  root->addLayout(v2Row);
+
+  v2ConfirmBar_ = new QFrame(this);
+  v2ConfirmBar_->setFrameShape(QFrame::NoFrame);
+  auto* v2BarLayout = new QVBoxLayout(v2ConfirmBar_);
+  v2BarLayout->setContentsMargins(12, 10, 12, 10);
+  v2BarLayout->setSpacing(8);
+  v2PreviewLabel_ = new QLabel(v2ConfirmBar_);
+  v2PreviewLabel_->setTextFormat(Qt::PlainText);
+  v2PreviewLabel_->setWordWrap(true);
+  v2BarLayout->addWidget(v2PreviewLabel_);
+  auto* v2ActionRow = new QHBoxLayout();
+  v2ActionRow->setSpacing(8);
+  v2ConfirmExportBtn_ = new QPushButton(v2ConfirmBar_);
+  v2ConfirmExportBtn_->setAutoDefault(false);
+  v2CancelBtn_ = new QPushButton(v2ConfirmBar_);
+  v2CancelBtn_->setAutoDefault(false);
+  v2ActionRow->addWidget(v2ConfirmExportBtn_);
+  v2ActionRow->addWidget(v2CancelBtn_);
+  v2ActionRow->addStretch(1);
+  v2BarLayout->addLayout(v2ActionRow);
+  v2ConfirmBar_->hide();
+  root->addWidget(v2ConfirmBar_);
+
   addDivider();
 
   analysisTitle_ = new QLabel(this);
@@ -188,14 +219,17 @@ void DataDialog::setupUi() {
   footerRow->addWidget(closeBtn_);
   root->addLayout(footerRow);
 
-  for (auto* button : {exportCsvBtn_, exportSummaryBtn_, exportBackupBtn_, importBackupBtn_, revealExportBtn_,
-                       closeBtn_}) {
+  for (auto* button : {exportCsvBtn_, exportSummaryBtn_, exportBackupBtn_, exportV2BackupBtn_,
+                       v2ConfirmExportBtn_, v2CancelBtn_, importBackupBtn_, revealExportBtn_, closeBtn_}) {
     button->setCursor(Qt::PointingHandCursor);
   }
 
   connect(exportCsvBtn_, &QPushButton::clicked, this, &DataDialog::onExportCsv);
   connect(exportSummaryBtn_, &QPushButton::clicked, this, &DataDialog::onExportSummary);
   connect(exportBackupBtn_, &QPushButton::clicked, this, &DataDialog::onExportBackup);
+  connect(exportV2BackupBtn_, &QPushButton::clicked, this, &DataDialog::onToggleV2CompatPreview);
+  connect(v2ConfirmExportBtn_, &QPushButton::clicked, this, &DataDialog::onConfirmExportV2Compat);
+  connect(v2CancelBtn_, &QPushButton::clicked, this, [this]() { v2ConfirmBar_->hide(); });
   connect(importBackupBtn_, &QPushButton::clicked, this, &DataDialog::onImportBackup);
   connect(revealExportBtn_, &QPushButton::clicked, this, [this]() {
     const QFileInfo file(exportPath_);
@@ -216,9 +250,10 @@ void DataDialog::retranslateUi() {
   setWindowTitle(L("Export / Import Data", "导出 / 导入数据"));
   titleLabel_->setText(L("Export / Import", "导出 / 导入"));
   analysisTitle_->setText(L("Analysis exports", "数据分析导出"));
-  analysisDesc_->setText(L("keystrokes.csv: one row per keystroke. summary.json: per-round summaries, letter and bigram "
-                           "stats, error types and a field guide.",
-                           "keystrokes.csv：每次击键一行。summary.json：各组汇总、字母和组合统计、错误类型和字段说明。"));
+  analysisDesc_->setText(L("keystrokes.csv: one row per keystroke (UTF-8 BOM with spreadsheet formula-injection protection). "
+                           "summary.json: per-round summaries, letter and bigram stats, error types and a field guide.",
+                           "keystrokes.csv：每次击键一行（UTF-8-BOM 编码并内置防电子表格公式注入转义）。"
+                           "summary.json：各组汇总、字母和组合统计、错误类型和字段说明。"));
   exportCsvBtn_->setText(L("Export keystrokes CSV", "导出逐键 CSV"));
   exportSummaryBtn_->setText(L("Export summary JSON", "导出分析摘要 JSON"));
   backupTitle_->setText(L("Backup & restore", "备份与恢复"));
@@ -226,6 +261,10 @@ void DataDialog::retranslateUi() {
                          "skips rounds you already have.",
                          "完整备份包含全部原始击键和偏好设置。导入时按练习组合并，并跳过已有记录。"));
   exportBackupBtn_->setText(L("Export full backup…", "导出完整备份…"));
+  exportV2BackupBtn_->setText(L("Export v2 compatible backup (English records only)…",
+                                "导出 v2 兼容备份（仅含英文基础记录）…"));
+  v2ConfirmExportBtn_->setText(L("Confirm v2 export…", "确认导出 v2 兼容备份…"));
+  v2CancelBtn_->setText(L("Cancel", "取消"));
   importBackupBtn_->setText(L("Import backup…", "导入完整备份…"));
 #ifdef Q_OS_MACOS
   revealExportBtn_->setText(L("Show in Finder", "在访达中显示"));
@@ -237,6 +276,7 @@ void DataDialog::retranslateUi() {
   closeBtn_->setText(L("Close", "关闭"));
   if (statusText_ && statusLabel_->isVisible()) statusLabel_->setText(statusText_());
   refreshInfo();
+  if (v2ConfirmBar_->isVisible()) refreshV2CompatPreview();
 }
 
 void DataDialog::refreshInfo() {
@@ -282,9 +322,14 @@ void DataDialog::refreshInfo() {
   infoLabel_->setText(summaryText + QLatin1Char('\n') + where);
 
   const bool canExport = !sessions_.empty();
-  for (auto* button : {exportCsvBtn_, exportSummaryBtn_, exportBackupBtn_}) {
+  for (auto* button : {exportCsvBtn_, exportSummaryBtn_, exportBackupBtn_, exportV2BackupBtn_}) {
     button->setEnabled(canExport);
     button->setToolTip(canExport ? QString() : L("Nothing to export yet", "暂无练习记录可导出"));
+  }
+  if (!canExport && v2ConfirmBar_->isVisible()) {
+    v2ConfirmBar_->hide();
+  } else if (v2ConfirmBar_->isVisible()) {
+    refreshV2CompatPreview();
   }
   // Primary emphasis only when it really matters: rounds not written to the database, or rounds
   // left unbacked for more than 7 days (same rule as the toolbar backup dot).
@@ -300,6 +345,14 @@ void DataDialog::refreshTheme() {
   statusLabel_->setStyleSheet(
       QStringLiteral("QLabel { background: %1; color: %2; border-radius: 8px; padding: 7px 12px; font-size: 12px; }")
           .arg(bg.name(), (ok ? pal.ok : pal.err).name()));
+  if (v2ConfirmBar_) {
+    const QColor barBg = ThemeManager::blendOver(pal.surfaceAlt, pal.bg);
+    v2ConfirmBar_->setStyleSheet(
+        QStringLiteral("QFrame { background: %1; border: 1px solid %2; border-radius: 8px; }")
+            .arg(barBg.name(), pal.border.name()));
+    v2PreviewLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; font-size: 12px; background: transparent; border: none; }")
+                                       .arg(pal.text2.name()));
+  }
 }
 
 void DataDialog::showStatus(Status status, std::function<QString()> message, const QString& exportPath) {
@@ -357,6 +410,83 @@ void DataDialog::onExportBackup() {
   const QString shown = QDir::toNativeSeparators(path);
   showStatus(Status::Ok, [shown] { return L("Full backup saved to %1", "已导出完整备份到：%1").arg(shown); }, path);
   emit backupExported(maxTs, exportedIds);
+}
+
+void DataDialog::onToggleV2CompatPreview() {
+  if (v2ConfirmBar_->isVisible()) {
+    v2ConfirmBar_->hide();
+    return;
+  }
+  refreshV2CompatPreview();
+  refreshTheme();
+  v2ConfirmBar_->show();
+}
+
+void DataDialog::refreshV2CompatPreview() {
+  const storage::V2CompatExport preview = storage::BackupCodec::previewV2CompatExport(sessions_);
+  QStringList excludedParts;
+  if (preview.excludedZh > 0) {
+    excludedParts << L("%1 Chinese", "%1 组中文").arg(preview.excludedZh);
+  }
+  if (preview.excludedCustom > 0) {
+    excludedParts << L("%1 custom lexicon", "%1 组自定义词库").arg(preview.excludedCustom);
+  }
+  if (preview.excludedSandbox > 0) {
+    excludedParts << L("%1 sandbox", "%1 组沙盒").arg(preview.excludedSandbox);
+  }
+  if (preview.excludedOther > 0) {
+    excludedParts << L("%1 other", "%1 组其他").arg(preview.excludedOther);
+  }
+  const QString detail = excludedParts.isEmpty()
+                             ? QString()
+                             : L(" (%1)", "（含 %1）").arg(excludedParts.join(L(", ", "、")));
+  const QString msg = L("v2 compatibility preflight: %1 will be included; %2 will be excluded%3.",
+                        "v2 兼容导出预检：将包含 %1 组英文基础记录；将排除 %2 组%3。")
+                          .arg(preview.included)
+                          .arg(preview.excluded)
+                          .arg(detail);
+  v2PreviewLabel_->setText(msg);
+  v2ConfirmExportBtn_->setEnabled(preview.included > 0);
+  v2ConfirmExportBtn_->setToolTip(
+      preview.included > 0 ? QString()
+                           : L("No v2-compatible English sessions to export", "没有可导出的 v2 兼容英文基础记录"));
+}
+
+void DataDialog::onConfirmExportV2Compat() {
+  const QString defaultName = defaultSavePath(QStringLiteral("weakkey-v2-compat-%1.json").arg(timestampSlug()));
+  const QString path = QFileDialog::getSaveFileName(this, L("Export v2 compatible backup", "导出 v2 兼容备份 JSON"),
+                                                    defaultName, L("JSON files (*.json)", "JSON 文件 (*.json)"));
+  if (path.isEmpty()) return;
+
+  storage::V2CompatExport result;
+  try {
+    result = storage::BackupCodec::encodeV2CompatBackup(sessions_);
+  } catch (const std::exception& ex) {
+    const QString err = QString::fromUtf8(ex.what());
+    showStatus(Status::Error,
+               [err] { return L("Couldn't build the v2 backup: %1", "序列化 v2 兼容备份失败：%1").arg(err); });
+    return;
+  }
+
+  QString err;
+  if (!writeUtf8FileAtomic(path, result.payload, &err)) {
+    showStatus(Status::Error, [err] { return L("Export failed: %1", "导出失败：%1").arg(err); });
+    return;
+  }
+
+  v2ConfirmBar_->hide();
+  const QString shown = QDir::toNativeSeparators(path);
+  const int inc = result.included;
+  const int exc = result.excluded;
+  showStatus(Status::Ok,
+             [shown, inc, exc] {
+               return L("v2 compatible backup saved (%1 included, %2 excluded) to %3",
+                        "已导出 v2 兼容备份（包含 %1 组，排除 %2 组）到：%3")
+                   .arg(inc)
+                   .arg(exc)
+                   .arg(shown);
+             },
+             path);
 }
 
 void DataDialog::onExportSummary() {

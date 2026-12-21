@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ui/generated_tokens.hpp"
+
 #include <QAbstractButton>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -114,6 +116,22 @@ inline void fitSpinBoxWidth(QSpinBox* spin, const QString& sampleDigits = QStrin
   // Allow for the embedded line edit's margins and cursor.
   detail::fitEditField(spin, opt, QStyle::CC_SpinBox, QStyle::SC_SpinBoxEditField,
                        static_cast<int>(std::ceil(maxText)), 8, fixedHeight);
+}
+
+inline void fitDeckCapsuleWidth(QAbstractButton* button, int fixedHeight = 0) {
+  if (!button) return;
+  button->ensurePolished();
+  if (fixedHeight > 0) button->setFixedHeight(fixedHeight);
+  const QFontMetricsF fm(button->font(), button);
+  const qreal textW = detail::measureTextExtent(fm, button->text());
+  const int iconW = button->icon().isNull() ? 0 : (button->iconSize().width() + 6);
+  // Horizontal padding (12px * 2) + dropdown chevron allowance (12px).
+  constexpr int kCapsuleChrome = 36;
+  const int desired = static_cast<int>(std::ceil(textW)) + iconW + kCapsuleChrome;
+  const int clamped = std::clamp(desired, tokens::kDeckCapsuleMinWidth, tokens::kDeckCapsuleMaxWidth);
+  button->setMinimumWidth(tokens::kDeckCapsuleMinWidth);
+  button->setMaximumWidth(tokens::kDeckCapsuleMaxWidth);
+  button->setFixedWidth(clamped);
 }
 
 inline void resyncWidgetHover(QWidget* widget) {

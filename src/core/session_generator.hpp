@@ -89,3 +89,36 @@ class DrillSessionGenerator final : public ISessionGenerator {
 std::unique_ptr<ISessionGenerator> createSessionGenerator(Mode mode, CustomTextRequest request = {});
 
 } // namespace weakkey::core
+
+#include "core/zh_word_bank.hpp"
+#include "core/wordlist_codec.hpp"
+namespace weakkey::core {
+struct GenerationV3 {
+  ScopeKey scope{};
+  std::uint32_t seed=1;
+  int count=40;
+
+  const ImpactV3* impact=nullptr;
+  Mode mode=Mode::Letter;
+  std::vector<std::string> focus{},drillWords{};
+  std::map<std::string,FocusCapsuleVM> states{};
+};
+PreparedText prepareText(std::span<const ZhWordEntry> words,std::string_view schemeId="none");
+// The codec belongs to weakkey_storage. Only clients using installed banks
+// instantiate this adapter. The core library consumes decoded data only.
+struct BankDataV3 {
+  const WordBankRecord& record;
+  EffectiveFrequencyResult effective;
+  std::string tsv;
+};
+GeneratedSession generateV3(const GenerationV3& request, const BankDataV3* bank=nullptr);
+inline GeneratedSession generateV3(const GenerationV3& request,const WordBankRecord& record) {
+  const BankDataV3 bank{record,computeEffectiveFrequencies(record),exportWordBankTsv(record)};
+  return generateV3(request,&bank);
+}
+}
+
+namespace weakkey::core {
+class TrainingEngineV3;
+GeneratedSession nextSessionV3(const TrainingEngineV3&,GenerationV3 request,const BankDataV3* bank=nullptr);
+}

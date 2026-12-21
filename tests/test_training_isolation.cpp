@@ -1,3 +1,12 @@
+#include <chrono>
+#include "core/keyboard_layout.hpp"
+#include <sstream>
+#include <fstream>
+#include <filesystem>
+#include <iomanip>
+#include "core/wordlist_codec.hpp"
+#include "core/deterministic_math.hpp"
+#include "core/session_generator.hpp"
 #include "test_support.hpp"
 
 #include "core/adaptive_engine.hpp"
@@ -142,8 +151,131 @@ void isolation() {
 
 } // namespace
 
+void testV3() {
+  ParseOptions options;
+  options.sandbox=true;
+  auto bank=parseWordlistPreview("\u96f6\n\u4e2d\u56fd\n\u4eca\u5929",options).wordBankRecord;
+  GenerationV3 custom;
+  custom.scope={KeyboardLayoutId::QwertyUs,"zh-shuangpin","microsoft"};
+  custom.drillWords={"l;"};
+  auto gCustom=generateV3(custom,bank);
+  TypingController input;
+  input.startNewSession(gCustom,{});
+  for (auto c:gCustom.text) require(input.handlePrintableKey(static_cast<unsigned char>(c)).correct,"custom input");
+  EngineV3 ordinary(custom.scope),sandbox(gCustom.scope);
+  require(!ordinary.append(input.currentRecord()) && sandbox.append(input.currentRecord()),"bank partition");
+  require(sandbox.impact().units.contains("in_syllable:l;"),"drill channel");
+  TrainingEngineV3 training;
+  for (unsigned i=0;i<6;++i) {
+    GenerationV3 r;
+    r.seed=i;
+    if (i==0) r.focus={"a"};
+    auto round=nextSessionV3(training,r);
+    input.startNewSession(round,{});
+    auto record=input.currentRecord();
+    for (std::size_t j=0;j<round.text.size();++j) {
+      const char ch=round.text[j];
+      record.events.push_back({static_cast<int>(j),ch,static_cast<char32_t>(ch),true,true,false,160.,160.,160.*static_cast<double>(j)});
+    }
+    require(training.append(record),"scoped append");
+    require(training.capsules().at("a").phase==(i<5?Phase::PendingVerify:Phase::Done),"holdout timing");
+  }
+  training.advanceClock(86400000,1);
+  training.advanceClock(0,0);
+  require(training.capsules().at("a").phase==Phase::ReviewDue,"clock watermark");
+
+  std::ifstream file(std::filesystem::path(__FILE__).parent_path()/"fixtures/golden_v3_engine.json");
+  require(file.good(),"open v3 fixture");
+  std::map<std::string,std::string> expected;
+  for (std::string line;std::getline(file,line);) {
+    std::istringstream in(line);
+    std::string k,v;
+    char colon;
+    if (in>>std::quoted(k)>>colon>>std::quoted(v)) expected[k]=v;
+  }
+  const auto d=weakkey::v3::KeyDomain::shuangpin27();
+  for (int i=0;i<4;++i) {
+    auto layout=static_cast<KeyboardLayoutId>(i);
+    std::string leaves;
+    for (int a=0;a<d.size();++a) for (int b=0;b<d.size();++b) {
+      int leaf=physicalLeaf(static_cast<char>(d.scalarAt(a)),static_cast<char>(d.scalarAt(b)),layout);
+      require(leaf>=0 && leaf<13,"leaf range");
+      leaves+="0123456789abc"[leaf];
+    }
+    require(leaves==expected[layoutToString(layout)],layoutToString(layout).c_str());
+  }
+  for (std::string scheme:{"none","quanpin","xiaohe","ziranma","microsoft","sogou","abc"}) {
+    GenerationV3 request;
+    request.scope.schemeId=scheme;
+    request.scope.track=scheme=="none"?"en":scheme=="quanpin"?"zh-quanpin":"zh-shuangpin";
+    request.focus={";"};
+    request.count=10;
+    const auto g=generateV3(request);
+    require(g.text==expected[scheme],("v3 "+scheme+" text "+g.text).c_str());
+    require(g.prepared->keyToUnit.size()==g.text.size() && g.parts.size()==g.text.size(),"maps");
+    TypingController controller;
+    controller.startNewSession(g,{});
+    auto s=controller.currentRecord();
+    for (int i=0;i<static_cast<int>(s.text.size());++i)
+    {
+      const char ch=s.text[static_cast<std::size_t>(i)];
+      s.events.push_back({i,ch,static_cast<char32_t>(ch),true,true,false,250.,130.+17*(i%10),250.*i});
+    }
+    EngineV3 cache(request.scope);
+    require(cache.append(s),"append");
+    auto model=cache.impact();
+    std::ostringstream snapshot;
+    snapshot<<std::hex<<std::setfill('0');
+    for (auto& [id,u]:model.units) {
+      snapshot<<id;
+      for (double value:{u.baseline,u.predicted,u.latencyDeltaMs,u.errorCostMs,u.excessLowMs,
+                         u.effectiveN,u.attempts,u.errors})
+        snapshot<<std::setw(16)<<weakkey::v3::doubleToBits(value);
+      snapshot<<u.tier;
+    }
+    require(sha256Hex(snapshot.str())==expected[scheme+"Digest"],("v3 numeric parity "+scheme).c_str());
+  }
+}
+
+void testV3Performance() {
+  using Clock=std::chrono::steady_clock;
+  using Ms=std::chrono::duration<double,std::milli>;
+  weakkey::v3::Lcg32 rng(42);
+  auto makeRound=[&] {
+    SessionRecord s;
+    auto domain=weakkey::v3::KeyDomain::ascii26();
+    for (int i=0;i<250;++i) s.text+=static_cast<char>(domain.scalarAt(rng.nextInt(domain.size())));
+    for (int p=0;p<250;++p) {
+      const char t=s.text[static_cast<std::size_t>(p)];
+      s.events.push_back({p,t,static_cast<char32_t>(t),true,true,false,200.,100.+rng.nextInt(201),200.*p});
+    }
+    return s;
+  };
+  EngineV3 engine;
+  for (int i=0;i<400;++i) engine.append(makeRound());
+  require(engine.health().keystrokes==100000,"event count");
+  std::vector<double> hot,tail;
+  for (int i=0;i<100;++i) {
+    auto next=makeRound();
+    auto start=Clock::now();
+    auto model=engine.impact();
+    hot.push_back(Ms(Clock::now()-start).count());
+    start=Clock::now();
+    engine.append(next);
+    auto appended=engine.impact();
+    tail.push_back(Ms(Clock::now()-start).count());
+    require(appended.health.keystrokes-model.health.keystrokes==250,"append delta");
+  }
+  std::sort(hot.begin(),hot.end());
+  std::sort(tail.begin(),tail.end());
+  std::cout<<"S2 P95 ms hot="<<hot[94]<<" append="<<tail[94]<<'\n';
+  require(hot[94]<=5 && tail[94]<=20,"v3 cache p95");
+}
+
 int main() {
   try {
+    testV3();
+    testV3Performance();
     controls();
     isolation();
   } catch (const std::exception& e) {

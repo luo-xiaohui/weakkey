@@ -229,3 +229,106 @@ export function computeAutoPace(mode, settings, sessions, summaries) {
 
   return Math.max(lower, Math.min(upper, candidate));
 }
+
+export function reduceFocus(state, e) {
+  const s = {phase:'Active',stage:0,slipRetries:0,errors:0,maxObservedDay:0,maxObservedTsMs:0,
+    pendingDay:0,pendingRound:0,dueDay:0,...state,
+    flags:{resting:false,stale:false,limitedCoverage:false,...state?.flags},words:{...state?.words}};
+  s.maxObservedTsMs=Math.max(s.maxObservedTsMs,e.tsMs||0);
+  const day=s.maxObservedDay=Math.max(s.maxObservedDay,e.currentDay||0);
+  if (s.phase==='Done' && day>=s.dueDay) s.phase='ReviewDue';
+  if (!(e.attempts>0) || s.flags.resting || s.phase==='Done') return s;
+  if (s.phase==='Active'||s.phase==='Relapsed') {
+    if (e.ready && e.speedPassed) Object.assign(s,{phase:'PendingVerify',pendingDay:day,
+      pendingRound:e.regularSeq||0,words:{},slipRetries:0,errors:0});
+    return s;
+  }
+  if (day<=s.pendingDay && (e.regularSeq||0)<s.pendingRound+3) return s;
+  s.flags.limitedCoverage=(e.availableWords??3)<3;
+  for (const w of e.holdout||[]) s.words[w]=Math.min(2,(s.words[w]||0)+1);
+  s.errors+=e.errors||0;
+  if (e.errors===1 && e.attempts>=4 && e.isolatedError && e.speedPassed && !s.slipRetries) {
+    s.slipRetries++;
+    return s;
+  }
+  const n=Object.values(s.words).reduce((a,b)=>a+b,0);
+  if (n<2*Math.max(2,Math.min(3,e.availableWords??3)) || !e.holdout?.length) return s;
+  if (!e.speedPassed || s.errors>s.slipRetries) {
+    s.phase=s.phase==='ReviewDue'?'Relapsed':'Active';
+    s.stage=0;
+  } else {
+    s.dueDay=day+[1,3,7,21][s.stage];
+    s.stage=Math.min(3,s.stage+1);
+    s.phase='Done';
+  }
+  return Object.assign(s,{words:{},errors:0,slipRetries:0});
+}
+
+export function selectFocusV3({units,health}, mode='letter') {
+  const len=mode==='letter'?1:2, cap=len+2;
+  const keys=Object.keys(units).filter(k=>k.length===len && k[0]!==' ' && units[k].tier==='train')
+    .sort((a,b)=>units[b].excessLowMs-units[a].excessLowMs || (a<b?-1:1));
+  if(keys.length>cap) {
+    const best=keys.slice(cap-1).reduce((a,b)=>units[a].latencyDeltaMs>=units[b].latencyDeltaMs?a:b);
+    if(units[best].latencyDeltaMs>=2*Math.max(8,.04*health.medIn)) keys[cap-1]=best;
+  }
+  return keys.slice(0,cap);
+}
+
+import {EngineV3} from './metrics_engine.js';
+import {wordAt as focusWord} from './keyboard_layout.js';
+
+export class TrainingEngineV3 {
+  constructor(scope,source) {
+    this.metrics=new EngineV3(scope,source);
+    this.states={};
+  }
+  advanceClock(tsMs,day) {
+    const h=this.metrics.health;
+    h.maxObservedTsMs=Math.max(h.maxObservedTsMs,tsMs);
+    h.maxObservedDay=Math.max(h.maxObservedDay,day);
+    for(const key of Object.keys(this.states))
+      this.states[key]=reduceFocus(this.states[key],{tsMs:h.maxObservedTsMs,currentDay:h.maxObservedDay});
+  }
+  append(s) {
+    if(!this.metrics.append(s)) return false;
+    const h=this.metrics.health;
+    this.advanceClock(h.maxObservedTsMs,h.maxObservedDay);
+    if(s.drill || !['letter','bigram'].includes(s.mode)) return true;
+    for(const k of s.focus||[]) if(k.length===1||k.length===2) this.states[k]??=reduceFocus(null,{});
+    if(!Object.keys(this.states).length) return true;
+    const median=this.metrics.medianLatency(),samples={};
+    let plan=0,dirty=-2;
+    for(const ev of s.events) {
+      const p=ev.p;
+      if(ev.bs || !ev.ft || p<0 || p>=s.text.length) continue;
+      while(s.probePlan?.[plan]?.end<=p) plan++;
+      const entry=s.probePlan?.[plan];
+      const held=entry?.holdout && p>=entry.start && p<entry.end;
+      for(let n=1;n<=2 && n<=p+1;n++) {
+        const key=s.text.slice(p+1-n,p+1),state=this.states[key];
+        if(!state) continue;
+        const verifying=['PendingVerify','ReviewDue'].includes(state.phase);
+        if(verifying?!held:!s.focus?.includes(key)) continue;
+        const e=samples[key]??={attempts:0,errors:0,holdout:[],sum:0,n:0};
+        e.attempts++;
+        if(!ev.ok) e.errors++;
+        if(held) {
+          e.availableWords=entry.availableWords??3;
+          e.holdout.push(focusWord(s.text,p));
+        }
+        if(ev.ok && dirty!==p-1 && ev.lat>0) {
+          e.sum+=Math.max(20,Math.min(2000,ev.lat));
+          e.n++;
+        }
+      }
+      if(!ev.ok) dirty=p;
+    }
+    for(const [key,e] of Object.entries(samples)) {
+      this.states[key]=reduceFocus(this.states[key],{...e,currentDay:h.maxObservedDay,
+        tsMs:h.maxObservedTsMs,regularSeq:h.regularSeq,ready:e.attempts>=4&&!e.errors,
+        isolatedError:e.errors===1,speedPassed:e.n>0 && e.sum/e.n<=median+thresholdMs(median)});
+    }
+    return true;
+  }
+}

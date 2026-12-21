@@ -37,6 +37,10 @@ try {
   </button>
   <script>try{var _ic=document.querySelector('link[rel="icon"]');var _bi=document.getElementById('brandIcon');if(_ic&&_bi)_bi.src=_ic.href;}catch(e){}</script>
 
+  <div class="ctl deck-ctl" id="wrapDeck">
+    <button type="button" class="btn deck-btn" id="bDeck" aria-controls="deckMenu" aria-expanded="false" aria-haspopup="dialog"></button>
+  </div>
+
   <div class="ctl" data-prac>
     <select id="selMode" aria-label="Mode"></select>
   </div>
@@ -87,6 +91,7 @@ try {
 
 <div id="storageBanner" class="banner global-banner" hidden></div>
 <div id="dispMenu" class="menu" hidden></div>
+<div id="deckMenu" class="menu deck-popover" role="dialog" aria-label="Deck Picker" hidden></div>
 
 <main id="practiceView" class="practice-wrap">
   <div class="card">
@@ -117,6 +122,7 @@ try {
 <dialog id="detailDialog" class="dlg wide"></dialog>
 <dialog id="dataDialog" class="dlg"></dialog>
 <dialog id="customDialog" class="dlg"></dialog>
+<dialog id="lexiconDialog" class="dlg lex-dlg"></dialog>
 
 <div id="tooltip" class="tip" hidden></div>
 <div id="toast" class="toast" hidden></div>

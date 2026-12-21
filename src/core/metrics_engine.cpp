@@ -1,6 +1,9 @@
 #include "core/metrics_engine.hpp"
 
-#include "core/keyboard_layout.hpp"
+#include "core/zh_error_classifier.hpp"
+#include "core/deterministic_math.hpp"
+#include "core/zh_word_bank.hpp"
+#include <charconv>
 #include "core/word_bank.hpp"
 #include "core/training_policy.hpp"
 
@@ -64,8 +67,53 @@ struct FirstTryPositions {
   bool incomingAlreadyCharged(int pos) const { return swapped.contains(pos - 1); }
 };
 
-bool matchesSwap(const KeystrokeEvent& event, char next, ErrorKind kind) {
-  return kind == ErrorKind::Ahead && isLowerLetter(event.target) && isLowerLetter(next);
+constexpr auto maxKeys = v3::KeyDomain::shuangpin27();
+auto domainOf(const SessionRecord& s) { return v3::KeyDomain::forScope(s.track,s.schemeId); }
+
+// Read only the ASCII scalar fields emitted by the prepared-text adapter.
+std::string_view field(std::string_view json, std::string_view name) {
+  auto i=json.find(name);
+  if (i==json.npos || (i=json.find(':',i+name.size()))==json.npos) return {};
+  i=json.find_first_not_of(" \t\r\n\"",i+1);
+  if (i==json.npos) return {};
+  return json.substr(i,json.find_first_of("\" ,}\t\r\n",i)-i);
+}
+int number(std::string_view s) {
+  int n=-1;
+  if (!s.empty()) std::from_chars(s.data(),s.data()+s.size(),n);
+  return n;
+}
+PreparedUnit decodeUnit(const TextUnit& u) {
+  int start=number(field(u.json,R"("start")"));
+  int len=number(field(u.json,R"("length")"));
+  if (start>=0 && len<0) len=number(field(u.json,R"("end")"))-start;
+  return {start,len,
+          number(field(u.json,R"("word")")),std::string(field(u.json,R"("syllable")"))};
+}
+ErrorDiagnosis diagnosis(const SessionRecord& s,const KeystrokeEvent& e,const PreparedUnit* unit=nullptr,
+                          std::string_view previous={}) {
+  ZhErrorContext ctx{s.text,e.pos,e.typed,s.layout,v3::parseSchemeId(s.schemeId).value_or(v3::SchemeId::None)};
+  PreparedUnit found;
+  std::string prev;
+  if (!unit && s.track!="en") for (const auto& raw:s.units) {
+    found=decodeUnit(raw);
+    if (found.start>=0 && e.pos>=found.start && e.pos-found.start<found.length) {
+      unit=&found;
+      previous=prev;
+      break;
+    }
+    prev=found.syllable;
+  }
+  if (unit) {
+    ctx.syllable=unit->syllable;
+    ctx.unitStart=unit->start;
+    ctx.unitLength=unit->length;
+    ctx.prevSyllable=previous;
+  }
+  return classifyZhError(ctx);
+}
+bool outgoing(const SessionRecord& s,const KeystrokeEvent& e,char next) {
+  return !e.ok && shouldCountAsSwap(diagnosis(s,e),domainOf(s).pairIndex(char(e.target),next)>=0);
 }
 
 } // namespace
@@ -105,7 +153,7 @@ bool MetricsEngine::isInWordTransition(std::string_view text, int pos) {
 
 bool MetricsEngine::isInWordTransition(const SessionRecord& session, const KeystrokeEvent& event) {
   return event.pos > 0 && static_cast<std::size_t>(event.pos) < session.text.size() &&
-         isInWordTransition(charAt(session.text, event.pos - 1), event.target);
+         domainOf(session).pairIndex(charAt(session.text,event.pos-1),char(event.target))>=0;
 }
 
 double MetricsEngine::computeHesitationThreshold(double medianMs) {
@@ -165,8 +213,8 @@ AggregateStats MetricsEngine::aggregate(const std::vector<SessionRecord>& sessio
       if (!event.ok) ++letter.err;
 
       RawKeyStat* bigram = nullptr;
-      const bool swap = matchesSwap(event, next, kind);
-      if (isInWordTransition(prev, target)) {
+      const bool swap = outgoing(session,event,next);
+      if ((domainOf(session).pairIndex(prev,target)>=0)) {
         bigram = &result.bigrams[{prev, target}];
         ++bigram->n;
         if (!event.ok && !swap && !positions.incomingAlreadyCharged(event.pos)) ++bigram->err;
@@ -177,7 +225,7 @@ AggregateStats MetricsEngine::aggregate(const std::vector<SessionRecord>& sessio
         if (positions.registerSwap(event.pos)) ++outgoing.n;
       }
 
-      if (isLowerLetter(target)) {
+      if (domainOf(session).contains(target)) {
         ++result.firstTryLetters;
         if (!event.ok) ++errors;
       }
@@ -190,14 +238,14 @@ AggregateStats MetricsEngine::aggregate(const std::vector<SessionRecord>& sessio
       if (!event.ok || !event.latMs || *event.latMs >= kLatencyCapMs) continue;
 
       const double latency = *event.latMs;
-      if (isLowerLetter(prev)) {
+      if (domainOf(session).contains(prev)) {
         letter.latSum += latency;
         ++letter.latN;
-        if (isLowerLetter(target)) {
+        if (domainOf(session).contains(target)) {
           latSum += latency;
           ++latN;
         }
-      } else if (prev == ' ' && isLowerLetter(target)) {
+      } else if (prev == ' ' && domainOf(session).contains(target)) {
         letter.sLatSum += latency;
         ++letter.sLatN;
         startSum += latency;
@@ -254,10 +302,10 @@ SessionSummary MetricsEngine::computeSummary(const SessionRecord& session) {
     latencies.push_back(latency);
     positionLatency[event.pos] = latency;
     const char prev = charAt(session.text, event.pos - 1);
-    if (isInWordTransition(prev, event.target)) {
+    if ((domainOf(session).pairIndex(prev,char(event.target))>=0)) {
       inWord.push_back(latency);
       inPairs.emplace_back(latency, KeyboardLayout::bigramCategory(prev, event.target, session.layout));
-    } else if (isLowerLetter(event.target) && prev == ' ') {
+    } else if (domainOf(session).contains(char(event.target)) && prev == ' ') {
       startSum += latency;
       ++result.startN;
     }
@@ -363,16 +411,15 @@ HistoryCache::Features HistoryCache::extract(const SessionRecord& session) {
     const char prev = charAt(session.text, ev.pos - 1);
     bool error = false;
     if (ev.firstTry && !ev.ok) {
-      const auto kind = KeyboardLayout::classifyError(session.text, ev.pos, ev.typed, session.layout);
       const char next = charAt(session.text, ev.pos + 1);
-      if (matchesSwap(ev, next, kind)) {
+      if (outgoing(session,ev,next)) {
         result.observations.push_back({-1, ev.target, next,
             KeyboardLayout::bigramCategory(ev.target, next, session.layout), positions.registerSwap(ev.pos), true});
       } else {
         error = !positions.incomingAlreadyCharged(ev.pos);
       }
     }
-    if (!MetricsEngine::isInWordTransition(prev, ev.target)) continue;
+    if (!(domainOf(session).pairIndex(prev,char(ev.target))>=0)) continue;
     double lat = -1;
     if (ev.ok && ev.latMs) {
       if (errors.contains(ev.pos)) result.recovery.push_back(std::min(*ev.latMs, 3000.0));
@@ -386,18 +433,18 @@ HistoryCache::Features HistoryCache::extract(const SessionRecord& session) {
   if (trainingPolicy(session).contributesRotation) {
     for (const auto& obs : result.observations) {
       if (!obs.attempt) continue;
-      const auto target = static_cast<std::size_t>(obs.to - 'a');
+      const auto target = static_cast<std::size_t>(maxKeys.indexOf(obs.to));
       ++result.fresh[target];
-      ++result.fresh[26 + static_cast<std::size_t>(obs.from - 'a') * 26 + target];
+      ++result.fresh[static_cast<std::size_t>(maxKeys.size()+maxKeys.pairIndex(obs.from,obs.to))];
     }
   }
   return result;
 }
 
 int HistoryCache::freshAttempts(std::size_t start, std::string_view key) const {
-  if ((key.size() != 1 && key.size() != 2) || !std::all_of(key.begin(), key.end(), isLowerLetter)) return 0;
-  auto index = static_cast<std::size_t>(key.back() - 'a');
-  if (key.size() == 2) index += 26 + static_cast<std::size_t>(key.front() - 'a') * 26;
+  if ((key.size() != 1 && key.size() != 2) || !std::all_of(key.begin(), key.end(), [](char c){return maxKeys.contains(c); })) return 0;
+  auto index = static_cast<std::size_t>(maxKeys.indexOf(key.back()));
+  if (key.size() == 2) index = static_cast<std::size_t>(maxKeys.size()+maxKeys.pairIndex(key.front(),key.back()));
   int n = 0;
   for (std::size_t i = start; i < features_.size(); ++i) n += features_[i].fresh[index];
   return n;
@@ -436,8 +483,8 @@ ImpactModel HistoryCache::buildImpact(std::span<const Features> features) {
   std::map<std::string, std::map<Category, double>> latencyWeights;
   double inSum = 0.0, inWeight = 0.0, errorWeight = 0.0;
   std::vector<std::pair<double, double>> recovery;
-  std::array<BigramImpact*, 676> pairs{};
-  const auto pairId = [](char a, char b) { return static_cast<std::size_t>((a - 'a') * 26 + (b - 'a')); };
+  std::array<BigramImpact*, maxKeys.pairCount()> pairs{};
+  const auto pairId = [](char a, char b) { return static_cast<std::size_t>(maxKeys.pairIndex(a,b)); };
   const auto getBigram = [&](char a, char b, Category cat) -> BigramImpact& {
     auto& pair = pairs[pairId(a, b)];
     if (pair) return *pair;
@@ -617,7 +664,7 @@ std::vector<std::string> MetricsEngine::extractDrillWords(const SessionRecord& s
         isInWordTransition(session, event);
     if (event.ok && !slow) continue;
     auto word = KeyboardLayout::wordAt(session.text, event.pos);
-    if (word.empty() || !std::all_of(word.begin(), word.end(), isLowerLetter)) continue;
+    if (word.empty() || !std::all_of(word.begin(), word.end(), [&](char c){return domainOf(session).contains(c); })) continue;
     auto [it, inserted] = severity.try_emplace(word);
     if (inserted) words.push_back(std::move(word));
     auto& [errors, delay] = it->second;
@@ -654,10 +701,10 @@ ItemDetailReport MetricsEngine::buildItemDetail(const std::vector<SessionRecord>
       const char next = charAt(session.text, event.pos + 1);
       const char target = event.target;
       const bool hit = isLetter ? target == key[0] :
-          isInWordTransition(prev, target) && prev == key[0] && target == key[1];
+          (domainOf(session).pairIndex(prev,target)>=0) && prev == key[0] && target == key[1];
       const auto kind = event.ok ? ErrorKind::Other :
           KeyboardLayout::classifyError(session.text, event.pos, event.typed, session.layout);
-      const bool swap = !isLetter && matchesSwap(event, next, kind);
+      const bool swap = !isLetter && outgoing(session,event,next);
       const bool swapHit = swap && target == key[0] && next == key[1];
       const bool incomingError = hit && !event.ok && !swap &&
           (isLetter || !positions->incomingAlreadyCharged(event.pos));
@@ -666,7 +713,7 @@ ItemDetailReport MetricsEngine::buildItemDetail(const std::vector<SessionRecord>
       const bool sample = hit || (swapHit && needsSample);
       if (!sample && !charged) continue;
       const bool inWordLatency = event.ok && event.latMs && *event.latMs < kLatencyCapMs &&
-          isInWordTransition(prev, target);
+          (domainOf(session).pairIndex(prev,target)>=0);
       const auto word = KeyboardLayout::wordAt(session.text, event.pos);
       const auto [wordIt, newWord] = wordIndices.try_emplace(word, words.size());
       if (newWord) words.emplace_back(word, RawKeyStat{});
@@ -729,3 +776,270 @@ ItemDetailReport MetricsEngine::buildItemDetail(const std::vector<SessionRecord>
 }
 
 } // namespace weakkey::core
+
+namespace weakkey::core {
+namespace {
+using namespace weakkey::v3;
+void materialize(RawMoment& m,int k) {
+  const double d=decayByKeystrokes(k-m.lastK);
+  m.latW*=d;
+  m.latW2*=d*d;
+  m.logSum*=d;
+  m.logSqSum*=d;
+  m.attempts*=d;
+  m.attemptW2*=d*d;
+  m.errors*=d;
+  m.lastK=k;
+}
+RawMoment merge(RawMoment a,const RawMoment& b,double sign=1) {
+  a.latW+=sign*b.latW;
+  a.latW2+=sign*b.latW2;
+  a.logSum+=sign*b.logSum;
+  a.logSqSum+=sign*b.logSqSum;
+  a.attempts+=sign*b.attempts;
+  a.attemptW2+=sign*b.attemptW2;
+  a.errors+=sign*b.errors;
+  return a;
+}
+struct Base {double mu,p;};
+Base baseline(const RawMoment& m,Base parent,double lat,double err) {
+  return {(m.logSum+lat*parent.mu)/(m.latW+lat),(m.errors+err*parent.p)/(m.attempts+err)};
+}
+RawMoment residual(RawMoment m,Base base) {
+  m.logSqSum+=base.mu*base.mu*m.latW-2*base.mu*m.logSum;
+  m.logSum-=base.mu*m.latW;
+  m.errors-=base.p*m.attempts;
+  return m;
+}
+CausalReasonVM reason(const RawMoment& m,Base base,const ScopeHealthVM& h,bool letter=false,double kLat=kLatSmoothingK) {
+  auto [w,w2,sum,sq,n,n2,errors,k,fresh]=letter?m:residual(m,base);
+  const double b=expBounded(base.mu),delta=sum/(w+kLat);
+  const double latency=b*expm1Bounded(delta);
+  const double cost=std::max(0.,errors/(n+kErrSmoothingK))*h.errCost;
+  constexpr double sigma=.35;
+  const double variance=(std::max(0.,sq-(w>0?sum*sum/w:0))+kLat*(sigma*sigma))/(w+kLat);
+  const double lm=(letter?kLetterLatZ:kBigramLatZ)*1.075*b*std::sqrt(variance*w2)/(w+kLat);
+  const double p=base.p+errors/(n+kErrSmoothingK);
+  const double em=kErrZ*h.errCost*std::sqrt(std::max(0.,p*(1-p))*n2)/(n+kErrSmoothingK);
+  const double excess=std::max(0.,latency)+cost;
+  const double low=std::max(0.,excess-std::sqrt(lm*lm+em*em));
+  const double eff=n2>0?n*n/n2:0;
+  const char* tier=excess<thresholdMs(h.medIn)?"explore":
+      eff>=kMinEffectiveN && low>=kMinExcessLowMs?"train":"needsRetest";
+  return {b,expBounded(base.mu+delta),latency,cost,low,eff,n,letter?errors+n*base.p:m.errors,tier};
+}
+double medianBin(const auto& hist,double fallback) {
+  auto n=std::accumulate(hist.begin(),hist.end(),std::int64_t{});
+  if (n) for (std::size_t i=0;i<hist.size();++i)
+    if ((n-=2LL*hist[i])<=0) return static_cast<double>(i);
+  return fallback;
+}
+bool topSyllable(const std::string& syllable) {
+  static const auto top=[] {
+    std::map<std::string,int> counts;
+    for (auto& w:ZhWordBank::instance().entries()) for (auto& s:w.syllables) ++counts[s];
+    std::vector<std::pair<int,std::string>> sorted;
+    for (auto& [s,n]:counts) sorted.emplace_back(-n,s);
+    std::sort(sorted.begin(),sorted.end());
+    std::unordered_set<std::string> result;
+    for (auto& entry:sorted) if (result.size()<80) result.insert(entry.second);
+    return result;
+  }();
+  return top.contains(syllable);
+}
+}
+EngineV3::EngineV3(ScopeKey scope,const EngineV3* source):scope_(std::move(scope)) {
+  if (!isValidTrackScheme(scope_.track,scope_.schemeId)) throw std::invalid_argument("track/scheme");
+  if (!source || scope_.layout!=source->scope_.layout || scope_.partitionId!=source->scope_.partitionId ||
+      scope_==source->scope_) return;
+  for (std::size_t i=0;i<4;++i) {
+    auto m=source->read("source:"+std::to_string(i));
+    if (m.freshCount>=30 && m.latW2>0 && std::round(m.latW*m.latW/m.latW2)>=30) transfer_[i]=m.logSum/m.latW;
+  }
+}
+RawMoment EngineV3::read(const std::string& id) const {
+  auto it=raw_.find(id);
+  auto m=it==raw_.end()?RawMoment{}:it->second;
+  materialize(m,health_.keystrokes);
+  return m;
+}
+void EngineV3::add(const std::string& id,double y,bool error) {
+  auto& m=raw_[id];
+  materialize(m,health_.keystrokes);
+  ++m.attempts;
+  ++m.attemptW2;
+  m.errors+=error;
+  ++m.freshCount;
+  if (y>0) {
+    ++m.latW;
+    ++m.latW2;
+    m.logSum+=y;
+    m.logSqSum+=y*y;
+  }
+}
+bool EngineV3::append(const SessionRecord& s) {
+  if (s.mode==Mode::Custom || trainingScope(s)!=scope_) return false;
+  auto& h=health_;
+  h.maxObservedTsMs=std::max(h.maxObservedTsMs,s.startedAtMs);
+  h.maxObservedDay=std::max(h.maxObservedDay,static_cast<int>((s.startedAtMs+60000LL*s.utcOffsetMin)/86400000));
+  if (!s.drill) ++h.regularSeq;
+  const auto d=domainOf(s);
+  std::vector<PreparedUnit> units;
+  std::vector<int> index(s.text.size(),-1);
+  if (s.track!="en") for (auto& entry:s.units) {
+    auto u=decodeUnit(entry);
+    if (u.start>=0 && u.length>0 && static_cast<std::size_t>(u.start)+static_cast<std::size_t>(u.length)<=index.size())
+      std::fill_n(index.begin()+u.start,u.length,static_cast<int>(units.size()));
+    units.push_back(std::move(u));
+  }
+  int dirty=-2,swap=-2;
+  std::optional<FirstTryPositions> positions;
+  for (const auto& e:s.events) {
+    const int p=e.pos;
+    const double lat=e.latMs.value_or(0);
+    if (e.isBackspace) {dirty=p;continue;}
+    if (!e.firstTry) {
+      if (e.ok && dirty==p && lat>0) ++recovery_[static_cast<std::size_t>(std::min(3000.,std::round(lat)))];
+      continue;
+    }
+    const char t=charAt(s.text,p);
+    if (!d.contains(t)) continue;
+    const char a=charAt(s.text,p-1);
+    ++h.keystrokes;
+    const auto i=index[static_cast<std::size_t>(p)];
+    const auto* u=i<0?nullptr:&units[static_cast<std::size_t>(i)];
+    const auto* prev=i<=0?nullptr:u-1;
+    const bool first=a==' ' || (u && u->start==p && (!prev || prev->word!=u->word));
+    const double y=e.ok && lat>0 && dirty!=p-1 && dirty!=p && p>0?logLatency(lat):0;
+    bool error=swap==p;
+    if (!e.ok) {
+      dirty=p;
+      auto diag=diagnosis(s,e,u,prev?std::string_view(prev->syllable):std::string_view{});
+      if (diag.phonetic!=PhoneticErrorKind::None)
+        ++phonetic_.counts[std::string(phoneticErrorKindToString(diag.phonetic))];
+      if (shouldCountAsSwap(diag,d.contains(charAt(s.text,p+1)))) {
+        swap=p+1;
+        if (!positions) positions.emplace(s);
+        if (!positions->seen.contains(swap)) {
+          const char b=charAt(s.text,swap);
+          const int l=physicalLeaf(t,b,s.layout);
+          add({t,b},0,true);
+          add("leaf:"+std::to_string(l),0,true);
+          add("cat:"+std::to_string(leafCategory(l)),0,true);
+          add("global",0,true);
+        }
+      }
+      else error=true;
+    }
+    if (first || !d.contains(a)) {
+      add({' ',t},y,error);
+      add("initial",y,error);
+    } else {
+      const int leaf=physicalLeaf(a,t,s.layout);
+      auto c=std::to_string(leafCategory(leaf));
+      add({a,t},y,error);
+      add("leaf:"+std::to_string(leaf),y,error);
+      add("cat:"+c,y,error);
+      add("global",y,error);
+      if (!s.drill && y>0) add("source:"+c,y,false);
+      if (y>0) ++lat_[static_cast<std::size_t>(std::clamp(std::round(lat),20.,2000.))];
+    }
+    if (!u) continue;
+    const auto* info=lookupSyllable(u->syllable);
+    if (!info) continue;
+    const auto offset=static_cast<std::size_t>(p-u->start);
+    if (s.track=="zh-quanpin") {
+      auto len=info->initialId==kZeroInitialId?0:kInitials23[info->initialId].size();
+      add("dim:"+std::to_string(offset<len?info->initialId:24+info->finalId),y,!e.ok);
+      if (!len && !offset) add("dim:23",y,!e.ok);
+      if (topSyllable(u->syllable)) add("syl:"+u->syllable,y,!e.ok);
+    } else {
+      if (offset) add(std::string("final:")+t+":"+std::string(kFinals34[info->finalId]),y,!e.ok);
+      if (p && a!=' ') add((offset?"in_syllable:":"cross_syllable:")+std::string{a,t},y,!e.ok);
+    }
+  }
+  return true;
+}
+ImpactV3 EngineV3::impact() const {
+  ImpactV3 out;
+  out.phonetic=phonetic_;
+  auto& h=out.health=health_;
+  h.medIn=medianBin(lat_,190);
+  h.errCost=medianBin(recovery_,450);
+  const auto global=read("global"),initial=read("initial");
+  const Base fallback{logLatency(h.medIn),0};
+  const auto common=baseline(global,fallback,1,1);
+  struct Pool { RawMoment r; double expected=0,mu=0; };
+  std::map<char,Pool> letters;
+  // Only pooled letter sums are order sensitive. Use the same ASCII order as JS.
+  std::vector<std::string> pairs;
+  for (auto& [id,raw]:raw_) if (id.size()==2) pairs.push_back(id);
+  std::sort(pairs.begin(),pairs.end());
+  for (auto& id:pairs) {
+    auto m=read(id);
+    Base base;
+    if (id[0]==' ') base=baseline(merge(initial,m,-1),fallback,1,1);
+    else {
+      const int l=physicalLeaf(id[0],id[1],scope_.layout);
+      const auto c=static_cast<std::size_t>(leafCategory(l));
+      auto cat=read("cat:"+std::to_string(c)),other=merge(cat,m,-1);
+      const double weight=transfer_[c]==0?0:10*std::max(0.,1-h.keystrokes/800.)*
+          std::max(0.,1-static_cast<double>(cat.freshCount)/40);
+      other.latW+=weight;
+      other.logSum+=weight*transfer_[c];
+      auto parent=baseline(other,baseline(merge(global,m,-1),fallback,1,1),40,80);
+      base=baseline(merge(read("leaf:"+std::to_string(l)),m,-1),parent,60,120);
+    }
+    out.units[id]=reason(m,base,h);
+    auto& pool=letters[id[1]];
+    pool.r=merge(pool.r,residual(m,base));
+    pool.expected+=base.p*m.attempts;
+    pool.mu+=base.mu*m.latW;
+  }
+  for (auto& [key,pool]:letters) {
+    auto& r=pool.r;
+    out.units[std::string(1,key)]=reason(r,{r.latW>0?pool.mu/r.latW:common.mu,r.attempts>0?pool.expected/r.attempts:0},h,true);
+  }
+  if (scope_.track=="zh-quanpin") for (std::size_t i=0;i<kQuanpinDimCount;++i) {
+    auto id="dim:"+std::to_string(i);
+    out.units[id]=reason(read(id),common,h);
+  }
+  for (auto& [id,raw]:raw_) {
+    if (!id.starts_with("syl:") && !id.starts_with("final:") &&
+        !id.starts_with("in_syllable:") && !id.starts_with("cross_syllable:")) continue;
+    auto parent=common;
+    auto m=read(id);
+    if (id.starts_with("syl:")) {
+      auto s=lookupSyllable(id.substr(4));
+      auto dims=merge(read("dim:"+std::to_string(s->initialId)),read("dim:"+std::to_string(24+s->finalId)));
+      parent=baseline(merge(dims,m,-1),common,12,12);
+    }
+    auto& u=out.units[id]=reason(m,parent,h,false,id.starts_with("syl:")?12:kLatSmoothingK);
+    if (id.starts_with("final:"))
+      out.mastery.levels[id]=m.latW<4?0:u.predicted>1.5*h.medIn?1:u.predicted>1.15*h.medIn?2:3;
+  }
+  return out;
+}
+ImpactV3 computeImpactV3(std::span<const SessionRecord> sessions,ScopeKey scope,const EngineV3* source) {
+  EngineV3 engine(std::move(scope),source);
+  for (auto& s:sessions) engine.append(s);
+  return engine.impact();
+}
+}
+
+namespace weakkey::core {
+int availableWords(const ProbePlanEntry& entry) {
+  int n=number(field(entry.json,R"("availableWords")"));
+  return n>0?n:3;
+}
+int probeEnd(const ProbePlanEntry& entry) {return number(field(entry.json,R"("end")"));}
+bool holdoutAt(const ProbePlanEntry& entry,int pos) {
+  auto start=number(field(entry.json,R"("start")"));
+  return start>=0 && pos>=start && pos<probeEnd(entry) && field(entry.json,R"("holdout")")=="true";
+}
+double EngineV3::medianLatency() const {return medianBin(lat_,190);}
+void EngineV3::advanceClock(std::int64_t tsMs,int day) {
+  health_.maxObservedDay=std::max(health_.maxObservedDay,day);
+  health_.maxObservedTsMs=std::max(health_.maxObservedTsMs,tsMs);
+}
+}

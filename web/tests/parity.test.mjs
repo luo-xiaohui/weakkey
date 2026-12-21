@@ -1824,3 +1824,246 @@ console.log('  [PASS] S1.6 IDB atomic import, duplicate classification and bank 
 
 console.log('Including S1: ' + passed + ' passed, ' + failed + ' failed.');
 if (failed) process.exit(1);
+
+import {EngineV3,computeImpactV3} from '../src/core/metrics_engine.js';
+import {reduceFocus,selectFocusV3} from '../src/core/adaptive_engine.js';
+import {generateV3,prepareText} from '../src/core/session_gen.js';
+import {physicalLeaf} from '../src/core/keyboard_layout.js';
+
+test('S2.1 paired uniform null and injected delay',()=>{
+  const rng=makeSeededRng(20261221),groups=[];
+  for(const a of alphabet) for(const b of alphabet) groups.push([a+b,20,0]);
+  const s=pairRound('uniform',groups);
+  let fp=0,detected=0;
+  for(let i=0;i<100;i++) {
+    for(const e of s.events) e.lat=100+Math.floor(201*rng());
+    const model=computeImpactV3([s]);
+    if(selectFocusV3(model).length||selectFocusV3(model,'bigram').length) fp++;
+    for(const e of s.events) if(s.text.slice(e.p-1,e.p+1)==='th') e.lat+=100;
+    detected+=selectFocusV3(computeImpactV3([s]),'bigram').includes('th');
+  }
+  console.log('S2 uniform', {fp,detected});
+  assert.ok(fp<=5 && detected>=95);
+});
+
+test('S2.2 paired 12x40 lognormal and 25% errors',()=>{
+  let fp=0,er=0,b=0,errorOnly=0;
+  for(let seed=1;seed<=100;seed++) {
+    const {history,m}=probeTrial(seed,false);
+    const model=computeImpactV3(history);
+    if(selectFocusV3(model).length||selectFocusV3(model,'bigram').length) fp++;
+    const slow=mode=>computeImpactV3(probeTrial(seed,true,mode).history);
+    er+=selectFocusV3(slow('bigram'),'bigram').includes('er');
+    b+=selectFocusV3(slow('letter')).includes('b');
+    const key=['xy','vy','gy','zi','zo','xi','ky','ez','xt'].find(k=>!m.bigrams[k] && wordsForBigram(k).length);
+    const s=pairRound('injected',[[key,30,0]]);
+    const rng=makeSeededRng(seed+1000);
+    s.events=s.events.flatMap((e,i)=>{
+      e.lat=logNormal(rng);
+      return i<7+seed%2?[{...e,k:'q',ok:0,lat:null},{...e,ft:0,lat:640}]:[e];
+    });
+    errorOnly+=selectFocusV3(computeImpactV3([...history,s]),'bigram').includes(key);
+  }
+  console.log('S2 lognormal',{fp,er,b,errorOnly});
+  assert.ok(fp<=5 && er>=80 && b>=65 && errorOnly>=95);
+});
+
+test('S2.3 400 x 250 incremental latency P95',()=>{
+  const rng=makeSeededRng(42);
+  const round=()=>{
+    const text=Array.from({length:250},()=>alphabet[Math.floor(rng()*alphabet.length)]).join('');
+    return {text,events:Array.from(text,(t,p)=>({t,p,k:t,ft:1,ok:1,lat:100+Math.floor(201*rng())}))};
+  };
+  const cache=new EngineV3();
+  for(let i=0;i<400;i++) cache.append(round());
+  assert.equal(cache.impact().health.keystrokes,100000);
+  const hot=[],append=[];
+  for(let i=0;i<100;i++) {
+    const s=round();
+    let t=performance.now();
+    cache.impact(true);
+    hot.push(performance.now()-t);
+    t=performance.now();
+    cache.append(s);
+    cache.impact();
+    append.push(performance.now()-t);
+  }
+  const p95=a=>a.sort((a,b)=>a-b)[94];
+  console.log('S2 P95 ms',{hot:p95(hot),append:p95(append)});
+  assert.ok(p95(hot)<=5 && p95(append)<=20);
+});
+if(failed) process.exit(1);
+import {sha256Hex as digestV3} from '../src/core/wordlist_codec.js';
+import {doubleToBitsHex as bitsV3} from '../src/core/deterministic_math.js';
+
+function goldenEngine() {
+  const fixture={},keys='abcdefghijklmnopqrstuvwxyz;';
+  for(const layout of LAYOUT_IDS) {
+    let leaves='';
+    for(const a of keys) for(const b of keys) leaves+=physicalLeaf(a,b,layout).toString(16);
+    fixture[layout]=leaves;
+  }
+  for(const schemeId of ['none','quanpin','xiaohe','ziranma','microsoft','sogou','abc']) {
+    const scope={track:schemeId==='none'?'en':schemeId==='quanpin'?'zh-quanpin':'zh-shuangpin',schemeId};
+    const g=generateV3({scope,count:10,focus:[';']});
+    const engine=new EngineV3(scope);
+    const events=Array.from(g.text,(t,p)=>({p,t,k:t,ok:1,ft:1,lat:130+17*(p%10)}));
+    engine.append({...g,events});
+    const {units}=engine.impact();
+    const snapshot=Object.keys(units).sort().map(id=>{
+      const u=units[id];
+      return id+[u.baseline,u.predicted,u.latencyDeltaMs,u.errorCostMs,u.excessLowMs,
+        u.effectiveN,u.attempts,u.errors].map(bitsV3).join('')+u.tier;
+    }).join('');
+    fixture[schemeId]=g.text;
+    fixture[schemeId+'Digest']=digestV3(snapshot);
+  }
+  return fixture;
+}
+test('S2.4 all layouts and schemes, bit-exact VM statistics',()=>{
+  const expected=JSON.parse(fs.readFileSync(path.join(ROOT,'tests/fixtures/golden_v3_engine.json'),'utf8'));
+  assert.deepEqual(goldenEngine(),expected);
+});
+
+import {parseWordlistPreview as parseBankV3} from '../src/core/wordlist_codec.js';
+test('S2.5 soft retry, capped evidence, clock watermark, review and relapse',()=>{
+  const start={currentDay:5,regularSeq:1,attempts:6,speedPassed:true,ready:true};
+  const verify={...start,holdout:['a','a','b','b','c','c']};
+  let s=reduceFocus(null,start);
+  assert.equal(s.phase,'PendingVerify');
+  for(let i=0;i<26;i++) s=reduceFocus(s,{...verify,attempts:0,regularSeq:i});
+  assert.equal(s.phase,'PendingVerify');
+  assert.equal(reduceFocus(s,{...verify,regularSeq:3}).phase,'PendingVerify');
+  const delayed={...verify,regularSeq:4};
+  const retry=reduceFocus(s,{...delayed,errors:1,isolatedError:true});
+  assert.equal(retry.errors,1);
+  assert.equal(retry.slipRetries,1);
+  assert.equal(reduceFocus(retry,{...delayed,errors:1,isolatedError:true}).phase,'Active');
+  assert.equal(reduceFocus(s,{...delayed,holdout:Array(6).fill('a')}).phase,'PendingVerify');
+  const small=reduceFocus(s,{...delayed,availableWords:2,holdout:['a','a','b','b']});
+  assert.ok(small.flags.limitedCoverage && small.phase==='Done');
+  s=reduceFocus(retry,delayed);
+  for(const interval of [1,3,7,21]) {
+    assert.equal(s.phase,'Done');
+    assert.equal(s.dueDay,s.maxObservedDay+interval);
+    s=reduceFocus(s,{currentDay:s.dueDay,tsMs:5000});
+    s=reduceFocus(s,{currentDay:1,tsMs:1});
+    assert.equal(s.phase,'ReviewDue');
+    assert.equal(s.maxObservedTsMs,5000);
+    assert.equal(reduceFocus(s,{...verify,speedPassed:false}).phase,'Relapsed');
+    s=reduceFocus(s,verify);
+  }
+});
+test('S2.6 scope, drill exclusion and exact prior cutoff',()=>{
+  const source=new EngineV3(),scope={track:'zh-quanpin',schemeId:'quanpin'};
+  const s=pairRound('source',[['th',60,380]]);
+  source.append(s);
+  const target=new EngineV3(scope,source),control=new EngineV3(scope);
+  assert.equal(target.append(s),false);
+  assert.equal(target.append({...s,...scope,source:'sandbox',bankHash:'bank'}),false);
+  assert.equal(target.append({...s,...scope,mode:'custom'}),false);
+  const row={...pairRound('local',[['th',1,160]]),...scope};
+  target.append(row);
+  control.append(row);
+  assert.ok(target.impact().units.th.baseline>control.impact().units.th.baseline);
+  for(let i=1;i<40;i++) {target.append(row);control.append(row);}
+  assert.deepEqual(target.impact(),control.impact());
+  const drill=new EngineV3();
+  drill.append({...s,drill:true});
+  const clean=new EngineV3(scope,drill);
+  clean.append(row);
+  const same=new EngineV3(scope);
+  same.append(row);
+  assert.deepEqual(clean.impact(),same.impact());
+});
+test('S2.7 phonetic suppression, semicolon drill and prepared session',()=>{
+  const q={track:'zh-quanpin',schemeId:'quanpin'};
+  const s={...q,text:'zhi',events:[{p:1,t:'h',k:'i',ft:1,ok:0},{p:2,t:'i',k:'i',ft:1,ok:1,lat:850}]};
+  const engine=new EngineV3(q);
+  engine.append(s);
+  const m=engine.impact();
+  assert.equal(m.phonetic.counts.flat_retroflex,1);
+  assert.equal(m.units.hi.errors,0);
+  assert.equal(engine.read('hi')[0],0);
+  assert.equal(Object.keys(m.units).filter(k=>k.startsWith('dim:')).length,58);
+  const scope={track:'zh-shuangpin',schemeId:'microsoft'};
+  const bank=parseBankV3('零\n中国\n今天',{sandbox:true}).wordBankRecord;
+  const g=generateV3({scope,bank,drillWords:['l;'],count:8});
+  let time=0;
+  const typing=new TypingEngine(()=>time);
+  typing.startNewSession(g);
+  for(const c of g.targetKeys) {
+    time+=160;
+    assert.ok(typing.handlePrintableKey(c).correct);
+  }
+  const result=computeImpactV3([typing.record],{...scope,partitionId:bank.hash});
+  assert.ok(result.units[';'].attempts>7);
+  assert.ok(result.units['in_syllable:l;']);
+  assert.equal(result.mastery.levels['final:;:ing'],3);
+  assert.equal(g.targetKeys,g.text);
+  assert.equal(g.keyToUnit.length,g.text.length);
+  assert.equal(g.displayText.split(' ').length,8);
+  const regular=generateV3({scope,focus:[';']});
+  assert.deepEqual(regular.probePlan.map(v=>v.part).join(''),'p'.repeat(8)+'e'.repeat(4)+'t'.repeat(28));
+  assert.ok(regular.text.split(' ').slice(12).every(w=>w.includes(';')));
+  assert.equal(regular.text.split(' ').slice(0,8).join(' '),
+    generateV3({scope,focus:['q']}).text.split(' ').slice(0,8).join(' '));
+});
+import {TrainingEngineV3} from '../src/core/adaptive_engine.js';
+import {nextSessionV3} from '../src/core/session_gen.js';
+test('S2.8 live holdout sampling and delayed graduation across six rounds',()=>{
+  const engine=new TrainingEngineV3();
+  for(let seed=0;seed<6;seed++) {
+    const round=nextSessionV3(engine,{seed,focus:seed?undefined:['a']});
+    const events=Array.from(round.text,(t,p)=>({p,t,k:t,ok:1,ft:1,lat:160}));
+    assert.ok(engine.append({...round,events}));
+    assert.equal(engine.states.a.phase,seed<5?'PendingVerify':'Done');
+  }
+  engine.advanceClock(86400000,1);
+  engine.advanceClock(0,0);
+  assert.equal(engine.states.a.phase,'ReviewDue');
+});
+test('S2.9 missing nasal g, positive-only clean latency, first-position swap',()=>{
+  const q={track:'zh-quanpin',schemeId:'quanpin'};
+  const engine=new EngineV3(q);
+  engine.append({...q,text:'yingwen',units:[{start:0,length:4,word:0,syllable:'ying'},
+    {start:4,length:3,word:0,syllable:'wen'}],events:[
+    {p:3,t:'g',k:'w',ft:1,ok:0},{p:3,t:'g',k:'g',ft:0,ok:1,lat:550},
+    {p:4,t:'w',k:'w',ft:1,ok:1,lat:700},{p:5,t:'e',k:'e',ft:1,ok:1,lat:0},
+    {p:6,t:'n',k:'n',ft:1,ok:1,lat:-7}]});
+  const m=engine.impact();
+  assert.equal(m.phonetic.counts.front_back_nasal,1);
+  assert.equal(m.units.gw.errors,0);
+  assert.equal(engine.read('global')[0],0);
+  assert.ok(engine.read('global')[4]>3);
+  const swap=computeImpactV3([{text:'th',events:[{p:0,t:'t',k:'h',ft:1,ok:0}]}]);
+  assert.equal(swap.units.th.errors,1);
+  assert.equal(swap.units.th.attempts,1);
+});
+test('S2.10 exact transfer expiry at 800 keys and no cross-layout migration',()=>{
+  const scope={track:'zh-quanpin',schemeId:'quanpin'};
+  const source=new EngineV3();
+  source.append(pairRound('a',[['th',30,420]]));
+  const local=new EngineV3(scope,source),control=new EngineV3(scope);
+  const row={...pairRound('b',[['th',1,160]]),...scope};
+  const other=new EngineV3({...scope,layout:'dvorak'},source);
+  assert.deepEqual(other.transfer,[]);
+  local.append(row);control.append(row);
+  assert.ok(local.impact().units.th.baseline>control.impact().units.th.baseline);
+  const rest={...pairRound('c',[['aa',799,160]]),...scope};
+  local.append(rest);control.append(rest);
+  assert.deepEqual(local.impact(),control.impact());
+});
+test('S2.11 two-word bank verifies on e probes only',()=>{
+  const bank=parseBankV3('apple\nbanana').wordBankRecord;
+  const engine=new TrainingEngineV3();
+  for(let seed=0;seed<16 && engine.states.a?.phase!=='Done';seed++) {
+    const round=nextSessionV3(engine,{seed,bank,focus:seed?undefined:['a']});
+    assert.ok(round.probePlan.every(p=>!p.holdout||p.part==='e'));
+    engine.append({...round,events:Array.from(round.text,(t,p)=>({p,t,k:t,ok:1,ft:1,lat:160}))});
+  }
+  assert.equal(engine.states.a.phase,'Done');
+  assert.equal(engine.states.a.flags.limitedCoverage,true);
+});
+console.log('Including S2: '+passed+' passed, '+failed+' failed.');
+if(failed) process.exit(1);

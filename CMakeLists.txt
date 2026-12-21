@@ -82,6 +82,7 @@ if(WEAKKEY_BUILD_UI)
     src/ui/records_table_model.cpp
     src/ui/widgets/typing_canvas.cpp
     src/ui/widgets/keyboard_heatmap.cpp
+    src/ui/widgets/deck_picker_popover.cpp
     src/ui/widgets/scatter_plot.cpp
     src/ui/widgets/trend_chart.cpp
     src/ui/widgets/mini_sparkline.cpp
@@ -93,6 +94,8 @@ if(WEAKKEY_BUILD_UI)
     src/ui/dialogs/data_dialog.cpp
     src/ui/dialogs/about_dialog.cpp
     src/ui/dialogs/custom_text_dialog.cpp
+    src/ui/dialogs/lexicon_manager_dialog.cpp
+    src/ui/dialogs/lexicon_import_dialog.cpp
   )
   target_include_directories(weakkey_widgets PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(weakkey_widgets PUBLIC weakkey_storage Qt6::Widgets)

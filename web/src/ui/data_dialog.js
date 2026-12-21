@@ -1,8 +1,10 @@
 import {
+  encodeV2CompatBackup,
   exportBackupJson,
   exportKeystrokesCsv,
   exportSummaryJson,
   parseBackupJson,
+  previewV2CompatExport,
 } from '../storage/backup_codec.js';
 import { t } from '../i18n/index.js';
 
@@ -50,12 +52,14 @@ export class DataDialog {
     this.onClearAll = onClearAll;
     this.isDemoMode = isDemoMode;
     this.clearArmed = false;
+    this.v2PreviewOpen = false;
     this.reportText = '';
     this.reportError = false;
   }
 
   open() {
     this.clearArmed = false;
+    this.v2PreviewOpen = false;
     this.reportText = '';
     this.reportError = false;
     this._render();
@@ -167,6 +171,73 @@ export class DataDialog {
     backupRow.appendChild(btnBackup);
     this.el.appendChild(backupRow);
 
+    // Secondary v2 compatible export entry + inline preflight confirmation bar
+    const v2Wrap = document.createElement('div');
+    v2Wrap.className = 'v2-compat-wrap';
+
+    const btnV2 = document.createElement('button');
+    btnV2.type = 'button';
+    btnV2.className = 'btn btn-sm v2-compat-trigger';
+    btnV2.textContent = t('data.v2_compat_btn');
+    btnV2.disabled = !sessions.length;
+    btnV2.addEventListener('click', () => {
+      this.v2PreviewOpen = !this.v2PreviewOpen;
+      this._render();
+    });
+    v2Wrap.appendChild(btnV2);
+
+    if (this.v2PreviewOpen && sessions.length) {
+      const preview = previewV2CompatExport(sessions, this.getAppVersion());
+      const bar = document.createElement('div');
+      bar.className = 'v2-compat-preview';
+
+      const summary = document.createElement('div');
+      summary.textContent = preview.included > 0
+        ? t('data.v2_compat_preview', {
+            inc: preview.included,
+            exc: preview.excluded,
+            zh: preview.excludedZh,
+            custom: preview.excludedCustom,
+            sandbox: preview.excludedSandbox,
+            other: preview.excludedOther,
+          })
+        : t('data.v2_compat_none');
+      bar.appendChild(summary);
+
+      const actRow = document.createElement('div');
+      actRow.className = 'row2';
+
+      const btnConfirm = document.createElement('button');
+      btnConfirm.type = 'button';
+      btnConfirm.className = 'btn btn-sm primary';
+      btnConfirm.textContent = t('data.v2_compat_confirm');
+      btnConfirm.disabled = preview.included === 0;
+      btnConfirm.addEventListener('click', () => {
+        const res = encodeV2CompatBackup(sessions, this.getAppVersion());
+        const dateStr = new Date().toISOString().slice(0, 10);
+        triggerDownload(`weakkey-backup-v2compat-${dateStr}.json`, res.payload, 'application/json');
+        this.v2PreviewOpen = false;
+        this.reportError = false;
+        this.reportText = t('data.v2_compat_done');
+        this._render();
+      });
+
+      const btnCancel = document.createElement('button');
+      btnCancel.type = 'button';
+      btnCancel.className = 'btn btn-sm';
+      btnCancel.textContent = t('data.v2_compat_cancel');
+      btnCancel.addEventListener('click', () => {
+        this.v2PreviewOpen = false;
+        this._render();
+      });
+
+      actRow.appendChild(btnConfirm);
+      actRow.appendChild(btnCancel);
+      bar.appendChild(actRow);
+      v2Wrap.appendChild(bar);
+    }
+    this.el.appendChild(v2Wrap);
+
     // Drag & drop import zone
     const fileInput = document.createElement('input');
     fileInput.type = 'file';
@@ -216,7 +287,8 @@ export class DataDialog {
     btnCsv.textContent = t('data.export_csv');
     btnCsv.disabled = !sessions.length;
     btnCsv.addEventListener('click', () => {
-      const csv = exportKeystrokesCsv(sessions);
+      const rawCsv = exportKeystrokesCsv(sessions);
+      const csv = rawCsv.startsWith('\uFEFF') ? rawCsv : '\uFEFF' + rawCsv;
       const dateStr = new Date().toISOString().slice(0, 10);
       triggerDownload(`weakkey-keystrokes-${dateStr}.csv`, csv, 'text/csv;charset=utf-8');
     });

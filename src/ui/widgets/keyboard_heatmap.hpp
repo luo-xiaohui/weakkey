@@ -1,16 +1,34 @@
 #pragma once
 
+#include "core/canonical_v3.hpp"
 #include "core/keyboard_layout.hpp"
 #include "core/types.hpp"
 
+#include <QString>
 #include <QWidget>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 class QTimer;
 
 namespace weakkey::ui {
+
+struct ShuangpinKeyOverlay {
+  char key = '\0';               // 'a'..'z' or ';'
+  QString initialTag;            // Zone B top-right capsule ("zh" / "ch" / "sh")
+  std::vector<QString> finals;   // Zone C middle-bottom finals (1 or 2 lines)
+};
+
+enum class ShuangpinFadeLevel : std::uint8_t {
+  L0_Always = 0,     // 0s immediate
+  L1_Delay400 = 1,   // 0.4s delay
+  L2_Delay800 = 2,   // 0.8s delay
+  L3_Hidden = 3      // hidden until hover or Alt
+};
 
 class KeyboardHeatmapWidget : public QWidget {
   Q_OBJECT
@@ -30,6 +48,16 @@ class KeyboardHeatmapWidget : public QWidget {
   // Dim: keys fade to a low-contrast outline so the board stays available without pulling focus.
   void setDimmed(bool dimmed);
 
+  // v3.0 Shuangpin 3-zone micro-grid keycap API (including 27th key ';' for Microsoft/Sogou).
+  // Passing SchemeId::None or SchemeId::Quanpin restores the English/Quanpin single-letter baseline.
+  void setShuangpinMode(weakkey::v3::SchemeId scheme,
+                        const std::vector<ShuangpinKeyOverlay>& overlays = {});
+  weakkey::v3::SchemeId shuangpinScheme() const { return shuangpinScheme_; }
+  void setShuangpinFadeLevel(ShuangpinFadeLevel level);
+  ShuangpinFadeLevel shuangpinFadeLevel() const { return fadeLevel_; }
+  void notifyShuangpinKeyActivity();
+  void setAltRevealActive(bool active);
+
   QSize sizeHint() const override;
   QSize minimumSizeHint() const override;
 
@@ -47,6 +75,8 @@ class KeyboardHeatmapWidget : public QWidget {
   };
 
   void rebuildKeyGeometry();
+  void populateDefaultShuangpinOverlays(weakkey::v3::SchemeId scheme);
+  void restartFadeDelayTimer();
   QColor heatColorForKey(char key) const;
   QString tooltipForKey(char key) const;
 
@@ -59,6 +89,14 @@ class KeyboardHeatmapWidget : public QWidget {
   core::Mode mode_ = core::Mode::Letter;
   core::KeyboardLayoutId layout_ = core::KeyboardLayoutId::QwertyUs;
   bool dimmed_ = false;
+
+  // Shuangpin 3-zone overlay & 4-level progressive fade state
+  weakkey::v3::SchemeId shuangpinScheme_ = weakkey::v3::SchemeId::None;
+  std::unordered_map<char, ShuangpinKeyOverlay> shuangpinOverlays_;
+  ShuangpinFadeLevel fadeLevel_ = ShuangpinFadeLevel::L0_Always;
+  bool fadeRevealed_ = true;
+  bool altReveal_ = false;
+  QTimer* fadeDelayTimer_ = nullptr;
 
   char32_t flashChar_ = 0;
   bool flashOk_ = true;

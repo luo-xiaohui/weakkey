@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/types.hpp"
+#include "core/key_domain.hpp"
 
 #include <array>
 #include <cstdint>
@@ -75,8 +76,8 @@ class HistoryCache {
   struct Features {
     bool adaptive = false;
     std::size_t eventCount = 0;
-    // The first 26 slots are target letters, the rest are directed pairs.
-    std::array<int, 26 + 26 * 26> fresh{};
+    static constexpr auto domain = v3::KeyDomain::shuangpin27();
+    std::array<int, domain.size() + domain.pairCount()> fresh{};
     std::vector<Observation> observations;
     std::vector<double> recovery;
   };
@@ -112,3 +113,35 @@ class MetricsEngine {
 };
 
 } // namespace weakkey::core
+
+namespace weakkey::core {
+struct RawMoment {
+  double latW=0, latW2=0, logSum=0, logSqSum=0, attempts=0, attemptW2=0, errors=0;
+  std::int64_t lastK=0, freshCount=0;
+};
+static_assert(sizeof(RawMoment)==72);
+int availableWords(const ProbePlanEntry&);
+int probeEnd(const ProbePlanEntry&);
+bool holdoutAt(const ProbePlanEntry&,int pos);
+class EngineV3 {
+ public:
+  explicit EngineV3(ScopeKey scope={}, const EngineV3* source=nullptr);
+  bool append(const SessionRecord&);
+  ImpactV3 impact() const;
+  const ScopeHealthVM& health() const {return health_;}
+  double medianLatency() const;
+  void advanceClock(std::int64_t tsMs,int day);
+  RawMoment read(const std::string& id) const;
+  const ScopeKey& scope() const {return scope_;}
+ private:
+  void add(const std::string& id,double y,bool error);
+  ScopeKey scope_;
+  ScopeHealthVM health_;
+  std::array<unsigned,2001> lat_{};
+  std::array<unsigned,3001> recovery_{};
+  std::unordered_map<std::string,RawMoment> raw_;
+  PhoneticConfusionSummaryVM phonetic_;
+  std::array<double,4> transfer_{};
+};
+ImpactV3 computeImpactV3(std::span<const SessionRecord>,ScopeKey scope={},const EngineV3* source=nullptr);
+}

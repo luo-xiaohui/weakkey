@@ -217,3 +217,16 @@ const std::vector<std::vector<KeyCapSpec>>& KeyboardLayout::ansiRows(KeyboardPla
 }
 
 } // namespace weakkey::core
+
+namespace weakkey::core {
+int physicalLeaf(char a, char b, KeyboardLayoutId layout) {
+  auto x = KeyboardLayout::position(static_cast<unsigned char>(a), layout);
+  auto y = KeyboardLayout::position(static_cast<unsigned char>(b), layout);
+  if (!x || !y || !x->finger || !y->finger) return -1;
+  if (a == b) return 0;
+  int d = std::min(2, std::abs(x->row - y->row));
+  if (x->hand != y->hand) return 10 + d;
+  if (x->finger == y->finger) return 1 + d;
+  return 4 + 2*d + ((*x->finger < *y->finger) != (*x->hand == Hand::Left));
+}
+}

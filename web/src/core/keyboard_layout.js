@@ -284,3 +284,15 @@ export function buildAnsiRows(layoutId = 'qwerty', platform = 'mac') {
 
   return [row0, row1, row2, row3, row4];
 }
+
+export function physicalLeaf(a, b, layout = 'qwerty') {
+  const x = fingerInfoOf(a, layout), y = fingerInfoOf(b, layout);
+  if (!x || !y || x.hand === 'thumb' || y.hand === 'thumb') return -1;
+  if (a === b) return 0;
+  const rows = getLayoutSpec(layout).visualRows;
+  const d = Math.min(2, Math.abs(rows.findIndex(r => r.includes(a)) - rows.findIndex(r => r.includes(b))));
+  if (x.hand !== y.hand) return 10 + d;
+  if (x.finger === y.finger) return 1 + d;
+  return 4 + 2*d + Number((FINGER_IDS.indexOf(x.finger) < FINGER_IDS.indexOf(y.finger)) !== (x.hand === 'left'));
+}
+export const leafCategory = leaf => leaf === 0 ? 0 : leaf < 4 ? 1 : leaf < 10 ? 2 : 3;

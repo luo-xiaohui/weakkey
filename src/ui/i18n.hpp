@@ -12,6 +12,8 @@
 // Widgets connect to I18n::languageChanged and re-run their retranslateUi()/update(); nothing is
 // rebuilt, so typing progress, timers and replay positions survive a language switch.
 
+#include "core/canonical_v3.hpp"
+
 #include <QObject>
 #include <QString>
 
@@ -73,5 +75,13 @@ QString wordsText(long long n);                 // "1 word" / "40 words" / "40 è
 QString charsText(long long n);                 // "1 character" / "N characters" / "N å­—"
 // Locale-aware thousands separator ("10,000").
 QString groupedNumber(long long n);
+
+// v3.0 canonical enum labels (backed by spec/i18n-glossary.json).
+QString trackLabel(v3::Track track);
+QString schemeLabel(v3::SchemeId scheme);
+QString freqModeLabel(v3::FreqMode mode);
+QString lexiconKindLabel(v3::LexiconKind kind);
+QString rubyLayoutLabel(v3::RubyLayout layout);
+QString hintModeLabel(v3::HintMode mode);
 
 } // namespace weakkey::ui

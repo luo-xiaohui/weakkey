@@ -1987,3 +1987,45 @@ main.practice-wrap {
     flex-wrap: wrap;
   }
 }
+
+/* v3.0 6-State Focus Capsules */
+.focus-chip.pending_verify, .detail-badge.pending_verify, .ov-status-pill.pending_verify { background: var(--verify-soft); color: var(--verify-text); border-color: color-mix(in srgb, var(--verify) 35%, transparent); }
+.focus-chip.done { background: var(--ok-soft); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+.focus-chip.review_due, .detail-badge.review_due, .ov-status-pill.review_due { background: var(--review-soft); color: var(--review-text); border-color: color-mix(in srgb, var(--review-text) 30%, transparent); }
+.focus-chip.relapsed, .detail-badge.relapsed, .ov-status-pill.relapsed { background: var(--err-soft); color: var(--err); border-color: color-mix(in srgb, var(--err) 35%, transparent); }
+.focus-chip.rest, .ov-status-pill.rest { background: var(--rest-soft); color: var(--rest-text); border-color: transparent; }
+.sandbox-pill { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--sandbox-bg); color: var(--sandbox-text); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+
+/* v3.0 Chinese Ruby 3-Line Canvas */
+.text.ruby { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Helvetica Neue", sans-serif; font-size: var(--ruby-hanzi-font, 24px); line-height: var(--ruby-line-h, 72px); height: var(--ruby-canvas-h, 272px); padding-top: 10px; padding-bottom: 36px; letter-spacing: 0; }
+@media (max-height: 610px) { .text.ruby { height: 260px; padding-top: 6px; padding-bottom: 28px; } }
+.rb-word { display: inline-flex; align-items: flex-start; gap: 3px; margin-right: var(--ruby-word-gap, 14px); white-space: nowrap; vertical-align: top; }
+.rb-word.next-word .rb-hz { text-shadow: 0.02em 0 currentColor, -0.02em 0 currentColor; }
+.rb-char { display: inline-flex; flex-direction: column; align-items: center; justify-content: flex-start; min-width: 26px; height: var(--ruby-line-h, 72px); padding-bottom: var(--ruby-wrong-corridor, 14px); position: relative; }
+.rb-py { order: 0; display: inline-flex; align-items: center; justify-content: center; height: 19px; margin-bottom: var(--ruby-inner-gap, 4px); font: 500 var(--ruby-pinyin-font, 15px)/19px "SF Mono", ui-monospace, Menlo, Consolas, monospace; color: var(--ruby-pinyin-muted); transition: opacity 90ms ease-out; will-change: opacity; }
+.rb-hz { order: 1; display: inline-flex; align-items: center; justify-content: center; height: 29px; font-size: var(--ruby-hanzi-font, 24px); line-height: 29px; color: var(--text); }
+.text.ruby[data-ruby-layout="hanzi_top"] .rb-py { order: 1; margin-bottom: 0; margin-top: var(--ruby-inner-gap, 4px); }
+.text.ruby[data-ruby-layout="hanzi_top"] .rb-hz { order: 0; }
+.rb-char.done .rb-hz { color: var(--typing-done); }
+.rb-char.err .rb-hz { color: var(--err); }
+.rb-char[data-py-vis="show"] .rb-py { opacity: 1; transition-duration: 90ms; }
+.rb-char[data-py-vis="fade"] .rb-py { opacity: 0.35; transition-duration: 180ms; }
+.rb-char[data-py-vis="hide"] .rb-py { opacity: 0; transition-duration: 180ms; }
+.rb-char[data-py-vis="err"] .rb-py { opacity: 1; color: var(--err); transition-duration: 90ms; }
+.text.ruby .rb-py .ch { display: inline-block; line-height: 19px; }
+.text.ruby .ch.cur.wrong::before { top: calc(100% + 1px); bottom: auto; font-size: 11px; line-height: 12px; }
+
+/* v3.0 Shuangpin 3-Zone Micro-Grid Keycaps */
+.kbd.sp-mode .key { height: var(--key-shuangpin-h, 48px); }
+@media (max-height: 700px) { .kbd.sp-mode .key { height: 40px; } }
+.key.sp-key { display: block; padding: 0; overflow: hidden; }
+.key-tl { position: absolute; top: 3px; left: 5px; font-size: 11px; font-weight: 700; line-height: 1; color: var(--key-ink); pointer-events: none; }
+.key-tr { position: absolute; top: 3px; right: 4px; font-size: 9.5px; font-weight: 600; line-height: 1; padding: 1px 3.5px; border-radius: 3px; background: var(--accent-soft); color: var(--accent-text); transition: opacity 120ms ease-out; pointer-events: none; }
+.key-fin { position: absolute; left: 2px; right: 2px; top: 18px; bottom: 9px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 10px; line-height: 10px; color: var(--text2); transition: opacity 120ms ease-out; pointer-events: none; }
+.key-fin.two-line { font-size: 9px; line-height: 9.5px; }
+.key.sp-hint-hidden .key-tr, .key.sp-hint-hidden .key-fin { opacity: 0; }
+.key.sp-key:hover .key-tr, .key.sp-key:hover .key-fin, .kbd.sp-peek .key.sp-key .key-tr, .kbd.sp-peek .key.sp-key .key-fin { opacity: 1 !important; }
+.key.heat-invert, .key.heat-invert .key-tl, .key.heat-invert .key-fin { color: var(--key-heat-contrast-ink); }
+.key.heat-invert .key-tr { background: var(--key-heat-badge-bg); color: var(--key-heat-contrast-ink); }
+.key.next .key-tl, .key.next .key-fin { color: var(--accent-ink); }
+.key.next .key-tr { background: rgba(255, 255, 255, 0.24); color: var(--accent-ink); }

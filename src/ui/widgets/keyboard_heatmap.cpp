@@ -1,11 +1,13 @@
 #include "ui/widgets/keyboard_heatmap.hpp"
 
+#include "core/pinyin_tables.hpp"
 #include "ui/display_formatter.hpp"
 #include "ui/generated_tokens.hpp"
 #include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
 
 #include <QFontMetricsF>
+#include <QGuiApplication>
 #include <QLinearGradient>
 #include <QMouseEvent>
 #include <QPainter>
@@ -23,9 +25,10 @@ namespace weakkey::ui {
 namespace {
 
 constexpr int kFlashFrames = 11;  // ≈180 ms key-press flash
-constexpr double kMaxKeyH = 48.0;
+constexpr double kMaxKeyH = static_cast<double>(tokens::kKeyShuangpinH);  // 48.0
 constexpr double kLegendH = 26.0;
 constexpr double kMaxBoardW = static_cast<double>(tokens::kPracticeMaxWidth);
+constexpr double kHighHeatContrastThreshold = 0.52;
 
 QColor mix(const QColor& a, const QColor& b, double t) {
   t = std::clamp(t, 0.0, 1.0);
@@ -81,10 +84,54 @@ HeatBounds computeHeatBounds(const std::map<char, core::RawKeyStat>& agg,
   return b;
 }
 
+double heatIntensity(char key, core::HeatmapMode mode, bool useSession,
+                     const std::map<char, core::RawKeyStat>& agg,
+                     const std::map<char, core::RawKeyStat>& session, const HeatBounds& b) {
+  if (useSession) {
+    auto it = session.find(key);
+    if (it == session.end() || it->second.n <= 0 || (it->second.n < 2 && it->second.err < 1)) {
+      return 0.0;
+    }
+    return b.sessionErrHi > 0.0 ? std::clamp(it->second.errRate() / b.sessionErrHi, 0.0, 1.0) : 0.0;
+  }
+
+  switch (mode) {
+    case core::HeatmapMode::Off:
+      return 0.0;
+    case core::HeatmapMode::Latency: {
+      auto it = agg.find(key);
+      if (it == agg.end()) {
+        return 0.0;
+      }
+      const auto lat = latencyOf(it->second);
+      if (!lat || !(b.latHi > b.latLo)) {
+        return 0.0;
+      }
+      return std::clamp((*lat - b.latLo) / (b.latHi - b.latLo), 0.0, 1.0);
+    }
+    case core::HeatmapMode::ErrorRate: {
+      auto it = agg.find(key);
+      if (it == agg.end() || it->second.n < 5 || !(b.errHi > 0.0)) {
+        return 0.0;
+      }
+      return std::clamp(it->second.errRate() / b.errHi, 0.0, 1.0);
+    }
+  }
+  return 0.0;
+}
+
+QColor heatColorFromIntensity(double v, const ThemePalette& pal) {
+  // Heat tint = mix(heat, key background, 65% · v), v normalised to [lo, hi]
+  // (lo = 0 for error rate, min latency for latency).
+  return v > 0.0 ? mix(pal.keyBg, pal.heat, 0.65 * std::clamp(v, 0.0, 1.0)) : pal.keyBg;
+}
+
 QColor heatColor(char key, core::HeatmapMode mode, bool useSession,
                  const std::map<char, core::RawKeyStat>& agg,
                  const std::map<char, core::RawKeyStat>& session, const HeatBounds& b,
-                 const ThemePalette& pal);
+                 const ThemePalette& pal) {
+  return heatColorFromIntensity(heatIntensity(key, mode, useSession, agg, session, b), pal);
+}
 
 // Caption for a non-printable key cap; platform legends come directly from KeyboardLayout::ansiRows().
 QString platformKeyLabel(const std::string& raw) {
@@ -93,6 +140,57 @@ QString platformKeyLabel(const std::string& raw) {
 
 QString keyDisplayName(char k) {
   return fmt::visibleChar(static_cast<unsigned char>(k));
+}
+
+QFont fittedFont(double targetPx, double minPx, QFont::Weight weight, const QString& text, double maxW) {
+  QFont f;
+  f.setWeight(weight);
+  double px = std::max(minPx, targetPx);
+  f.setPixelSize(static_cast<int>(std::lround(px)));
+  if (maxW > 4.0) {
+    while (px > minPx && QFontMetricsF(f).horizontalAdvance(text) > maxW) {
+      px -= 0.5;
+      f.setPixelSize(static_cast<int>(std::floor(px)));
+      if (f.pixelSize() <= static_cast<int>(std::ceil(minPx))) break;
+    }
+  }
+  return f;
+}
+
+// Collapse redundant "ue"+"ve" pairs to "üe" and pack up to 2 crisp display lines for crowded keys.
+std::vector<QString> compactFinalLines(const std::vector<QString>& rawFinals) {
+  std::vector<QString> cleaned;
+  bool hasUe = false;
+  bool hasVe = false;
+  for (const auto& f : rawFinals) {
+    if (f == QStringLiteral("ue")) hasUe = true;
+    if (f == QStringLiteral("ve")) hasVe = true;
+  }
+  bool emittedUeVe = false;
+  for (const auto& f : rawFinals) {
+    if (hasUe && hasVe && (f == QStringLiteral("ue") || f == QStringLiteral("ve"))) {
+      if (!emittedUeVe) {
+        cleaned.push_back(QStringLiteral("üe"));
+        emittedUeVe = true;
+      }
+      continue;
+    }
+    if (std::find(cleaned.begin(), cleaned.end(), f) == cleaned.end()) {
+      cleaned.push_back(f);
+    }
+  }
+  if (cleaned.size() <= 2) {
+    return cleaned;
+  }
+  // Pack 3+ finals into 2 lines so Zone C (y=18..38) never clips.
+  std::vector<QString> lines;
+  lines.push_back(cleaned[0] + QLatin1Char('/') + cleaned[1]);
+  QString second = cleaned[2];
+  for (size_t i = 3; i < cleaned.size(); ++i) {
+    second += QLatin1Char('/') + cleaned[i];
+  }
+  lines.push_back(second);
+  return lines;
 }
 
 } // namespace
@@ -117,6 +215,13 @@ KeyboardHeatmapWidget::KeyboardHeatmapWidget(QWidget* parent) : QWidget(parent) 
       flashFrames_ = 0;
       flashTimer_->stop();
     }
+    update();
+  });
+
+  fadeDelayTimer_ = new QTimer(this);
+  fadeDelayTimer_->setSingleShot(true);
+  connect(fadeDelayTimer_, &QTimer::timeout, this, [this]() {
+    fadeRevealed_ = true;
     update();
   });
 
@@ -176,6 +281,105 @@ void KeyboardHeatmapWidget::setDimmed(bool dimmed) {
   update();
 }
 
+void KeyboardHeatmapWidget::populateDefaultShuangpinOverlays(weakkey::v3::SchemeId scheme) {
+  shuangpinOverlays_.clear();
+  if (!v3::isShuangpinScheme(scheme)) return;
+
+  std::vector<char> keys;
+  keys.reserve(27);
+  for (char c = 'a'; c <= 'z'; ++c) keys.push_back(c);
+  if (v3::schemeUsesSemicolon(scheme)) keys.push_back(';');
+
+  for (char key : keys) {
+    ShuangpinKeyOverlay ov;
+    ov.key = key;
+    for (const std::uint8_t initId : v3::keyToInitials(scheme, key)) {
+      if (initId < v3::kInitialCount) {
+        const std::string_view ini = v3::kInitials23[initId];
+        if (ini.size() == 2) {  // zh / ch / sh
+          ov.initialTag = QString::fromLatin1(ini.data(), static_cast<qsizetype>(ini.size()));
+          break;
+        }
+      }
+    }
+    std::vector<QString> finals;
+    for (const std::uint8_t finId : v3::keyToFinals(scheme, key)) {
+      if (finId < v3::kFinalCount) {
+        const std::string_view fin = v3::kFinals34[finId];
+        finals.push_back(QString::fromLatin1(fin.data(), static_cast<qsizetype>(fin.size())));
+      }
+    }
+    // Keep self-mapped single vowels only when they are the sole final on the key (e.g. a/e/i/u),
+    // or retain all finals when there are compound finals (e.g. o -> o/uo, v -> v/ui).
+    ov.finals = compactFinalLines(finals);
+    shuangpinOverlays_[key] = std::move(ov);
+  }
+}
+
+void KeyboardHeatmapWidget::setShuangpinMode(weakkey::v3::SchemeId scheme,
+                                             const std::vector<ShuangpinKeyOverlay>& overlays) {
+  shuangpinScheme_ = scheme;
+  shuangpinOverlays_.clear();
+  if (v3::isShuangpinScheme(scheme)) {
+    if (overlays.empty()) {
+      populateDefaultShuangpinOverlays(scheme);
+    } else {
+      for (auto ov : overlays) {
+        ov.finals = compactFinalLines(ov.finals);
+        shuangpinOverlays_[ov.key] = std::move(ov);
+      }
+      // Guarantee 27th ';' key overlay when scheme uses semicolon.
+      if (v3::schemeUsesSemicolon(scheme) && !shuangpinOverlays_.contains(';')) {
+        ShuangpinKeyOverlay semi;
+        semi.key = ';';
+        semi.finals = {QStringLiteral("ing")};
+        shuangpinOverlays_[';'] = std::move(semi);
+      }
+    }
+  }
+  restartFadeDelayTimer();
+  update();
+}
+
+void KeyboardHeatmapWidget::setShuangpinFadeLevel(ShuangpinFadeLevel level) {
+  if (fadeLevel_ == level) return;
+  fadeLevel_ = level;
+  restartFadeDelayTimer();
+  update();
+}
+
+void KeyboardHeatmapWidget::notifyShuangpinKeyActivity() {
+  if (!v3::isShuangpinScheme(shuangpinScheme_)) return;
+  restartFadeDelayTimer();
+  update();
+}
+
+void KeyboardHeatmapWidget::setAltRevealActive(bool active) {
+  if (altReveal_ == active) return;
+  altReveal_ = active;
+  update();
+}
+
+void KeyboardHeatmapWidget::restartFadeDelayTimer() {
+  fadeDelayTimer_->stop();
+  switch (fadeLevel_) {
+    case ShuangpinFadeLevel::L0_Always:
+      fadeRevealed_ = true;
+      break;
+    case ShuangpinFadeLevel::L1_Delay400:
+      fadeRevealed_ = false;
+      fadeDelayTimer_->start(400);
+      break;
+    case ShuangpinFadeLevel::L2_Delay800:
+      fadeRevealed_ = false;
+      fadeDelayTimer_->start(800);
+      break;
+    case ShuangpinFadeLevel::L3_Hidden:
+      fadeRevealed_ = false;
+      break;
+  }
+}
+
 void KeyboardHeatmapWidget::flashKey(char32_t key, bool correct) {
   flashChar_ = key;
   flashOk_ = correct;
@@ -233,53 +437,6 @@ QColor KeyboardHeatmapWidget::heatColorForKey(char key) const {
                    computeHeatBounds(aggLetters_, sessionLetters_), ThemeManager::instance().palette());
 }
 
-namespace {
-
-QColor heatColor(char key, core::HeatmapMode mode, bool useSession,
-                 const std::map<char, core::RawKeyStat>& agg,
-                 const std::map<char, core::RawKeyStat>& session, const HeatBounds& b,
-                 const ThemePalette& pal) {
-  // Heat tint = mix(heat, key background, 65% · v), v normalised to [lo, hi]
-  // (lo = 0 for error rate, min latency for latency).
-  const QColor base = pal.keyBg;
-  const QColor heat = pal.heat;
-  auto tint = [&](double v) { return v > 0.0 ? mix(base, heat, 0.65 * std::clamp(v, 0.0, 1.0)) : base; };
-
-  if (useSession) {
-    auto it = session.find(key);
-    if (it == session.end() || it->second.n <= 0 || (it->second.n < 2 && it->second.err < 1)) {
-      return base;
-    }
-    return b.sessionErrHi > 0.0 ? tint(it->second.errRate() / b.sessionErrHi) : base;
-  }
-
-  switch (mode) {
-    case core::HeatmapMode::Off:
-      return base;
-    case core::HeatmapMode::Latency: {
-      auto it = agg.find(key);
-      if (it == agg.end()) {
-        return base;
-      }
-      const auto lat = latencyOf(it->second);
-      if (!lat || !(b.latHi > b.latLo)) {
-        return base;
-      }
-      return tint((*lat - b.latLo) / (b.latHi - b.latLo));
-    }
-    case core::HeatmapMode::ErrorRate: {
-      auto it = agg.find(key);
-      if (it == agg.end() || it->second.n < 5 || !(b.errHi > 0.0)) {
-        return base;
-      }
-      return tint(it->second.errRate() / b.errHi);
-    }
-  }
-  return base;
-}
-
-} // namespace
-
 QString KeyboardHeatmapWidget::tooltipForKey(char key) const {
   const QString finger = fmt::fingerForKey(static_cast<unsigned char>(key), layout_);
   QString title = keyDisplayName(key);
@@ -287,6 +444,23 @@ QString KeyboardHeatmapWidget::tooltipForKey(char key) const {
     title += QStringLiteral("  ·  ") + finger;
   }
   QStringList lines{title};
+
+  if (v3::isShuangpinScheme(shuangpinScheme_)) {
+    if (const auto ovIt = shuangpinOverlays_.find(key); ovIt != shuangpinOverlays_.end()) {
+      QStringList parts;
+      if (!ovIt->second.initialTag.isEmpty()) {
+        parts << L("Initial %1", "声母 %1").arg(ovIt->second.initialTag);
+      }
+      if (!ovIt->second.finals.empty()) {
+        QStringList finList;
+        for (const auto& f : ovIt->second.finals) finList << f;
+        parts << L("Finals %1", "韵母 %1").arg(finList.join(QStringLiteral(" / ")));
+      }
+      if (!parts.isEmpty()) {
+        lines << parts.join(QStringLiteral("  ·  "));
+      }
+    }
+  }
 
   const std::map<char, core::RawKeyStat>& src = useSessionLetters_ ? sessionLetters_ : aggLetters_;
   auto it = src.find(key);
@@ -324,6 +498,7 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
 
   const double keyH = drawnKeys_.empty() ? kMaxKeyH : drawnKeys_.front().rect.height();
   const double scale = keyH / kMaxKeyH;
+  const double shortFontScale = keyH < 36.0 ? (keyH / 38.0) : scale;
   QFont letterFont;  // letter legend: 17px at full key height
   letterFont.setPixelSize(std::max(11, static_cast<int>(std::lround(17.0 * scale))));
   QFont letterBold = letterFont;
@@ -332,6 +507,9 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
 
   const double radius = 6.0 * std::max(0.75, scale);
   const QColor keyInk = pal.keyInk;
+  const bool spActive = v3::isShuangpinScheme(shuangpinScheme_);
+  const bool spUsesSemi = spActive && v3::schemeUsesSemicolon(shuangpinScheme_);
+  const bool altHeld = altReveal_ || ((QGuiApplication::keyboardModifiers() & Qt::AltModifier) != 0);
 
   for (const auto& dk : drawnKeys_) {
     const auto& spec = dk.spec;
@@ -349,11 +527,14 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
       r.adjust(press, press, -press, -press);
     }
 
-    QColor fill = hasCode ? heatColor(code, heatMode_, useSessionLetters_, aggLetters_, sessionLetters_,
-                                      bounds, pal)
-                          : pal.keySpecialBg;
+    const double heatV = hasCode ? heatIntensity(code, heatMode_, useSessionLetters_, aggLetters_,
+                                                 sessionLetters_, bounds)
+                                 : 0.0;
+    const bool highHeat = !isNext && heatV >= kHighHeatContrastThreshold;
+
+    QColor fill = hasCode ? heatColorFromIntensity(heatV, pal) : pal.keySpecialBg;
     if (isNext) {
-      // Next key: solid warm accent fill + inverted legend
+      // Next key: solid warm accent fill (#e8892f light) + inverted legend (#ffffff light)
       fill = pal.accent;
     } else if (flashing && flashOk_) {
       fill = over(fill, alpha(pal.accent, 0.22 * flashT));
@@ -376,11 +557,104 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
       p.drawRoundedRect(r.adjusted(1.0, 1.0, -1.0, -1.0), radius - 1.0, radius - 1.0);
     }
 
+    // Homing bar geometry (14×2, 6px from bottom -> y=40..42 on 48px keycap)
+    const double homingTop = r.bottom() - 6.0 * scale - 2.0;
+
     // Label
     const QColor nextInk = pal.accentInk;
     const QString& label = dk.label;
-    const QColor inkNow = dimmed_ && !isNext ? mix(pal.surface, keyInk, 0.45) : keyInk;
-    if (hasCode && code != ' ') {
+    const QColor baseInk = highHeat ? pal.keyHeatContrastInk : keyInk;
+    const QColor inkNow = dimmed_ && !isNext ? mix(pal.surface, baseInk, 0.45) : baseInk;
+
+    const bool isShuangpinGridKey =
+        spActive && hasCode && ((code >= 'a' && code <= 'z') || (spUsesSemi && code == ';'));
+
+    if (isShuangpinGridKey) {
+      const auto ovIt = shuangpinOverlays_.find(code);
+      const bool hasOverlay = ovIt != shuangpinOverlays_.end();
+      const bool showOverlay =
+          hovered || altHeld || fadeLevel_ == ShuangpinFadeLevel::L0_Always ||
+          (fadeRevealed_ && fadeLevel_ != ShuangpinFadeLevel::L3_Hidden);
+
+      // Zone A: top-left 11px Bold physical key (for ';', show ';' only and hide ':').
+      const QString physLabel =
+          (code == ';') ? QStringLiteral(";") : QString(QChar::fromLatin1(code).toUpper());
+      const QFont zoneAFont = fittedFont(11.0 * shortFontScale, 8.0, QFont::Bold, physLabel, r.width() * 0.45);
+      p.setFont(zoneAFont);
+      p.setPen(isNext ? nextInk : inkNow);
+      const QRectF zoneARect(r.left() + 4.5 * scale, r.top() + 2.0 * scale, r.width() * 0.45, 14.0 * scale);
+      p.drawText(zoneARect, Qt::AlignLeft | Qt::AlignTop, physLabel);
+
+      if (hasOverlay && showOverlay) {
+        const auto& ov = ovIt->second;
+
+        // Zone B: top-right 9.5px zh/ch/sh capsule.
+        if (!ov.initialTag.isEmpty()) {
+          const QFont tagFont = fittedFont(9.5 * shortFontScale, 7.0, QFont::DemiBold,
+                                           ov.initialTag, r.width() * 0.48);
+          const QFontMetricsF tfm(tagFont);
+          const double padX = std::max(2.0, 3.0 * scale);
+          const double capW = std::min(r.width() * 0.52, tfm.horizontalAdvance(ov.initialTag) + 2.0 * padX);
+          const double capH = std::min(13.5 * scale, std::max(10.0, tfm.height() + 1.0));
+          const QRectF capRect(r.right() - capW - 3.0 * scale, r.top() + 2.5 * scale, capW, capH);
+
+          QColor badgeBg = pal.accentSoft;
+          QColor badgeFg = pal.accentText;
+          if (isNext) {
+            badgeBg = alpha(nextInk, 0.22);
+            badgeFg = nextInk;
+          } else if (highHeat) {
+            badgeBg = pal.keyHeatBadgeBg;
+            badgeFg = pal.keyHeatContrastInk;
+          } else if (dimmed_) {
+            badgeBg = mix(pal.surface, badgeBg, 0.45);
+            badgeFg = mix(pal.surface, badgeFg, 0.55);
+          }
+
+          p.save();
+          p.setPen(Qt::NoPen);
+          p.setBrush(badgeBg);
+          p.drawRoundedRect(capRect, 3.0, 3.0);
+          p.setFont(tagFont);
+          p.setPen(badgeFg);
+          p.drawText(capRect, Qt::AlignCenter, ov.initialTag);
+          p.restore();
+        }
+
+        // Zone C: middle-bottom y=18..38 single-line 11px or two-line 9.5px×2 finals,
+        // strictly clearing F/J homing bar (y=40..42) by >= tokens::kKeyHomingClearance (2px).
+        if (!ov.finals.empty()) {
+          const double zoneCTop = r.top() + 18.0 * scale;
+          const double maxBottom =
+              spec.homeRow ? (homingTop - static_cast<double>(tokens::kKeyHomingClearance))
+                           : (r.bottom() - 3.0 * scale);
+          const double zoneCBottom = std::min(r.top() + 38.0 * scale, maxBottom);
+          const double zoneCH = std::max(8.0, zoneCBottom - zoneCTop);
+          const double textAvailW = std::max(10.0, r.width() - 4.0);
+
+          QColor finColor = isNext ? nextInk : (highHeat ? pal.keyHeatContrastInk : pal.text2);
+          if (dimmed_ && !isNext) finColor = mix(pal.surface, finColor, 0.45);
+          p.setPen(finColor);
+
+          if (ov.finals.size() == 1) {
+            const QFont finFont =
+                fittedFont(11.0 * shortFontScale, 7.0, QFont::Medium, ov.finals[0], textAvailW);
+            p.setFont(finFont);
+            p.drawText(QRectF(r.left() + 2.0, zoneCTop, textAvailW, zoneCH), Qt::AlignCenter, ov.finals[0]);
+          } else {
+            const double rowH = zoneCH / 2.0;
+            for (int rowIdx = 0; rowIdx < 2; ++rowIdx) {
+              const QString& lineText = ov.finals[static_cast<size_t>(rowIdx)];
+              const QFont finFont =
+                  fittedFont(9.5 * shortFontScale, 7.0, QFont::Medium, lineText, textAvailW);
+              p.setFont(finFont);
+              p.drawText(QRectF(r.left() + 2.0, zoneCTop + rowIdx * rowH, textAvailW, rowH),
+                         Qt::AlignCenter, lineText);
+            }
+          }
+        }
+      }
+    } else if (hasCode && code != ' ') {
       p.setFont(isNext ? letterBold : letterFont);
       p.setPen(isNext ? nextInk : inkNow);
       p.drawText(r, Qt::AlignCenter, QString(QChar::fromLatin1(code)));
@@ -404,9 +678,10 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
     // Homing bar (14×2, 6px from the bottom, muted @ 0.6) on every home-row key
     if (spec.homeRow) {
       p.setPen(Qt::NoPen);
-      p.setBrush(alpha(isNext ? nextInk : pal.textMuted, isNext ? 0.8 : 0.6));
+      const QColor homeColor = isNext ? nextInk : (highHeat ? pal.keyHeatContrastInk : pal.textMuted);
+      p.setBrush(alpha(homeColor, isNext ? 0.8 : 0.6));
       const double bw = 14.0 * std::max(0.8, scale);
-      p.drawRoundedRect(QRectF(r.center().x() - bw / 2.0, r.bottom() - 6.0 * scale - 2.0, bw, 2.0), 1.0, 1.0);
+      p.drawRoundedRect(QRectF(r.center().x() - bw / 2.0, homingTop, bw, 2.0), 1.0, 1.0);
     }
     (void)isFocus;
   }

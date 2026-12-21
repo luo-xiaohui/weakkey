@@ -204,7 +204,7 @@ TargetPool targetPool(Mode mode, const std::string& focus, const ImpactModel& im
         const auto it = impact.bigrams.find(word.substr(j - 1, 2));
         if (it != impact.bigrams.end()) incoming += it->second.impact / maxImpact;
       }
-      weight *= (incoming > 0.0 ? 0.2 + 4.0 * incoming : 0.03) *
+      weight *= (incoming > 0.0 ? 0.2 + 4.0 * incoming : 1.0) *
                 std::min(1.0, static_cast<double>(word.size()) / 4.0);
     }
     weights.push_back(weight);
@@ -373,3 +373,161 @@ std::unique_ptr<ISessionGenerator> createSessionGenerator(Mode mode, CustomTextR
 }
 
 } // namespace weakkey::core
+
+#include "core/deterministic_math.hpp"
+#include "core/pinyin_tables.hpp"
+#include "core/wordlist_codec.hpp"
+#include <sstream>
+
+namespace weakkey::core {
+PreparedText prepareText(std::span<const ZhWordEntry> words,std::string_view schemeId) {
+  PreparedText p;
+  auto scheme=v3::parseSchemeId(schemeId);
+  if (!scheme) throw std::invalid_argument("scheme");
+  int i=0;
+  for (const auto& w:words) {
+    if (i) {
+      p.targetKeys+=' ';
+      p.displayText+=' ';
+      p.keyToUnit.push_back(-1);
+    }
+    p.displayText+=w.word;
+    auto append=[&](const std::string& s) {
+      std::string keys=s;
+      if (schemeId!="none" && !v3::lookupSyllable(s)) throw std::invalid_argument("reading");
+      if (v3::isShuangpinScheme(*scheme)) {
+        auto enc=v3::encodeShuangpin(*scheme,s);
+        if (!enc) throw std::invalid_argument("reading");
+        keys={enc->key0,enc->key1};
+      }
+      p.keyToUnit.insert(p.keyToUnit.end(),keys.size(),static_cast<int>(p.units.size()));
+      p.units.push_back({static_cast<int>(p.targetKeys.size()),static_cast<int>(keys.size()),i,schemeId=="none"?"":s});
+      p.unitToWord.push_back(i);
+      p.targetKeys+=keys;
+    };
+    if (schemeId=="none") append(w.word);
+    else for (auto& s:w.syllables) append(s);
+    ++i;
+  }
+  return p;
+}
+
+GeneratedSession generateV3(const GenerationV3& r,const BankDataV3* bank) {
+  GeneratedSession g;
+  g.scope=r.scope;
+  g.mode=r.mode;
+  g.layout=r.scope.layout;
+  g.seed=r.seed;
+  g.focus=r.impact && r.focus.empty()?selectFocusV3(*r.impact,r.mode):r.focus;
+  if (r.focus.empty()) std::erase_if(g.focus,[&](auto& k){
+    auto it=r.states.find(k);
+    if (it==r.states.end()) return false;
+    auto& state=it->second;
+    return state.flags.resting || (state.phase!=Phase::Active && state.phase!=Phase::Relapsed);
+  });
+  const auto& scheme=r.scope.schemeId;
+  const bool zh=r.scope.track!="en";
+  if (r.count<=0) throw std::invalid_argument("count");
+  if (!v3::isValidTrackScheme(r.scope.track,scheme)) throw std::invalid_argument("track/scheme");
+  std::vector<ZhWordEntry> words;
+  std::map<std::string,double> freq;
+  if (bank) {
+    if ((bank->record.lang=="zh")!=zh) throw std::invalid_argument("bank language");
+    g.bankId=bank->record.id;
+    g.bankHash=bank->record.hash;
+    if (bank->record.sandbox) g.scope.partitionId=bank->record.hash;
+    freq=bank->effective.frequencies;
+    std::istringstream input(bank->tsv);
+    std::string line;
+    for (int i=0;i<6;++i) std::getline(input,line);
+    while (std::getline(input,line)) {
+      std::istringstream row(line);
+      ZhWordEntry w;
+      std::getline(row,w.word,'\t');
+      if (zh) {
+        std::getline(row,w.pinyin,'\t');
+        std::istringstream reading(w.pinyin);
+        for (std::string s;reading>>s;) w.syllables.push_back(s);
+      }
+      w.holdout=words.size()%5==0;
+      words.push_back(std::move(w));
+    }
+  } else if (zh) words=ZhWordBank::instance().entries();
+  else for (auto& w:WordBank::instance().words()) words.push_back({w,{},{},words.size()%5==0});
+  struct Item { const ZhWordEntry* word; double weight; std::size_t length; };
+  std::vector<Item> pool,held,target,explore,drill;
+  auto weightOf=[&](const auto& key){return freq.contains(key)?freq.at(key):.05;};
+  for (std::size_t i=0;i<words.size();++i) {
+    const auto& w=words[i];
+    auto keys=prepareText(std::span(&w,1),scheme).targetKeys;
+    double weight=1/std::sqrt(static_cast<double>(i)+15);
+    if (bank) {
+      weight=.05;
+      if (zh) for (auto& s:w.syllables) weight+=weightOf(s);
+      else for (std::size_t j=1;j<keys.size();++j) weight+=weightOf(keys.substr(j-1,2));
+    }
+    const Item item{&w,weight,keys.size()};
+    auto hit=[&](auto& k) {
+      return keys.find(k)!=keys.npos || std::find(w.syllables.begin(),w.syllables.end(),k)!=w.syllables.end();
+    };
+    if (std::any_of(r.drillWords.begin(),r.drillWords.end(),[&](auto& k){return k==keys || k==w.word;}))
+      drill.push_back(item);
+    if ((w.holdout || words.size()==2) && std::any_of(r.states.begin(),r.states.end(),[&](auto& it){
+      return (it.second.phase==Phase::ReviewDue || it.second.phase==Phase::PendingVerify) && hit(it.first);
+    })) held.push_back(item);
+    if (!w.holdout || words.size()<3) {
+      pool.push_back(item);
+      if (std::any_of(g.focus.begin(),g.focus.end(),hit)) target.push_back(item);
+      if (r.impact && std::any_of(r.impact->units.begin(),r.impact->units.end(),[&](auto& it){
+        return it.second.tier=="needsRetest" && hit(it.first);
+      })) explore.push_back(item);
+    }
+  }
+  if (pool.empty() && !words.empty()) {
+    for (auto& w:words) pool.push_back({&w,1,prepareText(std::span(&w,1),scheme).targetKeys.size()});
+  }
+  if (pool.empty() || (!r.drillWords.empty() && drill.empty())) throw std::invalid_argument("empty pool");
+  g.drill=!drill.empty();
+  g.drillWords=r.drillWords;
+  std::vector<ZhWordEntry> chosen;
+  auto draw=[&](int n,char part,unsigned salt) {
+    v3::Lcg32 rng(r.seed^salt);
+    for (int i=0;i<n;++i) {
+      const auto& list=g.drill?drill:part=='p'?pool:part=='t'?(!target.empty()?target:pool):
+          i%2==0?pool:!held.empty()?held:!explore.empty()?explore:pool;
+      double total=0;
+      for (auto& v:list) total+=v.weight;
+      double x=rng.nextFloat()*total;
+      auto it=std::find_if(list.begin(),list.end(),[&](auto& v){return (x-=v.weight)<0;});
+      const auto& item=it==list.end()?list.back():*it;
+      if (!chosen.empty()) g.parts+=part;
+      const auto start=g.parts.size();
+      g.parts.append(item.length,part);
+      const bool verify=&list==&held;
+      g.probePlan.push_back({R"({"start":)"+std::to_string(start)+R"(,"end":)"+std::to_string(g.parts.size())+
+          R"(,"part":")"+part+R"(","availableWords":)"+std::to_string(words.size())+
+          R"(,"holdout":)"+(verify?"true}":"false}")});
+      chosen.push_back(*item.word);
+    }
+  };
+  int p=g.drill?0:static_cast<int>(std::round(r.count*.2)),e=g.drill?0:static_cast<int>(std::round(r.count*.1));
+  draw(p,'p',1);
+  draw(e,'e',2);
+  draw(r.count-p-e,'t',3);
+  g.prepared=prepareText(chosen,scheme);
+  g.text=g.prepared->targetKeys;
+  return g;
+}
+}
+
+namespace weakkey::core {
+GeneratedSession nextSessionV3(const TrainingEngineV3& engine,GenerationV3 r,const BankDataV3* bank) {
+  r.scope=engine.metrics.scope();
+  if ((bank && bank->record.sandbox?bank->record.hash:"")!=r.scope.partitionId)
+    throw std::invalid_argument("partition");
+  auto snapshot=engine.metrics.impact();
+  r.impact=&snapshot;
+  r.states=engine.capsules();
+  return generateV3(r,bank);
+}
+}

@@ -52,6 +52,7 @@ class TypingController {
   bool checkTestTimeout(); // returns true if 60s timer just expired
 
   SessionState state() const { return state_; }
+  const PreparedText* preparedText() const { return generated_.prepared ? &*generated_.prepared : nullptr; }
   const GeneratedSession& generated() const { return generated_; }
   const SessionRecord& currentRecord() const { return record_; }
   int cursorPos() const { return pos_; }

@@ -44,3 +44,10 @@ class KeyboardLayout {
 };
 
 } // namespace weakkey::core
+
+namespace weakkey::core {
+int physicalLeaf(char a, char b, KeyboardLayoutId layout);
+constexpr int leafCategory(int leaf) {
+  return leaf == 0 ? 0 : leaf < 4 ? 1 : leaf < 10 ? 2 : 3;
+}
+}

@@ -875,6 +875,26 @@ void testTimeoutAndActiveCap() {
 
 int main() {
   try {
+    GenerationV3 request;
+    request.scope={KeyboardLayoutId::QwertyUs,"zh-shuangpin","microsoft"};
+    request.focus={";"};
+    auto g=generateV3(request);
+    TypingController controller;
+    controller.startNewSession(g,{});
+    for (auto c:g.text) check(controller.handlePrintableKey(static_cast<unsigned char>(c)).correct,"v3 input");
+    EngineV3 engine(request.scope);
+    check(engine.append(controller.currentRecord()),"append v3");
+    check(engine.impact().units.at(";").attempts>0,"semicolon");
+    FocusEvidence evidence;
+    evidence.attempts=6;
+    evidence.ready=evidence.speedPassed=true;
+    auto state=reduceFocus({},evidence);
+    for (int i=0;i<26;++i) state=reduceFocus(state,{});
+    check(state.phase==Phase::PendingVerify,"no evidence");
+    evidence.regularSeq=3;
+    evidence.holdout={"a","a","b","b","c","c"};
+    state=reduceFocus(state,evidence);
+    check(state.phase==Phase::Done && state.dueDay==1,"verified");
     testKeyboardAndBank();
     testKeyboardParity();
     testConfidence();

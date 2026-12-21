@@ -1,3 +1,4 @@
+#include "core/keyboard_layout.hpp"
 #include "core/adaptive_engine.hpp"
 
 #include "core/metrics_engine.hpp"
@@ -239,3 +240,128 @@ int AdaptiveEngine::computeAutoPace(
 }
 
 } // namespace weakkey::core
+
+namespace weakkey::core {
+FocusCapsuleVM reduceFocus(FocusCapsuleVM s, const FocusEvidence& e) {
+  s.maxObservedTsMs = std::max(s.maxObservedTsMs,e.tsMs);
+  int day = s.maxObservedDay = std::max(s.maxObservedDay,e.currentDay);
+  if (s.phase == Phase::Done && day >= s.dueDay) s.phase = Phase::ReviewDue;
+  if (e.attempts <= 0 || s.flags.resting || s.phase == Phase::Done) return s;
+  if (s.phase == Phase::Active || s.phase == Phase::Relapsed) {
+    if (e.ready && e.speedPassed) {
+      s.phase=Phase::PendingVerify;
+      s.pendingDay=day;
+      s.pendingRound=e.regularSeq;
+      s.words.clear();
+      s.slipRetries=s.errors=0;
+    }
+    return s;
+  }
+  if (day <= s.pendingDay && e.regularSeq < s.pendingRound+3) return s;
+  s.flags.limitedCoverage=e.availableWords<3;
+  for (auto& word:e.holdout) if (s.words[word]<2) ++s.words[word];
+  s.errors+=e.errors;
+  if (e.errors==1 && e.attempts>=4 && e.isolatedError && e.speedPassed && !s.slipRetries) {
+    ++s.slipRetries;
+    return s;
+  }
+  int n=0;
+  for (auto& item:s.words) n+=item.second;
+  if (n<2*std::max(2,std::min(3,e.availableWords)) || e.holdout.empty()) return s;
+  if (!e.speedPassed || s.errors>s.slipRetries) {
+    s.phase=s.phase==Phase::ReviewDue ? Phase::Relapsed : Phase::Active;
+    s.stage=0;
+  } else {
+    constexpr int intervals[]={1,3,7,21};
+    s.dueDay=day+intervals[s.stage];
+    s.stage=std::min(3,s.stage+1);
+    s.phase=Phase::Done;
+  }
+  s.words.clear();
+  s.errors=s.slipRetries=0;
+  return s;
+}
+std::vector<std::string> selectFocusV3(const ImpactV3& impact, Mode mode) {
+  std::vector<std::string> keys;
+  const bool letter=mode==Mode::Letter;
+  for (const auto& [k,u]:impact.units)
+    if (k.size()==(letter?1u:2u) && k.front()!=' ' && u.tier=="train") keys.push_back(k);
+  auto score=[&](const std::string& k){return impact.units.at(k).excessLowMs;};
+  std::sort(keys.begin(),keys.end(),[&](auto& a,auto& b){
+    return score(a)==score(b) ? a<b : score(a)>score(b);
+  });
+  const std::size_t cap=letter?3:4;
+  if (keys.size()>cap) {
+    auto it=std::max_element(keys.begin()+static_cast<int>(cap)-1,keys.end(),[&](auto& a,auto& b){
+      return impact.units.at(a).latencyDeltaMs<impact.units.at(b).latencyDeltaMs;
+    });
+    if (impact.units.at(*it).latencyDeltaMs>=2*thresholdMs(impact.health.medIn)) keys[cap-1]=*it;
+    keys.resize(cap);
+  }
+  return keys;
+}
+}
+
+namespace weakkey::core {
+void TrainingEngineV3::advanceClock(std::int64_t tsMs,int day) {
+  metrics.advanceClock(tsMs,day);
+  for (auto& [key,state]:states_) {
+    FocusEvidence e;
+    e.currentDay=metrics.health().maxObservedDay;
+    e.tsMs=metrics.health().maxObservedTsMs;
+    state=reduceFocus(state,e);
+  }
+}
+
+bool TrainingEngineV3::append(const SessionRecord& s) {
+  if (!metrics.append(s)) return false;
+  const auto& h=metrics.health();
+  advanceClock(h.maxObservedTsMs,h.maxObservedDay);
+  if (s.drill || (s.mode!=Mode::Letter && s.mode!=Mode::Bigram)) return true;
+  for (auto& key:s.focus) if (key.size()==1 || key.size()==2) states_.try_emplace(key);
+  if (states_.empty()) return true;
+  const auto median=metrics.medianLatency();
+  std::map<std::string,FocusEvidence> samples;
+  std::map<std::string,std::pair<double,int>> speeds;
+  std::size_t plan=0;
+  int dirty=-2;
+  for (auto& ev:s.events) {
+    if (ev.isBackspace || !ev.firstTry || ev.pos<0 || static_cast<std::size_t>(ev.pos)>=s.text.size()) continue;
+    const auto p=static_cast<std::size_t>(ev.pos);
+    while (plan<s.probePlan.size() && probeEnd(s.probePlan[plan])<=ev.pos) ++plan;
+    const bool held=plan<s.probePlan.size() && holdoutAt(s.probePlan[plan],ev.pos);
+    for (std::size_t n=1;n<=2 && n<=p+1;++n) {
+      auto key=s.text.substr(p+1-n,n);
+      auto it=states_.find(key);
+      if (it==states_.end()) continue;
+      const auto phase=it->second.phase;
+      const bool verifying=phase==Phase::PendingVerify || phase==Phase::ReviewDue;
+      if (verifying?!held:std::find(s.focus.begin(),s.focus.end(),key)==s.focus.end()) continue;
+      auto& e=samples[key];
+      ++e.attempts;
+      if (!ev.ok) ++e.errors;
+      if (held) {
+        e.availableWords=availableWords(s.probePlan[plan]);
+        e.holdout.push_back(KeyboardLayout::wordAt(s.text,ev.pos));
+      }
+      if (ev.ok && dirty!=ev.pos-1 && ev.latMs.value_or(0)>0) {
+        auto& speed=speeds[key];
+        speed.first+=std::clamp(*ev.latMs,20.,2000.);
+        ++speed.second;
+      }
+    }
+    if (!ev.ok) dirty=ev.pos;
+  }
+  for (auto& [key,e]:samples) {
+    auto [sum,n]=speeds[key];
+    e.currentDay=h.maxObservedDay;
+    e.tsMs=h.maxObservedTsMs;
+    e.regularSeq=h.regularSeq;
+    e.ready=e.attempts>=4 && !e.errors;
+    e.isolatedError=e.errors==1;
+    e.speedPassed=n>0 && sum/n<=median+thresholdMs(median);
+    states_[key]=reduceFocus(states_[key],e);
+  }
+  return true;
+}
+}

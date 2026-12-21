@@ -44,3 +44,23 @@ class AdaptiveEngine {
 };
 
 } // namespace weakkey::core
+
+namespace weakkey::core {
+FocusCapsuleVM reduceFocus(FocusCapsuleVM state, const FocusEvidence& evidence);
+std::vector<std::string> selectFocusV3(const ImpactV3& impact, Mode mode);
+}
+
+#include "core/metrics_engine.hpp"
+namespace weakkey::core {
+// Scope-local orchestration. A snapshot can be restored alongside the raw cache.
+class TrainingEngineV3 {
+ public:
+  explicit TrainingEngineV3(ScopeKey scope={},const EngineV3* source=nullptr):metrics(std::move(scope),source){}
+  bool append(const SessionRecord& session);
+  void advanceClock(std::int64_t tsMs,int day);
+  const auto& capsules() const {return states_;}
+  EngineV3 metrics;
+ private:
+  std::map<std::string,FocusCapsuleVM> states_;
+};
+}

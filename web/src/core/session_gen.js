@@ -205,7 +205,7 @@ function buildTargetPool(mode, focusKey, impact) {
         const item = impact.bigrams[word.slice(j - 1, j + 1)];
         if (item) incoming += item.impact / maxImpact;
       }
-      w *= (incoming > 0 ? 0.2 + 4 * incoming : 0.03) * Math.min(1, word.length / 4);
+      w *= (incoming > 0 ? 0.2 + 4 * incoming : 1) * Math.min(1, word.length / 4);
     }
     weights[i] = w;
   }
@@ -386,4 +386,103 @@ export function generateCustomSession(rawText, options = {}) {
     drillWords: [],
     why: Object.create(null),
   };
+}
+
+import {ZH_WORDS} from './zh_word_bank.js';
+import {encodeShuangpin,lookupSyllable} from './pinyin_tables.js';
+import {Lcg32} from './deterministic_math.js';
+import {computeEffectiveFrequencies,exportWordBankTsv} from './wordlist_codec.js';
+import {isValidTrackScheme} from './canonical_v3.js';
+import {selectFocusV3} from './adaptive_engine.js';
+
+export function prepareText(words,schemeId='none') {
+  const p={displayText:'',targetKeys:'',units:[],keyToUnit:[],unitToWord:[]};
+  words.forEach(({word,syllables},i)=>{
+    if(i) {
+      p.targetKeys+=' ';
+      p.displayText+=' ';
+      p.keyToUnit.push(-1);
+    }
+    p.displayText+=word;
+    for(const s of schemeId==='none'?[word]:syllables) {
+      const keys=schemeId==='none'||schemeId==='quanpin'?s:encodeShuangpin(schemeId,s)?.keys;
+      if(!keys || (schemeId!=='none'&&!lookupSyllable(s))) throw new RangeError('reading');
+      const start=p.targetKeys.length;
+      for(const k of keys) p.keyToUnit.push(p.units.length);
+      p.units.push({start,length:keys.length,end:start+keys.length,word:i,syllable:schemeId==='none'?'':s});
+      p.unitToWord.push(i);
+      p.targetKeys+=keys;
+    }
+  });
+  return p;
+}
+
+export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',focus,states={},drillWords=[]}={}) {
+  const {track='en',schemeId='none',layout='qwerty'}=scope;
+  if(!isValidTrackScheme(track,schemeId)) throw new RangeError('track/scheme');
+  if(!Number.isSafeInteger(count)||count<=0) throw new RangeError('count');
+  const zh=track!=='en';
+  if(bank && (bank.lang==='zh')!==zh) throw new RangeError('bank language');
+  const freq=bank?computeEffectiveFrequencies(bank).frequencies:null;
+  const words=bank?exportWordBankTsv(bank).trimEnd().split('\n').slice(6).map((line,i)=>{
+    const [word,s]=line.split('\t');
+    return {word,syllables:zh?s.split(' '):[],holdout:i%5===0};
+  }):zh?ZH_WORDS:WORDS.map((word,i)=>({word,holdout:i%5===0}));
+  focus??=impact?selectFocusV3(impact,mode).filter(k=>!states[k] ||
+    (!states[k].flags?.resting && ['Active','Relapsed'].includes(states[k].phase))):[];
+  const review=Object.keys(states).filter(k=>['ReviewDue','PendingVerify'].includes(states[k].phase));
+  const retest=Object.keys(impact?.units||{}).filter(k=>impact.units[k].tier==='needsRetest');
+  const pool=[],held=[],target=[],explore=[],drill=[];
+  words.forEach((w,i)=>{
+    const keys=prepareText([w],schemeId).targetKeys;
+    let weight=1/Math.sqrt(i+15);
+    if(freq) {
+      weight=.05;
+      if(zh) for(const s of w.syllables) weight+=freq[s]??.05;
+      else for(let j=1;j<keys.length;j++) weight+=freq[keys.slice(j-1,j+1)]??.05;
+    }
+    const item={w,weight,keys};
+    const hit=k=>keys.includes(k)||w.syllables?.includes(k);
+    if(drillWords.includes(keys)||drillWords.includes(w.word)) drill.push(item);
+    if((w.holdout||words.length===2) && review.some(hit)) held.push(item);
+    if(!w.holdout || words.length<3) {
+      pool.push(item);
+      if(focus.some(hit)) target.push(item);
+      if(retest.some(hit)) explore.push(item);
+    }
+  });
+  if(!pool.length) for(const w of words) pool.push({w,weight:1,keys:prepareText([w],schemeId).targetKeys});
+  if(!pool.length || (drillWords.length&&!drill.length)) throw new RangeError('empty pool');
+  const chosen=[],probePlan=[];
+  let parts='';
+  function draw(n,part,salt) {
+    const rng=new Lcg32(seed^salt);
+    for(let i=0;i<n;i++) {
+      const list=drill.length?drill:part==='p'?pool:part==='t'?(target.length?target:pool):
+        i%2===0?pool:held.length?held:explore.length?explore:pool;
+      let x=rng.nextFloat()*list.reduce((sum,v)=>sum+v.weight,0);
+      const item=list.find(v=>(x-=v.weight)<0)??list.at(-1);
+      const start=parts.length+(chosen.length?1:0);
+      if(chosen.length) parts+=part;
+      parts+=part.repeat(item.keys.length);
+      probePlan.push({start,end:parts.length,part,availableWords:words.length,holdout:list===held});
+      chosen.push(item.w);
+    }
+  }
+  const p=drill.length?0:Math.round(count*.2), e=drill.length?0:Math.round(count*.1);
+  draw(p,'p',1);
+  draw(e,'e',2);
+  draw(count-p-e,'t',3);
+  const prepared=prepareText(chosen,schemeId);
+  return {prepared,...prepared,text:prepared.targetKeys,parts,probePlan,focus,layout,mode,track,schemeId,
+    drillWords,drill:!!drill.length,seed:seed>>>0,policyVersion:3,probeVersion:3,
+    source:bank?.sandbox||scope.partitionId?'sandbox':bank?'installed':'builtin',bankId:bank?.id,
+    bankHash:bank?.sandbox?bank.hash:scope.partitionId||bank?.hash,
+    partitionId:bank?.sandbox?bank.hash:scope.partitionId||''};
+}
+
+export function nextSessionV3(engine,options={}) {
+  const scope=engine.metrics.scope;
+  if((options.bank?.sandbox?options.bank.hash:'')!==scope.partitionId) throw new RangeError('partition');
+  return generateV3({...options,scope,impact:engine.metrics.impact(),states:engine.states});
 }

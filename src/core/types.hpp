@@ -417,6 +417,20 @@ struct IdleReason {
   std::vector<std::string> rest;
 };
 
+struct ScopeKey {
+  KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs;
+  std::string track = "en", schemeId = "none", partitionId{};
+  auto operator<=>(const ScopeKey&) const = default;
+};
+struct PreparedUnit {
+  int start = 0, length = 0, word = 0;
+  std::string syllable;
+};
+struct PreparedText {
+  std::string displayText, targetKeys;
+  std::vector<PreparedUnit> units;
+  std::vector<int> keyToUnit, unitToWord;
+};
 struct GeneratedSession {
   Mode mode = Mode::Letter;
   std::string text;
@@ -429,6 +443,11 @@ struct GeneratedSession {
   std::vector<std::string> drillWords;
   std::map<std::string, FocusExplanation> why;
   KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs;
+  std::optional<PreparedText> prepared{};
+  ScopeKey scope{};
+  std::vector<ProbePlanEntry> probePlan{};
+  std::uint32_t seed = 0;
+  std::optional<std::string> bankId{}, bankHash{};
 };
 
 struct AppSettings {
@@ -470,3 +489,45 @@ inline bool isAccOk(double acc, int targetPercent) {
 }
 
 } // namespace weakkey::core
+
+namespace weakkey::core {
+struct FocusFlags { bool resting=false, stale=false, limitedCoverage=false; };
+enum class Phase { Active, PendingVerify, Done, ReviewDue, Relapsed };
+struct FocusCapsuleVM {
+  Phase phase = Phase::Active;
+  FocusFlags flags{};
+  int pendingDay=0, pendingRound=0, dueDay=0, stage=0, slipRetries=0;
+  int maxObservedDay=0;
+  std::int64_t maxObservedTsMs=0;
+  std::map<std::string,int> words{};
+  int errors=0;
+};
+struct FocusEvidence {
+  int currentDay=0, regularSeq=0, attempts=0, errors=0, availableWords=3;
+  std::int64_t tsMs=0;
+  bool speedPassed=false, isolatedError=false, ready=false;
+  std::vector<std::string> holdout{};
+};
+struct CausalReasonVM {
+  double baseline=0, predicted=0, latencyDeltaMs=0, errorCostMs=0, excessLowMs=0;
+  double effectiveN=0, attempts=0, errors=0;
+  std::string tier="explore";
+};
+struct ShuangpinMasteryVM {
+  std::map<std::string,int> levels;
+};
+struct PhoneticConfusionSummaryVM {
+  std::map<std::string,int> counts;
+};
+struct ScopeHealthVM {
+  int keystrokes=0, regularSeq=0, maxObservedDay=0;
+  std::int64_t maxObservedTsMs=0;
+  double medIn=190, errCost=450;
+};
+struct ImpactV3 {
+  ScopeHealthVM health;
+  ShuangpinMasteryVM mastery;
+  PhoneticConfusionSummaryVM phonetic;
+  std::map<std::string,CausalReasonVM> units;
+};
+}

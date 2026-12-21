@@ -45,9 +45,11 @@ export class TypingEngine {
     this.firstTry = [];
   }
 
+  get preparedText() { return this.generated?.prepared??null; }
+
   startNewSession(gen, paceWpm = null, layoutId = 'qwerty') {
     this.generated = gen;
-    const layout = normalizeLayout(layoutId);
+    const layout = normalizeLayout(gen.prepared ? gen.layout ?? layoutId : layoutId);
     const usePace =
       gen.mode !== 'test' &&
       gen.mode !== 'custom' &&
@@ -61,7 +63,12 @@ export class TypingEngine {
       mode: gen.mode,
       layout,
       startedAt: 0,
-      text: gen.text,
+      ...(gen.prepared ? {
+        displayText:gen.prepared.displayText,units:gen.prepared.units,track:gen.track,schemeId:gen.schemeId,
+        partitionId:gen.partitionId,policyVersion:3,probeVersion:3,probePlan:gen.probePlan,seed:gen.seed,
+        schemeVersion:1,utcOffsetMin:0,bankId:gen.bankId??null,bankHash:gen.bankHash??null,source:gen.source,
+      } : {}),
+      text: gen.prepared?.targetKeys ?? gen.text,
       parts: gen.parts,
       focus: (gen.focus || []).slice(),
       cold: Boolean(gen.cold),
@@ -90,7 +97,7 @@ export class TypingEngine {
     this.lastEventTime = 0;
     this.lastOkTime = 0;
     this.doneAt = 0;
-    this.firstTry = new Array(gen.text.length).fill(null);
+    this.firstTry = new Array(this.record.text.length).fill(null);
   }
 
   restartSameText() {

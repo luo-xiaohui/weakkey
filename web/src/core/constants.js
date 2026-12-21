@@ -78,3 +78,20 @@ export function normalizeLayout(raw) {
 export function isAdaptiveSession(session) {
   return Boolean(session) && session.mode !== 'custom';
 }
+
+export const V3 = Object.freeze({sigma0:.35,latSeScale:1.075,transfer:10,
+  categoryLat:40,categoryErr:80,leafLat:60,leafErr:120});
+
+// Minimal UTF-8 support for offline script hosts without the Encoding API.
+// The bundled word banks initialize their encoders at module load time.
+if (typeof TextEncoder==='undefined') globalThis.TextEncoder=class {
+  encode(text='') {
+    const bytes=encodeURIComponent(text).replace(/%([0-9A-F]{2})/g,(_,hex)=>String.fromCharCode(parseInt(hex,16)));
+    return Uint8Array.from(bytes,c=>c.charCodeAt(0));
+  }
+};
+if (typeof TextDecoder==='undefined') globalThis.TextDecoder=class {
+  decode(bytes) {
+    return decodeURIComponent(Array.from(new Uint8Array(bytes),b=>'%'+b.toString(16).padStart(2,'0')).join(''));
+  }
+};

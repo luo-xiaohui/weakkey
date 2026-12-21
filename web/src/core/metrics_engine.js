@@ -55,8 +55,24 @@ class FirstTryPositions {
   }
 }
 
-function matchesSwap(ev, next, kind) {
-  return kind === 'ahead' && isLowerLetter(ev.t) && isLowerLetter(next);
+import {forScope, shuangpin27} from './key_domain.js';
+import {classifyZhError, shouldCountAsSwap} from './zh_error_classifier.js';
+import {physicalLeaf, leafCategory} from './keyboard_layout.js';
+import {logLatency, expBounded, expm1Bounded, decayByKeystrokes} from './deterministic_math.js';
+import {ZH_WORDS} from './zh_word_bank.js';
+import {lookupSyllable} from './pinyin_tables.js';
+
+const maxKeys=shuangpin27();
+const domainOf=s=>forScope(s.track,s.schemeId);
+function diagnosis(s,e,i) {
+  const units=s.units||[];
+  i??=units.findIndex(u=>u.start<=e.p && e.p<(u.end??u.start+u.length));
+  const u=units[i];
+  return classifyZhError({text:s.text,pos:e.p,typed:e.k,layout:s.layout,scheme:s.schemeId,
+    syllable:u?.syllable,unitStart:u?.start,unitLength:u?.length??(u?.end-u?.start),prevSyllable:units[i-1]?.syllable});
+}
+function outgoing(s,e,next) {
+  return !e.ok && shouldCountAsSwap(diagnosis(s,e),domainOf(s).pairIndex(e.t,next)>=0);
 }
 
 export function isInWordTransition(prev, target) {
@@ -164,8 +180,8 @@ function appendAggregate(sessions, state) {
       if (!ev.ok) letter.err++;
 
       let bigram = null;
-      const swap = matchesSwap(ev, next, kind);
-      if (isInWordTransition(prev, target)) {
+      const swap = outgoing(session,ev,next);
+      if ((domainOf(session).pairIndex(prev,target)>=0)) {
         const bgKey = prev + target;
         if (!result.bigrams[bgKey]) result.bigrams[bgKey] = makeRawStat();
         bigram = result.bigrams[bgKey];
@@ -182,7 +198,7 @@ function appendAggregate(sessions, state) {
         if (positions.registerSwap(ev.p)) outgoing.n++;
       }
 
-      if (isLowerLetter(target)) {
+      if (domainOf(session).contains(target)) {
         result.firstTryLetters++;
         if (!ev.ok) errors++;
       }
@@ -202,14 +218,14 @@ function appendAggregate(sessions, state) {
 
       if (!ev.ok || ev.lat == null || ev.lat >= LATENCY_CAP_MS) continue;
       const latency = ev.lat;
-      if (isLowerLetter(prev)) {
+      if (domainOf(session).contains(prev)) {
         letter.latSum += latency;
         letter.latN++;
-        if (isLowerLetter(target)) {
+        if (domainOf(session).contains(target)) {
           latSum += latency;
           latN++;
         }
-      } else if (prev === ' ' && isLowerLetter(target)) {
+      } else if (prev === ' ' && domainOf(session).contains(target)) {
         letter.sLatSum += latency;
         letter.sLatN++;
         startSum += latency;
@@ -306,10 +322,10 @@ export function computeSummary(session) {
     latencies.push(latency);
     positionLatency.set(ev.p, latency);
     const prev = charAt(session.text, ev.p - 1);
-    if (isInWordTransition(prev, ev.t)) {
+    if ((domainOf(session).pairIndex(prev,ev.t)>=0)) {
       inWord.push(latency);
       inPairs.push([latency, bigramCategory(prev, ev.t, layout)]);
-    } else if (isLowerLetter(ev.t) && prev === ' ') {
+    } else if (domainOf(session).contains(ev.t) && prev === ' ') {
       startSum += latency;
       result.startN++;
     }
@@ -408,10 +424,11 @@ export function computeSummary(session) {
 // Match the desktop's binary64 decay factors even on engines with different pow implementations.
 const DECAY = [1, 0.9170040432046712, 0.8408964152537145, 0.7711054127039704,
   0.7071067811865476, 0.6484197773255048, 0.5946035575013605, 0.5452538663326288];
-const pairKeys = Array.from({ length: 676 }, (_, i) =>
-  String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26));
+const pairKeys = Array.from({ length: maxKeys.pairCount }, (_, i) =>
+  maxKeys.scalarAt(Math.floor(i/maxKeys.size))+maxKeys.scalarAt(i%maxKeys.size));
 const incomingFrequency = Object.create(null);
 for (const key of pairKeys) {
+  if(key.includes(";")) continue;
   const ch = key[1];
   incomingFrequency[ch] = (incomingFrequency[ch] ?? 0) + bigramFrequency(key);
 }
@@ -438,7 +455,7 @@ function featuresOf(session) {
   const fresh = Object.create(null);
   let count = 0;
   function add(a, b, bits, latency) {
-    const pair = (a.charCodeAt(0) - 97) * 26 + b.charCodeAt(0) - 97;
+    const pair = maxKeys.pairIndex(a,b);
     pairs[count] = pair;
     cats[count] = BIGRAM_CATEGORIES.indexOf(bigramCategory(a, b, session.layout));
     flags[count] = bits;
@@ -455,12 +472,11 @@ function featuresOf(session) {
     let bits = ev.ft ? ATTEMPT : 0;
     if (ev.ft && !ev.ok) {
       const next = charAt(session.text, ev.p + 1);
-      const kind = classifyError(session.text, ev.p, ev.k, session.layout);
-      if (matchesSwap(ev, next, kind)) {
+      if (outgoing(session,ev,next)) {
         add(ev.t, next, ERROR | (positions.registerSwap(ev.p) ? ATTEMPT : 0), -1);
       } else if (!positions.incomingAlreadyCharged(ev.p)) bits |= ERROR;
     }
-    if (!isInWordTransition(prev, ev.t)) continue;
+    if (!(domainOf(session).pairIndex(prev,ev.t)>=0)) continue;
     let latency = -1;
     if (ev.ok && ev.lat != null) {
       if (errors.has(ev.p)) recovery.push(Math.min(ev.lat, 3000));
@@ -619,10 +635,10 @@ function buildImpact(features, sorted, end) {
     errCost: 450, meanIn: 190, medIn: 190,
   };
   const samples = BIGRAM_CATEGORIES.map(() => ({ count: 0, n: 0, errors: 0 }));
-  const byPair = new Array(676);
-  const attemptWeights = new Float64Array(676 * 4);
-  const latWeights = new Float64Array(676 * 4);
-  const targets = new Array(676);
+  const byPair = new Array(maxKeys.pairCount);
+  const attemptWeights = new Float64Array(maxKeys.pairCount * 4);
+  const latWeights = new Float64Array(maxKeys.pairCount * 4);
+  const targets = new Array(maxKeys.pairCount);
   const order = [];
   const weights = new Float64Array(end);
   const recoveries = [];
@@ -756,7 +772,7 @@ function buildImpact(features, sorted, end) {
     finish(b, b.latSum, b.latSqSum, b.exp, signed, b.freq, result, BIGRAM_LAT_Z);
     const ch = key[1];
     const l = result.letters[ch] ??= {
-      key: ch, n: 0, err: 0, fw: incomingFrequency[ch], w2: 0, latW2: 0, latSum: 0, latN: 0, expSum: 0,
+      key: ch, n: 0, err: 0, fw: incomingFrequency[ch]??0, w2: 0, latW2: 0, latSum: 0, latN: 0, expSum: 0,
       resSum: 0, resSqSum: 0, catErr: 0, lat: null, exp: null,
     };
     targets[id] = l;
@@ -812,11 +828,11 @@ export function extractDrillWords(session, summary) {
       ev.lat > threshold &&
       ev.p > 0 &&
       ev.p < session.text.length &&
-      isInWordTransition(prev, ev.t);
+      (domainOf(session).pairIndex(prev,ev.t)>=0);
     if (ev.ok && !slow) continue;
 
     const word = wordAt(session.text, ev.p);
-    if (!word || ![...word].every(isLowerLetter)) continue;
+    if (!word || ![...word].every(c=>domainOf(session).contains(c))) continue;
     let sev = severity.get(word);
     if (!sev) {
       sev = { errors: 0, delay: 0 };
@@ -869,9 +885,9 @@ export function buildItemDetail(sessions, isLetter, key, model = null) {
       const target = ev.t;
       const hit = isLetter
         ? target === key[0]
-        : isInWordTransition(prev, target) && prev === key[0] && target === key[1];
+        : (domainOf(session).pairIndex(prev,target)>=0) && prev === key[0] && target === key[1];
       const kind = ev.ok ? 'other' : classifyError(session.text, ev.p, ev.k, layout);
-      const swap = !isLetter && matchesSwap(ev, next, kind);
+      const swap = !isLetter && outgoing(session,ev,next);
       const swapHit = swap && target === key[0] && next === key[1];
       const incomingError =
         hit && !ev.ok && !swap && (isLetter || !positions.incomingAlreadyCharged(ev.p));
@@ -881,7 +897,7 @@ export function buildItemDetail(sessions, isLetter, key, model = null) {
       if (!sample && !charged) continue;
 
       const inWordLatency =
-        ev.ok && ev.lat != null && ev.lat < LATENCY_CAP_MS && isInWordTransition(prev, target);
+        ev.ok && ev.lat != null && ev.lat < LATENCY_CAP_MS && (domainOf(session).pairIndex(prev,target)>=0);
       const word = wordAt(session.text, ev.p);
       let wIdx = wordIndices.get(word);
       if (wIdx === undefined) {
@@ -999,4 +1015,227 @@ export function filterSessions(sessions, range = 'all', mode = 'all', nowMs = Da
     return list.slice(-30);
   }
   return list;
+}
+
+import {V3,MIN_EFFECTIVE_N} from './constants.js';
+import {isValidTrackScheme} from './canonical_v3.js';
+
+// Nine Float64 slots. Reads materialize a decayed copy so polling cannot
+// change rounding or subsequent estimates.
+const emptyMoment=()=>new Float64Array(9);
+function materialize(m,k) {
+  const d=decayByKeystrokes(k-m[7]);
+  for(let i=0;i<7;i++) m[i]*=i===1||i===5?d*d:d;
+  m[7]=k;
+  return m;
+}
+function observe(m,k,y,error) {
+  materialize(m,k);
+  m[4]++; m[5]++; m[6]+=Number(error); m[8]++;
+  if(y>0) { m[0]++; m[1]++; m[2]+=y; m[3]+=y*y; }
+}
+function merge(a,b,sign=1) {
+  for(let i=0;i<7;i++) a[i]+=sign*b[i];
+  return a;
+}
+function baseline(m,parent,lat,err) {
+  return [(m[2]+lat*parent[0])/(m[0]+lat),(m[6]+err*parent[1])/(m[4]+err)];
+}
+function medianBin(hist,fallback) {
+  let n=0;
+  for(const v of hist) n+=v;
+  if(!n) return fallback;
+  for(let i=0;i<hist.length;i++) if((n-=2*hist[i])<=0) return i;
+}
+function residual(m,[mu,p]) {
+  const a=m.slice();
+  a[2]-=mu*m[0];
+  a[3]+=mu*mu*m[0]-2*mu*m[2];
+  a[6]-=p*m[4];
+  return a;
+}
+function reason(m,base,h,letter=false,centered=false,kLat=LAT_SMOOTHING_K) {
+  const [w,w2,sum,sq,n,n2,errors]=centered?m:residual(m,base);
+  const b=expBounded(base[0]), delta=sum/(w+kLat);
+  const latencyDeltaMs=b*expm1Bounded(delta);
+  const errorCostMs=Math.max(0,errors/(n+ERR_SMOOTHING_K))*h.errCost;
+  const variance=(Math.max(0,sq-(w?sum*sum/w:0))+kLat*V3.sigma0**2)/(w+kLat);
+  const latMargin=(letter?LETTER_LAT_Z:BIGRAM_LAT_Z)*V3.latSeScale*b*Math.sqrt(variance*w2)/(w+kLat);
+  const p=base[1]+errors/(n+ERR_SMOOTHING_K);
+  const errMargin=ERR_Z*h.errCost*Math.sqrt(Math.max(0,p*(1-p))*n2)/(n+ERR_SMOOTHING_K);
+  const excess=Math.max(0,latencyDeltaMs)+errorCostMs;
+  const excessLowMs=Math.max(0,excess-Math.sqrt(latMargin*latMargin+errMargin*errMargin));
+  const effectiveN=n2?n*n/n2:0;
+  const tier=excess<thresholdMs(h.medIn)?'explore':
+    effectiveN>=MIN_EFFECTIVE_N && excessLowMs>=MIN_EXCESS_LOW_MS?'train':'needsRetest';
+  return {baseline:b,predicted:expBounded(base[0]+delta),latencyDeltaMs,errorCostMs,
+    excessLowMs,effectiveN,attempts:n,errors:centered?errors+n*base[1]:m[6],tier};
+}
+
+function topSyllables() {
+  const counts=new Map();
+  for(const w of ZH_WORDS) for(const s of w.syllables) counts.set(s,(counts.get(s)||0)+1);
+  return new Set([...counts].sort(([a,x],[b,y])=>y-x||(a<b?-1:1)).slice(0,80).map(x=>x[0]));
+}
+const top80=topSyllables();
+function channels(u,p,text,track) {
+  const info=lookupSyllable(u.syllable);
+  if(!info) return [];
+  const i=p-u.start;
+  if(track==='zh-quanpin') {
+    const ids=['dim:'+(i<info.initial.length?info.initialId:24+info.finalId)];
+    if(!info.initial && !i) ids.push('dim:23');
+    if(top80.has(u.syllable)) ids.push('syl:'+u.syllable);
+    return ids;
+  }
+  const ids=[];
+  if(i) ids.push('final:'+text[p]+':'+info.final);
+  if(p && text[p-1]!==' ') ids.push((i?'in_syllable:':'cross_syllable:')+text.slice(p-1,p+1));
+  return ids;
+}
+export class EngineV3 {
+  constructor(scope={},source=null) {
+    this.scope=Object.freeze({layout:'qwerty',track:'en',schemeId:'none',partitionId:'',...scope});
+    const {track,schemeId,layout,partitionId}=this.scope;
+    if(!isValidTrackScheme(track,schemeId)) throw new RangeError('track/scheme');
+    this.domain=domainOf(this.scope);
+    this.health={keystrokes:0,regularSeq:0,maxObservedTsMs:0,maxObservedDay:0};
+    this.lat=new Uint32Array(2001);
+    this.recovery=new Uint32Array(3001);
+    this.raw=new Map();
+    this.counts={};
+    this.transfer=[];
+    if(source && source.scope.layout===layout && source.scope.partitionId===partitionId &&
+      (source.scope.track!==track || source.scope.schemeId!==schemeId)) {
+      for(let c=0;c<4;c++) {
+        const m=source.read('source:'+c);
+        if(m[8]>=30 && m[1]>0 && Math.round(m[0]*m[0]/m[1])>=30) this.transfer[c]=m[2]/m[0];
+      }
+    }
+  }
+  read(id) {
+    return materialize(this.raw.get(id)?.slice()||emptyMoment(),this.health.keystrokes);
+  }
+  add(id,y,err) {
+    this.snapshot=null;
+    let m=this.raw.get(id);
+    if(!m) this.raw.set(id,m=emptyMoment());
+    observe(m,this.health.keystrokes,y,err);
+  }
+  append(s) {
+    const {layout,track,schemeId,partitionId}=this.scope;
+    if(s.mode==='custom'||(s.layout??'qwerty')!==layout||(s.track??'en')!==track||
+      (s.schemeId??'none')!==schemeId||(s.partitionId??(s.source==='sandbox'?s.bankHash??s.bankId??'sandbox':''))!==partitionId) return false;
+    this.snapshot=null;
+    const h=this.health,d=this.domain;
+    const ts=s.startedAt??0;
+    h.maxObservedTsMs=Math.max(h.maxObservedTsMs,ts);
+    h.maxObservedDay=Math.max(h.maxObservedDay,Math.floor((ts+(s.utcOffsetMin||0)*60000)/86400000));
+    if(!s.drill) h.regularSeq++;
+    const index=new Int32Array(s.text.length).fill(-1);
+    if(track!=='en') s.units?.forEach((u,i)=>index.fill(i,u.start,(u.end??u.start+u.length)));
+    let dirty=-2,swap=-2,positions;
+    for(const e of s.events) {
+      const p=e.p,t=s.text[p],a=s.text[p-1];
+      if(e.bs) {dirty=p;continue;}
+      if(!e.ft) {
+        if(e.ok && dirty===p && e.lat>0) this.recovery[Math.min(3000,Math.round(e.lat))]++;
+        continue;
+      }
+      if(!d.contains(t)) continue;
+      h.keystrokes++;
+      const u=s.units?.[index[p]];
+      const first=a===' ' || (u && u.start===p && s.units[index[p]-1]?.word!==u.word);
+      const y=e.ok && e.lat>0 && dirty!==p-1 && dirty!==p && p>0?logLatency(e.lat):0;
+      let error=swap===p;
+      if(!e.ok) {
+        dirty=p;
+        const diag=diagnosis(s,e,index[p]);
+        if(diag.phonetic!=='none') this.counts[diag.phonetic]=(this.counts[diag.phonetic]||0)+1;
+        if(shouldCountAsSwap(diag,d.contains(s.text[p+1]))) {
+          swap=p+1;
+          positions??=new FirstTryPositions(s);
+          if(!positions.seen.has(swap)) {
+            const b=s.text[swap],l=physicalLeaf(t,b,layout);
+            this.add(t+b,0,true);
+            this.add('leaf:'+l,0,true);
+            this.add('cat:'+leafCategory(l),0,true);
+            this.add('global',0,true);
+          }
+        }
+        else error=true;
+      }
+      if(first || !d.contains(a)) {
+        this.add(' '+t,y,error);
+        this.add('initial',y,error);
+      } else {
+        const leaf=physicalLeaf(a,t,layout),c=leafCategory(leaf);
+        this.add(a+t,y,error);
+        this.add('leaf:'+leaf,y,error);
+        this.add('cat:'+c,y,error);
+        this.add('global',y,error);
+        if(!s.drill && y) this.add('source:'+c,y,false);
+        if(y) this.lat[Math.max(20,Math.min(2000,Math.round(e.lat)))]++;
+      }
+      if(u && track!=='en') for(const id of channels(u,p,s.text,track)) this.add(id,y,!e.ok);
+    }
+    return true;
+  }
+  medianLatency() {return medianBin(this.lat,190);}
+  impact(rebuild=false) {
+    if(!rebuild && this.snapshot && this.snapshot.health.maxObservedDay===this.health.maxObservedDay &&
+      this.snapshot.health.maxObservedTsMs===this.health.maxObservedTsMs) return this.snapshot;
+    const h={...this.health,medIn:medianBin(this.lat,190),errCost:medianBin(this.recovery,450)};
+    const units={},levels={},global=this.read('global'),initial=this.read('initial');
+    const fallback=[logLatency(h.medIn),0],letters=new Map();
+    const minus=(a,b)=>merge(a.slice(),b,-1);
+    const ids=Array.from(this.raw.keys()).sort();
+    const common=baseline(global,fallback,1,1);
+    const categories=[],leaves=[];
+    for(const id of ids) {
+      if(id.length!==2) continue;
+      const m=this.read(id);
+      let base;
+      if(id[0]===' ') base=baseline(minus(initial,m),fallback,1,1);
+      else {
+        const l=physicalLeaf(id[0],id[1],this.scope.layout),c=leafCategory(l);
+        const cat=categories[c]??=this.read('cat:'+c),other=minus(cat,m);
+        const weight=this.transfer[c]===undefined?0:V3.transfer*Math.max(0,1-h.keystrokes/800)*Math.max(0,1-cat[8]/40);
+        other[0]+=weight;
+        other[2]+=weight*(this.transfer[c]||0);
+        const parent=baseline(other,baseline(minus(global,m),fallback,1,1),V3.categoryLat,V3.categoryErr);
+        base=baseline(minus(leaves[l]??=this.read('leaf:'+l),m),parent,V3.leafLat,V3.leafErr);
+      }
+      units[id]=reason(m,base,h);
+      let pool=letters.get(id[1]);
+      if(!pool) letters.set(id[1],pool={r:emptyMoment(),expected:0,mu:0});
+      merge(pool.r,residual(m,base));
+      pool.expected+=base[1]*m[4];
+      pool.mu+=base[0]*m[0];
+    }
+    for(const [id,{r,expected,mu}] of letters)
+      units[id]=reason(r,[r[0]?mu/r[0]:common[0],r[4]?expected/r[4]:0],h,true,true);
+    if(this.scope.track==='zh-quanpin') for(let i=0;i<58;i++) units['dim:'+i]=reason(this.read('dim:'+i),common,h);
+    for(const id of ids) {
+      if(!/^(syl|final|in_syllable|cross_syllable):/.test(id)) continue;
+      let parent=common;
+      const m=this.read(id);
+      if(id.startsWith('syl:')) {
+        const s=lookupSyllable(id.slice(4));
+        const dims=merge(this.read('dim:'+s.initialId),this.read('dim:'+(24+s.finalId)));
+        parent=baseline(minus(dims,m),common,12,12);
+      }
+      const u=units[id]=reason(m,parent,h,false,false,id.startsWith('syl:')?12:LAT_SMOOTHING_K);
+      if(id.startsWith('final:')) levels[id]=m[0]<4?0:u.predicted>1.5*h.medIn?1:u.predicted>1.15*h.medIn?2:3;
+    }
+    for(const unit of Object.values(units)) Object.freeze(unit);
+    return this.snapshot=Object.freeze({health:Object.freeze(h),units:Object.freeze(units),
+      mastery:Object.freeze({levels:Object.freeze(levels)}),
+      phonetic:Object.freeze({counts:Object.freeze({...this.counts})})});
+  }
+}
+export function computeImpactV3(sessions,scope,source) {
+  const engine=new EngineV3(scope,source);
+  for(const s of sessions) engine.append(s);
+  return engine.impact();
 }

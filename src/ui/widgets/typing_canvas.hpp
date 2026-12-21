@@ -1,7 +1,9 @@
 #pragma once
 
+#include "core/canonical_v3.hpp"
 #include "core/types.hpp"
 
+#include <QRectF>
 #include <QString>
 #include <QWidget>
 #include <functional>
@@ -12,6 +14,22 @@
 class QTimer;
 
 namespace weakkey::ui {
+
+using RubyLayout = weakkey::v3::RubyLayout;
+using HintMode = weakkey::v3::HintMode;
+
+struct RubyChar {
+  QString hanzi;
+  QString pinyin;
+  int keyStart = 0;
+  int keyCount = 0;
+  bool isFocus = false;
+};
+
+struct RubyWord {
+  std::vector<RubyChar> chars;
+  bool isTarget = true;
+};
 
 class TypingCanvasWidget : public QWidget {
   Q_OBJECT
@@ -30,6 +48,16 @@ class TypingCanvasWidget : public QWidget {
                       const QString& wrongCharHint,
                       bool paceEnabled,
                       bool running);
+
+  // v3.0 Chinese Ruby 3-line canvas API (English mode via setSessionData remains 100% unchanged).
+  void setRubyContent(const std::vector<RubyWord>& words, RubyLayout layout, HintMode hintMode);
+  void setRubyProgress(int activeKeyPos, double paceKeyPos, bool hadWrongKey, char32_t wrongChar);
+  void setRubyFirstTryMarks(const std::vector<std::optional<bool>>& firstTryMarks);
+  void setRubyLayout(RubyLayout layout);
+  void setHintMode(HintMode hintMode);
+  bool isRubyMode() const { return rubyMode_; }
+  double rubyPinyinAlpha() const { return pyAlpha_; }
+
   const QString& wrongCharHint() const { return wrongCharHint_; }
   void setHighlightFocus(bool enabled);
   void setLookaheadEnabled(bool enabled);
@@ -45,15 +73,41 @@ class TypingCanvasWidget : public QWidget {
   void resizeEvent(QResizeEvent* event) override;
 
  private:
-  void computeLayout();
-  void computeFocusMask();
-  void ensureCursorVisible();
-
   struct CharCell {
     char ch = ' ';
     QRectF rect;
     int line = 0;
   };
+
+  struct RubyCell {
+    int wordIndex = 0;
+    int charIndexInWord = 0;
+    QString hanzi;
+    QString pinyin;
+    int keyStart = 0;
+    int keyCount = 0;
+    bool isFocus = false;
+    int line = 0;
+    QRectF rect;          // full cell (x, line * 72, cellW, 72)
+    double pyStartX = 0;  // centered pinyin start x within rect
+    double pyCharW = 0;   // single mono char width in pinyin
+  };
+
+  struct CaretAnchor {
+    double x = 0.0;
+    double y = 0.0;
+    double w = 0.0;
+  };
+
+  void computeLayout();
+  void computeRubyLayout();
+  void computeFocusMask();
+  void ensureCursorVisible();
+  int rubyCanvasHeight() const;
+  int rubyPadBottom() const;
+  CaretAnchor rubyCaretAnchorForKey(int keyPos, bool usePinyinAnchor) const;
+  CaretAnchor rubyPacerAnchorForKey(double paceKeyPos, bool usePinyinAnchor) const;
+  void paintRubyCanvas(QPainter& p);
 
   std::string text_;
   std::string parts_;
@@ -74,12 +128,24 @@ class TypingCanvasWidget : public QWidget {
   bool capsWarning_ = false;
   QString imeWarning_;
 
+  // Ruby 3-line Chinese canvas state
+  bool rubyMode_ = false;
+  std::vector<RubyWord> rubyWords_;
+  std::vector<RubyCell> rubyCells_;
+  int rubyTotalKeys_ = 0;
+  RubyLayout rubyLayout_ = RubyLayout::PinyinTop;
+  HintMode hintMode_ = HintMode::Always;
+  double pyAlpha_ = 1.0;
+  double targetPyAlpha_ = 1.0;
+  double rubyPaceKeyPos_ = -1.0;
+
   std::vector<CharCell> cells_;
   double lineHeight_ = 40.0;
   double scrollOffsetY_ = 0.0;
   double targetScrollY_ = 0.0;
   double smoothCaretX_ = 0.0;
   double smoothCaretY_ = 0.0;
+  double smoothCaretW_ = 0.0;
   bool caretInitialized_ = false;
   double shakeOffset_ = 0.0;
   int shakeTicks_ = 0;
