@@ -6,9 +6,9 @@ WeakKey records a practice session as a prompt, its keyboard layout and an order
 
 | Layer | Build target and location | Responsibility |
 | --- | --- | --- |
-| Domain | `weakkey_core` in `src/core/` | ISO C++20 value types, keyboard geometry, prompt generation, input state, metrics and adaptation |
-| Persistence | `weakkey_storage` in `src/storage/` | Core records, SQLite transactions, import validation and JSON/CSV conversion |
-| Presentation | `weakkey_widgets` and `WeakKey` in `src/ui/` and `src/main.cpp` | Qt 6 Widgets, event delivery, localization, theme, custom painting and application startup |
+| Domain | `weakkey_core` in `src/core/` | ISO C++20 value types, 26/27-key domain, keyboard geometry, deterministic math, English & offline MIT Chinese word banks, 5-scheme Pinyin tables, 8,105-char FMM annotator, 6-format wordlist codec, phonetic error classifier, prompt generation, input state, v2/v3 metrics and adaptation |
+| Persistence | `weakkey_storage` in `src/storage/` | Core records, SQLite v3 transactions & v1/v2→v3 atomic migrations (`word_banks`, `derived_cache`), import validation, and v1/v2/v3 JSON + CSV conversion |
+| Presentation | `weakkey_widgets` and `WeakKey` in `src/ui/` and `src/main.cpp` | Qt 6 Widgets, Ruby 3-line canvas, 3-zone Shuangpin heatmap, Deck Picker & Lexicon dialogs, 5-tab stats IA, event delivery, localization, theme, custom painting and startup |
 
 The first two layers build with **zero Qt dependencies**. Storage depends on the core. The executable wires both into the UI. The core sees ordinary values, strings and spans. It has no access to the database, system locale or window state. The presentation layer converts between Qt and domain types at the boundary and translates stable identifiers into labels.
 
@@ -34,9 +34,9 @@ The JavaScript modules mirror the native responsibilities. Each browser instance
 
 | Module tree | Desktop counterpart | Browser implementation |
 | --- | --- | --- |
-| `web/src/core/` | Domain | Pure functions, a typing engine, layout maps, word bank, metrics and adaptive selection |
-| `web/src/storage/` | Persistence | IndexedDB session store keyed by ID, local settings and a JSON/CSV codec |
-| `web/src/ui/`, `web/src/i18n/` | Presentation | DOM events, views, charts, dialogs and English/Chinese strings |
+| `web/src/core/` | Domain | Pure functions, deterministic math, English/Chinese word banks, 5-scheme Pinyin tables, FMM annotator, wordlist codec, phonetic classifier, typing engine, layout maps, v2/v3 metrics and adaptive selection |
+| `web/src/storage/` | Persistence | IndexedDB v3 (`sessions`, `word_banks`, `settings`, `derived_cache`, `meta`), local settings, and v1/v2/v3 JSON + CSV codec |
+| `web/src/ui/`, `web/src/i18n/` | Presentation | Zero-`innerHTML` DOM views, Ruby canvas, 3-zone Shuangpin keyboard, Deck Picker, Lexicon wizard, 5-tab stats IA, charts, dialogs and EN/ZH strings |
 
 `scripts/build-web.mjs` reads the root `VERSION`, resolves the listed modules into a local module registry and embeds scripts, CSS, icon data and a synthetic fixture in the HTML. The build checks the generated JavaScript syntax. Pages serves `web/dist/index.html`. The versioned offline HTML contains the same application. Browser storage is scoped to the browser profile and origin. Export a backup before switching between a local file and a hosted copy.
 
@@ -46,11 +46,18 @@ Use the following commands from the repository root to exercise both engines.
 
 ```sh
 python3 scripts/verify-release.py --check-repo --check-core
+node scripts/sync-tokens.mjs --check
+node scripts/generate-word-bank.mjs --check
+node scripts/generate-canonical.mjs --check
+node scripts/generate-pinyin-tables.mjs --check
+node scripts/generate-zh-assets.mjs --check
+node scripts/generate-math-tables.mjs --check
 cmake --preset headless-test
 cmake --build --preset headless-test --parallel
 ctest --preset headless-test --output-on-failure
 node scripts/build-web.mjs
 node web/tests/parity.test.mjs
+node web/tests/wordlist_codec.test.mjs
 ```
 
 The native and JavaScript suites use synthetic records and golden expectations. They cover selected calculations, format compatibility and training isolation. Add mixed-layout cases whenever changing how a transition is attributed across sessions.

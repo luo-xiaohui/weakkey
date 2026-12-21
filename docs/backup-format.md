@@ -1,6 +1,6 @@
-# WeakKey backup format v2
+# WeakKey backup format v3
 
-A **full JSON backup** transfers practice history between macOS, Windows and the Web Edition. It carries target text, individual keystrokes, corrections and timing. Store it privately. Summary JSON contains derived statistics, and CSV serves event-level analysis. Only full backups contain the records needed to reconstruct training history.
+A **full JSON backup** transfers practice history, custom word banks, settings, and monotonic clock watermarks between macOS, Windows and the Web Edition. It carries target text, individual keystrokes, corrections, timing, and v3 track/scheme/word-bank metadata. Store it privately. Summary JSON contains derived statistics, and CSV serves event-level analysis. Only full backups contain the records needed to reconstruct training history.
 
 ## Moving between clients
 
@@ -13,39 +13,59 @@ Import merges by session ID. Existing records win. A repeat import of identical 
 
 ## Envelope
 
-Use UTF-8 JSON. The [JSON Schema](../spec/backup-v2.schema.json) describes the wire types. The following minimal example includes one two-character session.
+Use UTF-8 JSON. The [JSON Schema](../spec/backup-v3.schema.json) describes the v3 wire types (and [backup-v2.schema.json](../spec/backup-v2.schema.json) documents legacy v2 imports and optional v2-compatible exports). The following minimal example includes one v3 session and custom deck metadata:
 
 ```json
 {
   "app": "weakkey",
-  "version": 2,
+  "version": 3,
   "schema_revision": 1,
-  "app_version": "2.0.0",
-  "exported_at": "2026-01-01T00:00:01.000Z",
+  "app_version": "3.0.0",
+  "exported_at": "2026-12-21T00:00:01.000Z",
   "sessions": [{
     "id": "example-one",
     "mode": "letter",
     "layout": "qwerty",
+    "track": "en",
+    "schemeId": "none",
+    "schemeVersion": 1,
+    "bankId": null,
+    "bankHash": null,
+    "source": "builtin",
     "startedAt": 1767225600000,
     "text": "at",
+    "displayText": "at",
     "parts": "pp",
+    "focus": [],
+    "cold": false,
+    "manual": false,
+    "drill": false,
+    "pace": null,
+    "paceKeep": null,
     "pos": 2,
+    "units": [],
+    "probePlan": [],
+    "utcOffsetMin": 0,
+    "seed": 0,
+    "policyVersion": 3,
+    "probeVersion": 3,
     "events": [
       {"p":0,"t":"a","k":"a","ok":1,"ft":1,"bs":0,"dt":null,"lat":null,"ts":0},
       {"p":1,"t":"t","k":"t","ok":1,"ft":1,"bs":0,"dt":180,"lat":180,"ts":180}
     ]
   }],
-  "extensions": {
-    "custom_sessions": [],
-    "preferences": {"targetAcc": 96, "sessionLen": 40, "paceOn": true}
-  }
+  "word_banks": [],
+  "settings": {"track": "en", "schemeId": "none", "targetAcc": 96, "sessionLen": 40, "paceOn": true},
+  "clockWatermarks": {}
 }
 ```
 
-- `version` is the integer format major. Writers emit 2 and readers reject newer majors. `schema_revision` starts at 1. `app_version` identifies the exporting build. `exported_at` is a UTC timestamp.
-- `sessions` is required, even for a custom-only backup. Put letter, bigram and test sessions here, including drills.
-- `extensions.custom_sessions` holds custom text separately. Older readers that ignore extensions can still process the standard records. Retain the v2 original when using an older reader.
-- Optional `extensions.preferences` can contain `targetAcc` (90–99), `sessionLen` (10–200), `paceOn` (boolean), `layout`, `manual.letter` and `manual.bigram` (string arrays), and `statsRange`. Ranges are `all`, `today`, `last_7_days`, `last_30_days`, `last_10_sessions` and `last_30_sessions`. Preference application depends on the receiving client.
+- `version` is the integer format major. v3.0 writers emit `3` (and readers accept v1, v2, and v3, rejecting newer majors). `schema_revision` starts at 1. `app_version` identifies the exporting build. `exported_at` is a UTC timestamp.
+- `sessions` is required (may be empty in v3 when `word_banks` is nonempty). v3 stores all modes (`letter`, `bigram`, `test`, `custom`) uniformly in `sessions`, keyed by `(track, schemeId, source, bankId, bankHash)`.
+- `word_banks` carries custom word decks keyed by `(id, hash)`. Content fields (`lang`, `kind`, `normalizerVersion`, `tokenizerVersion`, `entries`) are immutable under `(id, hash)`; mutable presentation fields (`name`, `freqMode`, `sandbox`) merge by highest `revision`.
+- `settings` carries v3 preferences including `track`, `schemeId`, `activeBankId`, `freqMode`, `rubyLayout`, `hintMode`, `statsTab`, `targetAcc` (90–99), `sessionLen` (10–200), `paceOn`, `layout`, `manual.{letter,bigram}`, and `statsRange`. On fresh-install restore, incompatible cross-track `activeBankId` values are cleared automatically.
+- `clockWatermarks` merges monotonically per scope key (`max`) so older backups never regress clock state.
+- **v2-Compatible Export**: Both clients offer an optional v2-compatible export with an inline preflight preview that exports standard English built-in sessions while counting excluded Chinese, custom, and sandbox sessions.
 
 ## Session records
 
@@ -74,7 +94,7 @@ All timing values are nonnegative milliseconds. `ts` measures elapsed time since
 
 The native reader accepts a v1 envelope or a legacy bare array of sessions. The `app` field can be absent or contain `weakkey` or `WeakKey Native 1.1`. Legacy `practice` maps to `bigram`, omitted layouts default to QWERTY and empty legacy part masks expand to probes. The native legacy reader also accepts boolean event flags and numeric session flags. Export again from a v2 client to obtain the canonical structure.
 
-For cross-client imports, stay within the native reader's limits of 64 MiB, 10,000 sessions across both arrays, 50,000 events per session and 500,000 events overall. Invalid envelopes, unsupported versions, summary files and batches with no valid sessions fail import. Individual malformed sessions can be skipped. Valid native records commit together in a transaction.
+For cross-client imports and exports, both clients enforce the same hard budgets: 64 MiB UTF-8 payload, 10,000 sessions, 25,000 events per session, 500,000 events overall, and 16 MiB / 100,000 entries for `word_banks`. Duplicate IDs resolve deterministically by first occurrence before sorting by `(startedAt, id)`. Invalid envelopes, invalid `(track, schemeId)` pairs, malformed bank entries, unsupported versions, and summary files fail import atomically.
 
 ## Keystroke CSV
 

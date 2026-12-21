@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>别再反复练习你已经很熟的键位。</strong><br />
-  面向 <strong>macOS</strong>、<strong>Windows</strong> 与 <strong>HTML 网页端</strong>的本地优先自适应打字弱点训练器，将每个字母与组合的弱点换算为<strong>“每千词拖慢你几秒”</strong>。
+  面向 <strong>macOS</strong>、<strong>Windows</strong> 与 <strong>HTML 网页端</strong>的本地优先自适应打字弱点训练器，完整覆盖<strong>英文</strong>、<strong>中文全拼与 5 套双拼</strong>及<strong>自定义词库</strong>，将每个字母、组合与拼音单元的弱点换算为<strong>“每千词拖慢你几秒”</strong>。
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/luo-xiaohui/weakkey/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/luo-xiaohui/weakkey/ci.yml?branch=main&label=CI" alt="CI" /></a>
-  <a href="https://github.com/luo-xiaohui/weakkey/releases/latest"><img src="https://img.shields.io/badge/Release-v2.2.0-e8892f" alt="Release v2.2.0" /></a>
+  <a href="https://github.com/luo-xiaohui/weakkey/releases/latest"><img src="https://img.shields.io/badge/Release-v3.0.0-e8892f" alt="Release v3.0.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f9e5b" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Web-1d1d1f" alt="Platforms" />
 </p>
@@ -30,13 +30,13 @@
 
 ## 界面预览
 
-| 练习主界面（浅色） | 练习主界面（深色） |
+| 练习主界面（浅色） | 中文双拼（Ruby 注音 + 三区双拼键帽） |
 | :---: | :---: |
-| ![WeakKey 练习浅色](docs/screenshots/01_practice_light.png) | ![WeakKey 练习深色](docs/screenshots/09_practice_dark.png) |
+| ![WeakKey 练习浅色](docs/screenshots/01_practice_light.png) | ![WeakKey 中文双拼](docs/screenshots/zh_shuangpin_light.png) |
 
-| 统计总览与进步对比 | 字母弱点散点与手动专练 |
+| 统计总览与进步对比 | 练习主界面（深色） |
 | :---: | :---: |
-| ![WeakKey 总览](docs/screenshots/02_stats_overview_light.png) | ![WeakKey 字母散点](docs/screenshots/04_stats_letters_light.png) |
+| ![WeakKey 总览](docs/screenshots/02_stats_overview_light.png) | ![WeakKey 练习深色](docs/screenshots/09_practice_dark.png) |
 
 ---
 
@@ -62,34 +62,34 @@ WeakKey 精确记录每次击键的毫秒延迟与首试正误，将每个双字
 
 ## 核心特性
 
-- **可解释的弱点影响分模型**：半衰期 8 组指数衰减、4 类物理指法加权中位数基准、经验贝叶斯平滑（`k = 10`）与真实英语词频折算（`秒 / 千词`）。
-- **真实词闭环训练**：3 组冷启动校准 → 揭晓 Top 3 瓶颈 → 70% 目标词 + 30% 探针词 → 20 词错词短训 → 达标毕业与停滞休眠轮换。
-- **4 种物理键位布局**：完整内置 **QWERTY**、**Colemak**、**Colemak-DH** 与 **Dvorak** 的键位几何、八指归属与错因归类，按每组实际布局独立记录。
-- **自定义文本模式（严格隔离）**：支持粘贴任意英文段落（可选保留大小写与标点），默认仅内存练习且通过 `TrainingPolicy` 严格隔离，绝不污染自适应弱点模型。
-- **7 类物理错因与混淆矩阵**：自动将首试错键归因为*抢打下一键*、*重复上一键*、*同指错排*、*邻键误触*、*同手错指*、*左右手混淆*或*其他错误*。
-- **交互式图表与真实节奏回放**：单调样条趋势图（缩放、平移、固定卡片、`整组 / 探针` 切换）、弱点散点图（单击专练与撤销、长按或右键下钻详情）以及联动屏幕键盘闪烁的 `tsMs` 真实节奏回放。
+- **可解释的 v3 弱点影响分模型**：半衰期 8 组指数衰减、物理指法基线、经验贝叶斯平滑、置信下界排序、6 态焦点生命周期（进行中 / 待验证 / 已毕业 / 待复习 / 回退复训 / 暂休）与无偏探针校验。
+- **中文全拼与 5 套双拼工作室**：内置 100% 离线、MIT 合规的 3,000 现代中文词库 + 8,105 字 FMM 多音字注音引擎；支持 58 维声韵母诊断与 4 组常见音系混淆归因（平翘舌、前后鼻音、`n/l`、`f/h`）；完整支持**小鹤、自然码、微软、搜狗、智能 ABC** 五套双拼方案（动态 26/27 键域含 `;` 键）、Ruby 三行注音画布、三区双拼微格键帽与 SmartFade 智能渐隐提示（支持单键位 L0 重置）。
+- **自定义词库（6 种格式与沙盒隔离）**：支持 `.wkpack.json`、Qwerty Learner JSON、WeakKey TSV、Anki 导出、RFC 4180 CSV 与 Excel/TXT 粘贴导入，内置中文多音字交互审校、`τ = 5,000` 词频收缩以及可选**沙盒隔离**（专项刷词不污染长期模型）。
+- **4 种物理键位布局**：完整内置 **QWERTY**、**Colemak**、**Colemak-DH** 与 **Dvorak** 的键位几何、八指归属与错因归类，按每组实际布局独立记录（微软/搜狗双拼在非 QWERTY 下提供 `;` 键位提示）。
+- **自定义文本模式（严格隔离）**：支持粘贴任意段落（可选保留大小写与标点），默认仅内存练习且通过 `TrainingPolicy` 严格隔离，绝不污染自适应弱点模型。
+- **稳定 5 项统计导航架构**：统一为**总览、速度趋势、弱点诊断、错误类型、练习记录** 5 项侧栏 + 顶部全局范围筛选（轨道 / 布局 / 词库），严格隔离英文 WPM 与中文 CPM，支持弱点动态分段与 `tsMs` 真实节奏回放。
 - **中英双语零重启热切换**：macOS、Windows、HTML 网页三端均支持即时切换 English / 简体中文，不中断当前打字、计时与回放。
-- **100% 本地优先与三端数据互通**：零联网代码、零遥测、零账号。三端共用无损 v2 JSON 备份格式自由迁移，同时支持导出 19 列原始击键 CSV。
-- **内置演示数据模式**：首次打开可一键点击**载入演示数据体验**，纯内存预览全部统计图表与交互，绝不写入本地真实数据库。
+- **100% 本地优先与 Backup v3（兼容 v2）**：零联网代码、零遥测、零账号。三端共用无损 **v3 JSON 完整备份**（含练习记录、自定义词库 `word_banks`、偏好与单调时钟水位线）自由迁移，同时支持 v2 兼容导出预览与 19 列原始击键 CSV。
+- **内置演示数据模式**：首次打开可一键点击**载入演示数据体验**，纯内存预览全部统计图表与交互，绝不写入或污染本地真实数据库与自定义词库。
 
 ---
 
 ## 安装与使用
 
 ### macOS（Apple Silicon，macOS 13.3+）
-1. 前往 [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) 下载 `WeakKey-2.2.0-macos-arm64.dmg`。
+1. 前往 [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) 下载 `WeakKey-3.0.0-macos-arm64.dmg`。
 2. 打开镜像将 `WeakKey.app` 拖入「应用程序（`/Applications`）」。
 3. **首次打开说明**：开源发布包采用本地 ad-hoc 签名（未经过 Apple 付费公证）。如遇 Gatekeeper 拦截，右键 `WeakKey.app` 选择**打开**，或在「系统设置 → 隐私与安全性」中点击**仍要打开**。
-4. 本地数据库路径：`~/Library/Application Support/WeakKey/WeakKey/weakkey.sqlite3`（首次启动会自动从旧版 `WeakKeyNative` 静默迁移，零数据丢失）。
+4. 本地数据库路径：`~/Library/Application Support/WeakKey/WeakKey/weakkey.sqlite3`（首次启动自动从 v1/v2 或旧版 `WeakKeyNative` 原子迁移至 v3，零数据丢失）。
 
 ### Windows 10 / 11（x64 便携版）
-1. 前往 [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) 下载 `WeakKey-2.2.0-windows-x64.zip`。
+1. 前往 [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) 下载 `WeakKey-3.0.0-windows-x64.zip`。
 2. **完整解压**到任意目录（完整支持中文与空格路径），双击 `WeakKey.exe` 即可运行。
 3. **首次打开说明**：未签名二进制可能触发 Windows SmartScreen 提示（点击「更多信息 → 仍要运行」），可用 `SHA256SUMS.txt` 核验完整性。
-4. 本地数据库路径：`%LOCALAPPDATA%\WeakKey\WeakKey\weakkey.sqlite3`（首次启动会自动从旧版 `WeakKeyNative` 迁移）。
+4. 本地数据库路径：`%LOCALAPPDATA%\WeakKey\WeakKey\weakkey.sqlite3`（首次启动自动从 v1/v2 或旧版 `WeakKeyNative` 迁移至 v3）。
 
 ### HTML 网页版（在线即玩或单文件离线）
-- 直接访问 [GitHub Pages 在线版](https://luo-xiaohui.github.io/weakkey/)，或在 [Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) 下载单文件 `WeakKey-2.2.0-web-offline.html` 双击离线打开——零服务器、零 CDN、零外部请求。
+- 直接访问 [GitHub Pages 在线版](https://luo-xiaohui.github.io/weakkey/)，或在 [Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) 下载单文件 `WeakKey-3.0.0-web-offline.html` 双击离线打开——零服务器、零 CDN、零外部请求。
 
 ---
 
@@ -153,7 +153,7 @@ node web/tests/parity.test.mjs
 
 - [架构设计文档](docs/ARCHITECTURE.md) — 三层零 Qt C++20 内核、自绘 `QPainter` 控件与零框架模块化网页架构
 - [算法规范文档](docs/ALGORITHM.md) — 五步弱点影响分公式、指法基线、焦点轮换、自动领跑与 `TrainingPolicy` 隔离
-- [跨端备份格式规范](docs/backup-format.md) — v2 JSON 协议、旧版兼容与 19 列 CSV 导出
+- [跨端备份格式规范](docs/backup-format.md) — v3 JSON 协议（含自定义词库）、v1/v2 兼容与 19 列 CSV 导出
 - [词库与二元组频率来源](docs/data-sources.md)
 - [参与贡献](CONTRIBUTING.md) · [隐私声明](PRIVACY.md)
 

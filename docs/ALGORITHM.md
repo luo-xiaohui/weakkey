@@ -24,12 +24,12 @@ Consider transitions between adjacent lowercase letters within a word. Skip back
 
 ### 2. Estimate the cost of correcting an error
 
-Let `M` be the weighted mean clean latency across all pairs, defaulting to 190 ms. For correct events at previously mistyped positions, cap each measured latency at 3,000 ms. Let `R` be their weighted mean and `W` their total weight.
+Let `M` be the weighted mean clean latency across all pairs, defaulting to 190 ms. For correct events at previously mistyped positions, cap each measured latency at 3,000 ms. Let `R` be their weighted median and `W` their total weight.
 
 - With `W < 5`, use `C = 450 ms`.
-- Otherwise use `C = max(150 ms, R − M)`.
+- Otherwise use `C = clamp(R − M, 150 ms, 1,200 ms)`.
 
-A correction already includes the normal time to type the character. Subtracting the clean mean isolates the extra time.
+Using the weighted median clamped to `[150, 1200] ms` prevents isolated distractions from distorting error cost. A correction already includes the normal time to type the character, so subtracting the clean mean isolates the extra time.
 
 ### 3. Compare like movements
 
@@ -86,7 +86,7 @@ The ANSI maps normalize case and shifted symbols for physical lookup. Colemak-DH
 
 ## Selecting and rotating focus
 
-Automatic practice starts with three eligible sessions of probe words. A manual selection takes precedence. After cold start, require at least eight effective attempts, a matching practice word and excess of at least 8 ms. Rank by descending impact, breaking ties alphabetically. Choose up to three letters or four bigrams. The generator aims for 70% targeted words and fills the balance with probes. An empty selection produces a probe session.
+Automatic practice starts with three eligible sessions of probe words (strictly scoped by `isEnBaselineSession` for English baseline or `trainingScope` for v3 tracks). A manual selection takes precedence. After cold start, require at least eight effective attempts, a matching practice word and excess of at least 8 ms. Rank by descending lower-confidence-bound impact (`impactLow` / `excessLow`), breaking ties alphabetically. Choose up to three letters or four bigrams. The generator aims for 70% targeted words and fills the balance with probes. An empty selection produces a probe session.
 
 For each focus, count the latest consecutive run and the number of eligible same-mode sessions since its last appearance. Compute the starting baseline from history strictly before the run. Evaluate the following rules in order.
 
@@ -107,3 +107,14 @@ Start at `round(1.03 × b)`. If a previous paced session in this mode exists, le
 4. Otherwise retain `round(p)`.
 
 Clamp the automatic result between `lo = max(15, round(0.92 × b))` and `hi = max(lo, round(1.18 × b))`. Practice speed counts five characters per word and caps each correct latency at two seconds. Standard tests count correct characters over elapsed time with a minimum duration of 60 seconds.
+
+## v3 Multi-Track Engine (`EngineV3` & `TrainingEngineV3`)
+
+WeakKey v3.0 extends the adaptive loop to **Chinese Quanpin**, **5-Scheme Shuangpin**, and **Custom Word Decks** with bit-exact C++/JS math (`deterministic_math.{hpp,cpp,js}`):
+
+- **Strict Scope Isolation**: `trainingScope(s)` partitions evidence by `(layout, track, schemeId, partitionId)` so English baseline (`isEnBaselineSession`), Chinese Quanpin, each Shuangpin scheme, and sandbox custom decks (`source == "sandbox"`) never contaminate one another.
+- **Dynamic 26/27-Key Domain**: `KeyDomain` activates the `;` key alongside `a–z` for Microsoft and Sogou Shuangpin schemes (`ing`).
+- **Chinese 58-Dimension & 4-Group Phonetic Attribution**: Full Pinyin tracks 23 initials + 35 finals (`dim:*`) and syllable units (`syl:*`); `ZhErrorClassifier` separates 4 Mandarin confusion groups (flat/retroflex `z/c/s ↔ zh/ch/sh`, front/back nasal `n ↔ ng`, `n ↔ l`, `f ↔ h`) from physical key slips with swap suppression on `zhi→zi` and dropped `g`.
+- **Shuangpin 3-Channel Mastery & SmartFade**: Tracks `final:<key>:<final>`, `in_syllable`, and `cross_syllable` transitions, driving 4-level SmartFade keyboard hint progression (`L0`–`L3`) with per-key L0 reset (auto-expiring after 3 regular Shuangpin sessions).
+- **Custom Word Bank Frequency Shrinkage (`τ = 5,000`)**: Shrinks custom deck frequencies toward the built-in general prior via empirical Bayes (`n / (n + τ)`), disabling `bank_only` for unweighted word lists.
+- **6-State Focus Lifecycle & Holdout Verification**: Uses deterministic 20% holdout words (`SHA-256`) and 6 states (`Active`, `PendingVerify`, `Graduated`, `ReviewDue`, `Relapsed`, `Resting`) with plateau rest (≥8 consecutive rounds or ≥4 without improvement, expiring after 4 rounds away).

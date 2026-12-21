@@ -14,6 +14,15 @@ LEGAL = (
     "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/SQLite-Public-Domain.txt",
     "licenses/LGPL-3.0-NOTICE.txt", "licenses/LGPL-3.0.txt", "licenses/GPL-3.0.txt",
     "licenses/MSVC-Runtime-Notices.txt", "licenses/Qt-Third-Party.txt",
+    "licenses/Unicode-3.0.txt", "licenses/jieba-MIT.txt",
+    "licenses/pinyin-data-MIT.txt", "licenses/phrase-pinyin-data-MIT.txt",
+)
+WEB_LICENSES = (
+    "LICENSE",
+    "licenses/Unicode-3.0.txt",
+    "licenses/jieba-MIT.txt",
+    "licenses/pinyin-data-MIT.txt",
+    "licenses/phrase-pinyin-data-MIT.txt",
 )
 PRIVATE = {
     "email": re.compile(r"[\w.+%-]{1,64}@[a-z0-9.-]+\.[a-z]{2,}\b", re.I | re.ASCII),
@@ -87,11 +96,13 @@ def digest(path):
 def prepare_web(version):
     dist = ROOT / "web/dist"
     offline = dist / f"WeakKey-{version}-web-offline.html"
-    notice = (ROOT / "LICENSE").read_bytes()
+    notices = [(name, (ROOT / name).read_bytes()) for name in WEB_LICENSES]
     for path in (dist / "index.html", offline):
         html = path.read_bytes()
-        if notice not in html:
-            path.write_bytes(html + b"\n<!--\n" + notice + b"\n-->\n")
+        for name, notice in notices:
+            if notice not in html:
+                html += b"\n<!-- " + name.encode("ascii") + b"\n" + notice + b"\n-->\n"
+        path.write_bytes(html)
     offline.with_suffix(".html.sha256").write_text(digest(offline), encoding="ascii")
 
 
@@ -150,7 +161,8 @@ def check_assets(directory, version):
     check_text(web.name, html)
     require(re.search(r'window\.__WEAKKEY_VERSION__\s*=\s*"' + re.escape(version) + r'"\s*;', html),
             "offline HTML version mismatch")
-    require((ROOT / "LICENSE").read_text(encoding="utf-8") in html, "missing offline HTML license")
+    for name in WEB_LICENSES:
+        require((ROOT / name).read_text(encoding="utf-8") in html, f"missing offline HTML license: {name}")
     check_windows(windows, version)
     check_macos(dmg, version)
     sums.write_text("".join(lines), encoding="ascii")

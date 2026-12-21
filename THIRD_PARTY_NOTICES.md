@@ -26,16 +26,16 @@ Binary releases dynamically link or bundle the following third-party components:
 All Chinese linguistic assets (`spec/zh-word-bank.tsv`, `spec/zh-char-default.txt`, `spec/zh-polyphone-alts.txt`, `spec/zh-polyphone-phrases.tsv`, and their generated C++/JS artifacts) are derived exclusively from the following MIT-compatible upstream whitelist:
 
 - **Unicode Unihan Database** (`kMandarin`, `kHanyuPinyin`)
-  - **License**: Unicode License v3 (`Unicode-3.0`, https://www.unicode.org/license.txt)
+  - **License**: Unicode License v3 (`Unicode-3.0`, see [licenses/Unicode-3.0.txt](licenses/Unicode-3.0.txt) and https://www.unicode.org/license.txt)
   - **Usage**: Authoritative Mandarin single-character default readings and polyphone candidate pool.
 - **`mozillazg/pinyin-data`** (strictly whitelisted files only: `kMandarin_8105.txt`, `kMandarin_overwrite.txt`, `kHanyuPinyin.txt`)
-  - **License**: MIT License + Unicode-3.0 (https://github.com/mozillazg/pinyin-data)
+  - **License**: MIT License + Unicode-3.0 (see [licenses/pinyin-data-MIT.txt](licenses/pinyin-data-MIT.txt) and https://github.com/mozillazg/pinyin-data)
   - **Usage**: Coverage of the 8,105 characters in the *Table of General Standard Chinese Characters* (2013) and modern polyphone candidates.
 - **`fxsjy/jieba`** (`jieba/dict.txt`)
-  - **License**: MIT License (https://github.com/fxsjy/jieba)
+  - **License**: MIT License (see [licenses/jieba-MIT.txt](licenses/jieba-MIT.txt) and https://github.com/fxsjy/jieba)
   - **Usage**: Frequency ranking for selecting the top 3,000 modern Simplified Chinese words and ranking common polyphone characters.
 - **`mozillazg/phrase-pinyin-data`** (strictly whitelisted files only: `overwrite.txt`, `di.txt`)
-  - **License**: MIT License (https://github.com/mozillazg/phrase-pinyin-data)
+  - **License**: MIT License (see [licenses/phrase-pinyin-data-MIT.txt](licenses/phrase-pinyin-data-MIT.txt) and https://github.com/mozillazg/phrase-pinyin-data)
   - **Usage**: Seeded with curated modern Mandarin differential polyphone phrase exceptions.
 
 **Explicitly Excluded Sources (Never Downloaded or Used)**: `cc_cedict.txt` (CC BY-SA 4.0), `zdic.txt` / `zdic_cibs.txt` / `zdic_cybs.txt`, `large_pinyin.txt`, `mozillazg/pinyin-data/pinyin.txt`, `mozillazg/phrase-pinyin-data/pinyin.txt`, `SUBTLEX-CH`, `rime-ice` (GPL-3.0), `rime-essay` (LGPL-3.0), and `THUOCL`.

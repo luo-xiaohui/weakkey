@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Stop practicing what you're already good at.</strong><br />
-  An offline-first, adaptive touch-typing trainer for <strong>macOS</strong>, <strong>Windows</strong>, and the <strong>Web</strong> that ranks your weak letters and bigrams by <em>seconds lost per 1,000 words</em>.
+  An offline-first, adaptive touch-typing trainer for <strong>macOS</strong>, <strong>Windows</strong>, and the <strong>Web</strong> covering <strong>English</strong>, <strong>Chinese Quanpin &amp; 5-Scheme Shuangpin</strong>, and <strong>Custom Word Decks</strong>—ranking weak keys, bigrams, and pinyin units by <em>seconds lost per 1,000 words</em>.
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/luo-xiaohui/weakkey/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/luo-xiaohui/weakkey/ci.yml?branch=main&label=CI" alt="CI" /></a>
-  <a href="https://github.com/luo-xiaohui/weakkey/releases/latest"><img src="https://img.shields.io/badge/Release-v2.2.0-e8892f" alt="Release v2.2.0" /></a>
+  <a href="https://github.com/luo-xiaohui/weakkey/releases/latest"><img src="https://img.shields.io/badge/Release-v3.0.0-e8892f" alt="Release v3.0.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f9e5b" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Web-1d1d1f" alt="Platforms" />
 </p>
@@ -30,13 +30,13 @@
 
 ## Preview
 
-| Practice (Light) | Practice (Dark) |
+| Practice (Light) | Chinese Shuangpin (Ruby + 3-Zone Keys) |
 | :---: | :---: |
-| ![WeakKey Practice Light](docs/screenshots/01_practice_light.png) | ![WeakKey Practice Dark](docs/screenshots/09_practice_dark.png) |
+| ![WeakKey Practice Light](docs/screenshots/01_practice_light.png) | ![WeakKey Chinese Shuangpin](docs/screenshots/zh_shuangpin_light.png) |
 
-| Overview & Progress | Weak-Key Scatter & Pinned Focus |
+| Overview & Progress | Weak-Key Scatter & Practice Dark |
 | :---: | :---: |
-| ![WeakKey Overview](docs/screenshots/02_stats_overview_light.png) | ![WeakKey Letters Scatter](docs/screenshots/04_stats_letters_light.png) |
+| ![WeakKey Overview](docs/screenshots/02_stats_overview_light.png) | ![WeakKey Practice Dark](docs/screenshots/09_practice_dark.png) |
 
 ---
 
@@ -62,34 +62,34 @@ It then builds drills from **real English words** (70% targeted at your top bott
 
 ## Key Features
 
-- **Interpretable Weak-Key Diagnosis**: Exponential session decay (half-life = 8 rounds), 4 physical finger baselines, empirical Bayes smoothing (`k = 10`), and real English frequency impact (`s / 1k words`).
-- **Real-Word Adaptive Loop**: 3-round cold-start calibration → Top-3 bottleneck reveal → 70% targeted + 30% probe words → 20-word weak-word drill → automatic graduation & cooldown rest.
-- **4 Physical Keyboard Layouts**: Native geometry, finger assignment, and error-kind attribution for **QWERTY**, **Colemak**, **Colemak-DH**, and **Dvorak**, recorded per session.
-- **Custom Text Mode (Isolated)**: Paste any English passage (with optional case & punctuation preservation) without polluting your adaptive weak-key model.
-- **7 Physical Error Kinds & Confusion Matrix**: Automatically attributes first-try mistakes to *Anticipation (Ahead)*, *Double-Tap (Repeat)*, *Same-Finger Slip*, *Adjacent Key*, *Same-Hand Finger Mix*, *Cross-Hand Mix*, or *Other*.
-- **Interactive Charts & True-Timestamp Replay**: Monotone spline Trend chart (zoom, pan, pin, `Full Session / Probe Only` toggle), Scatter plot (click to pin focus with undo toast, long-press or right-click for drill-down), and real-rhythm `tsMs` keystroke replay mirrored live on the onscreen keyboard.
+- **Interpretable Log-Space & Impact Diagnosis (v3 Engine)**: Exponential decay (half-life = 8 rounds), physical finger/movement baselines, empirical Bayes shrinkage, lower-confidence-bound ranking, 6-state focus lifecycle (`Active`, `PendingVerify`, `Graduated`, `ReviewDue`, `Relapsed`, `Resting`), and unbiased 20–30% holdout verification.
+- **Chinese Quanpin & 5-Scheme Shuangpin Studio**: Built-in 100% offline MIT-compatible 3,000-word Chinese lexicon + 8,105-character FMM polyphone annotator, 58-dimension initial/final diagnosis & 4-group phonetic confusion analysis (flat/retroflex, front/back nasal, `n/l`, `f/h`), **5 Shuangpin schemes** (Xiaohe, Ziranma, Microsoft, Sogou, Smart ABC) with dynamic 26/27-key domain (`;` key), Ruby 3-line canvas, 3-zone Shuangpin keycaps, and SmartFade mastery hints (with per-key L0 reset).
+- **Custom Word Decks (6 Formats & Sandbox Isolation)**: Import `.wkpack.json`, Qwerty Learner JSON, WeakKey TSV, Anki exports, RFC 4180 CSV, or Excel/TXT pastes with interactive Chinese polyphone disambiguation, `τ = 5,000` empirical Bayes frequency shrinkage, and optional **Sandbox Isolation** so specialized decks never skew your long-term baseline.
+- **4 Physical Keyboard Layouts**: Native geometry, finger assignment, and error-kind attribution for **QWERTY**, **Colemak**, **Colemak-DH**, and **Dvorak**, recorded per session (with automatic non-QWERTY `;` key guidance for Microsoft/Sogou Shuangpin).
+- **Custom Text Mode (Isolated)**: Paste any passage (with optional case & punctuation preservation) without polluting your adaptive weak-key model.
+- **Stable 5-Tab Statistics IA**: Unified **Overview**, **Trend**, **Weakness**, **Errors**, and **Records** sidebar with global Scope filters (Track / Layout / Deck), strict WPM vs. CPM single-track isolation, dynamic weakness sub-tabs, and true-timestamp `tsMs` replay.
 - **Instant EN / 中文 Hot-Switch**: Switch between English and Simplified Chinese on the fly across macOS, Windows, and Web without interrupting your current round or replay.
-- **100% Local-First & Bidirectional Backup**: Zero network code, zero telemetry, zero accounts. Export/import lossless v2 JSON backups seamlessly across macOS, Windows, and the HTML Web Edition—plus 19-column raw keystroke CSVs.
-- **Built-In Demo Mode**: Click **Explore with sample data** to inspect every chart and drill-down immediately in memory without touching your real database.
+- **100% Local-First & Backup v3 (with v2 Compatibility)**: Zero network code, zero telemetry, zero accounts. Export/import lossless **v3 JSON backups** (including sessions, custom `word_banks`, preferences, and monotonic `clockWatermarks`) seamlessly across macOS, Windows, and Web—plus optional v2-compatible English-baseline export and 19-column CSVs.
+- **Built-In Demo Mode**: Click **Explore with sample data** to inspect every chart and drill-down immediately in memory without touching your real database or custom decks.
 
 ---
 
 ## Installation
 
 ### macOS (Apple Silicon, macOS 13.3+)
-1. Download `WeakKey-2.2.0-macos-arm64.dmg` from [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest).
+1. Download `WeakKey-3.0.0-macos-arm64.dmg` from [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest).
 2. Drag `WeakKey.app` into `/Applications`.
 3. **First-launch note**: Open-source builds are ad-hoc signed (not Apple-notarized). If macOS Gatekeeper blocks the first launch, right-click `WeakKey.app` → **Open**, or allow it under *System Settings → Privacy & Security*.
-4. Database location: `~/Library/Application Support/WeakKey/WeakKey/weakkey.sqlite3` (automatically migrates data from older `WeakKeyNative` installs on first launch).
+4. Database location: `~/Library/Application Support/WeakKey/WeakKey/weakkey.sqlite3` (automatically migrates data from v1/v2 or older `WeakKeyNative` installs on first launch).
 
 ### Windows 10 / 11 (x64 Portable)
-1. Download `WeakKey-2.2.0-windows-x64.zip` from [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest).
+1. Download `WeakKey-3.0.0-windows-x64.zip` from [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest).
 2. **Extract the entire archive** to any folder (UTF-8 and paths with spaces are fully supported) and launch `WeakKey.exe`.
 3. **First-launch note**: Unsigned builds may trigger Windows SmartScreen (*More info → Run anyway*). Verify integrity against `SHA256SUMS.txt`.
-4. Database location: `%LOCALAPPDATA%\WeakKey\WeakKey\weakkey.sqlite3` (automatically migrates data from older `WeakKeyNative` installs).
+4. Database location: `%LOCALAPPDATA%\WeakKey\WeakKey\weakkey.sqlite3` (automatically migrates data from v1/v2 or older `WeakKeyNative` installs).
 
 ### HTML Web Edition (Online or Single-File Offline)
-- Use directly on [GitHub Pages](https://luo-xiaohui.github.io/weakkey/), or download `WeakKey-2.2.0-web-offline.html` from [Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) and double-click it offline—zero servers, zero CDNs, zero external fetches.
+- Use directly on [GitHub Pages](https://luo-xiaohui.github.io/weakkey/), or download `WeakKey-3.0.0-web-offline.html` from [Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) and double-click it offline—zero servers, zero CDNs, zero external fetches.
 
 ---
 
@@ -153,7 +153,7 @@ node web/tests/parity.test.mjs
 
 - [Architecture Overview](docs/ARCHITECTURE.md) — 3-layer zero-Qt C++20 core, custom `QPainter` widgets, modular zero-framework Web architecture
 - [Algorithm Specification](docs/ALGORITHM.md) — full math behind the 5-step impact score, finger baselines, focus lifecycle, auto-pacer, and `TrainingPolicy` isolation
-- [Cross-Platform Backup Format](docs/backup-format.md) — v2 JSON schema, legacy compatibility, and 19-column CSV export
+- [Cross-Platform Backup Format](docs/backup-format.md) — v3 JSON schema (with `word_banks`), v1/v2 compatibility, and 19-column CSV export
 - [Word Bank & Bigram Data Sources](docs/data-sources.md)
 - [Contributing](CONTRIBUTING.md) · [Privacy](PRIVACY.md)
 
