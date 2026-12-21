@@ -141,7 +141,7 @@ void CustomTextDialog::refreshTheme() {
 
 void CustomTextDialog::refreshPreview() {
   const auto req = request();
-  const std::string normalized = code_?core::prepareCodeText(req.text.substr(0,core::kMaxCustomChars),skipIndent_).targetKeys:core::CustomTextGenerator::normalize(req);
+  const std::string normalized = core::CustomTextGenerator::prepareForTrack(req, code_ ? "code" : "en", skipIndent_);
   preview_->setPlainText(QString::fromStdString(normalized));
   const auto count = static_cast<long long>(normalized.size());
   const bool truncated = req.text.size() > 0 && count >= static_cast<long long>(core::kMaxCustomChars);

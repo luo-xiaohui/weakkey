@@ -38,6 +38,8 @@
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
+
+#include <algorithm>
 #include <QTimer>
 #include <QWheelEvent>
 
@@ -1006,6 +1008,177 @@ void checkWaveB2QtPolishRegressions() {
   }
 }
 
+void checkWaveCFixQtRegressions() {
+  I18n::instance().setLanguage(Language::English, false);
+  settle();
+
+  // 1. P0-1: Code shift_missed / shift_extra must be counted in StatsView Errors tab.
+  {
+    auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+    auto& storage = *repo;
+
+    weakkey::core::SessionRecord rec;
+    rec.id = "s-code-shift-err";
+    rec.startedAtMs = 1700000100000;
+    rec.mode = weakkey::core::Mode::Letter;
+    rec.layout = weakkey::core::KeyboardLayoutId::QwertyUs;
+    rec.track = "code";
+    rec.schemeId = "cpp";
+    rec.text = "f(9)+";
+    rec.parts = "ccccc";
+    auto ev = [](int pos, char target, char32_t typed, bool ok, double dt, double ts) {
+      weakkey::core::KeystrokeEvent e;
+      e.pos = pos;
+      e.target = target;
+      e.typed = typed;
+      e.ok = ok;
+      e.firstTry = true;
+      e.dtMs = dt;
+      e.latMs = dt;
+      e.tsMs = ts;
+      return e;
+    };
+    rec.events = {
+        ev(0, 'f', 'f', true, 120, 120),
+        ev(1, '(', '9', false, 150, 270),  // shift_missed
+        ev(2, '9', '(', false, 160, 430),  // shift_extra
+        ev(3, ')', ')', true, 130, 560),
+        ev(4, '+', '+', true, 140, 700),
+    };
+    storage.saveSession(rec);
+    weakkey::core::AppSettings codeSettings;
+    codeSettings.track = "code";
+    codeSettings.schemeId = "cpp";
+    storage.saveSettings(codeSettings);
+
+    MainWindow win(std::move(repo), {});
+    win.resize(1280, 820);
+    win.show();
+    win.switchToStatsTab(3);
+    settle();
+
+    bool hasMissingShift = false;
+    bool hasExtraShift = false;
+    for (auto* lbl : win.findChildren<QLabel*>()) {
+      const QString txt = lbl->text();
+      if (txt.contains(QStringLiteral("Missing Shift"))) hasMissingShift = true;
+      if (txt.contains(QStringLiteral("Extra Shift"))) hasExtraShift = true;
+    }
+    require(hasMissingShift && hasExtraShift,
+            "P0-1: StatsView code error analysis counts shift_missed and shift_extra");
+  }
+
+  // 2. P0-2: Quanpin single-key weakness table (subTab 0) must be non-empty.
+  {
+    auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+    auto& storage = *repo;
+
+    weakkey::core::SessionRecord qpRec;
+    qpRec.id = "s-qp-keys";
+    qpRec.startedAtMs = 1700000200000;
+    qpRec.mode = weakkey::core::Mode::Letter;
+    qpRec.layout = weakkey::core::KeyboardLayoutId::QwertyUs;
+    qpRec.track = "zh-quanpin";
+    qpRec.schemeId = "quanpin";
+    qpRec.text = "zhong guo kai fa";
+    qpRec.displayText = "中国 开发";
+    qpRec.parts = "ppppp ppp ppp pp";
+    qpRec.units = {
+        {"{\"displayText\":\"中\",\"targetKeys\":\"zhong\",\"syllable\":\"zhong\",\"word\":0,\"start\":0,\"end\":5}"},
+        {"{\"displayText\":\"国\",\"targetKeys\":\"guo\",\"syllable\":\"guo\",\"word\":0,\"start\":6,\"end\":9}"},
+        {"{\"displayText\":\"开\",\"targetKeys\":\"kai\",\"syllable\":\"kai\",\"word\":1,\"start\":10,\"end\":13}"},
+        {"{\"displayText\":\"发\",\"targetKeys\":\"fa\",\"syllable\":\"fa\",\"word\":1,\"start\":14,\"end\":16}"},
+    };
+    double ts = 0.0;
+    for (int i = 0; i < static_cast<int>(qpRec.text.size()); ++i) {
+      weakkey::core::KeystrokeEvent e;
+      e.pos = i;
+      e.target = qpRec.text[static_cast<std::size_t>(i)];
+      e.typed = static_cast<char32_t>(e.target);
+      e.ok = true;
+      e.firstTry = true;
+      e.dtMs = 150.0;
+      e.latMs = 150.0;
+      ts += 150.0;
+      e.tsMs = ts;
+      qpRec.events.push_back(e);
+    }
+    storage.saveSession(qpRec);
+    weakkey::core::AppSettings qpSettings;
+    qpSettings.track = "zh-quanpin";
+    qpSettings.schemeId = "quanpin";
+    storage.saveSettings(qpSettings);
+
+    MainWindow win(std::move(repo), {});
+    win.resize(1280, 820);
+    win.show();
+    win.switchToStatsTab(2);
+    settle();
+
+    auto* v3Table = win.findChild<QTableWidget*>(QStringLiteral("v3WeaknessTable"));
+    require(v3Table && v3Table->isVisible() && v3Table->rowCount() > 0,
+            "P0-2: Quanpin single-key weakness table is non-empty");
+  }
+
+  // 3. P1-6: Shift detail dialog hides unfocusable "Pin for practice" button, while sym:+ keeps it.
+  {
+    DetailDialog::V3Context shiftCtx;
+    shiftCtx.scope = {weakkey::core::KeyboardLayoutId::QwertyUs, "code", "cpp", ""};
+    DetailDialog shiftDlg(false, QStringLiteral("shift:L"), {}, {}, {}, {}, {}, {});
+    shiftDlg.setV3Context(shiftCtx);
+    bool shiftHasPinBtn = false;
+    for (auto* btn : shiftDlg.findChildren<QPushButton*>()) {
+      if ((btn->text().contains(QStringLiteral("Pin")) || btn->text().contains(QStringLiteral("专练"))) &&
+          !btn->isHidden()) {
+        shiftHasPinBtn = true;
+      }
+    }
+    require(!shiftHasPinBtn, "P1-6: DetailDialog hides focus button for shift:* unit");
+
+    DetailDialog::V3Context symCtx;
+    symCtx.scope = {weakkey::core::KeyboardLayoutId::QwertyUs, "code", "cpp", ""};
+    DetailDialog symDlg(true, QStringLiteral("sym:+"), {}, {}, {}, {}, {}, {});
+    symDlg.setV3Context(symCtx);
+    bool symHasPinBtn = false;
+    for (auto* btn : symDlg.findChildren<QPushButton*>()) {
+      if ((btn->text().contains(QStringLiteral("Pin")) || btn->text().contains(QStringLiteral("专练"))) &&
+          !btn->isHidden()) {
+        symHasPinBtn = true;
+      }
+    }
+    require(symHasPinBtn, "P1-6: DetailDialog keeps focus button visible for sym:+ unit");
+  }
+
+  // 4. P1-9: Shuangpin keycap hint mode (spKeycapHintMode) is decoupled from text ruby hintMode.
+  {
+    weakkey::core::AppSettings s;
+    s.track = "zh-shuangpin";
+    s.schemeId = "xiaohe";
+    s.hintMode = "always";
+    s.trackPrefs["zh"].spHintMode = "always";
+    s.trackPrefs["zh"].spKeycapHintMode = "error_only";
+
+    PracticeView pv;
+    pv.refreshSettings(s);
+    pv.resize(1200, 760);
+    pv.show();
+    settle();
+
+    auto* kb = pv.findChild<KeyboardHeatmapWidget*>();
+    require(kb != nullptr, "P1-9: PracticeView has KeyboardHeatmapWidget");
+    require(kb->shuangpinFadeLevel() == ShuangpinFadeLevel::L3_Hidden,
+            "P1-9: Shuangpin keyboard reads spKeycapHintMode (error_only -> L3_Hidden) independently of hintMode=always");
+
+    // Flipping text ruby hintMode to error_only while spKeycapHintMode is always must keep keyboard L0_Always.
+    s.hintMode = "error_only";
+    s.trackPrefs["zh"].spKeycapHintMode = "always";
+    pv.refreshSettings(s);
+    settle();
+    require(kb->shuangpinFadeLevel() == ShuangpinFadeLevel::L0_Always,
+            "P1-9: Changing text hintMode does not override spKeycapHintMode on keyboard");
+  }
+}
+
 }
 
 int main(int argc, char** argv) try {
@@ -1048,6 +1221,7 @@ int main(int argc, char** argv) try {
   checkV3FiveTabStatsAndDetail();
   checkWave2Regressions();
   checkWaveB2QtPolishRegressions();
+  checkWaveCFixQtRegressions();
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

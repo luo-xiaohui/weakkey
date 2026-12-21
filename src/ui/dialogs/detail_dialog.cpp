@@ -1,5 +1,6 @@
 #include "ui/dialogs/detail_dialog.hpp"
 
+#include "core/adaptive_engine.hpp"
 #include "core/keyboard_layout.hpp"
 #include "core/training_policy.hpp"
 #include "ui/display_formatter.hpp"
@@ -316,8 +317,10 @@ void DetailDialog::setupUi() {
     const core::ScopeKey scope = v3Ctx_
                                      ? v3Ctx_->scope
                                      : core::ScopeKey{settings_.layout, settings_.track, settings_.schemeId, {}};
-    auto& manualList = settings_.manualFor(scope, isLetter_ ? core::Mode::Letter : core::Mode::Bigram);
+    const core::Mode focusMode = isLetter_ ? core::Mode::Letter : core::Mode::Bigram;
     const std::string keyStd = currentKey_.toStdString();
+    if (v3Ctx_ && !core::validFocus(scope.track, focusMode, keyStd)) return;
+    auto& manualList = settings_.manualFor(scope, focusMode);
     auto it = std::find(manualList.begin(), manualList.end(), keyStd);
     if (it != manualList.end()) {
       manualList.erase(it);
@@ -405,8 +408,12 @@ void DetailDialog::refreshFocusButton() {
   const core::ScopeKey scope = v3Ctx_
                                    ? v3Ctx_->scope
                                    : core::ScopeKey{settings_.layout, settings_.track, settings_.schemeId, {}};
-  const auto& manualList = settings_.manualFor(scope, isLetter_ ? core::Mode::Letter : core::Mode::Bigram);
+  const core::Mode focusMode = isLetter_ ? core::Mode::Letter : core::Mode::Bigram;
   const std::string key = currentKey_.toStdString();
+  const bool canFocus = !v3Ctx_ || core::validFocus(scope.track, focusMode, key);
+  focusToggleBtn_->setVisible(canFocus);
+  if (!canFocus) return;
+  const auto& manualList = settings_.manualFor(scope, focusMode);
   const bool isManual = std::find(manualList.begin(), manualList.end(), key) != manualList.end();
   focusToggleBtn_->setText((isManual ? L("Pinned · Unpin (%1/%2)", "已设专练 · 取消 (%1/%2)")
                                      : L("Pin for practice (%1/%2)", "加入专练 (%1/%2)"))
@@ -711,21 +718,14 @@ void DetailDialog::loadKey() {
     }
 
     if (isZh) {
-      // Compute real first-try missed Chinese words via Wave A zhErrorCounts / extractZhErrorWords.
+      // Compute real first-try missed Chinese words via scoped Wave A zhErrorCounts.
       const auto errCounts = core::zhErrorCounts(sessions_, keyStd, v3Ctx_->scope);
       std::vector<std::pair<QString, int>> rankedErrs;
-      if (!errCounts.empty()) {
-        for (const auto& [w, cnt] : errCounts) {
-          if (cnt > 0) rankedErrs.emplace_back(QString::fromStdString(w), cnt);
-        }
-        std::stable_sort(rankedErrs.begin(), rankedErrs.end(),
-                         [](const auto& a, const auto& b) { return a.second > b.second; });
-      } else {
-        const auto fallbackWords = core::extractZhErrorWords(sessions_, keyStd);
-        for (const auto& w : fallbackWords) {
-          rankedErrs.emplace_back(QString::fromStdString(w), 1);
-        }
+      for (const auto& [w, cnt] : errCounts) {
+        if (cnt > 0) rankedErrs.emplace_back(QString::fromStdString(w), cnt);
       }
+      std::stable_sort(rankedErrs.begin(), rankedErrs.end(),
+                       [](const auto& a, const auto& b) { return a.second > b.second; });
       if (!rankedErrs.empty()) {
         anySection = true;
         html += QStringLiteral("<h4>%1</h4>").arg(L("Most missed words", "最常打错的词"));

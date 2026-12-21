@@ -693,7 +693,8 @@ void MainWindow::setupUi() {
           [this](bool isLetter, const QString& key) { openDetailDialogFor(isLetter, key, {}); });
   connect(practiceView_, &PracticeView::openStatsRequested, this, [this]() { switchToStatsTab(0); });
   connect(practiceView_, &PracticeView::openStatsTabRequested, this, &MainWindow::switchToStatsTab);
-  connect(practiceView_, &PracticeView::clearManualFocusRequested, this, &MainWindow::clearManualFocus);
+  connect(practiceView_, &PracticeView::clearManualFocusRequested, this,
+          [this](core::Mode mode) { clearManualFocus(mode); });
   connect(practiceView_, &PracticeView::switchModeRequested, this, &MainWindow::selectMode);
   connect(practiceView_, &PracticeView::editCustomTextRequested, this, [this]() { openCustomTextDialog(false); });
 
@@ -714,11 +715,14 @@ void MainWindow::setupUi() {
   connect(statsView_, &StatsView::exploreDemoRequested, this, &MainWindow::enterDemoMode);
   connect(statsView_, &StatsView::openDetailRequested, this, &MainWindow::openDetailDialogFor);
   connect(statsView_, &StatsView::openV3DetailRequested, this, &MainWindow::openV3DetailDialogFor);
-  connect(statsView_, &StatsView::clearManualFocusRequested, this, [this](bool isLetter) {
-    clearManualFocus(isLetter ? core::Mode::Letter : core::Mode::Bigram);
-  });
+  connect(statsView_, &StatsView::clearManualFocusRequested, this,
+          [this](bool isLetter, const core::ScopeKey& scope) {
+            clearManualFocus(isLetter ? core::Mode::Letter : core::Mode::Bigram, scope);
+          });
   connect(statsView_, &StatsView::toggleManualFocusRequested, this,
-          [this](bool isLetter, const QString& key) { onToggleManualFocus(isLetter, key, true); });
+          [this](bool isLetter, const QString& key, const core::ScopeKey& scope) {
+            onToggleManualFocus(isLetter, key, true, scope);
+          });
   for (auto* plot : statsView_->findChildren<ScatterPlotWidget*>()) {
     connect(plot, &ScatterPlotWidget::undoFocusRequested, this, &MainWindow::undoManualFocus);
   }
@@ -1322,7 +1326,10 @@ void MainWindow::syncToolbarControls() {
 }
 
 void MainWindow::selectMode(core::Mode mode) {
-  if (mode == core::Mode::Custom && core::CustomTextGenerator::normalize(customRequest_).size() < 10) {
+  const auto cpIt = settings_.trackPrefs.find("code");
+  const bool skipIndent = (cpIt != settings_.trackPrefs.end()) ? cpIt->second.codeAutoSkipIndent : false;
+  if (mode == core::Mode::Custom &&
+      core::CustomTextGenerator::prepareForTrack(customRequest_, settings_.track, skipIndent).size() < 10) {
     openCustomTextDialog(true);
     return;
   }
@@ -1538,25 +1545,33 @@ bool MainWindow::importBackupFile(const QString& filePath, QString* messageOut) 
 }
 
 void MainWindow::openDetailDialogFor(bool isLetter, const QString& key, const QStringList& nearby) {
-  auto toggleFromDetail = [this](bool letter, const QString& item) {
-    onToggleManualFocus(letter, item, false);
+  const bool useFiltered = (mainStack_ && mainStack_->currentIndex() == 1 && statsView_);
+  const std::optional<core::ScopeKey> scopeOverride =
+      useFiltered ? std::make_optional(statsView_->currentStatsScope()) : std::nullopt;
+  auto toggleFromDetail = [this, scopeOverride](bool letter, const QString& item) {
+    onToggleManualFocus(letter, item, false, scopeOverride);
   };
+  core::AppSettings dlgSettings = settings_;
+  if (scopeOverride) {
+    dlgSettings.layout = scopeOverride->layout;
+    dlgSettings.track = scopeOverride->track;
+    dlgSettings.schemeId = scopeOverride->schemeId;
+  }
   // Keep global badges across filtered detail views and letter-to-pair navigation.
   auto globalFocus = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, sessions_, impact_, &historyCache_);
   globalFocus.merge(core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, sessions_, impact_, &historyCache_));
-  const bool useFiltered = (mainStack_ && mainStack_->currentIndex() == 1 && statsView_);
   if (useFiltered) {
     const auto filtered = statsView_->activeFilteredSessions();
     if (filtered.size() != sessions_.size()) {
       const auto filtAgg = core::MetricsEngine::aggregate(filtered);
       const auto filtImp = core::MetricsEngine::computeImpact(filtered);
-      DetailDialog dlg(isLetter, key, nearby, filtered, filtAgg, filtImp, settings_, std::move(globalFocus), this);
+      DetailDialog dlg(isLetter, key, nearby, filtered, filtAgg, filtImp, dlgSettings, std::move(globalFocus), this);
       connect(&dlg, &DetailDialog::toggleManualFocusRequested, this, toggleFromDetail);
       dlg.exec();
       return;
     }
   }
-  DetailDialog dlg(isLetter, key, nearby, sessions_, agg_, impact_, settings_, std::move(globalFocus), this);
+  DetailDialog dlg(isLetter, key, nearby, sessions_, agg_, impact_, dlgSettings, std::move(globalFocus), this);
   connect(&dlg, &DetailDialog::toggleManualFocusRequested, this, toggleFromDetail);
   dlg.exec();
 }
@@ -2170,12 +2185,11 @@ void MainWindow::openDisplayMenu() {
     shiftGuideSw->setObjectName(QStringLiteral("codeShiftGuideSwitch"));
     addSep();
 
-    const bool sameHandWarn = QSettings().value(QStringLiteral("v3/codeSameHandReminder"), true).toBool();
     auto* sameHandRow = makeRow(
         [] { return L("Same-hand Shift reminder", "同手 Shift 指法提醒"); },
         [] { return L("Warn when pressing Shift with the same hand", "同手按 Shift 组合时给出指法提示"); });
-    auto* sameHandSw = makeSwitch(sameHandRow, sameHandWarn, [this, saveAndSync](bool on) {
-      if (!demoMode_) QSettings().setValue(QStringLiteral("v3/codeSameHandReminder"), on);
+    auto* sameHandSw = makeSwitch(sameHandRow, codePrefs.codeSameHandWarn, [this, saveAndSync](bool on) {
+      settings_.trackPrefs["code"].codeSameHandWarn = on;
       saveAndSync();
     });
     sameHandSw->setObjectName(QStringLiteral("codeSameHandReminderSwitch"));
@@ -2217,9 +2231,10 @@ void MainWindow::openDisplayMenu() {
     addSep();
 
     if (curTrack == v3::Track::ZhShuangpin) {
-      const int curSpHint = (settings_.trackPrefs["zh"].spHintMode == "smart_fade")
-                                ? 0
-                                : (settings_.trackPrefs["zh"].spHintMode == "error_only" ? 2 : 1);
+      const auto zhPrefIt = settings_.trackPrefs.find("zh");
+      const std::string spKeycapMode =
+          (zhPrefIt != settings_.trackPrefs.end()) ? zhPrefIt->second.spKeycapHintMode : "always";
+      const int curSpHint = (spKeycapMode == "smart_fade") ? 0 : (spKeycapMode == "error_only" ? 2 : 1);
       addSegmented(
           [] { return L("Shuangpin keycap hints", "双拼键帽提示"); },
           [] { return L("Show rhyme legends on keys while practicing", "屏幕键盘上的双拼声韵提示"); },
@@ -2228,8 +2243,7 @@ void MainWindow::openDisplayMenu() {
            {[] { return L("Hide", "隐藏"); }, 2}},
           curSpHint, [this, saveAndSync](int val) {
             const std::string mode = (val == 0) ? "smart_fade" : (val == 2 ? "error_only" : "always");
-            settings_.trackPrefs["zh"].spHintMode = mode;
-            settings_.hintMode = mode;
+            settings_.trackPrefs["zh"].spKeycapHintMode = mode;
             saveAndSync();
           });
       addSep();
@@ -2646,10 +2660,12 @@ std::vector<std::string>& MainWindow::scopedManual(bool isLetter) {
   for(auto& b:wordBanks_) if(b.id==settings_.activeBankId && b.sandbox) partition=b.hash;
   return settings_.manualFor(isLetter?core::Mode::Letter:core::Mode::Bigram,partition);
 }
-void MainWindow::onToggleManualFocus(bool isLetter, const QString& key, bool allowUndo) {
-  auto& list = scopedManual(isLetter);
+void MainWindow::onToggleManualFocus(bool isLetter, const QString& key, bool allowUndo,
+                                     const std::optional<core::ScopeKey>& scopeOverride) {
+  const core::Mode mode = isLetter ? core::Mode::Letter : core::Mode::Bigram;
+  auto& list = scopeOverride ? settings_.manualFor(*scopeOverride, mode) : scopedManual(isLetter);
   auto& undo = isLetter ? letterUndo_ : bigramUndo_;
-  undo = allowUndo ? FocusUndo{key, list} : FocusUndo{};
+  undo = allowUndo ? FocusUndo{key, list, scopeOverride} : FocusUndo{};
   const std::string keyStd = key.toStdString();
   auto it = std::find(list.begin(), list.end(), keyStd);
   if (it != list.end()) {
@@ -2669,16 +2685,22 @@ void MainWindow::undoManualFocus(const QString& key) {
   const bool isLetter = key == letterUndo_.key;
   auto& undo = isLetter ? letterUndo_ : bigramUndo_;
   if (undo.key != key) return;
-  auto& list = scopedManual(isLetter);
+  const core::Mode mode = isLetter ? core::Mode::Letter : core::Mode::Bigram;
+  auto& list = undo.scope ? settings_.manualFor(*undo.scope, mode) : scopedManual(isLetter);
   list = std::move(undo.before);
   undo = {};
   applyManualFocus();
 }
 
-void MainWindow::clearManualFocus(core::Mode mode) {
-  if (mode == core::Mode::Letter) scopedManual(true).clear();
-  else if (mode == core::Mode::Bigram) scopedManual(false).clear();
-  else return;
+void MainWindow::clearManualFocus(core::Mode mode, const std::optional<core::ScopeKey>& scopeOverride) {
+  if (mode != core::Mode::Letter && mode != core::Mode::Bigram) return;
+  if (scopeOverride) {
+    settings_.manualFor(*scopeOverride, mode).clear();
+  } else if (mode == core::Mode::Letter) {
+    scopedManual(true).clear();
+  } else {
+    scopedManual(false).clear();
+  }
   applyManualFocus();
 }
 

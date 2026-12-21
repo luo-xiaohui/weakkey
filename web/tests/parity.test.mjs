@@ -2885,5 +2885,205 @@ await uiTest('B2B.5. DataDialog split clear sessions vs reset all & backupDirty 
   assert.equal(app.settings.backupDirty, false, 'Backup completion must clear backupDirty');
 });
 
+import { hasMultilineTemplateLiteral, compactModuleBody } from '../../scripts/build-web.mjs';
+
+await uiTest('C-Fix.1 (P0-3). Custom sessions are isolated per track|scheme and preserved across demo mode', ({ app }) => {
+  app.selectTrack('en');
+  app.startCustomSession('english custom practice text here', {});
+  assert.equal(app.settings.mode, 'custom');
+  assert.equal(app.engine.generated.track, 'en');
+  const enCustomText = app.engine.generated.text;
+
+  // Switching to code and starting a code custom session must not overwrite EN
+  app.selectTrack('code');
+  app.startCustomSession('int foo(int a) {\n  return a + 1;\n}', {});
+  assert.equal(app.settings.mode, 'custom');
+  assert.equal(app.engine.generated.track, 'code');
+  assert.ok(app.engine.generated.text.includes('foo('));
+
+  // Switching to another code scheme with mode=custom and no custom session must NOT replay EN or code_symbols text
+  let dialogOpened = 0;
+  const origOpen = app.customDialog.open.bind(app.customDialog);
+  app.customDialog.open = () => { dialogOpened++; origOpen(); };
+  app.selectScheme('code_python');
+  app._updateSettings({ mode: 'custom' });
+  app.startNewSession();
+  assert.ok(dialogOpened >= 1, 'Missing track|scheme custom session must open CustomTextDialog instead of leaking another track');
+  assert.notEqual(app.engine.generated.text, enCustomText);
+
+  // Switching back to EN restores EN custom session
+  app.selectTrack('en');
+  assert.equal(app.settings.mode, 'custom');
+  assert.equal(app.engine.generated.text, enCustomText);
+
+  // Demo mode snapshot & restore preserves Map
+  window.__WEAKKEY_DEMO_FIXTURE__ = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/ui_demo.json')));
+  app.enterDemoMode();
+  assert.equal(app.customSessions.size, 0);
+  app.exitDemoMode();
+  assert.equal(app.customSessions.size, 2);
+  assert.equal(app.customSessions.get('en|none')?.text, enCustomText);
+});
+
+await uiTest('C-Fix.2 (P1-1 & P1-2). Same-hand Shift ratio never exceeds 100% and codeSameHandWarn toggles advice only', ({ app, view }) => {
+  const codeRec = {
+    id: 'code-sh-1',
+    v: 3,
+    track: 'code',
+    schemeId: 'code_symbols',
+    layout: 'qwerty',
+    mode: 'letter',
+    startedAt: Date.now() - 4000,
+    text: 'A{B}',
+    parts: 'cccc',
+    pos: 4,
+    events: [
+      // Retry errors with same-hand shift that previously inflated numerator > denominator
+      { p: 0, t: 'A', k: 'a', ok: 0, ft: 1, bs: 0, sh: 'L', lat: 200, ts: 200 },
+      { p: 0, t: 'A', k: 'A', ok: 1, ft: 0, bs: 0, sh: 'L', lat: 180, ts: 380 },
+      // First-try OK same-hand shift on '{' (right-hand key with R shift)
+      { p: 1, t: '{', k: '{', ok: 1, ft: 1, bs: 0, sh: 'R', lat: 190, ts: 570 },
+      // First-try OK opposite-hand shift on 'B' (left-hand key with R shift)
+      { p: 2, t: 'B', k: 'B', ok: 1, ft: 1, bs: 0, sh: 'R', lat: 150, ts: 720 },
+      // First-try OK non-shifted or unknown shift side
+      { p: 3, t: '}', k: '}', ok: 1, ft: 1, bs: 0, sh: 'Unknown', lat: 160, ts: 880 },
+    ],
+  };
+  const sum = computeSummary(codeRec);
+  app.selectTrack('code');
+  app._updateSettings({ codeSameHandWarn: true });
+  view.renderResult(codeRec, sum);
+  const resTextOn = collectText(app.dom.resultPanel);
+  // 1 same-hand out of 2 valid (ft && ok && !bs && shifted && known sh) => 50% (1/2), never > 100%
+  assert.ok(resTextOn.includes('50%') && resTextOn.includes('1/2'), `Expected 50% (1/2) same-hand ratio, got: ${resTextOn}`);
+  assert.ok(findAll(app.dom.resultPanel, el => el.dataset?.sameHandWarn === '1').length === 1, 'codeSameHandWarn=true must show result warning advice');
+
+  // Turning off codeSameHandWarn hides advice while preserving objective KPI
+  app._updateSettings({ codeSameHandWarn: false });
+  view.renderResult(codeRec, sum);
+  const resTextOff = collectText(app.dom.resultPanel);
+  assert.ok(resTextOff.includes('50%') && resTextOff.includes('1/2'), 'Objective same-hand KPI must remain visible when warning is off');
+  assert.equal(findAll(app.dom.resultPanel, el => el.dataset?.sameHandWarn === '1').length, 0, 'codeSameHandWarn=false must hide result warning advice');
+
+  // Errors tab respects codeSameHandWarn too while keeping objective row
+  app.realSessions = [codeRec];
+  app._rebuildCaches();
+  app.statsView.scopeTrack = 'code';
+  app._updateSettings({ statsTab: 'errors', codeSameHandWarn: true });
+  app.setView('stats');
+  assert.equal(findAll(app.dom.statsView, el => el.dataset?.sameHandWarn === '1').length, 1, 'codeSameHandWarn=true must show errors tab tip');
+  app._updateSettings({ codeSameHandWarn: false });
+  app.statsView.render();
+  assert.equal(findAll(app.dom.statsView, el => el.dataset?.sameHandWarn === '1').length, 0, 'codeSameHandWarn=false must hide errors tab tip');
+  assert.equal(findAll(app.dom.statsView, el => el.dataset?.codeErr === 'same_hand_shift').length, 1, 'Objective same_hand_shift row must remain');
+});
+
+await uiTest('C-Fix.3 (P1-3). Multi-line Code & deleted-bank records use generateDrillV3 in Result, Records & startDrillSession', ({ app, view }) => {
+  const codeRec = {
+    id: 'code-ml-1',
+    v: 3,
+    track: 'code',
+    schemeId: 'code_cpp',
+    layout: 'qwerty',
+    mode: 'letter',
+    startedAt: Date.now() - 3000,
+    text: 'int x = 1;\nreturn x + 2;',
+    displayText: 'int x = 1;\nreturn x + 2;',
+    parts: 'c'.repeat(24),
+    pos: 24,
+    events: [
+      { p: 0, t: 'i', k: 'i', ok: 1, ft: 1, lat: 140, ts: 140 },
+      { p: 11, t: 'r', k: 't', ok: 0, ft: 1, lat: 250, ts: 390 },
+      { p: 11, t: 'r', k: 'r', ok: 1, ft: 0, lat: 150, ts: 540 },
+    ],
+  };
+  const codeSum = computeSummary(codeRec);
+  view.renderResult(codeRec, codeSum);
+  const expectedN = generateDrillV3(codeRec, codeSum).drillWords.length;
+  assert.equal(expectedN, 1);
+  assert.ok(collectText(app.dom.resultPanel).includes(EN['result.drill_btn'].replace('{n}', String(expectedN))));
+
+  // Deleted custom bank on EN track still routes to generateDrillV3 via record.bankId
+  app.customDecks = [];
+  const bankRec = {
+    id: 'en-bank-del-1',
+    v: 3,
+    track: 'en',
+    schemeId: 'none',
+    layout: 'qwerty',
+    mode: 'letter',
+    bankId: 'deleted_bank_id',
+    source: 'installed',
+    startedAt: Date.now() - 2000,
+    text: 'alpha beta',
+    displayText: 'alpha beta',
+    parts: 't'.repeat(10),
+    pos: 10,
+    events: [
+      { p: 6, t: 'b', k: 'n', ok: 0, ft: 1, lat: 200, ts: 200 },
+      { p: 6, t: 'b', k: 'b', ok: 1, ft: 0, lat: 120, ts: 320 },
+    ],
+  };
+  app.startDrillSession(bankRec, computeSummary(bankRec));
+  assert.equal(app.engine.generated.bankId, 'deleted_bank_id');
+  assert.equal(app.engine.generated.text, 'beta');
+});
+
+await uiTest('C-Fix.4 (P1-4, P1-5 & P1-10). V3 DetailDialog scope isolation, EN manualFocusByScope & Code overview units', ({ app }) => {
+  const now = Date.now();
+  const makeSp = (id, schemeId, layout, displayText, text, syllable) => ({
+    id, startedAt: now - 1000, mode: 'letter', track: 'zh-shuangpin', schemeId, layout,
+    text, displayText, pos: text.length,
+    units: [{ start: 0, end: 2, length: 2, word: 0, syllable }],
+    events: [
+      { p: 0, t: text[0], k: text[0], ok: 1, ft: 1, lat: 150, ts: 150 },
+      { p: 1, t: text[1], k: 'x', ok: 0, ft: 1, lat: 210, ts: 360 },
+      { p: 1, t: text[1], k: text[1], ok: 1, ft: 0, lat: 140, ts: 500 },
+    ],
+  });
+  const xh = makeSp('sp-xh', 'xiaohe', 'qwerty', '中', 'vs', 'zhong');
+  const ms = makeSp('sp-ms', 'microsoft', 'qwerty', '国', 'gs', 'guo');
+  const dv = makeSp('sp-dv', 'xiaohe', 'dvorak', '天', 'ts', 'tian');
+  const v3Eng = app._buildV3Engine({ track: 'zh-shuangpin', schemeId: 'xiaohe', layout: 'qwerty', partitionId: '' }, [xh]);
+  app.detailDialog.open(true, 's', {
+    sessions: [xh, ms, dv],
+    impact: { letters: {}, bigrams: {} },
+    track: 'zh-shuangpin',
+    v3Engine: v3Eng,
+    v3Unit: v3Eng.metrics.impact().units?.s,
+  });
+  const dlgText = collectText(app.dom.detailDialog);
+  assert.ok(dlgText.includes('中'), 'DetailDialog must include matching scope error word');
+  assert.ok(!dlgText.includes('国'), 'DetailDialog must exclude different schemeId error word');
+  assert.ok(!dlgText.includes('天'), 'DetailDialog must exclude different layout error word');
+
+  // P1-10: Code overview uses metric.cpm_chars (not Chinese CPM / kpc)
+  const codeSess = {
+    id: 'code-ov-1', v: 3, track: 'code', schemeId: 'code_symbols', layout: 'qwerty', mode: 'letter',
+    startedAt: now - 5000, text: 'a(b)c(d)e(f)g(h)i(j)k(l)', parts: 'p'.repeat(24), pos: 24,
+    events: Array.from('a(b)c(d)e(f)g(h)i(j)k(l)', (t, p) => ({ p, t, k: t, ok: 1, ft: 1, lat: 150, dt: 150, ts: (p + 1) * 150 })),
+  };
+  app.realSessions = [codeSess];
+  app._rebuildCaches();
+  app.statsView.scopeTrack = 'code';
+  app._updateSettings({ statsTab: 'overview' });
+  app.setView('stats');
+  const ovText = collectText(app.dom.statsView);
+  assert.ok(ovText.includes(EN['metric.cpm_chars']), 'Code overview must display chars/min');
+  assert.ok(!ovText.includes(EN['metric.kpc']), 'Code overview must NOT display Chinese keys/char');
+});
+
+test('C-Fix.5 (P1-12). build-web auto-skips minification for multiline template literals', () => {
+  const singleLine = 'const a = `hello`;\n// comment\nconst b = `world`;\n';
+  assert.equal(hasMultilineTemplateLiteral(singleLine), false);
+  const compactedSingle = compactModuleBody('ui/sample.js', singleLine);
+  assert.ok(!compactedSingle.includes('// comment'), 'Single-line template module should still be compacted');
+
+  const multiLine = 'export const CODE = `\n  // keep this comment\n  const x = 1;\n`;\n';
+  assert.equal(hasMultilineTemplateLiteral(multiLine), true);
+  const preserved = compactModuleBody('ui/future_module.js', multiLine);
+  assert.equal(preserved, multiLine, 'Multiline template literal module must skip compactJsLines automatically');
+});
+
 console.log('Including S5+S6+B2B: '+passed+' passed, '+failed+' failed.');
 if(failed) process.exit(1);

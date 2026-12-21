@@ -3,6 +3,7 @@
 #include "core/adaptive_engine.hpp"
 #include "core/keyboard_layout.hpp"
 #include "core/metrics_engine.hpp"
+#include "core/session_generator.hpp"
 #include "core/training_policy.hpp"
 #include "ui/display_formatter.hpp"
 #include "ui/i18n.hpp"
@@ -1180,7 +1181,7 @@ void StatsView::setupUi() {
   connect(trendResetZoomBtn_, &QPushButton::clicked, trendChart_, &TrendChartWidget::resetZoom);
 
   connect(letterScatter_, &ScatterPlotWidget::itemToggledFocus, this,
-          [this](const QString& key) { emit toggleManualFocusRequested(true, key); });
+          [this](const QString& key) { emit toggleManualFocusRequested(true, key, currentStatsScope()); });
   connect(letterScatter_, &ScatterPlotWidget::itemClicked, this,
           [this](const QString& key, const QStringList& nearby) {
             emit openDetailRequested(true, key, nearby);
@@ -1189,7 +1190,7 @@ void StatsView::setupUi() {
     if (auto* item = letterTable_->item(row, 0)) {
       const QString key = item->data(kKeyIdRole).toString();
       if (!key.isEmpty()) {
-        if (column == kFocusColumn) emit toggleManualFocusRequested(true, key);
+        if (column == kFocusColumn) emit toggleManualFocusRequested(true, key, currentStatsScope());
         else emit openDetailRequested(true, key, {});
       }
     }
@@ -1203,7 +1204,7 @@ void StatsView::setupUi() {
     tabDirty_[2] = false;
   });
   connect(bigramScatter_, &ScatterPlotWidget::itemToggledFocus, this,
-          [this](const QString& key) { emit toggleManualFocusRequested(false, key); });
+          [this](const QString& key) { emit toggleManualFocusRequested(false, key, currentStatsScope()); });
   connect(bigramScatter_, &ScatterPlotWidget::itemClicked, this,
           [this](const QString& key, const QStringList& nearby) {
             emit openDetailRequested(false, key, nearby);
@@ -1212,7 +1213,7 @@ void StatsView::setupUi() {
     if (auto* item = bigramTable_->item(row, 0)) {
       const QString key = item->data(kKeyIdRole).toString();
       if (!key.isEmpty()) {
-        if (column == kFocusColumn) emit toggleManualFocusRequested(false, key);
+        if (column == kFocusColumn) emit toggleManualFocusRequested(false, key, currentStatsScope());
         else emit openDetailRequested(false, key, {});
       }
     }
@@ -2014,6 +2015,10 @@ core::ScopeKey StatsView::effectiveV3ScopeKey(v3::Track tr, v3::SchemeId sc) con
   return core::ScopeKey{layout, std::string(v3::toString(tr)), std::string(v3::toString(sc)), std::move(partitionId)};
 }
 
+core::ScopeKey StatsView::currentStatsScope() const {
+  return effectiveV3ScopeKey(effectiveStatsTrack(), effectiveStatsScheme());
+}
+
 std::vector<core::SessionRecord> StatsView::applyStatsModeFilter(const std::vector<core::SessionRecord>& in) const {
   if (settings_.statsMode == "all") return in;
   std::vector<core::SessionRecord> out;
@@ -2387,8 +2392,14 @@ void StatsView::updateRecordActions() {
   if (!id.isEmpty() && row >= 0 && static_cast<size_t>(row) < cachedFiltered_.size()) {
     const auto& session = cachedFiltered_[cachedFiltered_.size() - 1 - static_cast<size_t>(row)];
     const auto summary = summaries_.find(session.id);
-    hasDrill = session.mode != core::Mode::Custom && summary != summaries_.end() &&
-               !core::MetricsEngine::extractDrillWords(session, summary->second).empty();
+    if (session.mode != core::Mode::Custom && summary != summaries_.end()) {
+      const std::string recTrack = session.track.empty() ? "en" : session.track;
+      if (recTrack == "en" && !session.bankId) {
+        hasDrill = !core::MetricsEngine::extractDrillWords(session, summary->second).empty();
+      } else {
+        hasDrill = !core::generateDrillV3(session, summary->second).drillWords.empty();
+      }
+    }
   }
   recordReplayBtn_->setEnabled(!id.isEmpty());
   recordDrillBtn_->setEnabled(!id.isEmpty() && hasDrill);
@@ -2822,8 +2833,8 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
         for (const auto& ev : s.events) {
           if (ev.isBackspace || !ev.firstTry || ev.ok) continue;
           const std::string cls = core::classifyCodeError(ev.target, ev.typed);
-          if (cls == "missing_shift") ++ms;
-          else if (cls == "extra_shift") ++es;
+          if (cls == "shift_missed") ++ms;
+          else if (cls == "shift_extra") ++es;
           else if (cls == "bracket_mismatch") ++bm;
         }
       }
@@ -3087,7 +3098,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab) {
   auto matchesSubTab = [track, subTab](const std::string& k) -> bool {
     if (track == v3::Track::Code) return k.starts_with(subTab == 0 ? "sym:" : subTab == 1 ? "cpair:" : "shift:");
     if (track == v3::Track::ZhQuanpin) {
-      if (subTab == 0) return k.rfind("key:", 0) == 0;
+      if (subTab == 0) return k.size() == 1 && k != " ";
       if (subTab == 1) return k.rfind("dim:", 0) == 0;
       if (subTab == 2) return k.rfind("syl:", 0) == 0;
     } else if (track == v3::Track::ZhShuangpin) {
@@ -3220,7 +3231,8 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
   // recommendation computed on the full history (exactly as the session generator does).
   const auto recommended = nextRoundAutoFocus(core::Mode::Letter, allSessions_, globalImpact_, historyCache_);
   const std::unordered_set<std::string> autoSet(recommended.begin(), recommended.end());
-  const std::unordered_set<std::string> manualSet(settings_.manualLetter.begin(), settings_.manualLetter.end());
+  const auto& manualLetters = settings_.manualFor(currentStatsScope(), core::Mode::Letter);
+  const std::unordered_set<std::string> manualSet(manualLetters.begin(), manualLetters.end());
 
   std::vector<ScatterDatum> scatterData;
   struct RowData {
@@ -3344,7 +3356,8 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
   const auto& trends = bigramTrends_;
   const auto recommended = nextRoundAutoFocus(core::Mode::Bigram, allSessions_, globalImpact_, historyCache_);
   const std::unordered_set<std::string> autoSet(recommended.begin(), recommended.end());
-  const std::unordered_set<std::string> manualSet(settings_.manualBigram.begin(), settings_.manualBigram.end());
+  const auto& manualBigrams = settings_.manualFor(currentStatsScope(), core::Mode::Bigram);
+  const std::unordered_set<std::string> manualSet(manualBigrams.begin(), manualBigrams.end());
 
   struct RowData {
     std::string key;
@@ -3585,8 +3598,8 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
         if (ev.isBackspace) continue;
         if (ev.firstTry && !ev.ok) {
           const std::string cls = core::classifyCodeError(ev.target, ev.typed);
-          if (cls == "missing_shift") ++ms;
-          else if (cls == "extra_shift") ++es;
+          if (cls == "shift_missed") ++ms;
+          else if (cls == "shift_extra") ++es;
           else if (cls == "bracket_mismatch") ++bm;
           else ++otherCodeErr;
         }
@@ -3635,16 +3648,19 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
       }
     }
     const auto cpIt = settings_.trackPrefs.find("code");
-    const bool shiftGuideOn = (cpIt != settings_.trackPrefs.end()) ? cpIt->second.codeShiftGuide : true;
-    if (shiftGuideOn && shiftedKnown >= 3) {
+    const bool sameHandWarnOn = (cpIt != settings_.trackPrefs.end()) ? cpIt->second.codeSameHandWarn : true;
+    if (shiftedKnown >= 3) {
       const double ratio = static_cast<double>(sameHandShift) / static_cast<double>(shiftedKnown);
-      auto* postureLbl = new QLabel(
-          L("Same-hand Shift posture: %1 (%2/%3) — %4",
-            "同手 Shift 占比：%1（%2/%3）— %4")
-              .arg(fmtPct(ratio)).arg(sameHandShift).arg(shiftedKnown)
-              .arg(ratio > 0.25 ? L("try alternating opposite-hand Shift for less wrist strain.", "建议改用异手 Shift 以降低手腕负担。")
-                                : L("solid opposite-hand Shift habit.", "异手 Shift 手法很规范。")),
-          gridHost);
+      const QString statText = L("Same-hand Shift posture: %1 (%2/%3)",
+                                 "同手 Shift 占比：%1（%2/%3）")
+                                   .arg(fmtPct(ratio)).arg(sameHandShift).arg(shiftedKnown);
+      const QString tipText =
+          sameHandWarnOn
+              ? QStringLiteral(" — ") +
+                    (ratio > 0.25 ? L("try alternating opposite-hand Shift for less wrist strain.", "建议改用异手 Shift 以降低手腕负担。")
+                                  : L("solid opposite-hand Shift habit.", "异手 Shift 手法很规范。"))
+              : QString();
+      auto* postureLbl = new QLabel(statText + tipText, gridHost);
       postureLbl->setWordWrap(true);
       postureLbl->setProperty("role", QStringLiteral("muted"));
       repolishWidget(postureLbl);
@@ -4000,7 +4016,8 @@ void StatsView::updateErrorsLayoutDirection() {
 
 void StatsView::rebuildFocusChips(bool isLetter, const std::vector<std::string>& recommended) {
   auto* stack = isLetter ? letterChipsStack_ : bigramChipsStack_;
-  const auto& manual = isLetter ? settings_.manualLetter : settings_.manualBigram;
+  const core::ScopeKey scope = currentStatsScope();
+  const auto& manual = settings_.manualFor(scope, isLetter ? core::Mode::Letter : core::Mode::Bigram);
   stack->setCurrentIndex(manual.empty() ? 0 : 1);
   if (manual.empty()) {
     QStringList keys;
@@ -4039,7 +4056,8 @@ void StatsView::rebuildFocusChips(bool isLetter, const std::vector<std::string>&
     chip->setMaximumHeight(24);
     chip->setToolTip(L("Unpin %1", "取消专练 %1").arg(key));
     repolishWidget(chip);
-    connect(chip, &QPushButton::clicked, this, [this, isLetter, key]() { emit toggleManualFocusRequested(isLetter, key); });
+    connect(chip, &QPushButton::clicked, this,
+            [this, isLetter, key, scope]() { emit toggleManualFocusRequested(isLetter, key, scope); });
     lay->addWidget(chip);
   }
   auto* clear = new QPushButton(L("Clear", "清空"), host);
@@ -4049,7 +4067,8 @@ void StatsView::rebuildFocusChips(bool isLetter, const std::vector<std::string>&
   clear->setMaximumHeight(24);
   clear->setToolTip(L("Unpin all and let WeakKey pick again", "清除全部手动专练，改回自动选择重点"));
   repolishWidget(clear);
-  connect(clear, &QPushButton::clicked, this, [this, isLetter]() { emit clearManualFocusRequested(isLetter); });
+  connect(clear, &QPushButton::clicked, this,
+          [this, isLetter, scope]() { emit clearManualFocusRequested(isLetter, scope); });
   lay->addWidget(clear);
 }
 

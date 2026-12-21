@@ -65,6 +65,7 @@ class StatsView : public QWidget {
   void setDemoMode(bool demo);
   void retranslateUi();
   void scrollWeaknessToTable();
+  core::ScopeKey currentStatsScope() const;
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -76,8 +77,8 @@ class StatsView : public QWidget {
   void settingsChanged(const core::AppSettings& settings);
   void openDetailRequested(bool isLetter, const QString& key, const QStringList& nearbyKeys);
   void openV3DetailRequested(const QString& unitKey, const DetailDialog::V3Context& ctx);
-  void toggleManualFocusRequested(bool isLetter, const QString& key);
-  void clearManualFocusRequested(bool isLetter);
+  void toggleManualFocusRequested(bool isLetter, const QString& key, const core::ScopeKey& scope);
+  void clearManualFocusRequested(bool isLetter, const core::ScopeKey& scope);
   void deleteSessionRequested(const QString& sessionId);
   void startDrillRequested(const QString& sessionId);
   void replaySessionRequested(const QString& sessionId);

@@ -153,6 +153,50 @@ const RAW_TEMPLATE_MODULES = new Set([
   'storage/backup_codec.js',
 ]);
 
+export function hasMultilineTemplateLiteral(code) {
+  let state = 'code'; // 'code' | 'sq' | 'dq' | 'line' | 'block' | 'tpl'
+  const exprBraces = [];
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    const next = code[i + 1];
+    if (state === 'line') {
+      if (ch === '\n' || ch === '\r') state = 'code';
+      continue;
+    }
+    if (state === 'block') {
+      if (ch === '*' && next === '/') { state = 'code'; i++; }
+      continue;
+    }
+    if (state === 'sq' || state === 'dq') {
+      if (ch === '\\') { i++; continue; }
+      if ((state === 'sq' && ch === "'") || (state === 'dq' && ch === '"')) state = 'code';
+      continue;
+    }
+    if (state === 'tpl') {
+      if (ch === '\\') { i++; continue; }
+      if (ch === '\n' || ch === '\r') return true;
+      if (ch === '`') { state = 'code'; continue; }
+      if (ch === '$' && next === '{') { exprBraces.push(1); state = 'code'; i++; continue; }
+      continue;
+    }
+    if (ch === '/' && next === '/') { state = 'line'; i++; continue; }
+    if (ch === '/' && next === '*') { state = 'block'; i++; continue; }
+    if (ch === "'") { state = 'sq'; continue; }
+    if (ch === '"') { state = 'dq'; continue; }
+    if (ch === '`') { state = 'tpl'; continue; }
+    if (exprBraces.length) {
+      if (ch === '{') exprBraces[exprBraces.length - 1]++;
+      else if (ch === '}') {
+        if (--exprBraces[exprBraces.length - 1] === 0) {
+          exprBraces.pop();
+          state = 'tpl';
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function compactCodeLine(line) {
   let out = '';
   let q = '';
@@ -235,6 +279,12 @@ function compactJsLines(code) {
   return out.join('\n');
 }
 
+export function compactModuleBody(modId, transformed) {
+  return RAW_TEMPLATE_MODULES.has(modId) || hasMultilineTemplateLiteral(transformed)
+    ? transformed
+    : compactJsLines(transformed);
+}
+
 function buildBundleJs() {
   const parts = [];
   parts.push('(function () {');
@@ -254,7 +304,7 @@ function buildBundleJs() {
     const filePath = path.join(SRC_DIR, modId);
     const raw = fs.readFileSync(filePath, 'utf8');
     const transformed = transformModule(modId, raw);
-    const body = RAW_TEMPLATE_MODULES.has(modId) ? transformed : compactJsLines(transformed);
+    const body = compactModuleBody(modId, transformed);
     parts.push(`__modules[${JSON.stringify(modId)}]=function(__exports,__require,__module){`);
     parts.push(body);
     parts.push('};');
@@ -381,4 +431,6 @@ function main() {
   }
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  main();
+}

@@ -13,7 +13,8 @@ inline json::Value trackSettingsJson(const core::AppSettings& s) {
     prefs[id]=V::Object{{"mode",core::modeToString(p.mode)},{"wordCount",p.wordCount},
       {"targetAcc",p.targetAcc},{"showKeyboard",p.showKeyboard},{"heatMode",heat},{"pacer",p.pacer},
       {"rubyLayout",p.rubyLayout},{"zhHintMode",p.zhHintMode},{"spHintMode",p.spHintMode},
-      {"codeShiftGuide",p.codeShiftGuide},{"codeAutoSkipIndent",p.codeAutoSkipIndent}};
+      {"spKeycapHintMode",p.spKeycapHintMode},
+      {"codeShiftGuide",p.codeShiftGuide},{"codeSameHandWarn",p.codeSameHandWarn},{"codeAutoSkipIndent",p.codeAutoSkipIndent}};
   }
   return V::Object{{"trackPrefs",prefs},{"manualFocusByScope",manual}};
 }
@@ -41,12 +42,13 @@ inline void readTrackSettings(core::AppSettings& s,const json::Value& root) {
       number("wordCount",p.wordCount,10,200);
       number("targetAcc",p.targetAcc,90,99);
       flag("showKeyboard",p.showKeyboard);flag("pacer",p.pacer);
-      flag("codeShiftGuide",p.codeShiftGuide);flag("codeAutoSkipIndent",p.codeAutoSkipIndent);
+      flag("codeShiftGuide",p.codeShiftGuide);flag("codeSameHandWarn",p.codeSameHandWarn);flag("codeAutoSkipIndent",p.codeAutoSkipIndent);
       if(text("heatMode")=="lat") p.heatMode=core::HeatmapMode::Latency;
       if(text("heatMode")=="err") p.heatMode=core::HeatmapMode::ErrorRate;
       if(v3::parseRubyLayout(text("rubyLayout"))) p.rubyLayout=text("rubyLayout");
       if(v3::parseHintMode(text("zhHintMode"))) p.zhHintMode=text("zhHintMode");
       if(v3::parseHintMode(text("spHintMode"))) p.spHintMode=text("spHintMode");
+      if(v3::parseHintMode(text("spKeycapHintMode"))) p.spKeycapHintMode=text("spKeycapHintMode");
     }
   }
 }

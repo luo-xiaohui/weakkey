@@ -106,17 +106,40 @@ function matchV3Unit(key,u,text,track) {
     if(channelsAt(track,text,p,u).includes(key)) return true;
   return false;
 }
-function zhTopErrorWords(sessions,key,track) {
-  const counts=zhErrorCounts(sessions.filter(s=>s.track===track),key);
-  return [...counts].sort((a,b)=>b[1]-a[1]||(a[0]<b[0]?-1:1)).slice(0,5);
+function filterScopeSessions(sessions, scope) {
+  if (!Array.isArray(sessions) || !scope) return sessions || [];
+  const track = scope.track || 'en';
+  const schemeId = scope.schemeId || defaultSchemeForTrack(track);
+  const layout = scope.layout || 'qwerty';
+  const partitionId = scope.partitionId || '';
+  return sessions.filter((s) => {
+    if (!s) return false;
+    const st = s.track || 'en';
+    const sc = s.schemeId || defaultSchemeForTrack(st);
+    const sl = s.layout || 'qwerty';
+    const sp = s.partitionId || (s.source === 'sandbox' ? s.bankHash || '' : '');
+    return st === track && sc === schemeId && sl === layout && sp === partitionId;
+  });
 }
 
-function buildV3ItemDetail(sessions, key, track) {
+function zhTopErrorWords(sessions, key, scope) {
+  const filtered = typeof scope === 'string'
+    ? (sessions || []).filter((s) => (s?.track || 'en') === scope)
+    : filterScopeSessions(sessions, scope);
+  const counts = zhErrorCounts(filtered, key);
+  return [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 5);
+}
+
+function buildV3ItemDetail(sessions, key, scopeOrTrack) {
   const history = [];
   const confMap = new Map();
   const wordStats = new Map();
+  const track = typeof scopeOrTrack === 'string' ? scopeOrTrack : scopeOrTrack?.track;
+  const scopedList = typeof scopeOrTrack === 'object' && scopeOrTrack
+    ? filterScopeSessions(sessions, scopeOrTrack)
+    : (sessions || []);
 
-  for (const s of sessions || []) {
+  for (const s of scopedList) {
     if (!s || !Array.isArray(s.events) || !s.events.length) continue;
     const sTrack = s.track || 'en';
     if (track && sTrack !== track) continue;
@@ -253,15 +276,24 @@ export class DetailDialog {
     const current = this.stack[this.stack.length - 1];
     if (!current) return;
     const {key}=current;
-    const scope=this.snapshot?.v3Engine?.metrics?.scope;
-    const isLetter=scope?!/^(syl|in_syllable|cross_syllable|cpair):/.test(key):current.isLetter;
-    const sessions = (this.snapshot && this.snapshot.sessions) || this.getSessions();
+    const scope = this.snapshot?.v3Engine?.metrics?.scope || null;
+    const isLetter = scope ? !/^(syl|in_syllable|cross_syllable|cpair):/.test(key) : current.isLetter;
+    const rawSessions = (this.snapshot && this.snapshot.sessions) || this.getSessions();
     const impact = (this.snapshot && this.snapshot.impact) || this.getImpact();
-    const track = (this.snapshot && this.snapshot.track) || this.getTrack();
+    const track = scope?.track || (this.snapshot && this.snapshot.track) || this.getTrack();
     const isZhTrack = capabilities(track).isChinese;
     const isV3Prefixed = /^(sym:|cpair:|shift:|syl:|dim:|final:|in_syllable:|cross_syllable:)/.test(key);
+    const v3Scope = (isV3Prefixed || isZhTrack)
+      ? (scope || {
+          track,
+          schemeId: (this.getTrack() === track && this.getSchemeId()) || defaultSchemeForTrack(track),
+          layout: this.getLayout() || 'qwerty',
+          partitionId: '',
+        })
+      : null;
+    const sessions = v3Scope ? filterScopeSessions(rawSessions, v3Scope) : rawSessions;
     const detail = (isV3Prefixed || isZhTrack)
-      ? buildV3ItemDetail(sessions, key, track)
+      ? buildV3ItemDetail(sessions, key, v3Scope)
       : buildItemDetail(sessions, isLetter, key, impact);
     const impItem = isLetter ? impact.letters[key] : impact.bigrams[key];
     const manualList = this.getManualList(isLetter ? 'letter' : 'bigram',scope);
@@ -565,7 +597,7 @@ export class DetailDialog {
 
     // Chinese Top 5 Error Words
     if (isZhTrack) {
-      const zhWords = zhTopErrorWords(sessions, key, track);
+      const zhWords = zhTopErrorWords(sessions, key, v3Scope);
       if (zhWords.length) {
         const hZh = document.createElement('h4');
         hZh.textContent = t('detail.zh_top_words');

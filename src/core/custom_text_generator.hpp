@@ -10,6 +10,9 @@ class CustomTextGenerator final : public ISessionGenerator {
   Mode mode() const override { return Mode::Custom; }
   GeneratedSession generate(const GeneratorContext& ctx) const override;
   static std::string normalize(const CustomTextRequest& request);
+  static std::string prepareForTrack(const CustomTextRequest& request,
+                                     std::string_view track,
+                                     bool codeAutoSkipIndent = false);
 
  private:
   CustomTextRequest request_;

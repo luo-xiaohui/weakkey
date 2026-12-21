@@ -1,11 +1,13 @@
 import {capabilities} from '../core/canonical_v3.js';
 import { COLD_SESSIONS, isAccOk } from '../core/constants.js';
 import { visibleChar } from '../core/keyboard_layout.js';
-import { computeSummary, extractDrillWords, roundStats } from '../core/metrics_engine.js';
+import { computeSummary, extractDrillWords, roundStats, sameHandShift } from '../core/metrics_engine.js';
+import { generateDrillV3 } from '../core/session_gen.js';
 import { TypingMotion } from './typing_motion.js';
 import { getLang, t } from '../i18n/index.js';
 
 const REPLAY_SPEEDS = [0.5, 1, 2, 4];
+const SHIFTED_CHARS = '~!@#$%^&*()_+{}|:"<>?ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 function setText(el, value) {
   if (el.textContent !== value) el.textContent = value;
@@ -830,8 +832,10 @@ export class PracticeView {
       accPass ? t('result.acc_pass') : t('result.acc_miss', { t: settings.targetAcc }),
       accPass ? 'ok' : 'no'
     );
+    let codeShiftN = 0, codeSameSh = 0;
     if (isCode) {
-      let symN = 0, symOk = 0, shiftN = 0, slowSym = '', slowLat = 0;
+      let symN = 0, symOk = 0, slowSym = '', slowLat = 0;
+      const layout = record.layout || settings.layout || 'qwerty';
       for (const ev of record.events || []) {
         if (!ev.ft || ev.bs) continue;
         const ch = record.text?.[ev.p] || ev.t || '';
@@ -839,11 +843,13 @@ export class PracticeView {
           symN++;
           if (ev.ok) { symOk++; if (ev.lat > slowLat) { slowLat = ev.lat; slowSym = ch; } }
         }
-        if (ev.sh === 'L' || ev.sh === 'R') shiftN++;
+        if (ev.ok && ch && SHIFTED_CHARS.includes(ch) && (ev.sh === 'L' || ev.sh === 'R')) {
+          codeShiftN++;
+          if (sameHandShift(ch, ev.sh, layout)) codeSameSh++;
+        }
       }
-      const sameSh = summary.codeErrors?.same_hand_shift || 0;
       addKpi(t('result.code_sym_acc'), symN ? `${((symOk / symN) * 100).toFixed(1)}%` : '—', slowSym ? `${t('result.code_slowest')} ${slowSym}` : '');
-      addKpi(t('result.code_same_hand'), shiftN ? `${Math.round((sameSh / shiftN) * 100)}%` : '0%', `${sameSh}/${shiftN}`);
+      addKpi(t('result.code_same_hand'), codeShiftN ? `${Math.round((codeSameSh / codeShiftN) * 100)}%` : '0%', `${codeSameSh}/${codeShiftN}`);
     } else if (isZh) {
       let slowSyl = '', slowLat = 0;
       const sylMap = new Map();
@@ -902,6 +908,7 @@ export class PracticeView {
       c.appendChild(ttl);
       c.appendChild(bdy);
       adviceGrid.appendChild(c);
+      return c;
     };
 
     if (!accPass) {
@@ -940,6 +947,13 @@ export class PracticeView {
         start: startDelta,
       })
     );
+    if (isCode && codeSameSh > 0 && settings.codeSameHandWarn !== false) {
+      const warnCard = addAdvice(
+        t('result.advice_same_hand_title'),
+        t('result.advice_same_hand_body', { n: codeSameSh, total: codeShiftN })
+      );
+      warnCard.dataset.sameHandWarn = '1';
+    }
     body.appendChild(adviceGrid);
 
     // 4. 4-column hairline mini-lists (always 4 columns matching Desktop)
@@ -1054,7 +1068,10 @@ export class PracticeView {
     replayBtn.addEventListener('click', () => this._toggleReplay(record, replayHost));
     actions.appendChild(replayBtn);
 
-    const drillWords = extractDrillWords(record, summary);
+    const useV3Drill = (record.track || 'en') !== 'en' || Boolean(record.bankId);
+    const drillWords = useV3Drill
+      ? (generateDrillV3(record, summary).drillWords || [])
+      : extractDrillWords(record, summary);
     if (drillWords.length > 0 && record.mode !== 'custom') {
       const drillBtn = document.createElement('button');
       drillBtn.type = 'button';

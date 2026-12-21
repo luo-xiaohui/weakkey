@@ -60,7 +60,7 @@ export class WeakKeyApp {
     this.realRepoExtrasSnapshot = null;
     this.storageAlertReason = null;
     this.currentSessionOrigin = 'real';
-    this.customSession = null;
+    this.customSessions = new Map();
 
     this.historyCache = new HistoryCache();
     this.summaries = this.historyCache.summaries;
@@ -254,10 +254,11 @@ export class WeakKeyApp {
       historyCache: this.historyCache,
       getGlobalImpact: () => this.impactCache,
       getActiveFocus: (mode) => this._getActiveFocus(mode),
+      getManualList: (mode, scope) => this._manual(mode, scope),
       isDemoMode: () => this.demoMode,
       onUpdateSettings: (patch) => this._updateSettings(patch),
-      onTogglePin: (mode, key) => this.toggleManualFocus(mode, key),
-      onClearPins: (mode) => this.clearManualFocus(mode),
+      onTogglePin: (mode, key, scope) => this.toggleManualFocus(mode, key, scope),
+      onClearPins: (mode, scope) => this.clearManualFocus(mode, scope),
       onOpenDetail: (isLetter, key, snapshot) => this.detailDialog.open(isLetter, key, snapshot),
       onStartDrill: (rec, sum) => {
         this.setView('practice');
@@ -1046,6 +1047,12 @@ export class WeakKeyApp {
 
       addSwitch('disp.code_same_hand_warn', this.settings.codeSameHandWarn !== false, (next) => {
         this._updateSettings({ codeSameHandWarn: next });
+        if (this.engine.state === 'done' && this.engine.record) {
+          this.practiceView.renderResult(this.engine.record, this.practiceView.lastSummary);
+        }
+        if (this.view === 'stats') {
+          this.statsView.render();
+        }
       });
 
       addSwitch('disp.code_auto_skip_indent', Boolean(this.settings.codeAutoSkipIndent), (next) => {
@@ -1145,10 +1152,19 @@ export class WeakKeyApp {
     return this._sessionsForScope().filter((s) => isAdaptiveSession(s) && !s.drill).length;
   }
 
+  _customSessionKey() {
+    const track = this.settings.track || 'en';
+    const schemeId = isValidTrackScheme(track, this.settings.schemeId)
+      ? this.settings.schemeId
+      : defaultSchemeForTrack(track);
+    return `${track}|${schemeId}`;
+  }
+
   startNewSession() {
     const mode = this.settings.mode;
     if (mode === 'custom') {
-      if (this.customSession) this._beginSession(this.customSession, null);
+      const saved = this.customSessions.get(this._customSessionKey());
+      if (saved) this._beginSession(saved, null);
       else this.customDialog.open();
       return;
     }
@@ -1203,14 +1219,22 @@ export class WeakKeyApp {
   }
 
   startCustomSession(rawText, opts) {
+    const track = this.settings.track || 'en';
+    const schemeId = isValidTrackScheme(track, this.settings.schemeId)
+      ? this.settings.schemeId
+      : defaultSchemeForTrack(track);
     let gen;
-    if(this.settings.track==='code') {
+    if(track==='code') {
       const prepared=prepareCodeText(rawText.slice(0,10000),Boolean(this.settings.codeAutoSkipIndent));
       gen={mode:'custom',prepared,text:prepared.targetKeys,parts:'c'.repeat(prepared.targetKeys.length),
-        track:'code',layout:this.settings.layout,schemeId:this.settings.schemeId,source:'temporary',probePlan:[],seed:0};
-    } else gen=generateCustomSession(rawText,opts);
+        track:'code',layout:this.settings.layout,schemeId,source:'temporary',probePlan:[],seed:0};
+    } else {
+      gen=generateCustomSession(rawText,opts);
+      gen.track = track;
+      gen.schemeId = schemeId;
+    }
     if (gen.text.length < 10) return;
-    this.customSession = gen;
+    this.customSessions.set(`${track}|${schemeId}`, gen);
     this._updateSettings({ mode: 'custom' });
     this._refreshChrome();
     this._applyNextSettings();
@@ -1219,10 +1243,7 @@ export class WeakKeyApp {
   startDrillSession(sourceRecord, sourceSummary) {
     const sessions = this.activeSessions();
     const srcTrack = sourceRecord?.track || 'en';
-    const srcBank = sourceRecord?.bankId
-      ? this.customDecks.find((d) => d.id === sourceRecord.bankId) || null
-      : null;
-    if (srcTrack !== 'en' || srcBank) {
+    if (srcTrack !== 'en' || Boolean(sourceRecord?.bankId)) {
       const gen=generateDrillV3(sourceRecord,sourceSummary);
       this._beginSession(gen,null,gen.layout);
       return;
@@ -1315,10 +1336,10 @@ export class WeakKeyApp {
     this._clearToast();
     if (!this.demoMode) {
       this.realSettingsSnapshot = JSON.parse(JSON.stringify(this.settings));
-      this.realCustomSnapshot = { session: this.customSession, draft: this.customDialog.draftText };
+      this.realCustomSnapshot = { sessions: new Map(this.customSessions), draft: this.customDialog.draftText };
       this.realCustomDecksSnapshot = JSON.parse(JSON.stringify(this.customDecks || []));
       this.realRepoExtrasSnapshot = JSON.parse(JSON.stringify(this.repo.extras || {}));
-      this.customSession = null;
+      this.customSessions = new Map();
       this.customDialog.draftText = '';
     }
     this.demoMode = true;
@@ -1375,8 +1396,8 @@ export class WeakKeyApp {
     if (this.realSettingsSnapshot) {
       this.settings = this.realSettingsSnapshot;
       this.realSettingsSnapshot = null;
-      this.customSession = this.realCustomSnapshot.session;
-      this.customDialog.draftText = this.realCustomSnapshot.draft;
+      this.customSessions = new Map(this.realCustomSnapshot?.sessions || []);
+      this.customDialog.draftText = this.realCustomSnapshot?.draft || '';
       this.realCustomSnapshot = null;
       setLanguage(this.settings.lang);
       this._applyTheme();
@@ -1451,10 +1472,10 @@ export class WeakKeyApp {
     }
   }
 
-  clearManualFocus(mode) {
+  clearManualFocus(mode, source) {
     const prop = mode === 'letter' ? 'manualLetter' : 'manualBigram';
-    const scope=this._manualKey(mode);
-    const prev=this._manual(mode).slice();
+    const scope = this._manualKey(mode, source);
+    const prev = this._manual(mode, source).slice();
     if (!prev.length) return;
     this._setManual(scope,prop,[]);
     if (this.view === 'stats') {

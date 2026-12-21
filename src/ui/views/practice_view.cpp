@@ -50,6 +50,7 @@ QT_WARNING_POP
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <functional>
 #include <map>
@@ -1456,7 +1457,10 @@ void PracticeView::syncShuangpinKeyboard() {
   }
   keyboard_->setPerKeyFadeOverrides(perKeyOverrides);
 
-  const v3::HintMode hintMode = v3::parseHintMode(settings_.hintMode).value_or(v3::HintMode::Always);
+  const auto zhIt = settings_.trackPrefs.find("zh");
+  const std::string keycapModeStr =
+      (zhIt != settings_.trackPrefs.end()) ? zhIt->second.spKeycapHintMode : "always";
+  const v3::HintMode hintMode = v3::parseHintMode(keycapModeStr).value_or(v3::HintMode::Always);
   if (hintMode == v3::HintMode::Always) {
     keyboard_->setShuangpinFadeLevel(ShuangpinFadeLevel::L0_Always);
   } else if (hintMode == v3::HintMode::ErrorOnly) {
@@ -1519,6 +1523,11 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
                             settings_.activeBankId != settings.activeBankId;
   const bool rubyLayoutChanged = settings_.rubyLayout != settings.rubyLayout;
   const bool hintModeChanged = settings_.hintMode != settings.hintMode;
+  auto getSpKeycapHint = [](const core::AppSettings& s) -> std::string {
+    const auto it = s.trackPrefs.find("zh");
+    return (it != s.trackPrefs.end()) ? it->second.spKeycapHintMode : "always";
+  };
+  const bool spKeycapHintChanged = getSpKeycapHint(settings_) != getSpKeycapHint(settings);
 
   settings_ = settings;
 
@@ -1544,7 +1553,7 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
     if (controller_.state() != core::SessionState::Running && !historyReplay_) {
       keyboard_->setLayoutId(settings_.layout);
       syncShuangpinKeyboard();
-    } else if (hintModeChanged) {
+    } else if (spKeycapHintChanged) {
       syncShuangpinKeyboard();
     }
     keyboard_->setDimmed(kbDimmed_);
@@ -1743,7 +1752,11 @@ void PracticeView::startFreshSession(bool sameText) {
 
   core::GeneratedSession gen;
   core::AppSettings genSettings = settings_;
-  if (genSettings.mode == core::Mode::Custom && core::CustomTextGenerator::normalize(customRequest_).size() < 10) {
+  const auto codePrefIt = genSettings.trackPrefs.find("code");
+  const bool codeSkipIndent =
+      (codePrefIt != genSettings.trackPrefs.end()) ? codePrefIt->second.codeAutoSkipIndent : false;
+  if (genSettings.mode == core::Mode::Custom &&
+      core::CustomTextGenerator::prepareForTrack(customRequest_, genSettings.track, codeSkipIndent).size() < 10) {
     genSettings.mode = core::Mode::Letter;  // no usable custom text (yet): keep the user typing
   }
   const v3::Track activeTrack = v3::parseTrack(genSettings.track).value_or(v3::Track::En);
@@ -2312,7 +2325,6 @@ void PracticeView::updateLiveBar() {
   }
 
   const auto lm = controller_.liveMetrics();
-  const bool isZh = lm.speedUnit!=v3::SpeedUnit::Wpm;
   const int validKeys = controller_.cursorPos();
   double elapsedMs = 0.0;
   if (rec.events.size() >= 2) {
@@ -2325,12 +2337,21 @@ void PracticeView::updateLiveBar() {
                         .arg((lm.remainingSec <= 10 ? pal.accentText : pal.text).name())
                         .arg(lm.remainingSec));
   }
-  if (isZh && gen.prepared && !gen.prepared->units.empty()) {
+  if (lm.speedUnit == v3::SpeedUnit::CpmHanzi) {
+    const QString unit = L("CPM", "字/分");
     if (speedReady) {
       const double cpm = std::clamp(lm.speed, 0.0, 1500.0);
-      parts.push_back(QStringLiteral("<b>%1</b> %2").arg(std::round(cpm), 0, 'f', 0).arg(L("CPM", "字/分")));
+      parts.push_back(QStringLiteral("<b>%1</b> %2").arg(std::round(cpm), 0, 'f', 0).arg(unit));
     } else {
-      parts.push_back(QStringLiteral("<b>—</b> %1").arg(L("CPM", "字/分")));
+      parts.push_back(QStringLiteral("<b>—</b> %1").arg(unit));
+    }
+  } else if (lm.speedUnit == v3::SpeedUnit::CpmChars) {
+    const QString unit = L("CPM", "字符/分");
+    if (speedReady) {
+      const double cpm = std::clamp(lm.speed, 0.0, 1500.0);
+      parts.push_back(QStringLiteral("<b>%1</b> %2").arg(std::round(cpm), 0, 'f', 0).arg(unit));
+    } else {
+      parts.push_back(QStringLiteral("<b>—</b> %1").arg(unit));
     }
   } else {
     if (speedReady) {
@@ -2550,7 +2571,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   const bool isZhRec = v3::capabilities(recTrack).speedUnit != v3::SpeedUnit::Wpm;
   const double curSpeed = isZhRec ? computeChineseCpm(rec, sum) : sum.wpm;
   const auto cpIt = settings_.trackPrefs.find("code");
-  const bool codeShiftGuideOn = (cpIt != settings_.trackPrefs.end()) ? cpIt->second.codeShiftGuide : true;
+  const bool codeSameHandWarnOn = (cpIt != settings_.trackPrefs.end()) ? cpIt->second.codeSameHandWarn : true;
 
   // Code-specific per-session metrics (symbol accuracy, Shift/bracket errors, same-hand Shift ratio)
   int codeSymAttempts = 0;
@@ -2573,8 +2594,8 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       }
       if (ev.firstTry && !ev.ok) {
         const std::string cls = core::classifyCodeError(ev.target, ev.typed);
-        if (cls == "missing_shift") ++codeMissingShift;
-        else if (cls == "extra_shift") ++codeExtraShift;
+        if (cls == "shift_missed") ++codeMissingShift;
+        else if (cls == "shift_extra") ++codeExtraShift;
         else if (cls == "bracket_mismatch") ++codeBracketMismatch;
       }
       if (ev.ok && ev.firstTry && ev.shift && *ev.shift != core::ShiftSide::Unknown &&
@@ -2719,7 +2740,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                         totalFirstErr > 0 ? L("Only %1 this round — too few to classify", "本组只错了 %1 处，暂不归类").arg(totalFirstErr)
                                           : L("Keep it up", "保持住")});
     }
-    if (codeShiftGuideOn && codeShiftedKnown >= 3) {
+    if (codeSameHandWarnOn && codeShiftedKnown >= 3) {
       const double sameRatio = static_cast<double>(codeSameHandShiftCount) / static_cast<double>(codeShiftedKnown);
       advice.push_back({L("Shift posture", "Shift 手法"),
                         pctStr(sameRatio),
@@ -2927,7 +2948,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   } else {
     accTile_->setSubtitle(deltaAccHtml);
   }
-  if (isCodeTrack && codeShiftGuideOn && codeShiftedKnown >= 3) {
+  if (isCodeTrack && codeShiftedKnown >= 3) {
     const double sameRatio = static_cast<double>(codeSameHandShiftCount) / static_cast<double>(codeShiftedKnown);
     hesTile_->setValue(pctStr(sameRatio), sameRatio > 0.25 ? MetricTile::Tone::Accent : MetricTile::Tone::Ok);
     hesTile_->setTitle(L("Same-hand Shift", "同手 Shift 占比"),
@@ -3081,7 +3102,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
         col2Rows += QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>")
                         .arg(L("Bracket mismatch", "括号错配"), timesText(codeBracketMismatch));
       }
-      if (codeShiftGuideOn && codeShiftedKnown > 0) {
+      if (codeShiftedKnown > 0) {
         const double sameRatio = static_cast<double>(codeSameHandShiftCount) / static_cast<double>(codeShiftedKnown);
         col2Rows += QStringLiteral("<tr><td>%1</td><td align='right'>%2 (%3/%4)</td></tr>")
                         .arg(L("Same-hand Shift", "同手 Shift"), pctStr(sameRatio))
@@ -3199,7 +3220,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       keyboard_->setShuangpinMode(v3::SchemeId::None);
     }
     keyboard_->setNextExpectedKey(std::nullopt);
-    if (rec.mode == core::Mode::Custom) {
+    if (rec.mode == core::Mode::Custom && recTrack == "en") {
       std::map<char, core::RawKeyStat> customLetters;
       for (const auto& ev : rec.events) {
         if (ev.isBackspace) continue;

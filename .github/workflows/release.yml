@@ -11,7 +11,20 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '20'
       - run: python3 scripts/verify-release.py --tag "$GITHUB_REF_NAME" --check-core
+      - run: node scripts/sync-tokens.mjs --check
+      - run: node scripts/generate-word-bank.mjs --check
+      - run: node scripts/generate-canonical.mjs --check
+      - run: node scripts/generate-pinyin-tables.mjs --check
+      - run: node scripts/generate-zh-assets.mjs --check
+      - run: node scripts/generate-code-packs.mjs --check
+      - run: node scripts/generate-math-tables.mjs --check
+      - run: node scripts/generate-ui-demo.mjs --check
+      - run: node web/tests/wordlist_codec.test.mjs
+      - run: node web/tests/parity.test.mjs
 
   macos:
     needs: version

@@ -25,6 +25,15 @@ std::string CustomTextGenerator::normalize(const CustomTextRequest& request) {
   return text;
 }
 
+std::string CustomTextGenerator::prepareForTrack(const CustomTextRequest& request,
+                                                 std::string_view track,
+                                                 bool codeAutoSkipIndent) {
+  if (track == "code") {
+    return prepareCodeText(request.text.substr(0, kMaxCustomChars), codeAutoSkipIndent).targetKeys;
+  }
+  return normalize(request);
+}
+
 GeneratedSession CustomTextGenerator::generate(const GeneratorContext& ctx) const {
   GeneratedSession result;
   result.mode = mode();

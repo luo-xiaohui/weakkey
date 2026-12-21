@@ -467,8 +467,8 @@ struct TrackPrefs {
   bool showKeyboard=true;
   HeatmapMode heatMode=HeatmapMode::Off;
   bool pacer=true;
-  std::string rubyLayout="pinyin_top",zhHintMode="always",spHintMode="always";
-  bool codeShiftGuide=true,codeAutoSkipIndent=false;
+  std::string rubyLayout="pinyin_top",zhHintMode="always",spHintMode="always",spKeycapHintMode="always";
+  bool codeShiftGuide=true,codeSameHandWarn=true,codeAutoSkipIndent=false;
   bool operator==(const TrackPrefs&) const = default;
 };
 struct AppSettings {

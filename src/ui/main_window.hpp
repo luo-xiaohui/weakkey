@@ -106,9 +106,11 @@ class MainWindow : public QMainWindow {
   int keyboardVisual() const;
   void onSessionCompleted(const core::SessionRecord& record);
   void onDeleteSession(const QString& sessionId);
-  void onToggleManualFocus(bool isLetter, const QString& key, bool allowUndo);
+  void onToggleManualFocus(bool isLetter, const QString& key, bool allowUndo,
+                           const std::optional<core::ScopeKey>& scopeOverride = std::nullopt);
   void undoManualFocus(const QString& key);
-  void clearManualFocus(core::Mode mode);
+  void clearManualFocus(core::Mode mode,
+                        const std::optional<core::ScopeKey>& scopeOverride = std::nullopt);
   std::vector<std::string>& scopedManual(bool isLetter);
   void applyManualFocus();
   void replayRecord(const QString& sessionId);
@@ -134,6 +136,7 @@ class MainWindow : public QMainWindow {
   struct FocusUndo {
     QString key;
     std::vector<std::string> before;
+    std::optional<core::ScopeKey> scope;
   };
   FocusUndo letterUndo_;
   FocusUndo bigramUndo_;

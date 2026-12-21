@@ -37,6 +37,7 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <exception>
 #include <iostream>
 #include <memory>
