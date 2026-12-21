@@ -613,6 +613,9 @@ void MainWindow::setupUi() {
     }
     practiceView_->focusTypingArea();
   });
+  connect(modeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+    if (width() <= 940) updateCompactToolbar();
+  });
 
   connect(lenSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
     settings_.len = std::clamp(val, 10, 200);
@@ -1057,17 +1060,32 @@ void MainWindow::updateCompactToolbar() {
   const QString compactText = brandBtn_->icon().isNull() ? QStringLiteral("W") : QString();
   brandBtn_->setText(compactBrand ? compactText : QStringLiteral(" WeakKey"));
 
+  if (modeCombo_) {
+    if (practice && w <= 940) {
+      fitComboBoxCurrentWidth(modeCombo_, tokens::kControlHeight);
+    } else {
+      fitComboBoxWidth(modeCombo_, tokens::kControlHeight);
+    }
+  }
   if (targetAccCombo_) {
-    targetAccCombo_->setVisible(w > 719);
+    targetAccCombo_->setVisible(w > 860);
+  }
+  if (lenSpin_) {
+    const v3::Track curTrack = v3::parseTrack(settings_.track).value_or(v3::Track::En);
+    const bool zhTrack = curTrack != v3::Track::En;
+    const bool compactLen = practice && w <= 940;
+    const QString wantSuffix = compactLen
+                                   ? (zhTrack ? (I18n::instance().isChinese() ? QStringLiteral("字") : QStringLiteral("c"))
+                                              : (I18n::instance().isChinese() ? QStringLiteral("词") : QStringLiteral("w")))
+                                   : (zhTrack ? (I18n::instance().isChinese() ? QStringLiteral(" 字") : QStringLiteral(" chars"))
+                                              : (I18n::instance().isChinese() ? QStringLiteral(" 词") : QStringLiteral(" words")));
+    if (lenSpin_->suffix() != wantSuffix) {
+      lenSpin_->setSuffix(wantSuffix);
+      fitSpinBoxWidth(lenSpin_, QString::number(lenSpin_->maximum()), tokens::kControlHeight);
+    }
   }
   if (deckPickerBtn_) {
     updateDeckCapsuleLabel();
-    if (w <= 860) {
-      const int maxCompact = (w <= 719) ? 136 : 164;
-      if (deckPickerBtn_->width() > maxCompact) {
-        deckPickerBtn_->setFixedWidth(std::max(tokens::kDeckCapsuleMinWidth, maxCompact));
-      }
-    }
   }
 }
 
@@ -1376,6 +1394,13 @@ bool MainWindow::importBackupFile(const QString& filePath, QString* messageOut) 
     return fail(msg);
   }
 
+  try {
+    wordBanks_ = repo->loadWordBanks();
+  } catch (...) {
+  }
+  pushWordBanksToViews();
+  updateDeckCapsuleLabel();
+
   std::unordered_set<std::string> have;
   have.reserve(sessions_.size());
   for (const auto& s : sessions_) have.insert(s.id);
@@ -1523,13 +1548,20 @@ void MainWindow::updateDeckCapsuleLabel() {
   const QFontMetricsF fm(deckPickerBtn_->font(), deckPickerBtn_);
   const QString sep = QStringLiteral(" · ");
   const QString chevron = QStringLiteral(" ▾");
+  const int winW = width();
+  const int maxCapsule = (winW > 0 && winW <= 940)
+                             ? (I18n::instance().isChinese() ? 142 : tokens::kDeckCapsuleMinWidth)
+                             : tokens::kDeckCapsuleMaxWidth;
   const int maxNamePx = std::max(
-      36,
-      tokens::kDeckCapsuleMaxWidth - 36 -
+      24,
+      maxCapsule - 36 -
           static_cast<int>(std::ceil(detail::measureTextExtent(fm, prefix + sep + chevron))));
   const QString elidedName = fm.elidedText(deckName, Qt::ElideRight, maxNamePx);
   deckPickerBtn_->setText(prefix + sep + elidedName + chevron);
   fitDeckCapsuleWidth(deckPickerBtn_, tokens::kControlHeight);
+  if (deckPickerBtn_->width() > maxCapsule) {
+    deckPickerBtn_->setFixedWidth(std::max(tokens::kDeckCapsuleMinWidth, maxCapsule));
+  }
 
   QString tip = L("Track: %1", "轨道：%1").arg(prefix);
   if (track == v3::Track::ZhShuangpin && v3::isShuangpinScheme(scheme)) {
@@ -2256,7 +2288,17 @@ void MainWindow::openDataDialog() {
 
 void MainWindow::refreshDataDialog() {
   if (activeDataDialog_) {
-    activeDataDialog_->refreshSessions(sessions_, summaries_, agg_, impact_, unbackedPendingIds());
+    storage::BackupExtras extras;
+    if (auto* repo = activeRepo()) {
+      try {
+        extras = repo->loadBackupExtras();
+      } catch (...) {
+      }
+    }
+    if (extras.wordBanks.empty() && !wordBanks_.empty()) {
+      extras.wordBanks = wordBanks_;
+    }
+    activeDataDialog_->refreshSessions(sessions_, summaries_, agg_, impact_, unbackedPendingIds(), std::move(extras));
   }
 }
 

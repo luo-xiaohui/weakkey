@@ -144,6 +144,22 @@ function transformModule(moduleId, source) {
   return code;
 }
 
+// Modules containing raw multiline template literals whose line breaks/indentation are data.
+const RAW_TEMPLATE_MODULES = new Set([
+  'core/word_bank.js',
+  'core/zh_word_bank.js',
+  'core/zh_fmm_annotator.js',
+  'storage/backup_codec.js',
+]);
+
+function compactJsLines(code) {
+  return code
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('//'))
+    .join('\n');
+}
+
 function buildBundleJs() {
   const parts = [];
   parts.push('(function () {');
@@ -163,9 +179,10 @@ function buildBundleJs() {
     const filePath = path.join(SRC_DIR, modId);
     const raw = fs.readFileSync(filePath, 'utf8');
     const transformed = transformModule(modId, raw);
-    parts.push(`  __modules[${JSON.stringify(modId)}] = function (__exports, __require, __module) {`);
-    parts.push(transformed);
-    parts.push('  };');
+    const body = RAW_TEMPLATE_MODULES.has(modId) ? transformed : compactJsLines(transformed);
+    parts.push(`__modules[${JSON.stringify(modId)}]=function(__exports,__require,__module){`);
+    parts.push(body);
+    parts.push('};');
   }
 
   parts.push("  __require('ui/app.js');");
@@ -210,8 +227,8 @@ function buildOgCoverSvg(version) {
     <text x="267" y="33" text-anchor="middle" fill="#a1a1aa">Colemak-DH</text>
     <rect x="375" y="0" width="145" height="52" rx="12" fill="#242428" stroke="#3a3a40"/>
     <text x="447" y="33" text-anchor="middle" fill="#a1a1aa">Dvorak</text>
-    <rect x="540" y="0" width="180" height="52" rx="12" fill="#242428" stroke="#3a3a40"/>
-    <text x="630" y="33" text-anchor="middle" fill="#a1a1aa">Backup v2</text>
+    <rect x="540" y="0" width="230" height="52" rx="12" fill="#242428" stroke="#3a3a40"/>
+    <text x="655" y="33" text-anchor="middle" fill="#a1a1aa">Backup v3 · EN/ZH</text>
   </g>
 </svg>
 `;
@@ -219,6 +236,17 @@ function buildOgCoverSvg(version) {
 
 function escapeInlineScript(str) {
   return str.replace(/<\/script>/gi, '<\\/script>');
+}
+
+function minifyCss(css) {
+  return css
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\s*([{};])\s*/g, '$1')
+    .replace(/;\}/g, '}')
+    .replace(/\n+/g, '')
+    .trim();
 }
 
 function main() {
@@ -232,9 +260,9 @@ function main() {
   );
   const fixtureJson = escapeInlineScript(JSON.stringify(JSON.parse(fixtureRaw)));
 
-  const inlineCss = CSS_FILES.map((rel) =>
-    fs.readFileSync(path.join(WEB_DIR, rel), 'utf8')
-  ).join('\n\n');
+  const inlineCss = minifyCss(
+    CSS_FILES.map((rel) => fs.readFileSync(path.join(WEB_DIR, rel), 'utf8')).join('\n')
+  );
 
   const inlineJs = escapeInlineScript(buildBundleJs());
 

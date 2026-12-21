@@ -659,14 +659,14 @@ function generateZhWordBankJs(wbRows) {
       bitBytes[i >> 3] |= (1 << (i & 7));
     }
   }
-  const bitHex = bitBytes.toString('hex');
+  const bitB64 = bitBytes.toString('base64');
 
   return `// AUTO-GENERATED from spec/zh-word-bank.tsv via scripts/generate-zh-assets.mjs -- DO NOT EDIT DIRECTLY
 export const ZH_CORE_WORD_COUNT = ${ZH_CORE_WORD_COUNT};
 export const ZH_TEST_WORD_COUNT = ${ZH_TEST_WORD_COUNT};
 
 const RAW_ENTRIES = \`${rawData}\`;
-const HOLDOUT_HEX = "${bitHex}";
+const HOLDOUT_B64 = "${bitB64}";
 
 const SHA_K = [
   0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
@@ -735,10 +735,22 @@ function splitSyllable(syl) {
   return [init, fin];
 }
 
-const HOLDOUT_BYTES = new Uint8Array(HOLDOUT_HEX.length >> 1);
-for (let i = 0; i < HOLDOUT_BYTES.length; i++) {
-  HOLDOUT_BYTES[i] = parseInt(HOLDOUT_HEX.slice(i * 2, i * 2 + 2), 16);
-}
+const HOLDOUT_BYTES = (() => {
+  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const clean = HOLDOUT_B64.replace(/=+$/, '');
+  const out = new Uint8Array((clean.length * 3) >> 2);
+  let o = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const a = abc.indexOf(clean[i]);
+    const b = abc.indexOf(clean[i + 1]);
+    const c = i + 2 < clean.length ? abc.indexOf(clean[i + 2]) : 0;
+    const d = i + 3 < clean.length ? abc.indexOf(clean[i + 3]) : 0;
+    out[o++] = (a << 2) | (b >> 4);
+    if (i + 2 < clean.length) out[o++] = ((b & 15) << 4) | (c >> 2);
+    if (i + 3 < clean.length) out[o++] = ((c & 3) << 6) | d;
+  }
+  return out;
+})();
 
 export const ZH_WORDS = [];
 export const WORD_INDEX = new Map();

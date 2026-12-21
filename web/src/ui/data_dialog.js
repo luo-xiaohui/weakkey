@@ -32,6 +32,7 @@ export class DataDialog {
       getAggregate,
       getImpact,
       getAppVersion,
+      getBackupExtras,
       getPendingCount,
       onImportAtomic,
       onBackupCompleted,
@@ -46,6 +47,7 @@ export class DataDialog {
     this.getAggregate = getAggregate;
     this.getImpact = getImpact;
     this.getAppVersion = getAppVersion;
+    this.getBackupExtras = getBackupExtras || (() => ({}));
     this.getPendingCount = getPendingCount || (() => 0);
     this.onImportAtomic = onImportAtomic;
     this.onBackupCompleted = onBackupCompleted;
@@ -94,7 +96,12 @@ export class DataDialog {
 
       const { inserted, skippedDuplicate } = await this.onImportAtomic(
         parsed.sessions,
-        parsed.preferences
+        parsed.preferences,
+        {
+          wordBanks: parsed.wordBanks || [],
+          extensions: parsed.extensions || {},
+          clockWatermarks: parsed.clockWatermarks || {},
+        }
       );
       const totalDup = skippedDuplicate + parsed.duplicatesInFile;
       this.reportError = false;
@@ -160,7 +167,7 @@ export class DataDialog {
     btnBackup.textContent = t('data.export_backup');
     btnBackup.disabled = !sessions.length;
     btnBackup.addEventListener('click', () => {
-      const json = exportBackupJson(sessions, settings, this.getAppVersion());
+      const json = exportBackupJson(sessions, settings, this.getAppVersion(), this.getBackupExtras());
       const dateStr = new Date().toISOString().slice(0, 10);
       triggerDownload(`weakkey-backup-${dateStr}.json`, json, 'application/json');
       if (!demo) this.onBackupCompleted(Date.now());

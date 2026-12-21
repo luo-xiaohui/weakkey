@@ -30,8 +30,13 @@ jobs:
           node-version: '20'
       - run: node scripts/sync-tokens.mjs --check
       - run: node scripts/generate-word-bank.mjs --check
+      - run: node scripts/generate-canonical.mjs --check
+      - run: node scripts/generate-pinyin-tables.mjs --check
+      - run: node scripts/generate-zh-assets.mjs --check
+      - run: node scripts/generate-math-tables.mjs --check
       - run: node scripts/build-web.mjs
       - run: node web/tests/parity.test.mjs
+      - run: node web/tests/wordlist_codec.test.mjs
 
   macos-build:
     uses: ./.github/workflows/build-macos.yml

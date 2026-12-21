@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/types.hpp"
+#include "storage/backup_codec.hpp"
 
 #include <QDialog>
 #include <QString>
@@ -31,7 +32,8 @@ class DataDialog : public QDialog {
   void refreshSessions(const std::vector<core::SessionRecord>& sessions,
                        const std::unordered_map<std::string, core::SessionSummary>& summaries,
                        const core::AggregateStats& agg, const core::ImpactModel& impact,
-                       std::unordered_set<std::string> unbackedPendingIds);
+                       std::unordered_set<std::string> unbackedPendingIds,
+                       storage::BackupExtras extras = {});
 
  signals:
   void backupExported(int64_t backupTs, const std::unordered_set<std::string>& pendingIds);
@@ -59,6 +61,7 @@ class DataDialog : public QDialog {
   std::unordered_map<std::string, core::SessionSummary> summaries_;
   core::AggregateStats agg_;
   core::ImpactModel impact_;
+  storage::BackupExtras extras_;
   QString dbPath_;
   QString exportPath_;
   Importer importer_;

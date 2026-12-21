@@ -99,12 +99,14 @@ void DataDialog::refreshSessions(
     const std::vector<core::SessionRecord>& sessions,
     const std::unordered_map<std::string, core::SessionSummary>& summaries,
     const core::AggregateStats& agg, const core::ImpactModel& impact,
-    std::unordered_set<std::string> unbackedPendingIds) {
+    std::unordered_set<std::string> unbackedPendingIds,
+    storage::BackupExtras extras) {
   sessions_ = sessions;
   summaries_ = summaries;
   agg_ = agg;
   impact_ = impact;
   unbackedPendingIds_ = std::move(unbackedPendingIds);
+  extras_ = std::move(extras);
   refreshInfo();
 }
 
@@ -389,7 +391,8 @@ void DataDialog::onExportBackup() {
 
   std::string payload;
   try {
-    payload = storage::BackupCodec::exportBackupJson(sessions_, storage::BackupPreferences::fromSettings(settings_));
+    payload = storage::BackupCodec::exportBackupJson(sessions_, storage::BackupPreferences::fromSettings(settings_),
+                                                     extras_);
   } catch (const std::exception& ex) {
     const QString err = QString::fromUtf8(ex.what());
     showStatus(Status::Error, [err] { return L("Couldn't build the backup: %1", "序列化备份失败：%1").arg(err); });

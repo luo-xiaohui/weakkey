@@ -100,23 +100,31 @@ export class WeakKeyApp {
       getSummaries: () => this.summaries,
       getAggregate: () => this.aggCache,
       getImpact: () => this.impactCache,
-      getAppVersion: () => window.__WEAKKEY_VERSION__ || '2.2.0',
+      getAppVersion: () => window.__WEAKKEY_VERSION__ || '3.0.0',
+      getBackupExtras: () => this._getBackupExtras(),
       getPendingCount: () => this.repo.getPendingCount(),
       isDemoMode: () => this.demoMode,
-      onImportAtomic: async (records) => {
+      onImportAtomic: async (records, preferences, extras) => {
         if (this.demoMode) {
           return { inserted: [], skippedDuplicate: records.length };
         }
         const existingIds = new Set(this.realSessions.map((s) => s.id));
-        const res = await this.repo.importSessionsAtomic(records, existingIds);
-        if (res.inserted && res.inserted.length) {
-          this.realSessions.push(...res.inserted);
-          this.realSessions.sort((a, b) => {
-            const ta = a.startedAt || 0;
-            const tb = b.startedAt || 0;
-            if (ta !== tb) return ta - tb;
-            return String(a.id || '') < String(b.id || '') ? -1 : String(a.id || '') > String(b.id || '') ? 1 : 0;
-          });
+        const res = await this.repo.importSessionsAtomic(records, existingIds, extras);
+        const hadBanks = this.customDecks.length;
+        this.customDecks = Array.isArray(this.repo.extras?.wordBanks)
+          ? this.repo.extras.wordBanks.slice()
+          : this.customDecks;
+        const banksChanged = this.customDecks.length !== hadBanks || Boolean(extras?.wordBanks?.length);
+        if ((res.inserted && res.inserted.length) || banksChanged) {
+          if (res.inserted && res.inserted.length) {
+            this.realSessions.push(...res.inserted);
+            this.realSessions.sort((a, b) => {
+              const ta = a.startedAt || 0;
+              const tb = b.startedAt || 0;
+              if (ta !== tb) return ta - tb;
+              return String(a.id || '') < String(b.id || '') ? -1 : String(a.id || '') > String(b.id || '') ? 1 : 0;
+            });
+          }
           this._rebuildCaches();
           this._refreshChrome();
           if (this.view === 'stats') this.statsView.render();
@@ -131,7 +139,9 @@ export class WeakKeyApp {
         if (this.demoMode) return;
         await this.repo.clearAll();
         this.realSessions = [];
-        this._updateSettings({ backupTs: 0, coldRevealShown: false });
+        this.customDecks = [];
+        this.repo.extras = { wordBanks: [], extensions: {}, clockWatermarks: {} };
+        this._updateSettings({ backupTs: 0, coldRevealShown: false, activeBankId: '' });
         this._rebuildCaches();
         this._refreshChrome();
         this.startNewSession();
@@ -1238,10 +1248,24 @@ export class WeakKeyApp {
     this.dom.toolbar.classList.toggle('typing-fade', on);
   }
 
+  _getBackupExtras() {
+    if (this.demoMode) return { wordBanks: [], extensions: {}, clockWatermarks: {} };
+    return {
+      wordBanks: this.customDecks.slice(),
+      extensions: this.repo.extras?.extensions ? { ...this.repo.extras.extensions } : {},
+      clockWatermarks: this.repo.extras?.clockWatermarks ? { ...this.repo.extras.clockWatermarks } : {},
+    };
+  }
+
   _exportQuickBackup() {
     const sessions = this.activeSessions();
     if (!sessions.length) return;
-    const json = exportBackupJson(sessions, this.settings, window.__WEAKKEY_VERSION__ || '2.2.0');
+    const json = exportBackupJson(
+      sessions,
+      this.settings,
+      window.__WEAKKEY_VERSION__ || '3.0.0',
+      this._getBackupExtras()
+    );
     const dateStr = new Date().toISOString().slice(0, 10);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);

@@ -53,7 +53,8 @@ inline qreal measureTextExtent(const QFontMetricsF& fm, const QString& text) {
 }
 
 inline void fitEditField(QWidget* widget, QStyleOptionComplex& opt, QStyle::ComplexControl control,
-                         QStyle::SubControl field, int requiredText, int margin, int fixedHeight) {
+                         QStyle::SubControl field, int requiredText, int margin, int fixedHeight,
+                         bool clampToMinHint = true) {
   if (fixedHeight > 0) widget->setFixedHeight(fixedHeight);
   opt.subControls = QStyle::SC_All;
   const auto editWidth = [&](const QRect& rect) {
@@ -62,7 +63,8 @@ inline void fitEditField(QWidget* widget, QStyleOptionComplex& opt, QStyle::Comp
   };
   const QRect probe(0, 0, 1000, fixedHeight > 0 ? widget->height() : widget->sizeHint().height());
   const int chrome = std::max(0, probe.width() - editWidth(probe));
-  widget->setFixedWidth(std::max(widget->minimumSizeHint().width(), requiredText + chrome + margin));
+  const int measured = requiredText + chrome + margin;
+  widget->setFixedWidth(clampToMinHint ? std::max(widget->minimumSizeHint().width(), measured) : measured);
 
   // Recheck at the actual size: a style can round or change its insets at narrow widths.
   // Stop if a custom style reports a constant or invalid edit rectangle.
@@ -92,6 +94,17 @@ inline void fitComboBoxWidth(QComboBox* combo, int fixedHeight = 0) {
                        static_cast<int>(std::ceil(maxText)), 4, fixedHeight);
 }
 
+inline void fitComboBoxCurrentWidth(QComboBox* combo, int fixedHeight = 0) {
+  if (!combo) return;
+  combo->ensurePolished();
+  const QFontMetricsF fm(combo->font(), combo);
+  const qreal textW = detail::measureTextExtent(fm, combo->currentText());
+  QStyleOptionComboBox opt;
+  detail::ComboOptionProbe::initOpt(combo, &opt);
+  detail::fitEditField(combo, opt, QStyle::CC_ComboBox, QStyle::SC_ComboBoxEditField,
+                       static_cast<int>(std::ceil(textW)), 4, fixedHeight, /*clampToMinHint=*/false);
+}
+
 inline void fitSpinBoxWidth(QSpinBox* spin, const QString& sampleDigits = QStringLiteral("200"),
                             int fixedHeight = 0) {
   if (!spin) return;
@@ -115,7 +128,7 @@ inline void fitSpinBoxWidth(QSpinBox* spin, const QString& sampleDigits = QStrin
   detail::SpinOptionProbe::initOpt(spin, &opt);
   // Allow for the embedded line edit's margins and cursor.
   detail::fitEditField(spin, opt, QStyle::CC_SpinBox, QStyle::SC_SpinBoxEditField,
-                       static_cast<int>(std::ceil(maxText)), 8, fixedHeight);
+                       static_cast<int>(std::ceil(maxText)), 8, fixedHeight, /*clampToMinHint=*/false);
 }
 
 inline void fitDeckCapsuleWidth(QAbstractButton* button, int fixedHeight = 0) {

@@ -80,13 +80,14 @@ void checkToolbar(MainWindow& window) {
   auto* restart = window.findChild<QPushButton*>(QStringLiteral("tbSegLeft"));
   auto* next = window.findChild<QPushButton*>(QStringLiteral("tbSegRight"));
   require(bar && nav && restart && next, "toolbar buttons");
-  for (const int width : {1280, 1080, 1079, 900, 1280}) {
+  for (const int width : {1280, 1080, 1079, 900, window.minimumWidth(), 1280}) {
     window.resize(width, 820);
     settle();
     require(window.width() == width, "toolbar minimum width");
     require(bar->height() == 50 && tokens::kControlHeight == 30, "toolbar dimensions");
     auto checkControl = [bar, width](QWidget* control) {
-      require(control && control->height() == tokens::kControlHeight, "toolbar control height");
+      if (!control || !control->isVisibleTo(bar)) return;
+      require(control->height() == tokens::kControlHeight, "toolbar control height");
       const QRect bounds(control->mapTo(bar, QPoint()), control->size());
       if (!(bar->rect().contains(bounds) && std::abs(bounds.center().y() - bar->rect().center().y()) <= 1)) {
         std::fprintf(stderr, "toolbar misalignment: winW=%d ctrl=%s bounds=(%d,%d %dx%d) bar=(%d,%d %dx%d)\n",
@@ -102,6 +103,33 @@ void checkToolbar(MainWindow& window) {
     checkControl(restart->parentWidget());
     for (auto* button : bar->findChildren<QPushButton*>()) {
       if (!button->property("navSegBtn").toBool()) checkControl(button);
+    }
+    // Pairwise non-overlap check across all visible top-level toolbar controls.
+    std::vector<std::pair<QString, QRect>> visibleControls;
+    auto collect = [&](QWidget* w) {
+      if (!w || !w->isVisibleTo(bar)) return;
+      visibleControls.emplace_back(w->objectName(), QRect(w->mapTo(bar, QPoint()), w->size()));
+    };
+    collect(bar->findChild<QPushButton*>(QStringLiteral("brandBtn")));
+    collect(bar->findChild<QPushButton*>(QStringLiteral("deckPickerBtn")));
+    collect(bar->findChild<QComboBox*>(QStringLiteral("modeCombo")));
+    collect(bar->findChild<QSpinBox*>(QStringLiteral("lenSpin")));
+    collect(bar->findChild<QComboBox*>(QStringLiteral("targetAccCombo")));
+    collect(restart->parentWidget());
+    collect(nav);
+    collect(bar->findChild<QPushButton*>(QStringLiteral("displayBtn")));
+    collect(bar->findChild<QPushButton*>(QStringLiteral("dataBtn")));
+    std::sort(visibleControls.begin(), visibleControls.end(),
+              [](const auto& a, const auto& b) { return a.second.left() < b.second.left(); });
+    for (std::size_t i = 1; i < visibleControls.size(); ++i) {
+      const auto& prev = visibleControls[i - 1];
+      const auto& curr = visibleControls[i];
+      if (prev.second.right() >= curr.second.left()) {
+        std::fprintf(stderr, "toolbar overlap: winW=%d %s(x=%d..%d) overlaps %s(x=%d..%d)\n",
+                     width, prev.first.toUtf8().constData(), prev.second.left(), prev.second.right(),
+                     curr.first.toUtf8().constData(), curr.second.left(), curr.second.right());
+        require(false, "toolbar non-overlap");
+      }
     }
     const auto segments = nav->findChildren<QPushButton*>();
     require(segments.size() == 2 && segments.first()->width() == segments.last()->width(), "equal navigation");
@@ -632,6 +660,40 @@ void checkV3FiveTabStatsAndDetail() {
   require(resetBtn && !resetBtn->isHidden(), "shuangpin fade reset button present");
   resetBtn->click();
   require(resetSlot == QStringLiteral("sp:initial:zh"), "reset fade emits slot key");
+
+  // Backup v3 import/export preserves custom word_banks in MainWindow + repository.
+  enRec.parts = std::string(enRec.text.size(), 'p');
+  enRec.displayText = enRec.text;
+  spRec.parts = std::string(spRec.text.size(), 'p');
+  QTemporaryDir tmpDir;
+  require(tmpDir.isValid(), "backup temp dir");
+  weakkey::storage::BackupExtras expExtras;
+  expExtras.wordBanks.push_back(sb);
+  expExtras.clockWatermarks.push_back({"en", "{\"maxTs\":1700000009000}"});
+  const std::string v3Payload = weakkey::storage::BackupCodec::exportBackupJson(
+      {enRec, spRec}, {}, expExtras);
+  const QString bkPath = tmpDir.filePath(QStringLiteral("v3-roundtrip.json"));
+  QFile bkFile(bkPath);
+  require(bkFile.open(QIODevice::WriteOnly), "write backup fixture");
+  bkFile.write(v3Payload.data(), static_cast<qsizetype>(v3Payload.size()));
+  bkFile.close();
+
+  auto freshRepo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+  auto& freshStorage = *freshRepo;
+  MainWindow freshWin(std::move(freshRepo), {});
+  QString importMsg;
+  if (!freshWin.importBackupFile(bkPath, &importMsg)) {
+    std::fprintf(stderr, "importBackupFile failed: %s\n", importMsg.toUtf8().constData());
+    require(false, "import v3 backup with word_banks");
+  }
+  const auto loadedExtras = freshStorage.loadBackupExtras();
+  require(loadedExtras.wordBanks.size() == 1 && loadedExtras.wordBanks[0].id == "bank-sb-1",
+          "imported v3 backup restores word_banks");
+  const std::string reExported = weakkey::storage::BackupCodec::exportBackupJson(
+      freshStorage.loadAllSessions(), {}, loadedExtras);
+  const auto reparsed = weakkey::storage::BackupCodec::parseBackupJson(reExported);
+  require(reparsed.ok() && reparsed.wordBanks.size() == 1 && reparsed.wordBanks[0].id == "bank-sb-1",
+          "re-exported v3 backup preserves word_banks");
 }
 
 }

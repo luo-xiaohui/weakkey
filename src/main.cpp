@@ -342,10 +342,9 @@ int main(int argc, char* argv[]) try {
     if (!visit(-1, QStringLiteral("01_practice_light.png")) ||
         !visit(0, QStringLiteral("02_stats_overview_light.png")) ||
         !visit(1, QStringLiteral("03_stats_trend_light.png")) ||
-        !visit(2, QStringLiteral("04_stats_letters_light.png")) ||
-        !visit(3, QStringLiteral("05_stats_bigrams_light.png")) ||
-        !visit(4, QStringLiteral("06_stats_errors_light.png")) ||
-        !visit(5, QStringLiteral("07_stats_records_light.png"))) return 1;
+        !visit(2, QStringLiteral("04_stats_weakness_light.png")) ||
+        !visit(3, QStringLiteral("05_stats_errors_light.png")) ||
+        !visit(4, QStringLiteral("06_stats_records_light.png"))) return 1;
 
     // Hot language switch round-trip on a live window (no rebuild, no session restart).
     const auto original = i18n.language();
@@ -357,21 +356,21 @@ int main(int argc, char* argv[]) try {
     pumpUiEvents();
 
     if (capture) {
-      if (!DetailCapture().capture(window, directory.filePath(QStringLiteral("08_detail_dialog_light.png")))) {
+      if (!DetailCapture().capture(window, directory.filePath(QStringLiteral("07_detail_dialog_light.png")))) {
         std::cerr << "[WeakKey] Detail dialog capture failed or timed out.\n";
         return 1;
       }
       applyTheme(weakkey::core::ThemeMode::Dark);
-      if (!visit(-1, QStringLiteral("09_practice_dark.png")) ||
-          !visit(2, QStringLiteral("10_stats_letters_dark.png"))) return 1;
-      // Minimum-width English toolbar must fit without clipping.
+      if (!visit(-1, QStringLiteral("08_practice_dark.png")) ||
+          !visit(2, QStringLiteral("09_stats_weakness_dark.png"))) return 1;
+      // Minimum-width English & Chinese toolbars must fit without clipping or overlap.
       applyTheme(weakkey::core::ThemeMode::Light);
       i18n.setLanguage(weakkey::ui::Language::English, /*persist=*/false);
       window.resize(window.minimumWidth(), 620);
-      if (!visit(-1, QStringLiteral("11_practice_min_width_en.png")) ||
-          !visit(0, QStringLiteral("12_stats_min_width_en.png"))) return 1;
+      if (!visit(-1, QStringLiteral("10_practice_min_width_en.png")) ||
+          !visit(0, QStringLiteral("11_stats_min_width_en.png"))) return 1;
       i18n.setLanguage(weakkey::ui::Language::Chinese, /*persist=*/false);
-      if (!visit(-1, QStringLiteral("13_practice_min_width_zh.png"))) return 1;
+      if (!visit(-1, QStringLiteral("12_practice_min_width_zh.png"))) return 1;
       i18n.setLanguage(original, /*persist=*/false);
     }
     if (demo) {

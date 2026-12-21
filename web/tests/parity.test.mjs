@@ -2217,5 +2217,54 @@ test('S5.5. P0 XSS zero innerHTML in web/src/ui/* and EN/ZH i18n key parity', ()
   assert.deepEqual(enKeys, zhKeys, 'EN and ZH i18n dictionaries must have identical key sets');
 });
 
-console.log('Including S5: '+passed+' passed, '+failed+' failed.');
+await uiTest('S6.1. DataDialog & App backup v3 export/import preserves custom word_banks and clockWatermarks', async ({ app }) => {
+  const now = Date.now();
+  const parsedDeck = parseBankV3('alpha\nbeta\ngamma\ndelta\n', { name: 'Medical Pack', lang: 'en' });
+  const deck = { ...parsedDeck.wordBankRecord, sandbox: true };
+  const sess = {
+    id: 'bk-s1',
+    startedAt: now,
+    mode: 'letter',
+    layout: 'qwerty',
+    track: 'en',
+    source: 'sandbox',
+    bankId: deck.id,
+    bankHash: deck.hash,
+    text: 'alpha beta',
+    events: [{ p: 0, t: 'a', k: 'a', ok: 1, ft: 1, bs: 0, dt: 140, lat: 140, ts: 140 }],
+  };
+  app.realSessions = [sess];
+  app.customDecks = [deck];
+  app.repo.extras = { wordBanks: [deck], extensions: {}, clockWatermarks: { en: now } };
+
+  const extras = app._getBackupExtras();
+  assert.equal(extras.wordBanks.length, 1);
+  assert.equal(extras.clockWatermarks.en, now);
+  const exported = exportBackupJson(app.activeSessions(), app.settings, '3.0.0', extras);
+  const parsed = parseBackupJson(exported);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.wordBanks.length, 1);
+  assert.equal(parsed.wordBanks[0].id, deck.id);
+
+  // Simulate importing into a fresh state through DataDialog.onImportAtomic callback.
+  app.realSessions = [];
+  app.customDecks = [];
+  app.repo.extras = { wordBanks: [], extensions: {}, clockWatermarks: {} };
+  let capturedExtras = null;
+  app.repo.importSessionsAtomic = async (records, existingIds, impExtras) => {
+    capturedExtras = impExtras;
+    app.repo.extras.wordBanks = (impExtras?.wordBanks || []).slice();
+    return { inserted: records.slice(), skippedDuplicate: 0 };
+  };
+  await app.dataDialog.onImportAtomic(parsed.sessions, parsed.preferences, {
+    wordBanks: parsed.wordBanks,
+    extensions: parsed.extensions,
+    clockWatermarks: parsed.clockWatermarks,
+  });
+  assert.equal(capturedExtras.wordBanks.length, 1);
+  assert.equal(app.customDecks.length, 1);
+  assert.equal(app.customDecks[0].id, deck.id);
+});
+
+console.log('Including S5+S6: '+passed+' passed, '+failed+' failed.');
 if(failed) process.exit(1);
