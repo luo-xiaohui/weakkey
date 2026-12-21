@@ -27,10 +27,13 @@ endfunction()
 # ==============================================================================
 add_library(weakkey_core STATIC
   src/core/keyboard_layout.cpp
+  src/core/key_domain.cpp
+  src/core/deterministic_math.cpp
   src/core/word_bank.cpp
   src/core/pinyin_tables.cpp
   src/core/zh_word_bank.cpp
   src/core/zh_fmm_annotator.cpp
+  src/core/zh_error_classifier.cpp
   src/core/metrics_engine.cpp
   src/core/adaptive_engine.cpp
   src/core/session_generator.cpp
@@ -50,6 +53,7 @@ add_library(weakkey_storage STATIC
   src/storage/sqlite_repository.cpp
   src/storage/backup_codec.cpp
   src/storage/import_service.cpp
+  src/core/wordlist_codec.cpp
 )
 target_include_directories(weakkey_storage PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(weakkey_storage PUBLIC weakkey_core ${WEAKKEY_SQLITE_TARGET})
@@ -189,7 +193,7 @@ if(WEAKKEY_BUILD_TESTS)
   add_test(NAME storage_and_regression COMMAND test_storage_and_regression)
   set_tests_properties(storage_and_regression PROPERTIES TIMEOUT 30)
 
-  foreach(name IN ITEMS training_isolation backup_compatibility)
+  foreach(name IN ITEMS training_isolation backup_compatibility math_and_domain zh_error_classifier wordlist_codec)
     add_executable(test_${name} tests/test_${name}.cpp)
     target_link_libraries(test_${name} PRIVATE weakkey_storage)
     target_compile_definitions(test_${name} PRIVATE WEAKKEY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
