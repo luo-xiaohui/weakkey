@@ -1,4 +1,5 @@
 #include "core/typing_controller.hpp"
+#include "core/metrics_engine.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -60,7 +61,7 @@ void TypingController::startNewSession(const GeneratedSession& gen, std::optiona
     record_.displayText=gen.prepared->displayText;
     record_.track=gen.scope.track;
     record_.schemeId=gen.scope.schemeId;
-    record_.source=!gen.scope.partitionId.empty()?"sandbox":gen.bankId?"installed":"builtin";
+    record_.source=gen.mode==Mode::Custom?"temporary":!gen.scope.partitionId.empty()?"sandbox":gen.bankId?"installed":"builtin";
     record_.bankId=gen.bankId;
     record_.bankHash=gen.scope.partitionId.empty()?gen.bankHash:gen.scope.partitionId;
     record_.seed=gen.seed;
@@ -100,7 +101,7 @@ void TypingController::restartSameText() {
   startNewSession(generated_, record_.pace);
 }
 
-KeyPressOutcome TypingController::handlePrintableKey(char32_t ch) {
+KeyPressOutcome TypingController::handlePrintableKey(char32_t ch, std::optional<ShiftSide> side) {
   KeyPressOutcome outcome;
   outcome.typed = ch;
   outcome.pos = pos_;
@@ -113,7 +114,7 @@ KeyPressOutcome TypingController::handlePrintableKey(char32_t ch) {
     outcome.discardedTooShort = state_ == SessionState::Ready;
     return outcome;
   }
-  if (state_ == SessionState::Done || !outcome.expected || ch < ' ' || (ch >= 0x7f && ch < 0xa0) ||
+  if (state_ == SessionState::Done || !outcome.expected || (ch < ' ' && !(ch=='\n' && record_.track=="code")) || (ch >= 0x7f && ch < 0xa0) ||
       !isUnicodeScalar(ch) ||
       (state_ == SessionState::Ready && (hasStart_ || (ch == ' ' && outcome.expected != ' ')))) return outcome;
 
@@ -134,7 +135,7 @@ KeyPressOutcome TypingController::handlePrintableKey(char32_t ch) {
   std::optional<double> latency;
   if (outcome.correct && hasLastOk_) latency = recordedMs(now - lastOkTime_);
   record_.events.push_back({pos_, outcome.expected, ch, outcome.correct, firstTry, false,
-                            recordedMs(elapsed), latency, recordedMs(now - t0_)});
+                            recordedMs(elapsed), latency, recordedMs(now - t0_), side});
   ++keyCount_;
   lastKeyWrong_ = !outcome.correct;
   if (!outcome.correct) {
@@ -210,6 +211,12 @@ LiveMetrics TypingController::liveMetrics() const {
     metrics.wpm = ((okCount_ - 1) / 5.0) / (correctLatencyMs_ / 60000.0);
   }
   if (state_ == SessionState::Running && record_.pace) metrics.paceDeltaChars = pos_ - paceTargetPos();
+  metrics.elapsedMs=hasStart_?std::max(0.,milliseconds((state_==SessionState::Done?doneAt_:nowFn_())-t0_)):0;
+  if(record_.mode==Mode::Test) metrics.elapsedMs=state_==SessionState::Done?kTestDurationMs:std::min(60000.,metrics.elapsedMs);
+  metrics.completedUnits=completedUnits(record_);
+  metrics.speedUnit=v3::capabilities(record_.track).speedUnit;
+  metrics.speed=metrics.speedUnit==v3::SpeedUnit::Wpm?metrics.wpm:
+    metrics.elapsedMs>0?metrics.completedUnits*60000./metrics.elapsedMs:0;
   return metrics;
 }
 

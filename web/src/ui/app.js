@@ -6,7 +6,7 @@ import {
   isEnBaselineSession,
 } from '../core/constants.js';
 import {
-  defaultSchemeForTrack,
+  capabilities,isTrack,defaultSchemeForTrack,
   isValidTrackScheme,
   isShuangpinSchemeId,
 } from '../core/canonical_v3.js';
@@ -14,8 +14,7 @@ import {
   HistoryCache,
   computeImpact,
   computeSummary,
-  extractDrillWords,
-  roundStats,
+  heatmapV3,
 } from '../core/metrics_engine.js';
 import {
   TrainingEngineV3,
@@ -25,15 +24,15 @@ import {
   selectFocusV3,
 } from '../core/adaptive_engine.js';
 import {
-  generateCustomSession,
-  generateDrill,
+  generateCustomSession,prepareCodeText,
+  generateDrill,generateDrillV3,
   generatePractice,
   generateStandardTest,
   nextSessionV3,
 } from '../core/session_gen.js';
 import { TypingEngine } from '../core/typing_engine.js';
 import { IdbRepo } from '../storage/idb_repo.js';
-import { loadSettings, saveSettings } from '../storage/settings.js';
+import { loadSettings, saveSettings,updateTrackSettings,focusScope } from '../storage/settings.js';
 import { exportBackupJson, parseBackupJson } from '../storage/backup_codec.js';
 import { getLang, setLanguage, t } from '../i18n/index.js';
 import { KeyboardWidget } from './keyboard_widget.js';
@@ -93,10 +92,9 @@ export class WeakKeyApp {
       getSchemeId: () => this.settings.schemeId || defaultSchemeForTrack(this.settings.track || 'en'),
       getV3Engine: (scopeOverride) => this._buildV3Engine(scopeOverride),
       getShuangpinMasteryLevel: (key, spKey, v3Impact) => this._getShuangpinMasteryLevel(key, spKey, v3Impact),
-      getManualList: (mode) =>
-        mode === 'letter' ? this.settings.manualLetter : this.settings.manualBigram,
-      onTogglePin: (mode, key) => {
-        this.toggleManualFocus(mode, key);
+      getManualList: (mode,scope) => this._manual(mode,scope),
+      onTogglePin: (mode, key,scope) => {
+        this.toggleManualFocus(mode, key,scope);
       },
       onResetShuangpinMastery: (key) => this.resetShuangpinMastery(key),
     });
@@ -132,7 +130,7 @@ export class WeakKeyApp {
             'mode', 'lang', 'theme', 'layout', 'track', 'schemeId', 'activeBankId',
             'basis', 'kbMode', 'paceOn', 'paceMode', 'paceWpm', 'targetAcc',
             'rubyLayout', 'hintMode', 'focusHighlight', 'showLive', 'soundOn',
-            'statsRange', 'statsMode', 'statsTab', 'minBigramN', 'spMasteryResets',
+            'manualFocusByScope','trackPrefs','statsRange', 'statsMode', 'statsTab', 'minBigramN', 'spMasteryResets',
           ];
           for (const k of copyKeys) {
             if (preferences[k] !== undefined) patch[k] = preferences[k];
@@ -146,7 +144,7 @@ export class WeakKeyApp {
           if (Array.isArray(preferences.manualLetter)) patch.manualLetter = preferences.manualLetter.slice(0, MAX_MANUAL_FOCUS);
           if (Array.isArray(preferences.manualBigram)) patch.manualBigram = preferences.manualBigram.slice(0, MAX_MANUAL_FOCUS);
 
-          const nextTrack = ['en', 'zh-quanpin', 'zh-shuangpin'].includes(patch.track)
+          const nextTrack = isTrack(patch.track)
             ? patch.track
             : (this.settings.track || 'en');
           patch.track = nextTrack;
@@ -156,7 +154,7 @@ export class WeakKeyApp {
           const candBankId = patch.activeBankId !== undefined ? patch.activeBankId : this.settings.activeBankId;
           if (candBankId) {
             const matchedBank = this.customDecks.find((d) => d.id === candBankId);
-            const expectedLang = nextTrack === 'en' ? 'en' : 'zh';
+            const expectedLang = capabilities(nextTrack).isChinese?'zh':nextTrack;
             patch.activeBankId = matchedBank && matchedBank.lang === expectedLang ? matchedBank.id : '';
           } else {
             patch.activeBankId = '';
@@ -274,23 +272,26 @@ export class WeakKeyApp {
       ? new LexiconDialog(this.dom.lexiconDialog, {
           getCustomDecks: () => this.customDecks,
           getActiveBankId: () => this.settings.activeBankId || '',
-          getCurrentLang: () => (this.settings.track === 'en' ? 'en' : 'zh'),
+          getCurrentLang: () => (this.settings.capabilities(track).isChinese?'zh':track),
           onSaveDeck: async (rec, opts) => {
-            await this._saveCustomDeck(rec);
+            if(!await this._saveCustomDeck(rec)) return false;
             if (opts?.activate) this.selectDeck(rec.id, rec.lang);
             else this._refreshChrome();
+            return true;
           },
           onUpdateDeck: async (id, patch) => {
-            await this._updateCustomDeck(id, patch);
+            if(!await this._updateCustomDeck(id, patch)) return false;
             this._refreshChrome();
+            return true;
           },
           onDeleteDeck: async (id) => {
-            await this._deleteCustomDeck(id);
+            if(!await this._deleteCustomDeck(id)) return false;
             if (this.settings.activeBankId === id) {
               this._updateSettings({ activeBankId: '' });
               this._applyNextSettings();
             }
             this._refreshChrome();
+            return true;
           },
           onSelectDeck: ({ bankId, lang }) => {
             this.selectDeck(bankId || '', lang);
@@ -406,70 +407,32 @@ export class WeakKeyApp {
     }
   }
 
-  async _saveCustomDeck(rec) {
-    const next = this.customDecks.filter((d) => !(d.id === rec.id && d.hash === rec.hash));
-    next.push(rec);
-    this.customDecks = next;
-    this.repo.extras.wordBanks = next.slice();
-    if (this.demoMode) return;
+  async _changeDeck(puts,deletes) {
     try {
-      const db = await this.repo.open();
-      if (!db || !db.objectStoreNames?.contains('word_banks')) {
-        this.storageAlertReason = this.storageAlertReason || 'unavailable';
-        this._renderStorageBanner(this.repo.getPendingCount());
-        this._showToast(t('storage.deck_save_failed'));
-        return;
-      }
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction('word_banks', 'readwrite');
-        tx.objectStore('word_banks').put(rec);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
+      if(!this.demoMode && !await this.repo.writeWordBanks(puts,deletes)) throw Error('Bank transaction failed');
     } catch {
-      this.storageAlertReason = this.storageAlertReason || 'unavailable';
+      this.storageAlertReason ||= 'unavailable';
       this._renderStorageBanner(this.repo.getPendingCount());
       this._showToast(t('storage.deck_save_failed'));
+      return false;
     }
+    const changed=[...puts,...deletes];
+    this.customDecks=this.customDecks.filter(d=>!changed.some(v=>v.id===d.id&&v.hash===d.hash)).concat(puts);
+    this.repo.extras.wordBanks=this.customDecks.slice();
+    return true;
   }
-
-  async _updateCustomDeck(id, patch) {
-    const target = this.customDecks.find((d) => d.id === id);
-    if (!target) return;
-    const updated = { ...target, ...patch };
-    await this._saveCustomDeck(updated);
+  async _saveCustomDeck(rec) {return this._changeDeck([rec],[]);}
+  async _updateCustomDeck(id,patch) {
+    const target=this.customDecks.find(d=>d.id===id);
+    return target?this._saveCustomDeck({...target,...patch}):false;
   }
-
   async _deleteCustomDeck(id) {
-    const victims = this.customDecks.filter((d) => d.id === id);
-    this.customDecks = this.customDecks.filter((d) => d.id !== id);
-    this.repo.extras.wordBanks = this.customDecks.slice();
-    if (this.demoMode) return;
-    try {
-      const db = await this.repo.open();
-      if (!db || !db.objectStoreNames?.contains('word_banks')) {
-        this.storageAlertReason = this.storageAlertReason || 'unavailable';
-        this._renderStorageBanner(this.repo.getPendingCount());
-        this._showToast(t('storage.deck_save_failed'));
-        return;
-      }
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction('word_banks', 'readwrite');
-        const store = tx.objectStore('word_banks');
-        for (const v of victims) store.delete([v.id, v.hash]);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-    } catch {
-      this.storageAlertReason = this.storageAlertReason || 'unavailable';
-      this._renderStorageBanner(this.repo.getPendingCount());
-      this._showToast(t('storage.deck_save_failed'));
-    }
+    return this._changeDeck([],this.customDecks.filter(d=>d.id===id));
   }
 
   _getActiveBank() {
     const id = this.settings.activeBankId;
-    if (!id) return null;
+    if (!id || capabilities(this.settings.track).isCode) return null;
     return this.customDecks.find((d) => d.id === id) || null;
   }
 
@@ -574,12 +537,12 @@ export class WeakKeyApp {
   }
 
   selectTrack(track) {
-    if (!['en', 'zh-quanpin', 'zh-shuangpin'].includes(track)) return;
+    if (!isTrack(track)) return;
     const schemeId = isValidTrackScheme(track, this.settings.schemeId)
       ? this.settings.schemeId
       : defaultSchemeForTrack(track);
     const activeBank = this._getActiveBank();
-    const expectedLang = track === 'en' ? 'en' : 'zh';
+    const expectedLang = capabilities(track).isChinese?'zh':track;
     const nextBankId = activeBank && activeBank.lang === expectedLang ? activeBank.id : '';
     this._updateSettings({ track, schemeId, activeBankId: nextBankId });
     this._syncShuangpinKeyboard();
@@ -589,7 +552,7 @@ export class WeakKeyApp {
   }
 
   selectScheme(schemeId) {
-    const track = isShuangpinSchemeId(schemeId) ? 'zh-shuangpin' : schemeId === 'quanpin' ? 'zh-quanpin' : 'en';
+    const track = isValidTrackScheme('code',schemeId)?'code':isShuangpinSchemeId(schemeId) ? 'zh-shuangpin' : schemeId === 'quanpin' ? 'zh-quanpin' : 'en';
     if (!isValidTrackScheme(track, schemeId)) return;
     this._updateSettings({ track, schemeId });
     this._syncShuangpinKeyboard();
@@ -602,7 +565,7 @@ export class WeakKeyApp {
     const deck = bankId ? this.customDecks.find((d) => d.id === bankId) : null;
     const lang = deck?.lang || langHint;
     const patch = { activeBankId: deck ? deck.id : '' };
-    if (lang === 'zh' && (this.settings.track || 'en') === 'en') {
+    if (lang === 'zh' && !capabilities(this.settings.track).isChinese) {
       patch.track = 'zh-quanpin';
       patch.schemeId = 'quanpin';
     } else if (lang === 'en' && (this.settings.track || 'en') !== 'en') {
@@ -618,13 +581,13 @@ export class WeakKeyApp {
 
   openLexiconDialog(mode = 'manage') {
     if (!this.lexiconDialog) return;
-    const lang = (this.settings.track || 'en') === 'en' ? 'en' : 'zh';
+    const lang = capabilities((this.settings.track || 'en')).isChinese?'zh':(this.settings.track || 'en');
     if (mode === 'import') this.lexiconDialog.openImportWizard({ lang });
     else this.lexiconDialog.open({ initialMode: 'manage', lang });
   }
 
   _updateSettings(patch) {
-    this.settings = { ...this.settings, ...patch };
+    this.settings = updateTrackSettings(this.settings,patch);
     if (!this.demoMode) {
       saveSettings(this.settings);
     }
@@ -655,7 +618,9 @@ export class WeakKeyApp {
       this._updateSessionHeatmap(this.engine.record);
       return;
     }
-    this.keyboard.updateHeatmap(this.settings.heatMode, this.aggCache, focusSet);
+    const bank=this._getActiveBank();
+    const scope={...this.settings,partitionId:bank?.sandbox?bank.hash:''};
+    this.keyboard.updateHeatmap(this.settings.heatMode,{letters:heatmapV3(this.activeSessions(),scope)},focusSet);
   }
 
   _updateSessionHeatmap(record) {
@@ -664,12 +629,14 @@ export class WeakKeyApp {
       return;
     }
     const focusSet = new Set(record.mode === 'letter' ? record.focus || [] : []);
-    this.keyboard.updateHeatmap('err', roundStats(record), focusSet, true);
+    this.keyboard.updateHeatmap('err', {letters:heatmapV3([record],{...record,partitionId:record.partitionId??(record.source==='sandbox'?record.bankHash:'')})}, focusSet, true);
   }
 
   _getActiveFocus(mode) {
-    const manual = mode === 'letter' ? this.settings.manualLetter : this.settings.manualBigram;
+    const manual = this._manual(mode);
     if (manual && manual.length) return manual.slice();
+    if(capabilities(this.settings.track).isCode||capabilities(this.settings.track).isChinese)
+      return selectFocusV3(this._buildV3Engine().metrics.impact(),mode);
     const sessions = this.activeSessions();
     const adaptiveNormal = sessions.filter((s) => isAdaptiveSession(s) && !s.drill).length;
     if (adaptiveNormal < COLD_SESSIONS) return [];
@@ -701,7 +668,7 @@ export class WeakKeyApp {
     for (const m of ['letter', 'bigram', 'test', 'custom']) {
       const opt = document.createElement('option');
       opt.value = m;
-      opt.textContent = t(`mode.${m}`);
+      opt.textContent = this.settings.track==='code'&&['letter','bigram'].includes(m)?t(m==='letter'?'stats.subtab.symbols':'stats.subtab.operators'):t(`mode.${m}`);
       opt.selected = this.settings.mode === m;
       sel.appendChild(opt);
     }
@@ -1160,16 +1127,14 @@ export class WeakKeyApp {
         layout: this.settings.layout || 'qwerty',
         partitionId: activeBank?.sandbox ? activeBank.hash : '',
       });
-      const manual = mode === 'letter' ? this.settings.manualLetter : mode === 'bigram' ? this.settings.manualBigram : [];
+      const manual = this._manual(mode);
       const seed = ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0) || 1;
       gen = nextSessionV3(v3Eng, {
-        mode: mode === 'test' ? 'letter' : mode,
-        count: mode === 'test' ? 120 : this.settings.len,
+        mode,count:this.settings.len,
         bank: activeBank || undefined,
         seed,
         focus: manual && manual.length ? manual : undefined,
       });
-      if (mode === 'test') gen.mode = 'test';
       const adaptiveN = scopeSessions.filter((s) => isAdaptiveSession(s) && !s.drill).length;
       gen.cold = adaptiveN < COLD_SESSIONS;
     } else if (mode === 'test') {
@@ -1194,7 +1159,12 @@ export class WeakKeyApp {
   }
 
   startCustomSession(rawText, opts) {
-    const gen = generateCustomSession(rawText, opts);
+    let gen;
+    if(this.settings.track==='code') {
+      const prepared=prepareCodeText(rawText.slice(0,10000),this.settings.trackPrefs?.code?.codeAutoSkipIndent);
+      gen={mode:'custom',prepared,text:prepared.targetKeys,parts:'c'.repeat(prepared.targetKeys.length),
+        track:'code',layout:this.settings.layout,schemeId:this.settings.schemeId,source:'temporary',probePlan:[],seed:0};
+    } else gen=generateCustomSession(rawText,opts);
     if (gen.text.length < 10) return;
     this.customSession = gen;
     this._updateSettings({ mode: 'custom' });
@@ -1209,23 +1179,8 @@ export class WeakKeyApp {
       ? this.customDecks.find((d) => d.id === sourceRecord.bankId) || null
       : null;
     if (srcTrack !== 'en' || srcBank) {
-      const schemeId = sourceRecord?.schemeId || defaultSchemeForTrack(srcTrack);
-      const layout = sourceRecord?.layout || this.settings.layout || 'qwerty';
-      const partitionId = sourceRecord?.partitionId || (srcBank?.sandbox ? srcBank.hash : '');
-      const v3Eng = this._buildV3Engine({ track: srcTrack, schemeId, layout, partitionId });
-      const drillWords = extractDrillWords(sourceRecord, sourceSummary);
-      const seed = ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0) || 1;
-      const gen = nextSessionV3(v3Eng, {
-        mode: sourceRecord.mode === 'bigram' ? 'bigram' : 'letter',
-        count: 20,
-        bank: srcBank || undefined,
-        drillWords,
-        seed,
-      });
-      gen.drill = true;
-      gen.track = srcTrack;
-      gen.schemeId = schemeId;
-      this._beginSession(gen, null, layout);
+      const gen=generateDrillV3(sourceRecord,sourceSummary);
+      this._beginSession(gen,null,gen.layout);
       return;
     }
     const gen = generateDrill(sourceRecord, sourceSummary, sourceRecord.mode, {
@@ -1393,9 +1348,23 @@ export class WeakKeyApp {
     }
   }
 
-  toggleManualFocus(mode, key) {
+  _manualKey(mode,scope) {
+    if(scope) return scope.track==='en'&&!scope.partitionId&&scope.layout==='qwerty'?'':focusScope(scope,mode,scope.partitionId);
+    const b=this._getActiveBank();
+    const partition=b?.sandbox?b.hash:'';
+    return this.settings.track==='en'&&!partition&&this.settings.layout==='qwerty'?'':focusScope(this.settings,mode,partition);
+  }
+  _manual(mode,source) {
+    const key=this._manualKey(mode,source);
+    return key?this.settings.manualFocusByScope?.[key]||[]:this.settings[mode==='letter'?'manualLetter':'manualBigram'];
+  }
+  _setManual(scope,prop,keys) {
+    this._updateSettings(scope?{manualFocusByScope:{...this.settings.manualFocusByScope,[scope]:keys}}:{[prop]:keys});
+  }
+  toggleManualFocus(mode, key,source) {
     const prop = mode === 'letter' ? 'manualLetter' : 'manualBigram';
-    const prev = this.settings[prop].slice();
+    const scope=this._manualKey(mode,source);
+    const prev=this._manual(mode,source).slice();
     let next = prev.slice();
     let msg = '';
 
@@ -1412,7 +1381,7 @@ export class WeakKeyApp {
       msg = t('scatter.toast_added', { k: key });
     }
 
-    this._updateSettings({ [prop]: next });
+    this._setManual(scope,prop,next);
     if (this.view === 'stats') {
       if (this.statsView.refreshFocusState) this.statsView.refreshFocusState(mode);
       else this.statsView.render();
@@ -1420,7 +1389,7 @@ export class WeakKeyApp {
     const originDemo = this.demoMode;
     this._showToast(msg, () => {
       if (this.demoMode !== originDemo) return;
-      this._updateSettings({ [prop]: prev });
+      this._setManual(scope,prop,prev);
       if (this.view === 'stats') {
         if (this.statsView.refreshFocusState) this.statsView.refreshFocusState(mode);
         else this.statsView.render();
@@ -1440,9 +1409,10 @@ export class WeakKeyApp {
 
   clearManualFocus(mode) {
     const prop = mode === 'letter' ? 'manualLetter' : 'manualBigram';
-    const prev = this.settings[prop].slice();
+    const scope=this._manualKey(mode);
+    const prev=this._manual(mode).slice();
     if (!prev.length) return;
-    this._updateSettings({ [prop]: [] });
+    this._setManual(scope,prop,[]);
     if (this.view === 'stats') {
       if (this.statsView.refreshFocusState) this.statsView.refreshFocusState(mode);
       else this.statsView.render();
@@ -1729,7 +1699,11 @@ export class WeakKeyApp {
       this._hideImeWarning();
     });
 
+    let shiftSide='Unknown';
+    window.addEventListener('keyup',ev=>{if(ev.key==='Shift') shiftSide='Unknown';});
+    window.addEventListener('blur',()=>{shiftSide='Unknown';});
     window.addEventListener('keydown', (ev) => {
+      if(ev.key==='Shift') shiftSide=ev.code==='ShiftLeft'?'L':ev.code==='ShiftRight'?'R':'Unknown';
       if (this._anyDialogOpen()) return;
       const tag = ev.target?.tagName;
       const editing = ['INPUT', 'SELECT', 'TEXTAREA'].includes(tag) || ev.target?.isContentEditable;
@@ -1803,7 +1777,8 @@ export class WeakKeyApp {
         return;
       }
 
-      if (ev.key.length === 1) {
+      const codeTrack=this.engine.record?.track==='code';
+      if (ev.key.length === 1 || (codeTrack&&ev.key==='Enter')) {
         const code = ev.key.charCodeAt(0);
         if (code > 126) {
           this._showImeWarning();
@@ -1811,7 +1786,7 @@ export class WeakKeyApp {
         }
         this._hideImeWarning();
         ev.preventDefault();
-        const out = this.engine.handlePrintableKey(ev.key);
+        const out = this.engine.handlePrintableKey(ev.key==='Enter'?'\n':ev.key,codeTrack&&ev.shiftKey?shiftSide:undefined);
         if (out.accepted) {
           if (control) this.dom.textCanvas.focus({ preventScroll: true });
           this._setTypingFocusMode(true);

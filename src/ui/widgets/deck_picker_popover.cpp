@@ -23,10 +23,10 @@ namespace weakkey::ui {
 
 namespace {
 
-constexpr std::array<v3::Track, 3> kTrackOrder = {
+constexpr std::array<v3::Track, 4> kTrackOrder = {
     v3::Track::En,
     v3::Track::ZhQuanpin,
-    v3::Track::ZhShuangpin,
+    v3::Track::ZhShuangpin,v3::Track::Code,
 };
 
 constexpr std::array<v3::SchemeId, 5> kShuangpinSchemes = {
@@ -37,8 +37,12 @@ constexpr std::array<v3::SchemeId, 5> kShuangpinSchemes = {
     v3::SchemeId::Abc,
 };
 
+constexpr std::array codeSchemes{v3::SchemeId::CodeSymbols,v3::SchemeId::CodeCpp,v3::SchemeId::CodePython,
+  v3::SchemeId::CodeJsts,v3::SchemeId::CodeJava};
+
 QString shortTrackName(v3::Track track) {
   switch (track) {
+    case v3::Track::Code: return L("Code","编程");
     case v3::Track::En: return L("English", "英文");
     case v3::Track::ZhQuanpin: return L("Quanpin", "全拼");
     case v3::Track::ZhShuangpin: return L("Shuangpin", "双拼");
@@ -48,6 +52,11 @@ QString shortTrackName(v3::Track track) {
 
 QString shortSchemeChipName(v3::SchemeId scheme) {
   switch (scheme) {
+    case v3::SchemeId::CodeSymbols: return L("Symbols","符号");
+    case v3::SchemeId::CodeCpp: return QStringLiteral("C++");
+    case v3::SchemeId::CodePython: return QStringLiteral("Python");
+    case v3::SchemeId::CodeJsts: return QStringLiteral("JS/TS");
+    case v3::SchemeId::CodeJava: return QStringLiteral("Java");
     case v3::SchemeId::Xiaohe: return L("Xiaohe", "小鹤");
     case v3::SchemeId::Ziranma: return L("Ziranma", "自然码");
     case v3::SchemeId::Microsoft: return L("Microsoft", "微软");
@@ -61,6 +70,7 @@ QString shortSchemeChipName(v3::SchemeId scheme) {
 }
 
 QString builtinBankIdForTrack(v3::Track track) {
+  if(track==v3::Track::Code) return QStringLiteral("builtin:code");
   return track == v3::Track::En ? QStringLiteral("builtin:en") : QStringLiteral("builtin:zh");
 }
 
@@ -107,6 +117,7 @@ void DeckPickerPopover::setupUi() {
     connect(btn, &QPushButton::clicked, this, [this, tr]() {
       if (track_ == tr) return;
       track_ = tr;
+      if(track_==v3::Track::Code) scheme_=v3::SchemeId::CodeSymbols;
       if (track_ == v3::Track::ZhShuangpin && !v3::isShuangpinScheme(scheme_)) {
         scheme_ = v3::SchemeId::Xiaohe;
       } else if (track_ == v3::Track::ZhQuanpin) {
@@ -139,8 +150,8 @@ void DeckPickerPopover::setupUi() {
     chip->setAutoDefault(false);
     chip->setCursor(Qt::PointingHandCursor);
     chip->setFixedHeight(26);
-    const v3::SchemeId sc = kShuangpinSchemes[i];
-    connect(chip, &QPushButton::clicked, this, [this, sc]() {
+    connect(chip, &QPushButton::clicked, this, [this, i]() {
+      const auto sc=track_==v3::Track::Code?codeSchemes[i]:kShuangpinSchemes[i];
       if (scheme_ == sc) return;
       scheme_ = sc;
       updateSchemeSelection();
@@ -287,12 +298,14 @@ void DeckPickerPopover::updateTrackSelection() {
   for (std::size_t i = 0; i < kTrackOrder.size(); ++i) {
     trackBtns_[i]->setChecked(kTrackOrder[i] == track_);
   }
-  schemeSection_->setVisible(track_ == v3::Track::ZhShuangpin);
+  schemeSection_->setVisible(track_ == v3::Track::ZhShuangpin || track_==v3::Track::Code);
 }
 
 void DeckPickerPopover::updateSchemeSelection() {
   for (std::size_t i = 0; i < kShuangpinSchemes.size(); ++i) {
-    schemeBtns_[i]->setChecked(kShuangpinSchemes[i] == scheme_);
+    const auto id=track_==v3::Track::Code?codeSchemes[i]:kShuangpinSchemes[i];
+    schemeBtns_[i]->setText(shortSchemeChipName(id));
+    schemeBtns_[i]->setChecked(id==scheme_);
   }
   const bool showNonQwertyHint =
       track_ == v3::Track::ZhShuangpin &&
@@ -322,10 +335,11 @@ void DeckPickerPopover::rebuildDynamicSections() {
     delete item;
   }
 
-  const QString wantLang = (track_ == v3::Track::En) ? QStringLiteral("en") : QStringLiteral("zh");
+  builtinRowBtn_->setVisible(track_!=v3::Track::Code);
+  const QString wantLang = v3::capabilities(track_).isChinese ? QStringLiteral("zh") : QStringLiteral("en");
   std::vector<DeckItem> filtered;
   for (const auto& d : customDecks_) {
-    if (d.lang.isEmpty() || d.lang == wantLang) {
+    if (track_!=v3::Track::Code && (d.lang.isEmpty() || d.lang == wantLang)) {
       filtered.push_back(d);
     }
   }

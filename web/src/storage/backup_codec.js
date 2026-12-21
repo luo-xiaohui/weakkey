@@ -12,7 +12,7 @@ import { classifyError, encodeChar, relationKind, wordAt } from '../core/keyboar
 import { computeSummary, isInWordTransition } from '../core/metrics_engine.js';
 
 import { isValidTrackScheme } from '../core/canonical_v3.js';
-import { V3_CHOICES } from './settings.js';
+import { V3_CHOICES, cleanTrackSettings } from './settings.js';
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_SESSIONS = 10000;
@@ -353,6 +353,11 @@ function validBanks(banks) {
 function preferences(raw) {
   if (!isObject(raw)) throw Error('Invalid settings');
   const out = { ...raw };
+  if(typeof out.track==='string' && out.track && !V3_CHOICES.track.includes(out.track)) {
+    delete out.track;delete out.schemeId;delete out.activeBankId;
+  }
+  const scoped=cleanTrackSettings(raw);
+  for(const k of Object.keys(scoped)) if(k in out) out[k]=scoped[k];
   if (['letters','bigrams'].includes(out.statsTab)) out.statsTab = 'weakness';
   for (const [key, choices] of Object.entries(V3_CHOICES)) {
     if (key in out && !choices.includes(out[key])) throw Error('Invalid ' + key);
@@ -396,6 +401,7 @@ export function parseBackupJson(jsonText) {
     preferences: null,
     totalParsed: 0,
     invalidSkipped: 0,
+    unknownTracksSkipped: 0,
     duplicatesInFile: 0,
     conflictsInFile: 0,
     errorMessage: '',
@@ -518,6 +524,9 @@ export function parseBackupJson(jsonText) {
   const seenIds = new Map();
   const processList = (list, forceCustom) => {
     for (const entry of list) {
+      if(v3 && typeof entry?.track==='string' && entry.track && !V3_CHOICES.track.includes(entry.track)) {
+        result.unknownTracksSkipped++;continue;
+      }
       const bareCustom = (legacy || v3) && entry && entry.mode === 'custom';
       const parsed = readSession(entry, legacy, forceCustom || bareCustom, v3);
       if (!parsed) {
@@ -703,7 +712,8 @@ export function encodeV2CompatBackup(sessions, appVersion = '3.0.0') {
   const rows = [];
   for (const input of sessions) {
     const s = upgradeSession(input);
-    if (s.track !== 'en') result.excludedZh++;
+    if (s.track === 'code') result.excludedOther++;
+    else if (['zh-quanpin','zh-shuangpin'].includes(s.track)) result.excludedZh++;
     else if (s.source === 'sandbox') result.excludedSandbox++;
     else if (s.mode === 'custom' || s.source === 'temporary') result.excludedCustom++;
     else if (s.schemeId !== 'none' || !['builtin','legacy'].includes(s.source) ||

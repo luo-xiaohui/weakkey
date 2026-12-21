@@ -1,4 +1,4 @@
-import { SHUANGPIN_SCHEME_IDS, TRACKS } from '../core/canonical_v3.js';
+import { SHUANGPIN_SCHEME_IDS, TRACKS, VALID_TRACK_SCHEMES, capabilities } from '../core/canonical_v3.js';
 import { schemeUsesSemicolon } from '../core/pinyin_tables.js';
 import { t } from '../i18n/index.js';
 
@@ -15,13 +15,14 @@ const btn = (cls, txt, fn) => {
   return b;
 };
 const layoutLbl = (id) => (id === 'colemak' ? t('layout.colemak') : id === 'colemak-dh' ? t('layout.colemak_dh') : id === 'dvorak' ? t('layout.dvorak') : t('layout.qwerty'));
-const trackShort = (tr) => (tr === 'zh-quanpin' ? t('deck.short.zh-quanpin') : tr === 'zh-shuangpin' ? t('deck.short.zh-shuangpin') : t('deck.short.en'));
-const trackFull = (tr) => (tr === 'zh-quanpin' ? t('track.zh-quanpin') : tr === 'zh-shuangpin' ? t('track.zh-shuangpin') : t('track.en'));
+const trackShort = (tr) => (tr==='code'?t('track.code'):tr === 'zh-quanpin' ? t('deck.short.zh-quanpin') : tr === 'zh-shuangpin' ? t('deck.short.zh-shuangpin') : t('deck.short.en'));
+const trackFull = (tr) => (tr==='code'?t('track.code'):tr === 'zh-quanpin' ? t('track.zh-quanpin') : tr === 'zh-shuangpin' ? t('track.zh-shuangpin') : t('track.en'));
 const schemeLbl = (s) => (s === 'ziranma' ? t('scheme.ziranma') : s === 'microsoft' ? t('scheme.microsoft') : s === 'sogou' ? t('scheme.sogou') : s === 'abc' ? t('scheme.abc') : t('scheme.xiaohe'));
 
 export function formatDeckTriggerLabel(state) {
   const tr = state?.track || 'en';
-  const lang = tr === 'en' ? 'en' : 'zh';
+  if(tr==='code') return {trackBadge:t('track.code'),deckName:(state.schemeId||'code_symbols').slice(5),isSandbox:false};
+  const lang = capabilities(tr).isChinese?'zh':'en';
   const id = state?.activeBankId || '';
   const deck = id && Array.isArray(state?.customDecks) ? state.customDecks.find((d) => d.id === id) : null;
   const deckName = deck ? deck.name : (lang === 'zh' ? t('deck.builtin_zh_name') : t('deck.builtin_en_name'));
@@ -105,7 +106,7 @@ export class DeckPicker {
 
   _renderPopover() {
     const { track, schemeId, activeBankId, layout, customDecks } = this.state;
-    const lang = track === 'en' ? 'en' : 'zh';
+    const lang = capabilities(track).isChinese?'zh':track;
     const f = document.createDocumentFragment();
 
     const gT = el('div', 'mgrp');
@@ -114,6 +115,11 @@ export class DeckPicker {
     gT.append(el('div', 'mlbl', t('deck.track_label')), bar);
     f.appendChild(gT);
 
+    if(track==='code') {
+      for(const id of VALID_TRACK_SCHEMES.code) f.appendChild(btn('btn btn-sm',id.slice(5),()=>this.onSelectScheme(id)));
+      this.menuEl.replaceChildren(f);
+      return;
+    }
     if (track === 'zh-shuangpin') {
       const gS = el('div', 'mgrp');
       const chips = el('div', 'deck-schemes');

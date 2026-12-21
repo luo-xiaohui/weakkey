@@ -180,7 +180,10 @@ export function computeAutoPace(mode, settings, sessions, summaries) {
   if (settings && settings.paceLock && settings.paceLock !== 0) {
     return settings.paceLock;
   }
-  const adaptive = sessions.filter(s => isAdaptiveSession(s) && isEnBaselineSession(s));
+  const adaptive = sessions.filter(s => isAdaptiveSession(s) &&
+    ((!settings?.track || settings.track==='en')&&!settings?.activeBankId?isEnBaselineSession(s):
+      s.track===settings.track && s.schemeId===settings.schemeId && s.layout===settings.layout &&
+      (s.source==='sandbox'?s.bankId===settings.activeBankId:!settings.activeBankId||s.bankId===settings.activeBankId)));
   const all = [];
   const same = [];
   const paced = [];
@@ -265,10 +268,19 @@ export function reduceFocus(state, e) {
   return Object.assign(s,{words:{},errors:0,slipRetries:0});
 }
 
-export function selectFocusV3({units,health}, mode='letter') {
+export function validFocus(track,mode,k) {
+  if(!['letter','bigram'].includes(mode)) return false;
+  const single=mode==='letter';
+  if(track==='code') return single?/^sym:.$/.test(k):/^cpair:..$/.test(k);
+  if(track==='en') return k.length===(single?1:2)&&!k.includes(' ');
+  if(single&&k.length===1&&k!==' ') return true;
+  if(track==='zh-quanpin') return k.startsWith(single?'dim:':'syl:');
+  return track==='zh-shuangpin'&&(single?k.startsWith('final:'):/^(in_syllable|cross_syllable):/.test(k));
+}
+export function selectFocusV3({units,health,scope}, mode='letter') {
   const len=mode==='letter'?1:2, cap=len+2;
-  const keys=Object.keys(units).filter(k=>k.length===len && k[0]!==' ' && units[k].tier==='train')
-    .sort((a,b)=>units[b].excessLowMs-units[a].excessLowMs || (a<b?-1:1));
+  const keys=Object.keys(units).filter(k=>validFocus(scope?.track??'en',mode,k) && units[k].tier==='train')
+    .sort((a,b)=>compareImpact(units[a],a,units[b],b));
   if(keys.length>cap) {
     const best=keys.slice(cap-1).reduce((a,b)=>units[a].latencyDeltaMs>=units[b].latencyDeltaMs?a:b);
     if(units[best].latencyDeltaMs>=2*Math.max(8,.04*health.medIn)) keys[cap-1]=best;
@@ -276,7 +288,7 @@ export function selectFocusV3({units,health}, mode='letter') {
   return keys.slice(0,cap);
 }
 
-import {EngineV3} from './metrics_engine.js';
+import {EngineV3,compareImpact,sessionChannels} from './metrics_engine.js';
 import {wordAt as focusWord} from './keyboard_layout.js';
 
 export class TrainingEngineV3 {
@@ -297,7 +309,7 @@ export class TrainingEngineV3 {
     const h=this.metrics.health;
     this.advanceClock(h.maxObservedTsMs,h.maxObservedDay);
     if(s.drill || !['letter','bigram'].includes(s.mode)) return true;
-    for(const k of s.focus||[]) if(k.length===1||k.length===2) this.states[k]??=reduceFocus(null,{});
+    for(const k of s.focus||[]) if(validFocus(s.track??"en",s.mode,k)) this.states[k]??=reduceFocus(null,{});
     if(!Object.keys(this.states).length) return true;
     // Track all focused attempts independently of holdout-only verification.
     const focused = new Map();
@@ -305,6 +317,7 @@ export class TrainingEngineV3 {
       if (this.states[key]) focused.set(key, { attempts: 0, errors: 0, timed: 0, sum: 0 });
     }
     const median=this.metrics.medianLatency(),samples={};
+    const channels=sessionChannels(s);
     let plan=0,dirty=-2;
     for(const ev of s.events) {
       const p=ev.p;
@@ -312,8 +325,8 @@ export class TrainingEngineV3 {
       while(s.probePlan?.[plan]?.end<=p) plan++;
       const entry=s.probePlan?.[plan];
       const held=entry?.holdout && p>=entry.start && p<entry.end;
-      for(let n=1;n<=2 && n<=p+1;n++) {
-        const key=s.text.slice(p+1-n,p+1),state=this.states[key];
+      for(const key of channels[p]) {
+        const state=this.states[key];
         if(!state) continue;
         const verifying=['PendingVerify','ReviewDue'].includes(state.phase);
         const timed = ev.ok && dirty !== p-1 && ev.lat > 0;

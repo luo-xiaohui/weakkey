@@ -46,6 +46,7 @@ def check_text(name, text):
 
 
 def check_repo(check_core):
+    subprocess.run(["node", "scripts/generate-code-packs.mjs", "--check"], cwd=ROOT, check=True)
     # Include new files in local reviews as well as tracked files in ignored directories.
     names = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT
@@ -102,6 +103,7 @@ def prepare_web(version):
         for name, notice in notices:
             if notice not in html:
                 html += b"\n<!-- " + name.encode("ascii") + b"\n" + notice + b"\n-->\n"
+        require(len(html) <= 1_300_000, f"offline HTML with licenses exceeds budget: {len(html)} B")
         path.write_bytes(html)
     offline.with_suffix(".html.sha256").write_text(digest(offline), encoding="ascii")
 

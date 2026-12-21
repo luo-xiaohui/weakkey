@@ -9,6 +9,13 @@
 
 namespace weakkey::v3 {
 
+using KeyId = std::uint16_t;
+// Key IDs use ASCII scalars, independently of the dense domain index.
+constexpr std::optional<KeyId> codeKeyId(char32_t c) noexcept {
+  if (c == U'\n' || (c >= 32 && c <= 126)) return static_cast<KeyId>(c);
+  return std::nullopt;
+}
+
 inline constexpr int kAscii26Size = 26;
 inline constexpr int kShuangpin27Size = 27;
 inline constexpr int kSemicolonIndex = 26;
@@ -65,11 +72,12 @@ class KeyDomain {
   static constexpr KeyDomain ascii26() noexcept { return KeyDomain(false); }
   static constexpr KeyDomain shuangpin27() noexcept { return KeyDomain(true); }
 
+  static constexpr KeyDomain codeAscii95() noexcept { return KeyDomain(true,true); }
   static KeyDomain forScope(Track track, SchemeId schemeId) noexcept;
   static KeyDomain forScope(std::string_view track, std::string_view schemeId) noexcept;
 
   constexpr int size() const noexcept {
-    return includesSemicolon_ ? kShuangpin27Size : kAscii26Size;
+    return code_ ? 96 : includesSemicolon_ ? kShuangpin27Size : kAscii26Size;
   }
 
   constexpr int pairCount() const noexcept {
@@ -80,6 +88,7 @@ class KeyDomain {
   constexpr bool includesSemicolon() const noexcept { return includesSemicolon_; }
 
   constexpr int indexOf(char32_t scalar) const noexcept {
+    if (code_) return scalar==U'\n'?95:scalar>=32 && scalar<=126?static_cast<int>(scalar)-32:-1;
     if (scalar >= U'a' && scalar <= U'z') {
       return static_cast<int>(scalar - U'a');
     }
@@ -110,6 +119,7 @@ class KeyDomain {
   }
 
   constexpr char32_t scalarAt(int index) const noexcept {
+    if (code_) return index==95?U'\n':index>=0 && index<95?static_cast<char32_t>(32+index):0;
     if (index >= 0 && index < kAscii26Size) {
       return U'a' + static_cast<char32_t>(index);
     }
@@ -154,10 +164,10 @@ class KeyDomain {
   constexpr bool operator==(const KeyDomain&) const noexcept = default;
 
  private:
-  explicit constexpr KeyDomain(bool includesSemicolon) noexcept
-      : includesSemicolon_(includesSemicolon) {}
+  explicit constexpr KeyDomain(bool includesSemicolon,bool code=false) noexcept
+      : includesSemicolon_(includesSemicolon), code_(code) {}
+  bool includesSemicolon_ = false, code_ = false;
 
-  bool includesSemicolon_ = false;
 };
 
 constexpr bool isTrackableKey(const KeyDomain& domain, char32_t scalar) noexcept {

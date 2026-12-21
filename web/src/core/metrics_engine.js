@@ -58,9 +58,8 @@ class FirstTryPositions {
 
 import {forScope, shuangpin27} from './key_domain.js';
 import {classifyZhError, shouldCountAsSwap} from './zh_error_classifier.js';
-import {physicalLeaf, leafCategory} from './keyboard_layout.js';
+import {physicalLeaf, leafCategory, fingerInfoOf} from './keyboard_layout.js';
 import {logLatency, expBounded, expm1Bounded, decayByKeystrokes} from './deterministic_math.js';
-import {ZH_WORDS} from './zh_word_bank.js';
 import {lookupSyllable} from './pinyin_tables.js';
 
 const maxKeys=shuangpin27();
@@ -112,6 +111,8 @@ function makeRawStat() {
 
 // Inspect a custom round in isolation, without feeding it into adaptive history.
 export function roundStats(record) {
+  if(capabilities(record.track).isChinese || capabilities(record.track).isCode)
+    return {letters:heatmapV3([record],{...record,partitionId:record.partitionId??(record.source==='sandbox'?record.bankHash??record.bankId??'sandbox':'')})};
   if (record.mode !== 'custom') return aggregate([record]);
   const letters = Object.create(null);
   for (const ev of record.events) {
@@ -419,6 +420,35 @@ export function computeSummary(session) {
   }
   result.errors = result.keys - result.ok;
   result.chars = session.pos || 0;
+  result.completedUnits=completedUnits(session);
+  result.speedUnit=capabilities(session.track||'en').speedUnit;
+  result.speed=result.wpm;
+  result.probeSpeed=result.probeWpm??0;
+  result.codeErrors={};
+  result.keysPerUnit=0;
+  if(result.speedUnit!=='Wpm') {
+    result.speed=result.durationMs?result.completedUnits*60000/result.durationMs:0;
+    let end=0,probe=0,keys=0,ms=0;
+    for(const u of session.units||[]) if(finished(session,u)) {
+      end=Math.max(end,u.start+u.length||u.end);
+      if(session.parts?.[u.start]==='p') probe++;
+    }
+    if(session.track==='code'&&!session.units?.length) end=result.completedUnits;
+    const count=k=>result.codeErrors[k]=(result.codeErrors[k]||0)+1;
+    for(const e of session.events) {
+      if(e.p>=0&&e.p<end) {
+        if(!e.bs) keys++;
+        if(session.parts?.[e.p]==='p') ms+=e.dt||0;
+      }
+      if(session.track==='code'&&!e.bs) {
+        const kind=classifyCodeError(e.t,e.k);
+        if(kind) count(kind);
+        if(sameHandShift(e.t,e.sh,session.layout)) count('same_hand_shift');
+      }
+    }
+    result.keysPerUnit=result.completedUnits?keys/result.completedUnits:0;
+    result.probeSpeed=session.drill?0:isTest?result.speed:ms?probe*60000/ms:0;
+  }
   return result;
 }
 
@@ -1020,7 +1050,7 @@ export function filterSessions(sessions, range = 'all', mode = 'all', nowMs = Da
 }
 
 import {V3,MIN_EFFECTIVE_N} from './constants.js';
-import {isValidTrackScheme} from './canonical_v3.js';
+import {isValidTrackScheme,capabilities,defaultSchemeForTrack} from './canonical_v3.js';
 
 // Nine Float64 slots. Reads materialize a decayed copy so polling cannot
 // change rounding or subsequent estimates.
@@ -1074,38 +1104,113 @@ function reason(m,base,h,letter=false,centered=false,kLat=LAT_SMOOTHING_K) {
     excessLowMs,effectiveN,attempts:n,errors:centered?errors+n*base[1]:m[6],tier};
 }
 
-function topSyllables() {
-  const counts=new Map();
-  for(const w of ZH_WORDS) for(const s of w.syllables) counts.set(s,(counts.get(s)||0)+1);
-  return new Set([...counts].sort(([a,x],[b,y])=>y-x||(a<b?-1:1)).slice(0,80).map(x=>x[0]));
+const plainKeys="\x601234567890-=[]\\;',./abcdefghijklmnopqrstuvwxyz";
+const shiftedKeys="~!@#$%^&*()_+{}|:\"<>?ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+function physical(t) {
+  const i=shiftedKeys.indexOf(t);
+  return i<0?t:plainKeys[i];
 }
-const top80=topSyllables();
-function channels(u,p,text,track) {
-  const info=lookupSyllable(u.syllable);
-  if(!info) return [];
-  const i=p-u.start;
-  if(track==='zh-quanpin') {
-    const ids=['dim:'+(i<info.initial.length?info.initialId:24+info.finalId)];
-    if(!info.initial && !i) ids.push('dim:23');
-    if(top80.has(u.syllable)) ids.push('syl:'+u.syllable);
+export function classifyCodeError(t,k) {
+  if(!t||!k||t===k) return '';
+  if(physical(t)===k) return 'shift_missed';
+  if(physical(k)===t) return 'shift_extra';
+  return '()[]{}<>'.includes(t)&&'()[]{}<>'.includes(k)?'bracket_mismatch':'';
+}
+export function sameHandShift(t,sh,layout) {
+  if(physical(t)===t || !['L','R'].includes(sh)) return false;
+  return fingerInfoOf(physical(t),layout)?.hand===(sh==='L'?'left':'right');
+}
+function finished(s,u) {
+  const n=u.length??u.end-u.start;
+  return u.start>=0 && n>0 && u.start+n<=s.pos && u.start+n<=s.text.length;
+}
+export function completedUnits(s) {
+  if(!s.track || s.track==='en'||(s.track==='code'&&!s.units?.length)) return Math.max(0,Math.min(s.pos||0,s.text.length));
+  return (s.units||[]).filter(u=>finished(s,u)).length;
+}
+export function channelsAt(track,text,p,u) {
+  const a=text[p-1],t=text[p],ids=[];
+  if(track==='code') {
+    const sym=c=>c>' ' && c<='~' && !/[a-z]/i.test(c);
+    if(sym(t)) ids.push('sym:'+t);
+    if(sym(a)&&sym(t)) ids.push('cpair:'+a+t);
     return ids;
   }
-  const ids=[];
-  if(i) ids.push('final:'+text[p]+':'+info.final);
-  if(p && text[p-1]!==' ') ids.push((i?'in_syllable:':'cross_syllable:')+text.slice(p-1,p+1));
+  if(t===' ') return ids;
+  ids.push(t);
+  if(!track || track==='en') {
+    if(p && a!==' ') ids.push(a+t);
+    return ids;
+  }
+  const info=u&&lookupSyllable(u.syllable);
+  if(!info) return ids;
+  const i=p-u.start;
+  if(track==='zh-quanpin') {
+    ids.push('dim:'+(i<info.initial.length?info.initialId:24+info.finalId));
+    if(!info.initial && !i) ids.push('dim:23');
+    ids.push('syl:'+u.syllable);
+  } else if(track==='zh-shuangpin') {
+    if(i) ids.push('final:'+t+':'+info.final);
+    if(p && a!==' ') ids.push((i?'in_syllable:':'cross_syllable:')+a+t);
+  }
   return ids;
+}
+export function sessionChannels(s) {
+  let j=0;
+  const units=s.units||[];
+  return Array.from(s.text,(_,p)=>{
+    while(j<units.length && (units[j].start+units[j].length||units[j].end)<=p) j++;
+    return channelsAt(s.track,s.text,p,units[j]?.start<=p?units[j]:null);
+  });
+}
+export function heatmapV3(sessions,{layout='qwerty',track='en',schemeId='none',partitionId=''}) {
+  const out={};
+  for(const s of sessions) {
+    if((s.layout??'qwerty')!==layout||(s.track??'en')!==track||(s.schemeId??'none')!==schemeId||
+       (s.partitionId??(s.source==='sandbox'?s.bankHash??s.bankId??'sandbox':''))!==partitionId) continue;
+    for(const e of s.events) if(e.ft&&!e.bs&&(s.text?.[e.p]||e.t)) {
+      const v=out[physical(s.text?.[e.p]||e.t)]??={n:0,err:0,latN:0,latSum:0};
+      v.n++; if(!e.ok) v.err++;
+      if(e.ok&&e.lat>0) {v.latN++;v.latSum+=e.lat;}
+    }
+  }
+  return out;
+}
+export function zhErrorCounts(sessions,key) {
+  const counts=new Map();
+  for(const s of sessions) if(capabilities(s.track).isChinese) {
+    const channels=sessionChannels(s),words=(s.displayText||"").split(' ');
+    for(const e of s.events) if(e.ft&&!e.ok&&!e.bs&&(!key||channels[e.p]?.includes(key))) {
+      const u=s.units?.find(v=>v.start<=e.p&&e.p<(v.start+v.length||v.end));
+      if(words[u?.word]) counts.set(words[u.word],(counts.get(words[u.word])||0)+1);
+    }
+  }
+  return counts;
+}
+export function extractZhErrorWords(sessions,key) {
+  const counts=zhErrorCounts(sessions,key);
+  return [...counts.keys()].sort((a,b)=>counts.get(b)-counts.get(a)||(a<b?-1:1));
+}
+export function compareImpact(a,ka,b,kb) {
+  return Number(!!b.hasSamples)-Number(!!a.hasSamples)||b.savedSecPerK-a.savedSecPerK||
+    b.excessLowMs-a.excessLowMs||(ka<kb?-1:ka>kb?1:0);
 }
 export class EngineV3 {
   constructor(scope={},source=null) {
     this.scope=Object.freeze({layout:'qwerty',track:'en',schemeId:'none',partitionId:'',...scope});
     const {track,schemeId,layout,partitionId}=this.scope;
-    if(!isValidTrackScheme(track,schemeId)) throw new RangeError('track/scheme');
+    if(!isValidTrackScheme(track,schemeId)) {
+      const id=defaultSchemeForTrack(track);
+      if(!id) throw new RangeError('unknown track');
+      this.scope=Object.freeze({...this.scope,schemeId:id});
+    }
     this.domain=domainOf(this.scope);
     this.health={keystrokes:0,regularSeq:0,maxObservedTsMs:0,maxObservedDay:0};
     this.lat=new Uint32Array(2001);
     this.recovery=new Uint32Array(3001);
     this.raw=new Map();
     this.counts={};
+    this.codeErrors={}; this.occurrences=new Map(); this.completed=0;
     this.transfer=[];
     if(source && source.scope.layout===layout && source.scope.partitionId===partitionId &&
       (source.scope.track!==track || source.scope.schemeId!==schemeId)) {
@@ -1135,7 +1240,11 @@ export class EngineV3 {
     h.maxObservedDay=Math.max(h.maxObservedDay,Math.floor((ts+(s.utcOffsetMin||0)*60000)/86400000));
     if(!s.drill) h.regularSeq++;
     const index=new Int32Array(s.text.length).fill(-1);
-    if(track!=='en') s.units?.forEach((u,i)=>index.fill(i,u.start,(u.end??u.start+u.length)));
+    if(track==='en') {
+      for(let j=0;j<Math.min(s.pos,s.text.length);j++)
+        if(s.text[j]!==' ' && (!s.text[j+1]||s.text[j+1]===' ')) this.completed++;
+    } else this.completed+=completedUnits(s);
+    if(capabilities(track).isChinese) s.units?.forEach((u,i)=>index.fill(i,u.start,(u.end??u.start+u.length)));
     let dirty=-2,swap=-2,positions;
     for(const e of s.events) {
       const p=e.p,t=s.text[p],a=s.text[p-1];
@@ -1149,6 +1258,26 @@ export class EngineV3 {
       const u=s.units?.[index[p]];
       const first=a===' ' || (u && u.start===p && s.units[index[p]-1]?.word!==u.word);
       const y=e.ok && e.lat>0 && dirty!==p-1 && dirty!==p && p>0?logLatency(e.lat):0;
+      for(const id of channelsAt(track,s.text,p,u)) {
+        if(p<s.pos && (!u || u.start+(u.length??u.end-u.start)<=s.pos)) this.occurrences.set(id,(this.occurrences.get(id)||0)+1);
+        if(id.length>2) this.add(id,y,!e.ok);
+      }
+      if(track==='code') {
+        const count=k=>this.codeErrors[k]=(this.codeErrors[k]||0)+1;
+        if(['L','R'].includes(e.sh)&&physical(t)!==t) {
+          this.add('shift:'+e.sh,y,!e.ok);
+          if(sameHandShift(t,e.sh,layout)) {
+            count('same_hand_shift');
+            this.add('shift:same_hand',y,false);
+          }
+        }
+        const kind=classifyCodeError(t,e.k);
+        if(kind) count(kind);
+        if(!e.ok) dirty=p;
+        this.add('global',y,!e.ok);
+        if(y) this.lat[Math.max(20,Math.min(2000,Math.round(e.lat)))]++;
+        continue;
+      }
       let error=swap===p;
       if(!e.ok) {
         dirty=p;
@@ -1179,7 +1308,7 @@ export class EngineV3 {
         if(!s.drill && y) this.add('source:'+c,y,false);
         if(y) this.lat[Math.max(20,Math.min(2000,Math.round(e.lat)))]++;
       }
-      if(u && track!=='en') for(const id of channels(u,p,s.text,track)) this.add(id,y,!e.ok);
+
     }
     return true;
   }
@@ -1219,7 +1348,7 @@ export class EngineV3 {
       units[id]=reason(r,[r[0]?mu/r[0]:common[0],r[4]?expected/r[4]:0],h,true,true);
     if(this.scope.track==='zh-quanpin') for(let i=0;i<58;i++) units['dim:'+i]=reason(this.read('dim:'+i),common,h);
     for(const id of ids) {
-      if(!/^(syl|final|in_syllable|cross_syllable):/.test(id)) continue;
+      if(!/^(sym|cpair|shift|syl|final|in_syllable|cross_syllable):/.test(id)) continue;
       let parent=common;
       const m=this.read(id);
       if(id.startsWith('syl:')) {
@@ -1230,8 +1359,12 @@ export class EngineV3 {
       const u=units[id]=reason(m,parent,h,false,false,id.startsWith('syl:')?12:LAT_SMOOTHING_K);
       if(id.startsWith('final:')) levels[id]=m[0]<4?0:u.predicted>1.5*h.medIn?1:u.predicted>1.15*h.medIn?2:3;
     }
-    for(const unit of Object.values(units)) Object.freeze(unit);
-    return this.snapshot=Object.freeze({health:Object.freeze(h),units:Object.freeze(units),
+    for(const [id,unit] of Object.entries(units)) {
+      unit.hasSamples=unit.attempts>0;
+      unit.savedSecPerK=this.completed?unit.excessLowMs*(this.occurrences.get(id)||0)/this.completed:0;
+      Object.freeze(unit);
+    }
+    return this.snapshot=Object.freeze({scope:this.scope,codeErrors:{...this.codeErrors},health:Object.freeze(h),units:Object.freeze(units),
       mastery:Object.freeze({levels:Object.freeze(levels)}),
       phonetic:Object.freeze({counts:Object.freeze({...this.counts})})});
   }

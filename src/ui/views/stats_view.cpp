@@ -1863,10 +1863,10 @@ v3::SchemeId StatsView::effectiveStatsScheme() const {
   if (tr == v3::Track::ZhQuanpin) return v3::SchemeId::Quanpin;
   for (auto it = cachedFiltered_.rbegin(); it != cachedFiltered_.rend(); ++it) {
     const v3::SchemeId sc = v3::parseSchemeId(it->schemeId).value_or(v3::SchemeId::None);
-    if (v3::isShuangpinScheme(sc)) return sc;
+    if (v3::isValidTrackScheme(tr,sc)) return sc;
   }
   const v3::SchemeId cfg = v3::parseSchemeId(settings_.schemeId).value_or(v3::SchemeId::None);
-  return v3::isShuangpinScheme(cfg) ? cfg : v3::SchemeId::Xiaohe;
+  return v3::isValidTrackScheme(tr,cfg) ? cfg : v3::defaultSchemeForTrack(tr);
 }
 
 core::ScopeKey StatsView::effectiveV3ScopeKey(v3::Track tr, v3::SchemeId sc) const {
@@ -1928,6 +1928,11 @@ void StatsView::updateWeaknessSubTabs() {
     weaknessSubBtns_[1]->setText(T("stats.subtab.initials_finals"));
     weaknessSubBtns_[2]->setText(T("stats.subtab.syllables"));
     weaknessSubBtns_[2]->show();
+  } else if(tr==v3::Track::Code) {
+    weaknessSubBtns_[0]->setText(L("Symbols","符号"));
+    weaknessSubBtns_[1]->setText(L("Operators","运算符"));
+    weaknessSubBtns_[2]->setText(QStringLiteral("Shift"));
+    weaknessSubBtns_[2]->show();
   } else {
     weaknessSubBtns_[0]->setText(T("stats.subtab.key_slots"));
     weaknessSubBtns_[1]->setText(T("stats.subtab.sp_pairs"));
@@ -1941,6 +1946,7 @@ void StatsView::updateWeaknessSubTabs() {
 }
 
 void StatsView::refreshManualFocus(const core::AppSettings& settings) {
+  settings_.manualFocusByScope=settings.manualFocusByScope;
   settings_.manualLetter = settings.manualLetter;
   settings_.manualBigram = settings.manualBigram;
   tabDirty_[2] = true;
@@ -2288,7 +2294,7 @@ void StatsView::confirmDeleteRecord(const QString& recId) {
   box.setInformativeText(
       L("%1 · %2 · %3 WPM · accuracy %4\nThis can't be undone.", "%1 · %2 · %3 WPM · 准确率 %4\n删除后无法恢复。")
           .arg(QDateTime::fromMSecsSinceEpoch(rec->startedAtMs).toString(QStringLiteral("yyyy-MM-dd HH:mm")),
-               fmt::mode(rec->mode), QString::number(m.wpm, 'f', 1), fmtPct(m.acc)));
+               fmt::mode(rec->mode), QString::number(m.speed, 'f', 1), fmtPct(m.acc)));
   QPushButton* cancelBtn = box.addButton(L("Cancel", "取消"), QMessageBox::RejectRole);
   QPushButton* confirmBtn = box.addButton(L("Delete", "确认删除"), QMessageBox::DestructiveRole);
   confirmBtn->setProperty("variant", QStringLiteral("danger"));
@@ -2373,20 +2379,16 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     if (it == summaries_.end()) continue;
     const std::string tr = s.track.empty() ? "en" : s.track;
     auto& ta = byTrack[tr];
-    ta.isZh = (tr != "en");
+    ta.isZh = v3::capabilities(tr).speedUnit!=v3::SpeedUnit::Wpm;
     ta.rounds += 1;
     ta.durMs += it->second.durationMs;
-    double sp = it->second.wpm;
-    if (ta.isZh) {
-      const int hanzi = !s.units.empty() ? static_cast<int>(s.units.size()) : std::max(1, it->second.keys / 2);
-      sp = it->second.durationMs > 0 ? static_cast<double>(hanzi) / (static_cast<double>(it->second.durationMs) / 60000.0) : 0.0;
-    }
+    double sp = it->second.speed;
     ta.sumSpeed += sp;
     ta.bestSpeed = std::max(ta.bestSpeed, sp);
   }
   const bool hasEn = byTrack.count("en") > 0;
-  const bool hasZh = byTrack.count("zh-quanpin") > 0 || byTrack.count("zh-shuangpin") > 0;
-  const bool mixedUnits = hasEn && hasZh;
+  const bool hasZh = byTrack.count("code") > 0 || byTrack.count("zh-quanpin") > 0 || byTrack.count("zh-shuangpin") > 0;
+  const bool mixedUnits = (hasEn && hasZh) || (byTrack.contains("code") && byTrack.size()>1);
 
   // Cross-track summary card (shown whenever >= 2 tracks exist in allSessions_).
   if (crossTrackCard_ && crossTrackBody_) {
@@ -2399,16 +2401,12 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       if (it == summaries_.end()) continue;
       const std::string tr = s.track.empty() ? "en" : s.track;
       auto& ta = allByTrack[tr];
-      ta.isZh = (tr != "en");
+      ta.isZh = v3::capabilities(tr).speedUnit!=v3::SpeedUnit::Wpm;
       ta.rounds += 1;
       allRounds += 1;
       ta.durMs += it->second.durationMs;
       allDurMs += it->second.durationMs;
-      double sp = it->second.wpm;
-      if (ta.isZh) {
-        const int hanzi = !s.units.empty() ? static_cast<int>(s.units.size()) : std::max(1, it->second.keys / 2);
-        sp = it->second.durationMs > 0 ? static_cast<double>(hanzi) / (static_cast<double>(it->second.durationMs) / 60000.0) : 0.0;
-      }
+      double sp = it->second.speed;
       ta.sumSpeed += sp;
       ta.bestSpeed = std::max(ta.bestSpeed, sp);
     }
@@ -2529,9 +2527,9 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     const std::size_t k = std::min<std::size_t>(5, probes.size() / 2);
     double w0 = 0, a0 = 0, w1 = 0, a1 = 0;
     for (std::size_t i = 0; i < k; ++i) {
-      w0 += *probes[i]->probeWpm;
+      w0 += probes[i]->probeSpeed;
       a0 += *probes[i]->probeAcc;
-      w1 += *probes[probes.size() - 1 - i]->probeWpm;
+      w1 += probes[probes.size() - 1 - i]->probeSpeed;
       a1 += *probes[probes.size() - 1 - i]->probeAcc;
     }
     w0 /= static_cast<double>(k);
@@ -2642,29 +2640,13 @@ void StatsView::handleOverviewLink(const QString& link) {
 
 void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtered) {
   const auto modeFiltered = applyStatsModeFilter(filtered);
-  auto computeChineseCpm = [](const core::SessionRecord& rec, const core::SessionSummary& sum) -> double {
-    int hanzi = 0;
-    if (!rec.units.empty()) {
-      hanzi = static_cast<int>(rec.units.size());
-    } else if (!rec.displayText.empty()) {
-      const QString s = QString::fromStdString(rec.displayText);
-      for (int i = 0; i < s.size(); ++i) {
-        if (s[i].isSpace()) continue;
-        if (s[i].isHighSurrogate() && i + 1 < s.size() && s[i + 1].isLowSurrogate()) ++i;
-        ++hanzi;
-      }
-    }
-    if (hanzi <= 0 || sum.durationMs <= 0) return 0.0;
-    return static_cast<double>(hanzi) / (static_cast<double>(sum.durationMs) / 60000.0);
-  };
-
   bool zhSingleTrack = false;
   if (!modeFiltered.empty()) {
     zhSingleTrack = std::all_of(modeFiltered.begin(), modeFiltered.end(), [](const core::SessionRecord& s) {
-      return !s.track.empty() && s.track != "en";
+      return v3::capabilities(s.track).speedUnit!=v3::SpeedUnit::Wpm;
     });
   } else {
-    zhSingleTrack = (effectiveStatsTrack() != v3::Track::En);
+    zhSingleTrack = v3::capabilities(effectiveStatsTrack()).speedUnit!=v3::SpeedUnit::Wpm;
   }
   const QString speedUnit = zhSingleTrack ? QStringLiteral("CPM") : QStringLiteral("WPM");
   if (trendMetricGroup_ && trendMetricGroup_->button(0)) {
@@ -2680,10 +2662,10 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
     TrendPoint tp;
     tp.sessionId = QString::fromStdString(s.id);
     tp.startedAtMs = s.startedAtMs;
-    tp.wpm = zhSingleTrack ? computeChineseCpm(s, it->second) : it->second.wpm;
+    tp.wpm = zhSingleTrack ? it->second.speed : it->second.wpm;
     tp.accPct = it->second.acc * 100.0;
     tp.rhythmIqrPct = it->second.rhythmIqr * 100.0;
-    tp.probeWpm = it->second.probeWpm;
+    tp.probeWpm = zhSingleTrack?std::optional(it->second.probeSpeed):it->second.probeWpm;
     if (it->second.probeAcc) {
       tp.probeAccPct = *it->second.probeAcc * 100.0;
     }
@@ -2777,9 +2759,10 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab) {
   for (const auto& s : cachedFiltered_) eng.append(s);
   const auto impactV3 = eng.metrics.impact();
   const auto& capsules = eng.capsules();
-  const bool isZh = track != v3::Track::En;
+  const bool isZh = v3::capabilities(track).isChinese;
 
   auto matchesSubTab = [track, subTab](const std::string& k) -> bool {
+    if(track==v3::Track::Code) return k.starts_with(subTab==0?"sym:":subTab==1?"cpair:":"shift:");
     if (track == v3::Track::ZhQuanpin) {
       if (subTab == 1) return k.rfind("dim:", 0) == 0;
       if (subTab == 2) return k.rfind("syl:", 0) == 0;
@@ -2824,17 +2807,16 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab) {
     }
 
     DetailDialog::V3Context ctx;
+    ctx.scope=scope;
     ctx.track = track;
     ctx.scheme = sc;
     ctx.displayLabel = r.label;
     ctx.capsule = r.capsule;
     ctx.causal = r.causal;
-    if (r.capsule) {
-      for (const auto& [w, cnt] : r.capsule->words) {
-        ctx.zhErrorExamples.push_back({QString::fromStdString(w), cnt});
-      }
-      std::sort(ctx.zhErrorExamples.begin(), ctx.zhErrorExamples.end(),
-                [](const auto& a, const auto& b) { return a.second > b.second; });
+    if(isZh && causal.errors>0) {
+      for(const auto& [w,cnt]:core::zhErrorCounts(cachedFiltered_,k,scope))
+        ctx.zhErrorExamples.push_back({QString::fromStdString(w),cnt});
+      std::sort(ctx.zhErrorExamples.begin(),ctx.zhErrorExamples.end(),[](auto& a,auto& b){return a.second>b.second;});
     }
     ctx.shuangpinFadeLevel = r.fadeLevel;
     if (r.fadeLevel) ctx.shuangpinSlotKey = QString::fromStdString(k);
@@ -2843,7 +2825,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab) {
   }
 
   std::sort(rows.begin(), rows.end(), [](const V3Row& a, const V3Row& b) {
-    return a.causal.excessLowMs > b.causal.excessLowMs;
+    return core::impactBefore(a.causal,a.key,b.causal,b.key);
   });
 
   v3WeaknessTable_->setSortingEnabled(false);
@@ -2869,7 +2851,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab) {
     v3WeaknessTable_->setItem(i, 2, new NumericTableItem(fmtSignedMs(r.causal.latencyDeltaMs), r.causal.latencyDeltaMs));
     const double errRate = r.causal.attempts > 0.0 ? (r.causal.errors / r.causal.attempts) : 0.0;
     v3WeaknessTable_->setItem(i, 3, new NumericTableItem(fmtPct(errRate), errRate));
-    const double impSec = std::max(0.0, r.causal.excessLowMs) / 1000.0;
+    const double impSec = r.causal.savedSecPerK;
     v3WeaknessTable_->setItem(i, 4, new NumericTableItem(QStringLiteral("%1 s").arg(impSec, 0, 'f', 1), impSec));
     QString stStr = r.capsule ? fmt::capsuleState(*r.capsule) : QStringLiteral("—");
     if (r.fadeLevel) {
@@ -3154,7 +3136,7 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
       }
       delete item;
     }
-    if (effTrack != v3::Track::En) {
+    if (v3::capabilities(effTrack).isChinese) {
       const v3::SchemeId sc = effectiveStatsScheme();
       const core::ScopeKey scope = effectiveV3ScopeKey(effTrack, sc);
       core::TrainingEngineV3 eng(scope);

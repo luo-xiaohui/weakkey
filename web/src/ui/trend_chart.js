@@ -1,3 +1,4 @@
+import {capabilities} from '../core/canonical_v3.js';
 import { t } from '../i18n/index.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -100,7 +101,7 @@ export function renderTrendView(
   let disposed = false;
   let ro = null;
   let rafId = null;
-  const isZh = Boolean(track && track !== 'en' && track !== 'multi');
+  const isZh = Boolean(capabilities(track).isChinese || capabilities(track).isCode);
 
   const box = document.createElement('div');
   box.className = 'box';
@@ -212,12 +213,7 @@ export function renderTrendView(
   let gestureAnchorRatio = 0.5;
   const clipId = `trend-clip-${Math.random().toString(36).slice(2, 9)}`;
 
-  const sessionCpm = (s, sum) => {
-    if (s && Number.isFinite(s.cpm) && s.cpm > 0) return s.cpm;
-    const chars = s?.hanziCount || s?.units?.length || 0;
-    const mins = (sum?.durationMs || (s?.dur ? s.dur * 1000 : 0)) / 60000;
-    return chars > 0 && mins > 0 ? chars / mins : null;
-  };
+  const sessionCpm = (s,sum) => basis==='probe'?sum?.probeSpeed:sum?.speed;
 
   const extractSeries = () => {
     const pts = [];

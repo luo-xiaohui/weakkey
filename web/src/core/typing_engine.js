@@ -5,6 +5,8 @@ import {
   normalizeLayout,
 } from './constants.js';
 
+import {completedUnits} from './metrics_engine.js';
+import {capabilities} from './canonical_v3.js';
 let idSeq = 0;
 const sessionNonce = Math.floor(Math.random() * 0xffffffff).toString(36);
 
@@ -114,7 +116,7 @@ export class TypingEngine {
     );
   }
 
-  handlePrintableKey(ch) {
+  handlePrintableKey(ch,sh) {
     const outcome = {
       accepted: false,
       correct: false,
@@ -142,9 +144,9 @@ export class TypingEngine {
       !outcome.expected ||
       !ch ||
       ch.length !== 1 ||
-      ch.charCodeAt(0) < 32 ||
+      (ch.charCodeAt(0) < 32 && !(ch==='\n' && this.record.track==='code')) ||
       ch.charCodeAt(0) === 127 ||
-      (this.state === 'ready' && (this.hasStart || ch === ' '))
+      (this.state === 'ready' && (this.hasStart || (ch === ' ' && outcome.expected!==' ')))
     ) {
       return outcome;
     }
@@ -175,6 +177,7 @@ export class TypingEngine {
       t: outcome.expected,
       k: ch,
       ok: outcome.correct ? 1 : 0,
+      ...(sh && {sh}),
       ft: isFirstTry ? 1 : 0,
       bs: 0,
       dt: isFirstEvent ? null : recordedMs(elapsed),
@@ -287,6 +290,7 @@ export class TypingEngine {
 
   liveMetrics() {
     const metrics = {
+      elapsedMs:0,completedUnits:0,speed:0,speedUnit:capabilities(this.record?.track??'en').speedUnit,
       completedChars: this.pos,
       totalChars: this.record ? this.record.text.length : 0,
       streak: this.streak,
@@ -313,6 +317,10 @@ export class TypingEngine {
     if (this.state === 'running' && this.record.pace != null) {
       metrics.paceDeltaChars = this.pos - this.paceTargetPos();
     }
+    metrics.elapsedMs=this.hasStart?Math.max(0,(this.state==='done'?this.doneAt:this.nowFn())-this.t0):0;
+    if(this.record.mode==='test') metrics.elapsedMs=this.state==='done'?TEST_DURATION_MS:Math.min(TEST_DURATION_MS,metrics.elapsedMs);
+    metrics.completedUnits=completedUnits(this.record);
+    metrics.speed=metrics.speedUnit==='Wpm'?metrics.wpm:metrics.elapsedMs?metrics.completedUnits*60000/metrics.elapsedMs:0;
     return metrics;
   }
 

@@ -1,4 +1,4 @@
-import { normalizeCustomText } from '../core/session_gen.js';
+import { normalizeCustomText,prepareCodeText } from '../core/session_gen.js';
 import { t } from '../i18n/index.js';
 
 export class CustomTextDialog {
@@ -25,7 +25,7 @@ export class CustomTextDialog {
 
     const desc = document.createElement('p');
     desc.className = 'desc';
-    desc.textContent = t('custom.desc');
+    desc.textContent = t(settings.track==='code'?'custom.code_desc':'custom.desc');
     this.el.appendChild(desc);
 
     const textarea = document.createElement('textarea');
@@ -37,6 +37,7 @@ export class CustomTextDialog {
 
     const optsWrap = document.createElement('div');
     optsWrap.className = 'custom-opts';
+    optsWrap.hidden=settings.track==='code';
 
     const makeCheck = (key, labelKey, checked) => {
       const lbl = document.createElement('label');
@@ -88,7 +89,9 @@ export class CustomTextDialog {
 
     const updatePreview = () => {
       this.draftText = textarea.value;
-      const normalized = normalizeCustomText(this.draftText, {
+      const normalized = settings.track==='code'?
+        prepareCodeText(this.draftText.slice(0,10000),settings.trackPrefs?.code?.codeAutoSkipIndent).targetKeys:
+        normalizeCustomText(this.draftText, {
         keepCase: cCase.inp.checked,
         keepPunct: cPunct.inp.checked,
       });
@@ -104,7 +107,9 @@ export class CustomTextDialog {
     cPunct.inp.addEventListener('change', updatePreview);
 
     startBtn.addEventListener('click', () => {
-      const normalized = normalizeCustomText(this.draftText, {
+      const normalized = settings.track==='code'?
+        prepareCodeText(this.draftText.slice(0,10000),settings.trackPrefs?.code?.codeAutoSkipIndent).targetKeys:
+        normalizeCustomText(this.draftText, {
         keepCase: cCase.inp.checked,
         keepPunct: cPunct.inp.checked,
       });

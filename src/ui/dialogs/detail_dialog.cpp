@@ -266,7 +266,7 @@ void DetailDialog::setupUi() {
   detailsBrowser_->viewport()->installEventFilter(this);
   connect(focusToggleBtn_, &QPushButton::clicked, this, [this]() {
     evictionNotice_->hide();
-    auto& manualList = isLetter_ ? settings_.manualLetter : settings_.manualBigram;
+    auto& manualList = settings_.manualFor(v3Ctx_?v3Ctx_->scope:core::ScopeKey{settings_.layout,settings_.track,settings_.schemeId,{}},isLetter_?core::Mode::Letter:core::Mode::Bigram);
     const std::string keyStd = currentKey_.toStdString();
     auto it = std::find(manualList.begin(), manualList.end(), keyStd);
     if (it != manualList.end()) {
@@ -344,7 +344,7 @@ void DetailDialog::refreshTheme() {
 }
 
 void DetailDialog::refreshFocusButton() {
-  const auto& manualList = isLetter_ ? settings_.manualLetter : settings_.manualBigram;
+  const auto& manualList = settings_.manualFor(v3Ctx_?v3Ctx_->scope:core::ScopeKey{settings_.layout,settings_.track,settings_.schemeId,{}},isLetter_?core::Mode::Letter:core::Mode::Bigram);
   const std::string key = currentKey_.toStdString();
   const bool isManual = std::find(manualList.begin(), manualList.end(), key) != manualList.end();
   focusToggleBtn_->setText((isManual ? L("Pinned · Unpin (%1/%2)", "已设专练 · 取消 (%1/%2)")
@@ -424,7 +424,7 @@ void DetailDialog::loadKey() {
   const auto& pal = ThemeManager::instance().palette();
 
   const auto layoutId = settings_.layout;
-  const bool isZh = v3Ctx_ && v3Ctx_->track != v3::Track::En;
+  const bool isZh = v3Ctx_ && v3::capabilities(v3Ctx_->track).isChinese;
   const bool isV3Unit = isZh || (keyStd.find(':') != std::string::npos);
   const QString displayTitle = (v3Ctx_ && !v3Ctx_->displayLabel.isEmpty()) ? v3Ctx_->displayLabel : key;
   setWindowTitle(isV3Unit
@@ -534,7 +534,7 @@ void DetailDialog::loadKey() {
     }
     exLat = c.latencyDeltaMs;
     exErr = c.errorCostMs;
-    impactSec = std::max(0.0, c.excessLowMs) / 1000.0;
+    impactSec = c.savedSecPerK;
   }
 
   const QString latStr = meanLat ? QStringLiteral("%1 ms").arg(std::round(*meanLat), 0, 'f', 0)
@@ -601,7 +601,7 @@ void DetailDialog::loadKey() {
       if (c.errorCostMs >= 1.0) {
         parts << L("Error penalty +%1 ms", "错误折合 +%1 ms").arg(std::round(c.errorCostMs), 0, 'f', 0);
       }
-      parts << fmt::secondsPerThousand(std::max(0.0, c.excessLowMs) / 1000.0, isZh);
+      parts << fmt::secondsPerThousand(c.savedSecPerK, isZh);
       if (v3Ctx_->capsule) {
         parts << L("State: %1", "当前状态：%1").arg(fmt::capsuleState(*v3Ctx_->capsule));
       }
@@ -728,7 +728,7 @@ void DetailDialog::loadKey() {
     if (c.errorCostMs >= 1.0) {
       parts << L("Error penalty +%1 ms", "错误折合 +%1 ms").arg(std::round(c.errorCostMs), 0, 'f', 0);
     }
-    parts << fmt::secondsPerThousand(std::max(0.0, c.excessLowMs) / 1000.0, isZh);
+    parts << fmt::secondsPerThousand(c.savedSecPerK, isZh);
     if (v3Ctx_->capsule) {
       parts << L("State: %1", "当前状态：%1").arg(fmt::capsuleState(*v3Ctx_->capsule));
     }

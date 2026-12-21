@@ -240,10 +240,10 @@ void testV3() {
     }
     require(leaves==expected[layoutToString(layout)],layoutToString(layout).c_str());
   }
-  for (std::string scheme:{"none","quanpin","xiaohe","ziranma","microsoft","sogou","abc"}) {
+  for (std::string scheme:{"none","quanpin","xiaohe","ziranma","microsoft","sogou","abc","code_symbols","code_cpp","code_python","code_jsts","code_java"}) {
     GenerationV3 request;
     request.scope.schemeId=scheme;
-    request.scope.track=scheme=="none"?"en":scheme=="quanpin"?"zh-quanpin":"zh-shuangpin";
+    request.scope.track=scheme.starts_with("code_")?"code":scheme=="none"?"en":scheme=="quanpin"?"zh-quanpin":"zh-shuangpin";
     request.focus={";"};
     request.count=10;
     const auto g=generateV3(request);
@@ -257,6 +257,7 @@ void testV3() {
       const char ch=s.text[static_cast<std::size_t>(i)];
       s.events.push_back({i,ch,static_cast<char32_t>(ch),true,true,false,250.,130.+17*(i%10),250.*i});
     }
+    s.pos=static_cast<int>(s.text.size());
     EngineV3 cache(request.scope);
     require(cache.append(s),"append");
     auto model=cache.impact();
@@ -265,7 +266,7 @@ void testV3() {
     for (auto& [id,u]:model.units) {
       snapshot<<id;
       for (double value:{u.baseline,u.predicted,u.latencyDeltaMs,u.errorCostMs,u.excessLowMs,
-                         u.effectiveN,u.attempts,u.errors})
+                         u.effectiveN,u.attempts,u.errors,u.savedSecPerK,double(u.hasSamples)})
         snapshot<<std::setw(16)<<weakkey::v3::doubleToBits(value);
       snapshot<<u.tier;
     }
@@ -308,8 +309,135 @@ void testV3Performance() {
   require(hot[94]<=5 && tail[94]<=20,"v3 cache p95");
 }
 
+void waveA() {
+  using namespace weakkey::v3;
+  const auto domain=KeyDomain::forScope("code","code_cpp");
+  require(codeKeyId(10)==10 && codeKeyId(126)==126 && !codeKeyId(127),"ASCII ids");
+  require(domain.size()==96 && domain.indexOf('\n')==95,"96 printable and Enter");
+  for(int i=0;i<96;++i) require(domain.indexOf(domain.scalarAt(i))==i,"key domain inverse");
+  require(capabilities(Track::Code).usesShift && !capabilities(Track::Code).usesRuby &&
+          defaultSchemeForTrack(Track::Code)==SchemeId::CodeSymbols,"code capabilities");
+  require(classifyCodeError('{','[')=="shift_missed" && classifyCodeError('1','!')=="shift_extra" &&
+          classifyCodeError('(',']')=="bracket_mismatch","code errors");
+  auto layout=KeyboardLayoutId::QwertyUs;
+  require(sameHandShift('{',ShiftSide::R,layout) && !sameHandShift('{',ShiftSide::L,layout) &&
+          !sameHandShift('{',ShiftSide::Unknown,layout),"shift hand");
+  GeneratedSession g;
+  g.scope={layout,"code","code_symbols"};
+  g.prepared=prepareCodeText("  A::b();\n\t  x != 1",true);
+  g.text=g.prepared->targetKeys;
+  require(g.text=="A::b();\nx != 1" && g.prepared->skippedIndent.size()==5,"verbatim code");
+  g.parts.assign(g.text.size(),'t');
+  TypingController input;
+  input.startNewSession(g,{});
+  for(auto c:g.text) require(input.handlePrintableKey(static_cast<unsigned char>(c),c=='A'?ShiftSide::L:ShiftSide::Unknown).correct,"code input");
+  auto r=input.currentRecord();
+  auto summary=MetricsEngine::computeSummary(r);
+  require(summary.acc==1 && summary.codeErrors.at("same_hand_shift")==1,"shift does not penalize");
+  EngineV3 engine(g.scope);
+  require(engine.append(r),"code append");
+  auto impact=engine.impact();
+  for(auto k:{"sym::","cpair:::","cpair:!=","cpair:()","shift:L","shift:same_hand"})
+    require(impact.units.at(k).hasSamples,k);
+  require(!impact.units.contains("shift:R"),"unknown shift");
+  SessionRecord slow;
+  slow.track="code";slow.schemeId="code_symbols";
+  for(int j=0;j<100;++j) slow.text+="foo->bar;";
+  slow.pos=static_cast<int>(slow.text.size());
+  for(int j=0;j<slow.pos;++j) {
+    auto c=slow.text[static_cast<std::size_t>(j)];
+    slow.events.push_back({j,c,static_cast<char32_t>(c),true,true,false,160,c=='>'?800.:160.,double(j)*160});
+  }
+  const auto scored=computeImpactV3(std::span(&slow,1),g.scope);
+  const auto& pair=scored.units.at("cpair:->");
+  require(doubleToBits(pair.savedSecPerK)==0x404c29625609a8deULL && pair.savedSecPerK==pair.excessLowMs*100/900 &&
+          selectFocusV3(scored,Mode::Bigram)==std::vector<std::string>{"cpair:->"},"measured pair impact");
+  auto other=r;
+  other.source="sandbox";other.bankHash="other";
+  auto heat=heatmapV3(std::array{r,other},g.scope);
+  require(heat.at(';').n==3 && heat.at('1').n==2,"physical keys and partition");
+  AppSettings prefs;
+  prefs.track="code";prefs.schemeId="code_symbols";
+  prefs.manualFor(Mode::Letter)={"sym:{"};
+  prefs.len=82;prefs.rememberTrack();
+  prefs.track="en";prefs.restoreTrack();
+  require(prefs.len==40 && prefs.manualLetter.empty(),"independent English defaults");
+  prefs.track="code";prefs.restoreTrack();
+  require(prefs.len==82,"restored code prefs");
+  auto backup=BackupCodec::exportBackupJson({r,other},BackupPreferences::fromSettings(prefs));
+  const auto i=backup.find("\"code\"");
+  require(i!=backup.npos,"code in backup");
+  auto trackAt=backup.find("\"track\"",backup.find("\"sessions\""));
+  backup.replace(backup.find("\"code\"",trackAt),6,"\"future\"");
+  auto restored=BackupCodec::parseBackupJson(backup);
+  require(restored.ok() && restored.sessions.size()==1 && restored.unknownTracksSkipped==1,"skip unknown tracks");
+  AppSettings applied;
+  restored.preferences->applyTo(applied);
+  require(applied.trackPrefs==prefs.trackPrefs && applied.manualFocusByScope==prefs.manualFocusByScope,"backup scoped preferences");
+  r.events={{10,'!','1',false,true,false,0,{},0}};
+  require(generateDrillV3(r,summary).text=="x != 1","drill code line");
+  const std::vector<ZhWordEntry> words={{"中国","",{"zhong","guo"}},{"错","",{"bad!"}},{"北京","",{"bei","jing"}}};
+  g.prepared=prepareText(words,"quanpin");
+  require(g.prepared->skippedWords==1,"bad reading filtered");
+  g.scope={KeyboardLayoutId::Dvorak,"zh-quanpin","quanpin","demo"};
+  g.layout=g.scope.layout;g.mode=Mode::Test;g.bankId="local";
+  g.parts.assign(g.prepared->targetKeys.size(),'p');
+  TypingController::Clock::time_point now{};
+  TypingController timed([&]{return now;});
+  timed.startNewSession(g,{});
+  timed.handlePrintableKey('x');
+  for(auto c:g.prepared->targetKeys.substr(0,10)) {
+    now+=std::chrono::milliseconds(100);
+    timed.handlePrintableKey(static_cast<unsigned char>(c));
+  }
+  auto live=timed.liveMetrics();
+  require(live.elapsedMs==1000 && live.speed==120 && live.completedUnits==2 && live.speedUnit==SpeedUnit::CpmHanzi,"partial live");
+  now+=std::chrono::seconds(59);
+  require(timed.checkTestTimeout(),"60s timeout");
+  auto rec=timed.currentRecord();
+  auto sum=MetricsEngine::computeSummary(rec);
+  require(sum.speed==2 && sum.keysPerUnit==4.5 && sum.probeSpeed==2,"partial timed summary");
+  auto drill=generateDrillV3(rec,sum);
+  require(drill.scope==g.scope && drill.text=="zhongguo" && drill.prepared->displayText=="中国","drill metadata");
+  require(extractZhErrorWords(std::span(&rec,1),"syl:zhong")==std::vector<std::string>{"中国"} &&
+          extractZhErrorWords(std::span(&rec,1),"syl:guo").empty(),"first error only");
+  GenerationV3 req;
+  req.scope={layout,"zh-quanpin","quanpin"};
+  WordBankRecord empty;
+  empty.lang="zh";
+  BankDataV3 data{empty,{},""};
+  auto fallback=generateV3(req,&data);
+  require(!fallback.warning.empty() && !fallback.text.empty(),"empty fallback");
+  require(!EngineV3(req.scope).impact().units.at("dim:1").hasSamples,"unsampled");
+  auto normal=generateV3(req);
+  require(normal.prepared->units.size()>=38 && normal.prepared->units.size()<=42,"Hanzi budget");
+  std::istringstream in(normal.prepared->displayText);
+  std::map<std::string,int> counts;
+  std::string last;
+  for(std::string w;in>>w;) {require(w!=last && ++counts[w]<=2,"word cap");last=w;}
+  req.mode=Mode::Test;req.focus={"x"};
+  auto test=generateV3(req);
+  req.seed=5; req.focus={"a"};
+  require(test.focus.empty() && test.text==generateV3(req).text && test.parts.find_first_not_of('p')==test.parts.npos,"independent test");
+  for(std::string key:{"dim:1","syl:zhong","final:;:ing","in_syllable:l;","cross_syllable:uy","sym:{","cpair:->","cpair:~!"}) {
+    const bool code=key.starts_with("sym:") || key.starts_with("cpair:");
+    const bool sp=key.starts_with("final:") || key.starts_with("in_syllable:") || key.starts_with("cross_syllable:");
+    req.scope={layout,code?"code":sp?"zh-shuangpin":"zh-quanpin",code?"code_symbols":sp?"microsoft":"quanpin"};
+    req.mode=key.starts_with("dim:")||key.starts_with("final:")||key.starts_with("sym:")?Mode::Letter:Mode::Bigram;
+    ImpactV3 model; model.scope=req.scope;model.units[key].tier="train";
+    req.impact=&model;req.focus.clear();req.count=100;
+    auto gen=generateV3(req);
+    require(gen.focus==std::vector{key} && !gen.limitedCoverage && std::count(gen.highlightMask.begin(),gen.highlightMask.end(),true)>0,key.c_str());
+    input.startNewSession(gen,{});
+    for(auto c:gen.text) input.handlePrintableKey(static_cast<unsigned char>(c));
+    TrainingEngineV3 training(req.scope);
+    require(training.append(input.currentRecord()) && training.capsules().contains(key),"channel feedback");
+  }
+}
+
 int main() {
   try {
+    waveA();
     testV3();
     testV3Performance();
     controls();

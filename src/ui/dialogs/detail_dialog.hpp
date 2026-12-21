@@ -36,6 +36,7 @@ class DetailDialog : public QDialog {
                QWidget* parent = nullptr);
 
   struct V3Context {
+    core::ScopeKey scope{};
     v3::Track track = v3::Track::En;
     v3::SchemeId scheme = v3::SchemeId::None;
     QString displayLabel;

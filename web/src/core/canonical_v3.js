@@ -1,10 +1,10 @@
 // AUTO-GENERATED from spec/canonical-v3.json via scripts/generate-canonical.mjs — DO NOT EDIT DIRECTLY
 
 export const CANONICAL_VERSION = "3.0.0";
-export const CANONICAL_SPEC_HASH = "ddb7af510ed597e0";
+export const CANONICAL_SPEC_HASH = "aa87529db0109620";
 
-export const TRACKS = Object.freeze(["en","zh-quanpin","zh-shuangpin"]);
-export const SCHEME_IDS = Object.freeze(["none","quanpin","xiaohe","ziranma","microsoft","sogou","abc"]);
+export const TRACKS = Object.freeze(["en","zh-quanpin","zh-shuangpin","code"]);
+export const SCHEME_IDS = Object.freeze(["none","quanpin","xiaohe","ziranma","microsoft","sogou","abc","code_symbols","code_cpp","code_python","code_jsts","code_java"]);
 export const SHUANGPIN_SCHEME_IDS = Object.freeze(["xiaohe","ziranma","microsoft","sogou","abc"]);
 export const SOURCES = Object.freeze(["builtin","installed","sandbox","temporary","legacy"]);
 export const FOCUS_STATES = Object.freeze(["active","pending_verify","done","review_due","relapsed"]);
@@ -13,24 +13,27 @@ export const LEXICON_KINDS = Object.freeze(["list","corpus"]);
 export const RUBY_LAYOUTS = Object.freeze(["pinyin_top","hanzi_top"]);
 export const HINT_MODES = Object.freeze(["always","smart_fade","error_only"]);
 export const STATS_TABS = Object.freeze(["overview","trend","weakness","errors","records"]);
-export const WEAKNESS_SUB_TABS = Object.freeze(["letters","bigrams","keys","initials_finals","syllables","key_slots","sp_pairs","cross_char"]);
+export const WEAKNESS_SUB_TABS = Object.freeze(["letters","bigrams","keys","initials_finals","syllables","key_slots","sp_pairs","cross_char","symbols","operators","shift"]);
 
 export const VALID_TRACK_SCHEMES = Object.freeze({
   "en": Object.freeze(["none"]),
   "zh-quanpin": Object.freeze(["quanpin"]),
   "zh-shuangpin": Object.freeze(["xiaohe","ziranma","microsoft","sogou","abc"]),
+  "code": Object.freeze(["code_symbols","code_cpp","code_python","code_jsts","code_java"]),
 });
 
 export const DEFAULT_SCHEME_BY_TRACK = Object.freeze({
   "en": "none",
   "zh-quanpin": "quanpin",
   "zh-shuangpin": "xiaohe",
+  "code": "code_symbols",
 });
 
 export const WEAKNESS_SUB_TABS_BY_TRACK = Object.freeze({
   "en": Object.freeze(["letters","bigrams"]),
   "zh-quanpin": Object.freeze(["keys","initials_finals","syllables"]),
   "zh-shuangpin": Object.freeze(["key_slots","sp_pairs","cross_char"]),
+  "code": Object.freeze(["symbols","operators","shift"]),
 });
 
 const _TRACK_SET = new Set(TRACKS);
@@ -121,9 +124,12 @@ export function parseWeaknessSubTab(value) {
   return isWeaknessSubTab(value) ? value : null;
 }
 
+const trackCaps = {"en":{"usesRuby":false,"usesShift":false,"isChinese":false,"isCode":false,"supportsWordBank":true,"speedUnit":"Wpm","lengthUnit":"Words","keyDomain":"En26"},"zh-quanpin":{"usesRuby":true,"usesShift":false,"isChinese":true,"isCode":false,"supportsWordBank":true,"speedUnit":"CpmHanzi","lengthUnit":"Hanzi","keyDomain":"En26"},"zh-shuangpin":{"usesRuby":true,"usesShift":false,"isChinese":true,"isCode":false,"supportsWordBank":true,"speedUnit":"CpmHanzi","lengthUnit":"Hanzi","keyDomain":"Sp27"},"code":{"usesRuby":false,"usesShift":true,"isChinese":false,"isCode":true,"supportsWordBank":false,"speedUnit":"CpmChars","lengthUnit":"Chars","keyDomain":"CodeAscii95"}};
+for (const c of Object.values(trackCaps)) Object.freeze(c);
+export function capabilities(track) { return isTrack(track) ? trackCaps[track] : {}; }
 export function isValidTrackScheme(track, schemeId) {
   const allowed = VALID_TRACK_SCHEMES[track];
-  return Boolean(allowed) && allowed.includes(schemeId);
+  return Array.isArray(allowed) && allowed.includes(schemeId);
 }
 
 export function defaultSchemeForTrack(track) {
@@ -136,5 +142,5 @@ export function weaknessSubTabsForTrack(track) {
 
 export function isValidWeaknessSubTab(track, subTab) {
   const allowed = WEAKNESS_SUB_TABS_BY_TRACK[track];
-  return Boolean(allowed) && allowed.includes(subTab);
+  return Array.isArray(allowed) && allowed.includes(subTab);
 }

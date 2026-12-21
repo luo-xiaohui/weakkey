@@ -152,6 +152,28 @@ function generateCpp(spec, hash) {
     lines.push('');
   }
 
+  lines.push(`enum class SpeedUnit { Wpm, CpmHanzi, CpmChars };
+enum class LengthUnit { Words, Hanzi, Chars };
+enum class KeyDomainId { En26, Sp27, CodeAscii95 };
+struct TrackCapabilities {
+  bool usesRuby, usesShift, isChinese, isCode, supportsWordBank;
+  SpeedUnit speedUnit;
+  LengthUnit lengthUnit;
+  KeyDomainId keyDomain;
+};
+constexpr TrackCapabilities capabilities(Track track) noexcept {
+  switch (track) {`);
+  for (const t of spec.enums.track) {
+    const c = spec.capabilities[t];
+    lines.push(`    case Track::${toPascal(t)}: return {${c.usesRuby}, ${c.usesShift}, ${c.isChinese}, ${c.isCode}, ${c.supportsWordBank}, SpeedUnit::${c.speedUnit}, LengthUnit::${c.lengthUnit}, KeyDomainId::${c.keyDomain}};`);
+  }
+  lines.push(`  }
+  return {};
+}
+constexpr TrackCapabilities capabilities(std::string_view raw) noexcept {
+  auto t = parseTrack(raw);
+  return t ? capabilities(*t) : TrackCapabilities{};
+}`);
   lines.push('constexpr bool isShuangpinScheme(SchemeId scheme) noexcept {');
   const spSchemes = spec.validTrackSchemes['zh-shuangpin'];
   lines.push(`  return ${spSchemes.map((s) => `scheme == SchemeId::${toPascal(s)}`).join(' || ')};`);
@@ -299,9 +321,12 @@ function generateJs(spec, hash) {
     lines.push('');
   }
 
+  lines.push('const trackCaps = '+JSON.stringify(spec.capabilities)+';');
+  lines.push('for (const c of Object.values(trackCaps)) Object.freeze(c);');
+  lines.push('export function capabilities(track) { return isTrack(track) ? trackCaps[track] : {}; }');
   lines.push('export function isValidTrackScheme(track, schemeId) {');
   lines.push('  const allowed = VALID_TRACK_SCHEMES[track];');
-  lines.push('  return Boolean(allowed) && allowed.includes(schemeId);');
+  lines.push('  return Array.isArray(allowed) && allowed.includes(schemeId);');
   lines.push('}');
   lines.push('');
 
@@ -317,7 +342,7 @@ function generateJs(spec, hash) {
 
   lines.push('export function isValidWeaknessSubTab(track, subTab) {');
   lines.push('  const allowed = WEAKNESS_SUB_TABS_BY_TRACK[track];');
-  lines.push('  return Boolean(allowed) && allowed.includes(subTab);');
+  lines.push('  return Array.isArray(allowed) && allowed.includes(subTab);');
   lines.push('}');
   lines.push('');
 

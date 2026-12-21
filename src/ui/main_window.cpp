@@ -4,6 +4,7 @@
 #include "core/custom_text_generator.hpp"
 #include "core/metrics_engine.hpp"
 #include "storage/backup_codec.hpp"
+#include "storage/track_settings.hpp"
 #include "storage/import_service.hpp"
 #include "ui/control_metrics.hpp"
 #include "ui/demo_data.hpp"
@@ -288,7 +289,10 @@ void MainWindow::setStorageWarning(std::function<QString()> message) {
 
 void MainWindow::saveSettingsOrWarn() {
   try {
+    settings_.rememberTrack();
     if (auto* repo = activeRepo()) repo->saveSettings(settings_);
+    if(!demoMode_) QSettings().setValue(QStringLiteral("v3/trackSettings"),
+      QString::fromStdString(storage::json::stringify(storage::trackSettingsJson(settings_))));
   } catch (const std::exception& ex) {
     const QString err = QString::fromUtf8(ex.what());
     setStorageWarning([err] { return L("Couldn't save settings: %1", "保存设置失败：%1").arg(err); });
@@ -849,7 +853,7 @@ void MainWindow::setupActionsAndMenus() {
 
 void MainWindow::retranslateUi() {
   const v3::Track curTrack = v3::parseTrack(settings_.track).value_or(v3::Track::En);
-  const bool zhTrack = curTrack != v3::Track::En;
+  const bool zhTrack = v3::capabilities(curTrack).isChinese;
   const auto modeText = [curTrack](core::Mode m) {
     return m == core::Mode::Custom ? T("mode.custom") + QStringLiteral("…") : fmt::modeForTrack(m, curTrack);
   };
@@ -1072,7 +1076,7 @@ void MainWindow::updateCompactToolbar() {
   }
   if (lenSpin_) {
     const v3::Track curTrack = v3::parseTrack(settings_.track).value_or(v3::Track::En);
-    const bool zhTrack = curTrack != v3::Track::En;
+    const bool zhTrack = v3::capabilities(curTrack).isChinese;
     const bool compactLen = practice && w <= 940;
     const QString wantSuffix = compactLen
                                    ? (zhTrack ? (I18n::instance().isChinese() ? QStringLiteral("字") : QStringLiteral("c"))
@@ -1183,6 +1187,13 @@ void MainWindow::loadFromRepository() {
   }
   try {
     settings_ = repo_->loadSettings();
+    if(settings_.trackPrefs.empty() && settings_.manualFocusByScope.empty()) {
+      auto raw=QSettings().value(QStringLiteral("v3/trackSettings")).toString();
+      if(!raw.isEmpty()) {
+        try {storage::readTrackSettings(settings_,storage::json::parse(raw.toStdString()));}
+        catch(const std::runtime_error&) { /* Keep SQLite defaults. */ }
+      }
+    }
     if (settings_.mode == core::Mode::Custom) settings_.mode = core::Mode::Letter;  // custom text is never persisted
     sessions_ = repo_->loadAllSessions();
     sortByStart(sessions_);
@@ -1244,8 +1255,8 @@ void MainWindow::syncToolbarControls() {
   for (QAction* a : modeActs_) a->setChecked(a->data().toInt() == static_cast<int>(settings_.mode));
   if (customEditAct_) customEditAct_->setEnabled(settings_.mode == core::Mode::Custom);
   if (backToAutoAct_) {
-    backToAutoAct_->setEnabled((settings_.mode == core::Mode::Letter && !settings_.manualLetter.empty()) ||
-                               (settings_.mode == core::Mode::Bigram && !settings_.manualBigram.empty()));
+    backToAutoAct_->setEnabled((settings_.mode == core::Mode::Letter && !scopedManual(true).empty()) ||
+                               (settings_.mode == core::Mode::Bigram && !scopedManual(false).empty()));
   }
 }
 
@@ -1263,7 +1274,7 @@ void MainWindow::selectMode(core::Mode mode) {
 }
 
 void MainWindow::openCustomTextDialog(bool fromModePicker) {
-  CustomTextDialog dlg(customRequest_, this);
+  CustomTextDialog dlg(customRequest_, this,settings_.track=="code",settings_.trackPrefs["code"].codeAutoSkipIndent);
   if (dlg.exec() == QDialog::Accepted) {
     customRequest_ = dlg.request();
     practiceView_->setCustomTextRequest(customRequest_);
@@ -1433,7 +1444,7 @@ bool MainWindow::importBackupFile(const QString& filePath, QString* messageOut) 
     preferences->applyTo(settings_);
     settings_.backupTsMs = keepTs;
     if (!settings_.activeBankId.empty()) {
-      const std::string wantLang = (settings_.track == "en") ? "en" : "zh";
+      const std::string wantLang = v3::capabilities(settings_.track).isChinese?"zh":settings_.track;
       bool compatible = false;
       for (const auto& b : wordBanks_) {
         if (b.id == settings_.activeBankId && b.lang == wantLang) {
@@ -1487,8 +1498,17 @@ void MainWindow::openDetailDialogFor(bool isLetter, const QString& key, const QS
 }
 
 void MainWindow::openV3DetailDialogFor(const QString& unitKey, const DetailDialog::V3Context& ctx) {
-  auto toggleFromDetail = [this](bool letter, const QString& item) {
-    onToggleManualFocus(letter, item, false);
+  const bool single=core::validFocus(ctx.scope.track,core::Mode::Letter,unitKey.toStdString());
+  auto toggleFromDetail = [this,scope=ctx.scope](bool letter, const QString& item) {
+    const auto mode=letter?core::Mode::Letter:core::Mode::Bigram;
+    const auto key=item.toStdString();
+    if(!core::validFocus(scope.track,mode,key)) return;
+    auto& list=settings_.manualFor(scope,mode);
+    if(!std::erase(list,key)) {
+      if(list.size()>=4) list.erase(list.begin());
+      list.push_back(key);
+    }
+    applyManualFocus();
   };
   auto resetFade = [this](const QString& slotKey) {
     practiceView_->resetShuangpinFadeSlot(slotKey);
@@ -1502,7 +1522,7 @@ void MainWindow::openV3DetailDialogFor(const QString& unitKey, const DetailDialo
     if (filtered.size() != sessions_.size()) {
       const auto filtAgg = core::MetricsEngine::aggregate(filtered);
       const auto filtImp = core::MetricsEngine::computeImpact(filtered);
-      DetailDialog dlg(true, unitKey, {}, filtered, filtAgg, filtImp, settings_, {}, this);
+      DetailDialog dlg(single, unitKey, {}, filtered, filtAgg, filtImp, settings_, {}, this);
       dlg.setV3Context(ctx);
       connect(&dlg, &DetailDialog::toggleManualFocusRequested, this, toggleFromDetail);
       connect(&dlg, &DetailDialog::resetShuangpinFadeRequested, this, resetFade);
@@ -1510,7 +1530,7 @@ void MainWindow::openV3DetailDialogFor(const QString& unitKey, const DetailDialo
       return;
     }
   }
-  DetailDialog dlg(true, unitKey, {}, sessions_, agg_, impact_, settings_, {}, this);
+  DetailDialog dlg(single, unitKey, {}, sessions_, agg_, impact_, settings_, {}, this);
   dlg.setV3Context(ctx);
   connect(&dlg, &DetailDialog::toggleManualFocusRequested, this, toggleFromDetail);
   connect(&dlg, &DetailDialog::resetShuangpinFadeRequested, this, resetFade);
@@ -1550,7 +1570,8 @@ void MainWindow::updateDeckCapsuleLabel() {
     }
   }
   if (!isCustom) {
-    if (track == v3::Track::ZhShuangpin && v3::isShuangpinScheme(scheme)) {
+    if (track==v3::Track::Code) deckName=schemeLabel(scheme);
+    else if (track == v3::Track::ZhShuangpin && v3::isShuangpinScheme(scheme)) {
       const QString sKey = QStringLiteral("scheme.%1").arg(QString::fromLatin1(v3::toString(scheme).data(), static_cast<qsizetype>(v3::toString(scheme).size())));
       deckName = T(sKey.toUtf8().constData());
     } else {
@@ -1618,7 +1639,7 @@ void MainWindow::openDeckPicker() {
   const v3::Track track = v3::parseTrack(settings_.track).value_or(v3::Track::En);
   const v3::SchemeId scheme = v3::parseSchemeId(settings_.schemeId).value_or(v3::defaultSchemeForTrack(track));
   const QString activeId = settings_.activeBankId.empty()
-                               ? (track != v3::Track::En ? QStringLiteral("builtin:zh") : QStringLiteral("builtin:en"))
+                               ? (v3::capabilities(track).isChinese ? QStringLiteral("builtin:zh") : QStringLiteral("builtin:en"))
                                : QString::fromStdString(settings_.activeBankId);
   pop->setState(track, scheme, settings_.layout, activeId, items);
 
@@ -1634,13 +1655,17 @@ void MainWindow::openDeckPicker() {
 
 void MainWindow::selectTrack(v3::Track track) {
   if (blockDuringTimedTest()) return;
+  settings_.rememberTrack();
   settings_.track = std::string(v3::toString(track));
+  settings_.restoreTrack();
+  letterUndo_={}; bigramUndo_={};
+  if(!v3::capabilities(track).supportsWordBank) settings_.activeBankId.clear();
   const v3::SchemeId curScheme = v3::parseSchemeId(settings_.schemeId).value_or(v3::SchemeId::None);
   if (!v3::isValidTrackScheme(track, curScheme)) {
     settings_.schemeId = std::string(v3::toString(v3::defaultSchemeForTrack(track)));
   }
   if (!settings_.activeBankId.empty()) {
-    const std::string wantLang = (track != v3::Track::En) ? "zh" : "en";
+    const std::string wantLang = v3::capabilities(track).isChinese ? "zh" : "en";
     bool compatible = false;
     for (const auto& b : wordBanks_) {
       if (b.id == settings_.activeBankId && b.lang == wantLang) {
@@ -1660,10 +1685,15 @@ void MainWindow::selectTrack(v3::Track track) {
 
 void MainWindow::selectScheme(v3::SchemeId scheme) {
   if (blockDuringTimedTest()) return;
+  settings_.rememberTrack();
+  const auto previous=settings_.track;
+  letterUndo_={}; bigramUndo_={};
   settings_.schemeId = std::string(v3::toString(scheme));
+  if(v3::isValidTrackScheme(v3::Track::Code,scheme)) {settings_.track="code";settings_.activeBankId.clear();}
   if (v3::isShuangpinScheme(scheme) && v3::parseTrack(settings_.track).value_or(v3::Track::En) != v3::Track::ZhShuangpin) {
     settings_.track = std::string(v3::toString(v3::Track::ZhShuangpin));
   }
+  if(previous!=settings_.track) settings_.restoreTrack();
   saveSettingsOrWarn();
   retranslateUi();
   syncToolbarControls();
@@ -1674,6 +1704,9 @@ void MainWindow::selectScheme(v3::SchemeId scheme) {
 
 void MainWindow::selectDeck(const QString& bankId) {
   if (blockDuringTimedTest()) return;
+  settings_.rememberTrack();
+  const auto previous=settings_.track;
+  letterUndo_={}; bigramUndo_={};
   const v3::Track curTrack = v3::parseTrack(settings_.track).value_or(v3::Track::En);
   if (bankId.isEmpty() || bankId == QStringLiteral("builtin:en")) {
     settings_.activeBankId.clear();
@@ -1683,7 +1716,7 @@ void MainWindow::selectDeck(const QString& bankId) {
     }
   } else if (bankId == QStringLiteral("builtin:zh")) {
     settings_.activeBankId.clear();
-    if (curTrack == v3::Track::En) {
+    if (!v3::capabilities(curTrack).isChinese) {
       settings_.track = std::string(v3::toString(v3::Track::ZhQuanpin));
       settings_.schemeId = std::string(v3::toString(v3::SchemeId::Quanpin));
     }
@@ -1691,7 +1724,7 @@ void MainWindow::selectDeck(const QString& bankId) {
     settings_.activeBankId = bankId.toStdString();
     for (const auto& b : wordBanks_) {
       if (b.id == settings_.activeBankId) {
-        if (b.lang == "zh" && curTrack == v3::Track::En) {
+        if (b.lang == "zh" && !v3::capabilities(curTrack).isChinese) {
           settings_.track = std::string(v3::toString(v3::Track::ZhQuanpin));
           settings_.schemeId = std::string(v3::toString(v3::SchemeId::Quanpin));
         } else if (b.lang == "en" && curTrack != v3::Track::En) {
@@ -1702,6 +1735,7 @@ void MainWindow::selectDeck(const QString& bankId) {
       }
     }
   }
+  if(previous!=settings_.track) settings_.restoreTrack();
   saveSettingsOrWarn();
   retranslateUi();
   syncToolbarControls();
@@ -1715,7 +1749,7 @@ void MainWindow::openLexiconManager() {
   auto resolvedActiveId = [this]() -> QString {
     const v3::Track tr = v3::parseTrack(settings_.track).value_or(v3::Track::En);
     return settings_.activeBankId.empty()
-               ? (tr != v3::Track::En ? QStringLiteral("builtin:zh") : QStringLiteral("builtin:en"))
+               ? (v3::capabilities(tr).isChinese ? QStringLiteral("builtin:zh") : QStringLiteral("builtin:en"))
                : QString::fromStdString(settings_.activeBankId);
   };
   dlg.setWordBanks(wordBanks_, resolvedActiveId());
@@ -2135,7 +2169,7 @@ void MainWindow::openDisplayMenu() {
 
   // 6b. Chinese Ruby layout & Pinyin hints (dimmed on English track)
   {
-    const bool isZh = v3::parseTrack(settings_.track).value_or(v3::Track::En) != v3::Track::En;
+    const bool isZh = v3::capabilities(settings_.track).isChinese;
     const int curRuby = (settings_.rubyLayout == "hanzi_top") ? 1 : 0;
     auto* rubyRow = makeRow(
         [] { return L("Ruby layout", "Ruby 排布"); },
@@ -2447,8 +2481,13 @@ void MainWindow::onDeleteSession(const QString& sessionId) {
   practiceView_->notifySessionDeleted(sessionId);
 }
 
+std::vector<std::string>& MainWindow::scopedManual(bool isLetter) {
+  std::string partition;
+  for(auto& b:wordBanks_) if(b.id==settings_.activeBankId && b.sandbox) partition=b.hash;
+  return settings_.manualFor(isLetter?core::Mode::Letter:core::Mode::Bigram,partition);
+}
 void MainWindow::onToggleManualFocus(bool isLetter, const QString& key, bool allowUndo) {
-  auto& list = isLetter ? settings_.manualLetter : settings_.manualBigram;
+  auto& list = scopedManual(isLetter);
   auto& undo = isLetter ? letterUndo_ : bigramUndo_;
   undo = allowUndo ? FocusUndo{key, list} : FocusUndo{};
   const std::string keyStd = key.toStdString();
@@ -2470,15 +2509,15 @@ void MainWindow::undoManualFocus(const QString& key) {
   const bool isLetter = key == letterUndo_.key;
   auto& undo = isLetter ? letterUndo_ : bigramUndo_;
   if (undo.key != key) return;
-  auto& list = isLetter ? settings_.manualLetter : settings_.manualBigram;
+  auto& list = scopedManual(isLetter);
   list = std::move(undo.before);
   undo = {};
   applyManualFocus();
 }
 
 void MainWindow::clearManualFocus(core::Mode mode) {
-  if (mode == core::Mode::Letter) settings_.manualLetter.clear();
-  else if (mode == core::Mode::Bigram) settings_.manualBigram.clear();
+  if (mode == core::Mode::Letter) scopedManual(true).clear();
+  else if (mode == core::Mode::Bigram) scopedManual(false).clear();
   else return;
   applyManualFocus();
 }

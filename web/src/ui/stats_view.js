@@ -1,3 +1,5 @@
+import {compareImpact} from '../core/metrics_engine.js';
+import {capabilities} from '../core/canonical_v3.js';
 import { STATS_RANGES, isAdaptiveSession, isAccOk, MAX_MANUAL_FOCUS } from '../core/constants.js';
 import {
 defaultSchemeForTrack,
@@ -46,6 +48,9 @@ if (id.startsWith('cross_syllable:')) return id.slice(15);
 return id;
 }
 function matchSubTabUnit(subTab, id) {
+if(subTab==='symbols') return id.startsWith('sym:');
+if(subTab==='operators') return id.startsWith('cpair:');
+if(subTab==='shift') return id.startsWith('shift:');
 if (subTab === 'keys') return id.length === 1;
 if (subTab === 'initials_finals') return id.startsWith('dim:');
 if (subTab === 'syllables') return id.startsWith('syl:');
@@ -137,9 +142,9 @@ const probes = sessions.filter(s => isAdaptiveSession(s) && !s.drill)
 .filter(m => m?.probeChars >= 20 && Number.isFinite(m.probeWpm) && Number.isFinite(m.probeAcc));
 if (probes.length < 4) return null;
 const k = Math.min(5, Math.floor(probes.length / 2));
-const mean = (items, key) => items.reduce((sum, m) => sum + m[key], 0) / k;
+const mean = (items, key) => items.reduce((sum, m) => sum + (key==='probeSpeed' ? m.probeSpeed??m.probeWpm : m[key]), 0) / k;
 const delta = key => mean(probes.slice(-k), key) - mean(probes.slice(0, k), key);
-return { k, wpmDelta: delta('probeWpm'), accDelta: delta('probeAcc') * 100 };
+return { k, wpmDelta: delta('probeSpeed'), accDelta: delta('probeAcc') * 100 };
 }
 export function tableRows(isLetter, agg, imp, minN, trends, layout) {
 const raw = isLetter ? agg.letters : agg.bigrams;
@@ -324,7 +329,7 @@ if (d && d.id && !deckMap.has(d.id)) {
 deckMap.set(d.id, { id: d.id, name: d.name || d.id, sandbox: Boolean(d.sandbox) });
 }
 }
-const presentTracks = ['en', 'zh-quanpin', 'zh-shuangpin'].filter((tr) => trackSet.has(tr));
+const presentTracks = ['en', 'zh-quanpin', 'zh-shuangpin','code'].filter((tr) => trackSet.has(tr));
 const presentLayouts = [...layoutSet];
 if (this.scopeTrack !== 'all' && !trackSet.has(this.scopeTrack)) this.scopeTrack = 'all';
 if (this.scopeLayout !== 'all' && !layoutSet.has(this.scopeLayout)) this.scopeLayout = 'all';
@@ -634,13 +639,13 @@ wpmSum += sum.wpm;
 wpmCount++;
 if (sum.wpm > bestWpm) bestWpm = sum.wpm;
 }
-if ((s.track || 'en') !== 'en' && Array.isArray(s.units) && s.units.length > 0 && sum.durationMs > 0) {
-const cpm = s.units.length / (sum.durationMs / 60000);
+if (sum.speedUnit!=='Wpm' && sum.durationMs > 0) {
+const cpm = sum.speed;
 cpmSum += cpm;
 cpmCount++;
 if (cpm > bestCpm) bestCpm = cpm;
-zhCharsTotal += s.units.length;
-zhKeysTotal += sum.chars || (s.text ? s.text.length : 0);
+zhCharsTotal += sum.completedUnits;
+zhKeysTotal += sum.keysPerUnit*sum.completedUnits;
 }
 if (Number.isFinite(sum.durationMs)) totalDurMs += sum.durationMs;
 if (Number.isFinite(sum.hesitations)) totalHes += sum.hesitations;
@@ -740,7 +745,7 @@ crossBox.appendChild(trRow);
 container.appendChild(crossBox);
 return;
 }
-const isZh = effectiveTrack !== 'en';
+const isZh = capabilities(effectiveTrack).isChinese||capabilities(effectiveTrack).isCode;
 const kpiBox = document.createElement('div');
 kpiBox.className = 'box';
 const kpiRow = document.createElement('div');
@@ -811,7 +816,7 @@ container.appendChild(progBox);
 }
 const settings = this.getSettings();
 const isCrossTrack = effectiveTrack === 'multi' && filteredTracks.length >= 2;
-const isZhTrack = effectiveTrack !== 'en' && !isCrossTrack;
+const isZhTrack = (capabilities(effectiveTrack).isChinese || capabilities(effectiveTrack).isCode) && !isCrossTrack;
 const isScopedSubset =
 this.scopeDeck !== 'standard' ||
 this.scopeLayout !== 'all';
@@ -1045,9 +1050,9 @@ const wh = document.createElement('h4');
 wh.textContent = t('stats.tab.weakness');
 weakBox.appendChild(wh);
 const topUnits = Object.entries(v3Impact.units || {})
-.filter(([id, u]) => u && u.attempts > 0 && /^(syl:|dim:|final:|in_syllable:|cross_syllable:)/.test(id))
-.map(([id, u]) => ({ id, u, score: Math.max(0, (u.latencyDeltaMs || 0) + (u.errorCostMs || 0)) }))
-.sort((a, b) => b.score - a.score || b.u.attempts - a.u.attempts)
+.filter(([id, u]) => u && u.hasSamples && /^(sym:|cpair:|syl:|dim:|final:|in_syllable:|cross_syllable:)/.test(id))
+.map(([id, u]) => ({ id, u, score: u.savedSecPerK }))
+.sort((a, b) => compareImpact(a.u,a.id,b.u,b.id))
 .slice(0, 6);
 if (!topUnits.length) {
 const empty = document.createElement('div');
@@ -1218,15 +1223,15 @@ stBox.appendChild(wrap);
 container.appendChild(stBox);
 }
 const rows = Object.entries(v3Impact.units || {})
-.filter(([id, u]) => u && u.attempts > 0 && matchSubTabUnit(this.weaknessSubTab, id))
+.filter(([id, u]) => u && u.hasSamples && matchSubTabUnit(this.weaknessSubTab, id))
 .map(([id, u]) => ({
 id,
 label: formatV3UnitLabel(id),
 u,
 st: v3States[id] || null,
-impactScore: Math.max(0, (u.latencyDeltaMs || 0) + (u.errorCostMs || 0)),
+impactScore: u.savedSecPerK,
 }))
-.sort((a, b) => b.impactScore - a.impactScore || b.u.attempts - a.u.attempts);
+.sort((a, b) => compareImpact(a.u,a.id,b.u,b.id));
 const tblBox = document.createElement('div');
 tblBox.className = 'box';
 if (!rows.length) {
@@ -1298,7 +1303,7 @@ const er = r.u.attempts > 0 ? (r.u.errors / r.u.attempts) * 100 : 0;
 tdErr.textContent = `${er.toFixed(1)}%`;
 const tdImp = document.createElement('td');
 tdImp.className = 'tnum';
-tdImp.textContent = `${(r.impactScore / 10).toFixed(1)}`;
+tdImp.textContent = `${r.impactScore.toFixed(1)}`;
 tr.append(tdName, tdSt, tdN, tdLat, tdEx, tdErr, tdImp);
 tbody.appendChild(tr);
 }
@@ -1555,8 +1560,8 @@ container.appendChild(tblBox);
 _renderErrors(container, agg, detailSnapshot, sessions = [], effectiveTrack = 'en') {
 const kinds = agg.errorKinds || {};
 const totalErrs = Object.values(kinds).reduce((a, b) => a + b, 0);
-const zhSessions = (sessions || []).filter((s) => (s.track || 'en') !== 'en');
-if (zhSessions.length > 0 && effectiveTrack !== 'en') {
+const zhSessions = (sessions || []).filter((s) => capabilities(s.track).isChinese);
+if (zhSessions.length > 0 && capabilities(effectiveTrack).isChinese) {
 const phonCounts = {
 flat_retroflex: 0,
 front_back_nasal: 0,
@@ -1911,7 +1916,7 @@ col.style.width = w;
 colgroup.appendChild(col);
 }
 tbl.appendChild(colgroup);
-const allZh = list.length > 0 && list.every((s) => (s.track || 'en') !== 'en');
+const allZh = list.length > 0 && list.every((s) => capabilities(s.track||'en').speedUnit!=='Wpm');
 const thead = document.createElement('thead');
 const htr = document.createElement('tr');
 for (const label of [
@@ -2062,15 +2067,11 @@ const tr = document.createElement('tr');
 tr.className = `rec-vrow${s.id === this.selectedRecordId ? ' sel' : ''}`;
 tr.dataset.id = s.id;
 const trTrack = s.track || 'en';
-const isZhRow = trTrack !== 'en';
+const isZhRow = capabilities(trTrack).speedUnit!=='Wpm';
 const focusText = Array.isArray(s.focus) && s.focus.length ? s.focus.join(' ') : '\u2014';
 let speedText = '\u2014';
 if (isZhRow) {
-const cpm = Number.isFinite(s.cpm) && s.cpm > 0
-? s.cpm
-: (sum && sum.durationMs > 0 && (s.hanziCount || s.units?.length)
-? (s.hanziCount || s.units.length) / (sum.durationMs / 60000)
-: null);
+const cpm = sum?.speed;
 speedText = cpm != null ? `${cpm.toFixed(1)} ${t('metric.cpm')}` : '\u2014';
 } else if (sum) {
 speedText = sum.wpm.toFixed(1);

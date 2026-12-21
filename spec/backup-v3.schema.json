@@ -30,8 +30,8 @@
     "extensions": {"type": "object", "not": {"required": ["custom_sessions"]}}
   },
   "$defs": {
-    "track": {"enum": ["en", "zh-quanpin", "zh-shuangpin"]},
-    "schemeId": {"enum": ["none", "quanpin", "xiaohe", "ziranma", "microsoft", "sogou", "abc"]},
+    "track": {"enum": ["en", "zh-quanpin", "zh-shuangpin", "code"]},
+    "schemeId": {"enum": ["none", "quanpin", "xiaohe", "ziranma", "microsoft", "sogou", "abc", "code_symbols", "code_cpp", "code_python", "code_jsts", "code_java"]},
     "source": {"enum": ["builtin", "installed", "sandbox", "temporary", "legacy"]},
     "freqMode": {"enum": ["general", "auto", "bank_only"]},
     "lexiconKind": {"enum": ["list", "corpus"]},
@@ -44,6 +44,22 @@
       "default": "qwerty"
     },
     "scalar": {"type": "string", "minLength": 1, "maxLength": 1, "pattern": "^[^\\uD800-\\uDFFF]$"},
+    "trackPrefs": {
+      "type": "object",
+      "properties": {
+        "mode": {"enum": ["letter", "bigram", "test", "custom"]},
+        "wordCount": {"type": "integer", "minimum": 10, "maximum": 200},
+        "targetAcc": {"type": "integer", "minimum": 90, "maximum": 99},
+        "showKeyboard": {"type": "boolean"},
+        "heatMode": {"enum": ["off", "lat", "err"]},
+        "pacer": {"type": "boolean"},
+        "rubyLayout": {"$ref": "#/$defs/rubyLayout"},
+        "zhHintMode": {"$ref": "#/$defs/hintMode"},
+        "spHintMode": {"$ref": "#/$defs/hintMode"},
+        "codeShiftGuide": {"type": "boolean"},
+        "codeAutoSkipIndent": {"type": "boolean"}
+      }
+    },
     "settings": {
       "type": "object",
       "properties": {
@@ -62,6 +78,8 @@
             "last_30_sessions"
           ]
         },
+        "manualFocusByScope": {"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}},
+        "trackPrefs": {"type":"object","additionalProperties":{"$ref":"#/$defs/trackPrefs"}},
         "manual": {
           "type": "object",
           "properties": {
@@ -106,6 +124,12 @@
     },
     "session": {
       "type": "object",
+      "oneOf": [
+        {"properties": {"track": {"const": "en"}, "schemeId": {"enum": ["none"]}}},
+        {"properties": {"track": {"const": "zh-quanpin"}, "schemeId": {"enum": ["quanpin"]}}},
+        {"properties": {"track": {"const": "zh-shuangpin"}, "schemeId": {"enum": ["xiaohe", "ziranma", "microsoft", "sogou", "abc"]}}},
+        {"properties": {"track": {"const": "code"}, "schemeId": {"enum": ["code_symbols", "code_cpp", "code_python", "code_jsts", "code_java"]}}}
+      ],
       "required": [
         "id",
         "mode",

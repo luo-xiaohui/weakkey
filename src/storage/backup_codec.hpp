@@ -48,6 +48,7 @@ struct V2CompatExport {
 struct ImportStatus {
   int totalParsed = 0;
   int invalidSkipped = 0;
+  int unknownTracksSkipped = 0;
   BackupErrorCode errorCode = BackupErrorCode::None;
   std::string errorParam;
   std::optional<BackupPreferences> preferences;

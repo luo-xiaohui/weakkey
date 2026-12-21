@@ -1,7 +1,8 @@
+import {zhErrorCounts,channelsAt} from '../core/metrics_engine.js';
+import {capabilities,defaultSchemeForTrack} from '../core/canonical_v3.js';
 import { buildItemDetail, EngineV3 } from '../core/metrics_engine.js';
 import { computeFocusStatus } from '../core/adaptive_engine.js';
 import { fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
-import { lookupSyllable } from '../core/pinyin_tables.js';
 import { getLang, t } from '../i18n/index.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -100,55 +101,14 @@ const PHASE_TO_STATE = {
   Relapsed: 'relapsed',
 };
 
-function matchV3Unit(key, u, text, track) {
-  if (!u) return false;
-  const seg = (text || '').slice(u.start, u.end);
-  if (key.startsWith('syl:')) return u.syllable === key.slice(4);
-  if (key.startsWith('dim:')) {
-    const dimId = Number(key.slice(4));
-    const info = u.syllable ? lookupSyllable(u.syllable) : null;
-    if (!info) return false;
-    if (dimId === 23) return !info.initial;
-    return dimId < 24 ? info.initialId === dimId : 24 + info.finalId === dimId;
-  }
-  if (key.startsWith('final:')) {
-    const parts = key.split(':');
-    const slot = parts[1] || '';
-    const fin = parts[2] || '';
-    const info = u.syllable ? lookupSyllable(u.syllable) : null;
-    return Boolean(info && info.final === fin && seg.length > 1 && seg[1] === slot);
-  }
-  if (key.startsWith('in_syllable:')) return seg.includes(key.slice(12));
-  if (key.startsWith('cross_syllable:')) {
-    const bg = key.slice(15);
-    return u.start > 0 && text[u.start - 1] !== ' ' && text.slice(u.start - 1, u.start + 1) === bg;
-  }
-  return u.syllable === key || seg.includes(key);
+function matchV3Unit(key,u,text,track) {
+  for(let p=u.start;p<(u.start+u.length||u.end);p++)
+    if(channelsAt(track,text,p,u).includes(key)) return true;
+  return false;
 }
-
-function zhTopErrorWords(sessions, key, track) {
-  const counts = new Map();
-  for (const s of sessions || []) {
-    if (!s || !s.displayText || !Array.isArray(s.units) || !Array.isArray(s.events)) continue;
-    const words = s.displayText.split(' ');
-    const errByPos = new Set();
-    for (const ev of s.events) {
-      if (ev && ev.ft && !ev.ok) errByPos.add(ev.p);
-    }
-    if (!errByPos.size) continue;
-    for (const u of s.units) {
-      if (!matchV3Unit(key, u, s.text || '', s.track || track)) continue;
-      let errs = 0;
-      for (let p = u.start; p < u.end; p++) if (errByPos.has(p)) errs++;
-      if (!errs) continue;
-      const w = words[u.word];
-      if (!w) continue;
-      counts.set(w, (counts.get(w) || 0) + errs);
-    }
-  }
-  return [...counts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, 5);
+function zhTopErrorWords(sessions,key,track) {
+  const counts=zhErrorCounts(sessions.filter(s=>s.track===track),key);
+  return [...counts].sort((a,b)=>b[1]-a[1]||(a[0]<b[0]?-1:1)).slice(0,5);
 }
 
 function buildV3ItemDetail(sessions, key, track) {
@@ -159,10 +119,10 @@ function buildV3ItemDetail(sessions, key, track) {
   for (const s of sessions || []) {
     if (!s || !Array.isArray(s.events) || !s.events.length) continue;
     const sTrack = s.track || 'en';
-    if (track && track !== 'en' && sTrack !== track) continue;
+    if (track && sTrack !== track) continue;
     const eng = new EngineV3({
       track: sTrack,
-      schemeId: s.schemeId || (sTrack === 'zh-quanpin' ? 'quanpin' : sTrack === 'zh-shuangpin' ? 'xiaohe' : 'none'),
+      schemeId: s.schemeId || defaultSchemeForTrack(sTrack),
       layout: s.layout || 'qwerty',
       partitionId: s.partitionId || (s.source === 'sandbox' ? s.bankHash || '' : ''),
     });
@@ -292,17 +252,19 @@ export class DetailDialog {
   _render() {
     const current = this.stack[this.stack.length - 1];
     if (!current) return;
-    const { isLetter, key } = current;
+    const {key}=current;
+    const scope=this.snapshot?.v3Engine?.metrics?.scope;
+    const isLetter=scope?!/^(syl|in_syllable|cross_syllable|cpair):/.test(key):current.isLetter;
     const sessions = (this.snapshot && this.snapshot.sessions) || this.getSessions();
     const impact = (this.snapshot && this.snapshot.impact) || this.getImpact();
     const track = (this.snapshot && this.snapshot.track) || this.getTrack();
-    const isZhTrack = Boolean(track && track !== 'en');
-    const isV3Prefixed = /^(syl:|dim:|final:|in_syllable:|cross_syllable:)/.test(key);
+    const isZhTrack = capabilities(track).isChinese;
+    const isV3Prefixed = /^(sym:|cpair:|shift:|syl:|dim:|final:|in_syllable:|cross_syllable:)/.test(key);
     const detail = (isV3Prefixed || isZhTrack)
       ? buildV3ItemDetail(sessions, key, track)
       : buildItemDetail(sessions, isLetter, key, impact);
     const impItem = isLetter ? impact.letters[key] : impact.bigrams[key];
-    const manualList = this.getManualList(isLetter ? 'letter' : 'bigram');
+    const manualList = this.getManualList(isLetter ? 'letter' : 'bigram',scope);
     const isPinned = manualList.includes(key);
 
     this.el.replaceChildren();
@@ -421,10 +383,10 @@ export class DetailDialog {
       ? t('detail.unpin', { n: manualList.length })
       : t('detail.pin', { n: manualList.length });
     pinBtn.addEventListener('click', () => {
-      this.onTogglePin(isLetter ? 'letter' : 'bigram', key);
+      this.onTogglePin(isLetter ? 'letter' : 'bigram', key,scope);
       this._render();
     });
-    right.appendChild(pinBtn);
+    if(!key.startsWith('shift:')) right.appendChild(pinBtn);
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
@@ -440,11 +402,11 @@ export class DetailDialog {
     // Metric cards including category expected baseline
     const grid = document.createElement('div');
     grid.className = 'dmetrics';
-    const unitSavedKey = isZhTrack ? 'metric.saved_per_1k_chars' : 'metric.saved_per_1k';
+    const unitSavedKey = isZhTrack || capabilities(track).isCode ? 'metric.saved_per_1k_chars' : 'metric.saved_per_1k';
     const latVal = v3Unit ? v3Unit.predicted : impItem?.lat;
     const baseVal = v3Unit ? v3Unit.baseline : impItem?.exp;
     const exVal = v3Unit ? v3Unit.latencyDeltaMs : impItem?.exLatSigned;
-    const impVal = v3Unit ? (v3Unit.latencyDeltaMs + v3Unit.errorCostMs) : impItem ? impItem.impact / 1000 : null;
+    const impVal = v3Unit ? v3Unit.savedSecPerK : impItem ? impItem.impact / 1000 : null;
     const cards = [
       [
         t('metric.avg_lat'),
@@ -462,11 +424,9 @@ export class DetailDialog {
       ],
       [
         t('metric.impact'),
-        v3Unit
-          ? `${Math.max(0, impVal / 10).toFixed(1)} ${t(unitSavedKey)}`
-          : impItem
-            ? `${(impItem.impact / 1000).toFixed(1)} ${t(unitSavedKey)}`
-            : '—',
+        Number.isFinite(impVal) && v3Unit?.hasSamples!==false
+          ? `${impVal.toFixed(1)} ${t(unitSavedKey)}`
+          : '—',
       ],
     ];
     for (const [lbl, val] of cards) {

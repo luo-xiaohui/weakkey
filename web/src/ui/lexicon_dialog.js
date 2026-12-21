@@ -158,7 +158,7 @@ export class LexiconDialog {
       nr.append(inp, btn('btn btn-sm', t('lex.save_name'), async () => {
         const v = inp.value.trim();
         if (!v || v === deck.name) return;
-        await this.onUpdateDeck(deck.id, { name: v });
+        if(await this.onUpdateDeck(deck.id, { name: v })===false) return;
         this._render();
       }));
       const n = Array.isArray(deck.entries) ? deck.entries.length : (deck.entryCount || 0);
@@ -169,7 +169,7 @@ export class LexiconDialog {
         const on = (deck.freqMode || 'general') === fm;
         const b = btn(`btn${on ? ' on' : ''}`, freqLbl(fm), async () => {
           if (dis || on) return;
-          await this.onUpdateDeck(deck.id, { freqMode: fm });
+          if(await this.onUpdateDeck(deck.id, { freqMode: fm })===false) return;
           this._render();
         }, dis);
         if (dis) b.title = t('lex.bank_only_disabled_tip');
@@ -179,7 +179,7 @@ export class LexiconDialog {
       const sbChk = el('input');
       sbChk.type = 'checkbox';
       sbChk.checked = Boolean(deck.sandbox);
-      sbChk.addEventListener('change', async () => { await this.onUpdateDeck(deck.id, { sandbox: sbChk.checked }); this._render(); });
+      sbChk.addEventListener('change', async () => { if(await this.onUpdateDeck(deck.id, { sandbox: sbChk.checked })===false) return; this._render(); });
       sbLbl.append(sbChk, el('span', '', t('lex.sandbox_label')));
 
       const isCur = activeId === deck.id;
@@ -189,7 +189,7 @@ export class LexiconDialog {
         btn(`btn${isCur ? ' on' : ' primary'}`, isCur ? t('lex.active_badge') : t('lex.set_active'), () => { this.onSelectDeck({ bankId: deck.id, lang: deck.lang }); this.close(); }, isCur),
         btn(`btn danger${armed ? ' armed' : ''}`, armed ? t('lex.delete_confirm') : t('lex.delete'), async () => {
           if (!armed) { this.deleteArmedId = deck.id; this._render(); return; }
-          await this.onDeleteDeck(deck.id);
+          if(await this.onDeleteDeck(deck.id)===false) return;
           this.deleteArmedId = null;
           this.selectedId = deck.lang === 'zh' ? 'builtin-zh' : 'builtin-en';
           this._render();
@@ -359,7 +359,7 @@ export class LexiconDialog {
     const commit = async (activate) => {
       if (!this._runPreflight()) { this._render(); return; }
       const finalRec = { ...w.preview.wordBankRecord, name: w.name.trim() || w.preview.wordBankRecord.name, sandbox: w.sandbox };
-      await this.onSaveDeck(finalRec, { activate });
+      if(await this.onSaveDeck(finalRec, { activate })===false) return;
       if (activate) this.close();
       else { this.selectedId = finalRec.id; this.view = 'manage'; this._render(); }
     };

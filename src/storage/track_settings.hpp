@@ -1,0 +1,53 @@
+#pragma once
+#include "core/types.hpp"
+#include "storage/mini_json.hpp"
+#include <algorithm>
+
+namespace weakkey::storage {
+inline json::Value trackSettingsJson(const core::AppSettings& s) {
+  using V=json::Value;
+  V::Object prefs,manual;
+  for(auto& [key,keys]:s.manualFocusByScope) manual[key]=V::Array(keys.begin(),keys.end());
+  for(auto& [id,p]:s.trackPrefs) {
+    const char* heat=p.heatMode==core::HeatmapMode::Latency?"lat":p.heatMode==core::HeatmapMode::ErrorRate?"err":"off";
+    prefs[id]=V::Object{{"mode",core::modeToString(p.mode)},{"wordCount",p.wordCount},
+      {"targetAcc",p.targetAcc},{"showKeyboard",p.showKeyboard},{"heatMode",heat},{"pacer",p.pacer},
+      {"rubyLayout",p.rubyLayout},{"zhHintMode",p.zhHintMode},{"spHintMode",p.spHintMode},
+      {"codeShiftGuide",p.codeShiftGuide},{"codeAutoSkipIndent",p.codeAutoSkipIndent}};
+  }
+  return V::Object{{"trackPrefs",prefs},{"manualFocusByScope",manual}};
+}
+inline void readTrackSettings(core::AppSettings& s,const json::Value& root) {
+  if(auto m=root.find("manualFocusByScope");m && m->object()) {
+    s.manualFocusByScope.clear();
+    for(auto& [key,arr]:*m->object()) if(arr.array() && key.size()<=512) {
+      auto& list=s.manualFocusByScope[key];
+      for(auto& v:*arr.array()) if(v.string() && v.string()->size()<=64 && list.size()<4) list.push_back(*v.string());
+    }
+  }
+  if(auto prefs=root.find("trackPrefs");prefs && prefs->object()) {
+    s.trackPrefs.clear();
+    for(auto id:{"en","zh","code"}) {
+      auto row=prefs->find(id);
+      if(!row || !row->object()) continue;
+      auto& p=s.trackPrefs[id];
+      auto text=[&](auto key){auto v=row->find(key);return v && v->string()?*v->string():std::string{};};
+      auto flag=[&](auto key,bool& dst){auto v=row->find(key);if(v && v->boolean()) dst=*v->boolean();};
+      auto number=[&](auto key,int& dst,int lo,int hi){
+        auto v=row->find(key);
+        if(v && v->integer() && *v->integer()>=lo && *v->integer()<=hi) dst=static_cast<int>(*v->integer());
+      };
+      p.mode=core::tryParseMode(text("mode")).value_or(core::Mode::Letter);
+      number("wordCount",p.wordCount,10,200);
+      number("targetAcc",p.targetAcc,90,99);
+      flag("showKeyboard",p.showKeyboard);flag("pacer",p.pacer);
+      flag("codeShiftGuide",p.codeShiftGuide);flag("codeAutoSkipIndent",p.codeAutoSkipIndent);
+      if(text("heatMode")=="lat") p.heatMode=core::HeatmapMode::Latency;
+      if(text("heatMode")=="err") p.heatMode=core::HeatmapMode::ErrorRate;
+      if(v3::parseRubyLayout(text("rubyLayout"))) p.rubyLayout=text("rubyLayout");
+      if(v3::parseHintMode(text("zhHintMode"))) p.zhHintMode=text("zhHintMode");
+      if(v3::parseHintMode(text("spHintMode"))) p.spHintMode=text("spHintMode");
+    }
+  }
+}
+}

@@ -77,6 +77,7 @@ class PracticeView : public QWidget {
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
   bool focusNextPrevChild(bool next) override;
+  core::ShiftSide shiftSide_=core::ShiftSide::Unknown;
   void keyPressEvent(QKeyEvent* event) override;
   void keyReleaseEvent(QKeyEvent* event) override;
   void inputMethodEvent(QInputMethodEvent* event) override;

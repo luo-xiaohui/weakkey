@@ -4,6 +4,7 @@
  * used by both Desktop and Web Demo Mode so visual parity QA runs on identical data.
  */
 import fs from 'node:fs';
+import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -75,7 +76,32 @@ const PLAN = [
   'letter', 'bigram', 'letter',
 ];
 
+// This migration fixture was recorded with the 2.1 bank and adaptive policy.
+// Replay its actual lessons, including retries and timer cutoffs. Regeneration
+// with today's policy is a separate, explicit write operation.
+function checkDemo() {
+  const raw=fs.readFileSync(OUT_PATH,'utf8');
+  const parsed=parseBackupJson(raw);
+  assert.ok(parsed.ok && !parsed.invalidSkipped);
+  assert.deepEqual(parsed.sessions.map(s=>s.mode),PLAN);
+  for (const s of parsed.sessions) {
+    let now=0;
+    const engine=new TypingEngine(()=>now);
+    engine.startNewSession(s,null,s.layout);
+    for (const e of s.events) {
+      now=e.ts;
+      assert.ok(engine.handlePrintableKey(e.k).accepted,s.id);
+    }
+    if (s.mode==='test') {now=60000;engine.checkTestTimeout();}
+    assert.equal(engine.state,'done');
+    assert.equal(engine.record.pos,s.pos);
+    assert.deepEqual(engine.record.events,s.events);
+  }
+  console.log('Legacy demo replay verified:',PLAN.length,'sessions');
+}
+
 function main() {
+  if(process.argv.includes('--check')) return checkDemo();
   const rng = makeRng(0x574b3231);
   const jitter = makeNormal(rng, 22);
   let now = 86400 * 1000;

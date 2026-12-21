@@ -1,5 +1,6 @@
 #pragma once
 
+#include "canonical_v3.hpp"
 #include <compare>
 #include <concepts>
 #include <cstddef>
@@ -275,6 +276,10 @@ struct SessionSummary {
   std::optional<double> startLat;
   int startN = 0;
   std::map<ErrorKind, int> kinds;
+  int completedUnits=0;
+  double speed=0, probeSpeed=0, keysPerUnit=0;
+  v3::SpeedUnit speedUnit=v3::SpeedUnit::Wpm;
+  std::map<std::string,int> codeErrors{};
   bool operator==(const SessionSummary&) const = default;
 };
 
@@ -430,6 +435,8 @@ struct PreparedText {
   std::string displayText, targetKeys;
   std::vector<PreparedUnit> units;
   std::vector<int> keyToUnit, unitToWord;
+  std::vector<int> skippedIndent{};
+  int skippedWords=0;
 };
 struct GeneratedSession {
   Mode mode = Mode::Letter;
@@ -444,13 +451,29 @@ struct GeneratedSession {
   std::map<std::string, FocusExplanation> why;
   KeyboardLayoutId layout = KeyboardLayoutId::QwertyUs;
   std::optional<PreparedText> prepared{};
+  std::vector<bool> highlightMask{};
+  bool limitedCoverage=false;
+  int skippedWords=0;
+  std::string warning{};
   ScopeKey scope{};
   std::vector<ProbePlanEntry> probePlan{};
   std::uint32_t seed = 0;
   std::optional<std::string> bankId{}, bankHash{};
 };
 
+struct TrackPrefs {
+  Mode mode=Mode::Letter;
+  int wordCount=40,targetAcc=96;
+  bool showKeyboard=true;
+  HeatmapMode heatMode=HeatmapMode::Off;
+  bool pacer=true;
+  std::string rubyLayout="pinyin_top",zhHintMode="always",spHintMode="always";
+  bool codeShiftGuide=true,codeAutoSkipIndent=false;
+  bool operator==(const TrackPrefs&) const = default;
+};
 struct AppSettings {
+  std::map<std::string,TrackPrefs> trackPrefs{};
+  std::map<std::string,std::vector<std::string>> manualFocusByScope{};
   Mode mode = Mode::Letter;
   int len = 40;
   int targetAcc = 96;
@@ -474,6 +497,32 @@ struct AppSettings {
   int64_t backupTsMs = 0;
   std::string track = "en", schemeId = "none", activeBankId, freqMode = "general";
   std::string rubyLayout = "pinyin_top", hintMode = "always";
+  std::string family() const {return v3::capabilities(track).isChinese?"zh":track;}
+  std::string focusScope(Mode m,const std::string& partition={}) const {
+    return track+"|"+schemeId+"|"+layoutToString(layout)+"|"+partition+"|"+modeToString(m);
+  }
+  std::vector<std::string>& manualFor(const ScopeKey& scope,Mode m) {
+    if(scope.track=="en" && scope.partitionId.empty() && scope.layout==KeyboardLayoutId::QwertyUs)
+      return m==Mode::Letter?manualLetter:manualBigram;
+    return manualFocusByScope[scope.track+"|"+scope.schemeId+"|"+layoutToString(scope.layout)+"|"+scope.partitionId+"|"+modeToString(m)];
+  }
+  std::vector<std::string>& manualFor(Mode m,const std::string& partition={}) {
+    return manualFor({layout,track,schemeId,partition},m);
+  }
+  void rememberTrack() {
+    auto& p=trackPrefs[family()];
+    p.mode=mode; p.wordCount=len; p.targetAcc=targetAcc;
+    p.showKeyboard=kbMode==KeyboardDisplayMode::Show;
+    p.heatMode=heatMode; p.pacer=paceOn; p.rubyLayout=rubyLayout;
+    (track=="zh-shuangpin"?p.spHintMode:p.zhHintMode)=hintMode;
+  }
+  void restoreTrack() {
+    const auto& p=trackPrefs[family()];
+    mode=p.mode; len=p.wordCount; targetAcc=p.targetAcc;
+    kbMode=p.showKeyboard?KeyboardDisplayMode::Show:KeyboardDisplayMode::Hide;
+    heatMode=p.heatMode; paceOn=p.pacer; rubyLayout=p.rubyLayout;
+    hintMode=track=="zh-shuangpin"?p.spHintMode:p.zhHintMode;
+  }
 };
 
 inline bool isLowerLetter(char c) {
@@ -512,6 +561,8 @@ struct CausalReasonVM {
   double baseline=0, predicted=0, latencyDeltaMs=0, errorCostMs=0, excessLowMs=0;
   double effectiveN=0, attempts=0, errors=0;
   std::string tier="explore";
+  double savedSecPerK=0;
+  bool hasSamples=false;
 };
 struct ShuangpinMasteryVM {
   std::map<std::string,int> levels;
@@ -525,6 +576,8 @@ struct ScopeHealthVM {
   double medIn=190, errCost=450;
 };
 struct ImpactV3 {
+  ScopeKey scope{};
+  std::map<std::string,int> codeErrors{};
   ScopeHealthVM health;
   ShuangpinMasteryVM mastery;
   PhoneticConfusionSummaryVM phonetic;

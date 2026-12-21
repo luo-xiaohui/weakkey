@@ -188,6 +188,22 @@ export class IdbRepo {
     }
   }
 
+  async writeWordBanks(puts=[],deletes=[]) {
+    const db=await this.open();
+    if(!db) throw Error('IndexedDB unavailable');
+    await new Promise((resolve,reject)=>{
+      const tx=db.transaction('word_banks','readwrite');
+      tx.oncomplete=resolve;
+      tx.onabort=tx.onerror=()=>reject(tx.error||Error('Bank transaction failed'));
+      try {
+        const store=tx.objectStore('word_banks');
+        for(const v of deletes) store.delete([v.id,v.hash]);
+        for(const v of puts) store.put(v);
+      } catch(e) {tx.abort();reject(e);}
+    });
+    return true;
+  }
+
   async loadBackupExtras() {
     const db = await this.open();
     if (!db) throw Error('IndexedDB unavailable');

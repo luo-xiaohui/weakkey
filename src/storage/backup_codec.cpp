@@ -1,4 +1,5 @@
 #include "storage/backup_codec.hpp"
+#include "storage/track_settings.hpp"
 
 #include "core/adaptive_engine.hpp"
 #include "core/canonical_v3.hpp"
@@ -132,9 +133,9 @@ bool oneOf(std::string_view value, std::initializer_list<std::string_view> choic
   return std::find(choices.begin(), choices.end(), value) != choices.end();
 }
 
-bool validTrack(std::string_view id) { return oneOf(id, {"en","zh-quanpin","zh-shuangpin"}); }
+bool validTrack(std::string_view id) { return v3::parseTrack(id).has_value(); }
 bool validScheme(std::string_view id) {
-  return oneOf(id, {"none","quanpin","xiaohe","ziranma","microsoft","sogou","abc"});
+  return v3::parseSchemeId(id).has_value();
 }
 bool validFreq(std::string_view id) { return oneOf(id, {"general","auto","bank_only"}); }
 
@@ -399,6 +400,7 @@ std::optional<BackupPreferences> readPreferences(const Value& v) {
       !field("hintMode",p.hintMode) ||
       !field("statsTab",p.statsTab)) return std::nullopt;
   if (p.statsTab == "letters" || p.statsTab == "bigrams") p.statsTab = "weakness";
+  if (p.track && !p.track->empty() && !validTrack(*p.track)) { p.track.reset(); p.schemeId.reset(); p.activeBankId.reset(); }
   if ((p.track && !validTrack(*p.track)) || (p.schemeId && !validScheme(*p.schemeId)) ||
       (p.freqMode && !validFreq(*p.freqMode)) ||
       (p.rubyLayout && !oneOf(*p.rubyLayout, {"pinyin_top","hanzi_top"})) ||
@@ -681,7 +683,7 @@ BackupPreferences BackupPreferences::fromSettings(const AppSettings& settings) {
   return {settings.targetAcc, settings.len, settings.paceOn, settings.layout, settings.statsRange,
           settings.manualLetter, settings.manualBigram, settings.track, settings.schemeId,
           settings.activeBankId, settings.freqMode, settings.rubyLayout, settings.hintMode,
-          oneOf(settings.statsTab, {"letters","bigrams"}) ? "weakness" : settings.statsTab, {}};
+          oneOf(settings.statsTab, {"letters","bigrams"}) ? "weakness" : settings.statsTab, json::stringify(trackSettingsJson(settings))};
 }
 
 void BackupPreferences::applyTo(AppSettings& settings) const {
@@ -699,6 +701,11 @@ void BackupPreferences::applyTo(AppSettings& settings) const {
   if (statsRange) settings.statsRange = *statsRange;
   if (manualLetter) settings.manualLetter = *manualLetter;
   if (manualBigram) settings.manualBigram = *manualBigram;
+  if(!extraJson.empty()) {
+    auto extra=json::parse(extraJson);
+    readTrackSettings(settings,extra);
+    if(extra.find("trackPrefs") && settings.trackPrefs.contains(settings.family())) settings.restoreTrack();
+  }
 }
 
 ImportResult BackupCodec::parseBackupJson(std::string_view jsonText) {
@@ -785,6 +792,8 @@ ImportResult BackupCodec::parseBackupJson(std::string_view jsonText) {
     std::unordered_set<std::string> seen;
     const auto read = [&](const Array& entries, bool isCustom) {
       for (const auto& entry : entries) {
+        const auto* track=textField(entry,"track");
+        if(v3 && track && !track->empty() && !validTrack(*track)) {++result.unknownTracksSkipped; continue;}
         const auto* mode = textField(entry, "mode");
         const bool bareCustom = (legacy || v3) && mode && *mode == "custom";
         if (auto session = readSession(entry, legacy, isCustom || bareCustom, v3)) {
@@ -859,7 +868,8 @@ V2CompatExport BackupCodec::encodeV2CompatBackup(const std::vector<SessionRecord
   V2CompatExport result;
   Array records;
   for (const auto& s : sessions) {
-    if (s.track != "en") ++result.excludedZh;
+    if (v3::capabilities(s.track).isChinese) ++result.excludedZh;
+    else if (s.track=="code") ++result.excludedOther;
     else if (s.source == "sandbox") ++result.excludedSandbox;
     else if (s.mode == Mode::Custom || s.source == "temporary") ++result.excludedCustom;
     else if (s.schemeId != "none" || !oneOf(s.source, {"builtin","legacy"}) ||

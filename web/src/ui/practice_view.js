@@ -1,7 +1,7 @@
+import {capabilities} from '../core/canonical_v3.js';
 import { COLD_SESSIONS, isAccOk } from '../core/constants.js';
 import { visibleChar } from '../core/keyboard_layout.js';
 import { computeSummary, extractDrillWords, roundStats } from '../core/metrics_engine.js';
-import { lookupSyllable } from '../core/pinyin_tables.js';
 import { TypingMotion } from './typing_motion.js';
 import { getLang, t } from '../i18n/index.js';
 
@@ -472,7 +472,7 @@ export class PracticeView {
     const highlightFocus = Boolean(settings.highlightFocus && focusSet.size);
 
     const isRuby = Boolean(
-      rec.track && rec.track !== 'en' && Array.isArray(rec.units) && rec.units.length > 0 && rec.displayText
+      rec.track && capabilities(rec.track).usesRuby && Array.isArray(rec.units) && rec.units.length > 0 && rec.displayText
     );
     this.isRubySession = isRuby;
     this.motion.setRubyMode({
@@ -513,33 +513,12 @@ export class PracticeView {
           const rcMeta = { el: rbChar, start: u.start, end: u.end, syllable: u.syllable };
           this.rbChars.push(rcMeta);
 
-          const sInfo = u.syllable ? lookupSyllable(u.syllable) : null;
-          const track = rec.track || 'zh-quanpin';
-          const sylMatched = Boolean(u.syllable && (focusSet.has(u.syllable) || focusSet.has(`syl:${u.syllable}`)));
-
           for (let p = u.start; p < u.end; p++) {
             const span = document.createElement('span');
             span.className = 'ch';
             span.textContent = text[p] || '';
             if (highlightFocus && rec.parts?.[p] === 't') {
-              const i = p - u.start;
-              let hit = sylMatched || focusSet.has(text[p]);
-              if (!hit && sInfo) {
-                if (track === 'zh-quanpin') {
-                  const dimId = i < sInfo.initial.length ? sInfo.initialId : 24 + sInfo.finalId;
-                  if (focusSet.has(`dim:${dimId}`) || (!sInfo.initial && !i && focusSet.has('dim:23'))) hit = true;
-                } else if (track === 'zh-shuangpin') {
-                  if (i > 0 && focusSet.has(`final:${text[p]}:${sInfo.final}`)) hit = true;
-                  if (!hit && i > 0 && focusSet.has(`in_syllable:${text.slice(p - 1, p + 1)}`)) hit = true;
-                  if (!hit && i === 0 && p + 1 < u.end && focusSet.has(`in_syllable:${text.slice(p, p + 2)}`)) hit = true;
-                  if (!hit && i === 0 && p > 0 && text[p - 1] !== ' ' && focusSet.has(`cross_syllable:${text.slice(p - 1, p + 1)}`)) hit = true;
-                }
-              }
-              if (!hit && p > 0 && text[p - 1] !== ' ') {
-                const bg = text.slice(p - 1, p + 1);
-                if (focusSet.has(bg) || focusSet.has(`in_syllable:${bg}`) || focusSet.has(`cross_syllable:${bg}`)) hit = true;
-              }
-              if (hit) span.classList.add('focus');
+              if(this.engine.generated?.highlightMask?.[p]) span.classList.add('focus');
             }
             this.charEls[p] = span;
             this.wordAt[p] = wordMeta;
@@ -572,7 +551,7 @@ export class PracticeView {
     if (highlightFocus) {
       for (let i = 0; i < text.length; i++) {
         if (text[i] === ' ' || rec.parts?.[i] !== 't') continue;
-        if (isLetter && focusSet.has(text[i])) {
+        if (this.engine.generated?.highlightMask?.[i] || (isLetter && focusSet.has(text[i]))) {
           focusMask[i] = true;
         } else if (isBigram) {
           const prevBg = i > 0 ? text.slice(i - 1, i + 1) : '';
@@ -613,7 +592,11 @@ export class PracticeView {
       this.charEls.push(span);
       wordEl.appendChild(span);
 
-      if (ch === ' ') {
+      if(ch==='\n') {
+        word.end=i;
+        wordEl=null;
+        frag.appendChild(document.createElement('br'));
+      } else if (ch === ' ') {
         word.end = i;
         wordEl = null;
         frag.appendChild(document.createElement('wbr'));
@@ -728,15 +711,10 @@ export class PracticeView {
     };
     const sec = m.remainingSec ?? 60;
     const rec = this.engine.record;
-    const isZh = Boolean(rec && rec.track && rec.track !== 'en' && Array.isArray(rec.units) && rec.units.length > 0);
+    const isZh = Boolean(rec && rec.track && capabilities(rec.track).speedUnit!=='Wpm' && Array.isArray(rec.units) && rec.units.length > 0);
     show('time', rec.mode === 'test' ? sec + 's' : null, sec <= 10 ? 'warn' : '');
     if (isZh) {
-      let doneUnits = 0;
-      for (const u of rec.units) {
-        if (this.engine.pos >= u.end) doneUnits++;
-        else break;
-      }
-      const cpm = m.elapsedMs > 0 ? doneUnits / (m.elapsedMs / 60000) : 0;
+      const cpm=m.speed;
       show('wpm', cpm.toFixed(0));
       setText(this.metricSlots.get('wpm').label, t('metric.cpm'));
     } else {
@@ -825,12 +803,9 @@ export class PracticeView {
       kpis.appendChild(card);
     };
 
-    const isZh = Boolean(record.track && record.track !== 'en' && Array.isArray(record.units) && record.units.length > 0);
+    const isZh = Boolean(record.track && capabilities(record.track).speedUnit!=='Wpm' && Array.isArray(record.units) && record.units.length > 0);
     if (isZh) {
-      const hanziCount = record.units.length;
-      const durMin = Math.max(1e-6, (summary.durationMs || 0) / 60000);
-      const cpm = summary.durationMs > 0 ? hanziCount / durMin : 0;
-      const kpc = hanziCount > 0 ? (summary.chars || record.text.length) / hanziCount : 0;
+      const cpm=summary.speed,kpc=summary.keysPerUnit;
       addKpi(t('metric.cpm'), cpm.toFixed(1), `${kpc.toFixed(2)} ${t('metric.kpc')}`);
     } else {
       addKpi(t('metric.wpm'), summary.wpm.toFixed(1));

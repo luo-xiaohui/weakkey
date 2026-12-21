@@ -273,6 +273,7 @@ QString charsText(long long n) { return plural(n, "character", "characters", "�
 
 QString trackLabel(v3::Track track) {
   switch (track) {
+    case v3::Track::Code: return L("Code","编程");
     case v3::Track::En: return T("track.en");
     case v3::Track::ZhQuanpin: return T("track.zh-quanpin");
     case v3::Track::ZhShuangpin: return T("track.zh-shuangpin");
@@ -282,6 +283,7 @@ QString trackLabel(v3::Track track) {
 
 QString trackShortLabel(v3::Track track) {
   switch (track) {
+    case v3::Track::Code: return L("Code","编程");
     case v3::Track::En: return L("EN", "英文");
     case v3::Track::ZhQuanpin: return L("QP", "全拼");
     case v3::Track::ZhShuangpin: return L("SP", "双拼");
@@ -293,6 +295,11 @@ QString schemeLabel(v3::SchemeId scheme) {
   switch (scheme) {
     case v3::SchemeId::None: return T("scheme.none");
     case v3::SchemeId::Quanpin: return T("scheme.quanpin");
+    case v3::SchemeId::CodeSymbols: return L("Symbols","符号");
+    case v3::SchemeId::CodeCpp: return QStringLiteral("C++");
+    case v3::SchemeId::CodePython: return QStringLiteral("Python");
+    case v3::SchemeId::CodeJsts: return QStringLiteral("JS/TS");
+    case v3::SchemeId::CodeJava: return QStringLiteral("Java");
     case v3::SchemeId::Xiaohe: return T("scheme.xiaohe");
     case v3::SchemeId::Ziranma: return T("scheme.ziranma");
     case v3::SchemeId::Microsoft: return T("scheme.microsoft");

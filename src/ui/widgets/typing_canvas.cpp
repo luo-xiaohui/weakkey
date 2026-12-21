@@ -241,7 +241,7 @@ void TypingCanvasWidget::setSessionData(const std::string& text,
                                         const std::string& parts,
                                         core::Mode mode,
                                         const std::vector<std::string>& focus,
-                                        bool highlightFocus) {
+                                        bool highlightFocus,const std::vector<bool>& mask) {
   const bool wasRuby = rubyMode_;
   rubyMode_ = false;
   rubyWords_.clear();
@@ -264,7 +264,8 @@ void TypingCanvasWidget::setSessionData(const std::string& text,
   shakeOffset_ = 0.0;
   scrollOffsetY_ = 0.0;
   targetScrollY_ = 0.0;
-  computeFocusMask();
+  if(mask.size()==text.size()) focusMask_=mask;
+  else computeFocusMask();
   computeLayout();
   ensureCursorVisible();
   scrollOffsetY_ = targetScrollY_;

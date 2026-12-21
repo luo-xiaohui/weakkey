@@ -28,6 +28,9 @@ struct KeyPressOutcome {
 };
 
 struct LiveMetrics {
+  double elapsedMs=0, speed=0;
+  int completedUnits=0;
+  v3::SpeedUnit speedUnit=v3::SpeedUnit::Wpm;
   double wpm = 0.0;
   double acc = 1.0;
   int remainingSec = 60;
@@ -47,7 +50,7 @@ class TypingController {
   void startNewSession(const GeneratedSession& gen, std::optional<double> paceWpm);
   void restartSameText();
 
-  KeyPressOutcome handlePrintableKey(char32_t ch);
+  KeyPressOutcome handlePrintableKey(char32_t ch, std::optional<ShiftSide> side={});
   KeyPressOutcome handleBackspace();
   bool checkTestTimeout(); // returns true if 60s timer just expired
 

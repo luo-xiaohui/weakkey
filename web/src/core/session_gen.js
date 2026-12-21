@@ -220,7 +220,8 @@ export function generatePractice(mode, ctx) {
   const bankSize = WORDS.length;
   const rawLen = ctx.settings && ctx.settings.len ? ctx.settings.len : 40;
   const length = Math.max(10, Math.min(200, Math.round(rawLen)));
-  const manual =
+  const manual = ctx.settings?.layout && ctx.settings.layout!=='qwerty'?
+    ctx.settings.manualFocusByScope?.[['en','none',ctx.settings.layout,'',mode].join('|')]||[]:
     mode === 'letter'
       ? (ctx.settings && ctx.settings.manualLetter) || []
       : (ctx.settings && ctx.settings.manualBigram) || [];
@@ -393,89 +394,170 @@ import {ZH_WORDS} from './zh_word_bank.js';
 import {encodeShuangpin,lookupSyllable} from './pinyin_tables.js';
 import {Lcg32} from './deterministic_math.js';
 import {computeEffectiveFrequencies,exportWordBankTsv} from './wordlist_codec.js';
-import {isValidTrackScheme} from './canonical_v3.js';
-import {selectFocusV3} from './adaptive_engine.js';
+import {CODE_PACKS} from "./code_packs.js";
+import {channelsAt} from "./metrics_engine.js";
+import {isValidTrackScheme,defaultSchemeForTrack,capabilities,isTrack} from './canonical_v3.js';
+import {selectFocusV3,validFocus} from './adaptive_engine.js';
 
-export function prepareText(words,schemeId='none') {
-  const p={displayText:'',targetKeys:'',units:[],keyToUnit:[],unitToWord:[]};
-  words.forEach(({word,syllables},i)=>{
-    if(i) {
-      p.targetKeys+=' ';
-      p.displayText+=' ';
-      p.keyToUnit.push(-1);
+export function prepareCodeText(text,autoSkipIndent=false) {
+  const p={displayText:'',targetKeys:'',units:[],keyToUnit:[],unitToWord:[],skippedIndent:[],skippedWords:0};
+  let word=0,leading=true;
+  for(const c of text) {
+    if(c==='\r') continue;
+    if(!/^[ -~\t\n]$/.test(c)) {p.skippedWords++;continue;}
+    p.displayText+=c;
+    if(autoSkipIndent&&leading&&(c===' '||c==='\t')) {
+      p.skippedIndent.push(p.displayText.length-1);
+      continue;
     }
-    p.displayText+=word;
-    for(const s of schemeId==='none'?[word]:syllables) {
-      const keys=schemeId==='none'||schemeId==='quanpin'?s:encodeShuangpin(schemeId,s)?.keys;
-      if(!keys || (schemeId!=='none'&&!lookupSyllable(s))) throw new RangeError('reading');
+    for(const k of c==='\t'?'    ':c) {
       const start=p.targetKeys.length;
-      for(const k of keys) p.keyToUnit.push(p.units.length);
-      p.units.push({start,length:keys.length,end:start+keys.length,word:i,syllable:schemeId==='none'?'':s});
-      p.unitToWord.push(i);
-      p.targetKeys+=keys;
+      p.keyToUnit.push(p.units.length);
+      p.unitToWord.push(word);
+      p.units.push({start,length:1,end:start+1,word,syllable:''});
+      p.targetKeys+=k;
     }
-  });
+    if(c!==' '&&c!=='\t') leading=c==='\n';
+    if(c==='\n') word++;
+  }
   return p;
 }
-
+export function prepareText(words,schemeId='none') {
+  if(!Array.isArray(words)) words=[];
+  if(isValidTrackScheme('code',schemeId)) return prepareCodeText(words.map(w=>w?.word??'').join('\n'));
+  const p={displayText:'',targetKeys:'',units:[],keyToUnit:[],unitToWord:[],skippedWords:0};
+  let i=0;
+  for(const row of words) {
+    const {word,syllables}=row||{};
+    const readings=schemeId==='none'?[word]:syllables;
+    let keys;
+    try {
+      keys=Array.isArray(readings)&&readings.map(s=>schemeId==='none'?s:
+        typeof s==='string'&&lookupSyllable(s)&&(schemeId==='quanpin'?s:encodeShuangpin(schemeId,s)?.keys));
+    } catch {keys=null;}
+    if(typeof word!=='string'||!word||!keys?.length||keys.some(k=>!k)||(schemeId!=='none'&&[...word].length!==keys.length)) {p.skippedWords++;continue;}
+    if(i) {p.targetKeys+=' ';p.displayText+=' ';p.keyToUnit.push(-1);}
+    p.displayText+=word;
+    keys.forEach((k,j)=>{
+      const start=p.targetKeys.length;
+      for(const ch of k) p.keyToUnit.push(p.units.length);
+      p.units.push({start,length:k.length,end:start+k.length,word:i,syllable:schemeId==='none'?'':readings[j]});
+      p.unitToWord.push(i);
+      p.targetKeys+=k;
+    });
+    i++;
+  }
+  return p;
+}
+function focusMask(track,prepared,focus) {
+  const text=prepared.targetKeys,highlightMask=Array(text.length).fill(false),found=new Set();
+  for(let p=0;p<text.length;p++) {
+    for(const id of channelsAt(track,text,p,prepared.units[prepared.keyToUnit[p]])) if(focus.includes(id)) {
+      found.add(id);
+      highlightMask[p]=true;
+      if(p&&(id.length===2||/^(cpair|in_syllable|cross_syllable):/.test(id))) highlightMask[p-1]=true;
+    }
+  }
+  return {highlightMask,limitedCoverage:found.size<focus.length};
+}
 export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',focus,states={},drillWords=[]}={}) {
-  const {track='en',schemeId='none',layout='qwerty'}=scope;
-  if(!isValidTrackScheme(track,schemeId)) throw new RangeError('track/scheme');
-  if(!Number.isSafeInteger(count)||count<=0) throw new RangeError('count');
-  const zh=track!=='en';
-  if(bank && (bank.lang==='zh')!==zh) throw new RangeError('bank language');
-  const freq=bank?computeEffectiveFrequencies(bank).frequencies:null;
-  const words=bank?exportWordBankTsv(bank).trimEnd().split('\n').slice(6).map((line,i)=>{
-    const [word,s]=line.split('\t');
-    return {word,syllables:zh?s.split(' '):[],holdout:i%5===0};
-  }):zh?ZH_WORDS:WORDS.map((word,i)=>({word,holdout:i%5===0}));
+  const track=isTrack(scope.track)?scope.track:'en',layout=scope.layout??'qwerty';
+  const schemeId=isValidTrackScheme(track,scope.schemeId)?scope.schemeId:defaultSchemeForTrack(track);
+  let warning=scope.schemeId&&scope.schemeId!==schemeId?'default_scheme':'',skippedWords=0;
+  count=Number.isSafeInteger(count)?Math.max(1,Math.min(count,10000)):40;
+  const {isChinese:zh,isCode:code}=capabilities(track);
+  if(bank && (code||bank.lang!==(zh?'zh':'en'))) {bank=null;warning='bank_language';}
+  if(mode==='test') {
+    focus=[];drillWords=[];states={};impact=null;bank=null;seed=1;
+    scope={...scope,partitionId:''};count=code?2000:zh?600:360;
+  }
+  const fallback=reason=>({...generateV3({scope,seed,count,mode,impact,focus,states,drillWords}),warning:reason,skippedWords});
+  let words,freq;
+  if(bank) {
+    try {
+      freq=computeEffectiveFrequencies(bank).frequencies;
+      words=exportWordBankTsv(bank).trimEnd().split('\n').slice(6).map((line,i)=>{
+        const [word,s]=line.split('\t');
+        return {word,syllables:zh?s?.split(' ')??[]:[],holdout:i%5===0};
+      });
+    } catch {skippedWords=bank.entries?.length??0;return fallback('invalid_bank');}
+  } else words=code?CODE_PACKS[schemeId].map(word=>({word})):zh?
+    (mode==='test'?ZH_WORDS.slice(0,360):ZH_WORDS):WORDS.map((word,i)=>({word,holdout:i%5===0}));
+  const manual=!!focus?.length;
   if (!focus?.length) focus=impact?selectFocusV3(impact,mode).filter(k=>!states[k] ||
     (!states[k].flags?.resting && ['Active','Relapsed'].includes(states[k].phase))):[];
+  if(schemeId==='code_symbols') for(const id of focus) {
+    if(!validFocus('code',mode,id)) continue;
+    const token=id.slice(id.indexOf(':')+1);
+    if(/^[!-~]+$/.test(token)&&!/[a-z]/i.test(token)&&!words.some(w=>w.word.includes(token)))
+      words.push({word:'a '+token+' b '+token+' c'});
+  }
   const review=Object.keys(states).filter(k=>['ReviewDue','PendingVerify'].includes(states[k].phase));
   const retest=Object.keys(impact?.units||{}).filter(k=>impact.units[k].tier==='needsRetest');
   const pool=[],held=[],target=[],explore=[],drill=[];
   words.forEach((w,i)=>{
-    const keys=prepareText([w],schemeId).targetKeys;
+    const prepared=prepareText([w],schemeId),keys=prepared.targetKeys;
+    if(!keys || (bank&&!zh&&!/^[a-z]+$/.test(keys))) {skippedWords++;return;}
     let weight=1/Math.sqrt(i+15);
     if(freq) {
       weight=.05;
       if(zh) for(const s of w.syllables) weight+=freq[s]??.05;
       else for(let j=1;j<keys.length;j++) weight+=freq[keys.slice(j-1,j+1)]??.05;
     }
+    const ids=new Set();
+    for(let j=0;j<keys.length;j++) for(const id of channelsAt(track,keys,j,prepared.units[prepared.keyToUnit[j]])) {
+      ids.add(id);
+      if(code&&focus.includes(id)) weight++;
+    }
     const item={w,weight,keys};
-    const hit=k=>keys.includes(k)||w.syllables?.includes(k);
+    const hit=k=>ids.has(k);
     if(drillWords.includes(keys)||drillWords.includes(w.word)) drill.push(item);
-    if((w.holdout||words.length===2) && review.some(hit)) held.push(item);
-    if(!w.holdout || words.length<3) {
+    if((code||w.holdout||words.length===2) && review.some(hit)) held.push(item);
+    if(!w.holdout || words.length<3 || mode==='test') {
       pool.push(item);
       if(focus.some(hit)) target.push(item);
       if(retest.some(hit)) explore.push(item);
     }
   });
-  if(!pool.length) for(const w of words) pool.push({w,weight:1,keys:prepareText([w],schemeId).targetKeys});
-  if(!pool.length || (drillWords.length&&!drill.length)) throw new RangeError('empty pool');
-  const chosen=[],probePlan=[];
-  let parts='';
-  function draw(n,part,salt) {
+  if(!pool.length && bank) for(const w of words) {
+    const keys=prepareText([w],schemeId).targetKeys;
+    if(keys) pool.push({w,weight:1,keys});
+  }
+  if(!pool.length) return fallback('empty_bank');
+  if(drillWords.length&&!drill.length) warning='empty_drill';
+  if(skippedWords&&!warning) warning='skipped_words';
+  const chosen=[],probePlan=[],frequency=new Map();
+  let parts='',used=0;
+  function draw(limit,part,salt) {
     const rng=new Lcg32(seed^salt);
-    for(let i=0;i<n;i++) {
+    for(let i=0;used<limit;i++) {
       const list=drill.length?drill:part==='p'?pool:part==='t'?(target.length?target:pool):
         i%2===0?pool:held.length?held:explore.length?explore:pool;
-      let x=rng.nextFloat()*list.reduce((sum,v)=>sum+v.weight,0);
-      const item=list.find(v=>(x-=v.weight)<0)??list.at(-1);
+      function pick(candidates,cap) {
+        const valid=!zh||drill.length?candidates:candidates.filter(({w})=>
+          (!cap||(frequency.get(w.word)||0)<2)&&chosen.at(-1)?.word!==w.word&&used+w.syllables.length<=count+2);
+        if(!valid.length) return null;
+        let x=rng.nextFloat()*valid.reduce((sum,v)=>sum+v.weight,0);
+        return valid.find(v=>(x-=v.weight)<0);
+      }
+      const selected=pick(list,true)||pick(pool,true)||pick(pool,false);
+      if(!selected&&used>=count-2&&used>0) break;
+      const item=selected||pool[0];
+      frequency.set(item.w.word,(frequency.get(item.w.word)||0)+1);
+      used+=zh?item.w.syllables.length:code?item.keys.length+Number(!!chosen.length):1;
       const start=parts.length+(chosen.length?1:0);
       if(chosen.length) parts+=part;
       parts+=part.repeat(item.keys.length);
-      probePlan.push({start,end:parts.length,part,availableWords:words.length,holdout:list===held});
+      probePlan.push({start,end:parts.length,part,availableWords:words.length,holdout:list===held&&(code||!!item.w.holdout||words.length===2)});
       chosen.push(item.w);
     }
   }
   const p=drill.length?0:Math.round(count*.2), e=drill.length?0:Math.round(count*.1);
-  draw(p,'p',1);
-  draw(e,'e',2);
-  draw(count-p-e,'t',3);
+  if(code&&focus.length&&count<=48) draw(count,'t',3);
+  else if(mode==='test') draw(count,'p',1);
+  else {draw(p,'p',1);draw(p+e,'e',2);draw(count,'t',3);}
   const prepared=prepareText(chosen,schemeId);
-  return {prepared,...prepared,text:prepared.targetKeys,parts,probePlan,focus,layout,mode,track,schemeId,
+  return {prepared,...prepared,...focusMask(track,prepared,focus),manual,warning,skippedWords,text:prepared.targetKeys,parts,probePlan,focus,layout,mode,track,schemeId,
     drillWords,drill:!!drill.length,seed:seed>>>0,policyVersion:3,probeVersion:3,
     source:bank?.sandbox||scope.partitionId?'sandbox':bank?'installed':'builtin',bankId:bank?.id,
     bankHash:bank?.sandbox?bank.hash:scope.partitionId||bank?.hash,
@@ -484,6 +566,41 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
 
 export function nextSessionV3(engine,options={}) {
   const scope=engine.metrics.scope;
-  if((options.bank?.sandbox?options.bank.hash:'')!==scope.partitionId) throw new RangeError('partition');
+  if((options.bank?.sandbox?options.bank.hash:'')!==scope.partitionId) options={...options,bank:null};
   return generateV3({...options,scope,impact:engine.metrics.impact(),states:engine.states});
+}
+
+export function generateDrillV3(s,summary) {
+  const track=s.track||'en',schemeId=s.schemeId||defaultSchemeForTrack(track);
+  const sep=track==='code'?'\n':' ';
+  const words=(s.displayText||s.text).split(sep).map(word=>({word,syllables:[]}));
+  for(const u of s.units||[]) words[u.word]?.syllables.push(u.syllable);
+  const selected=new Set();
+  for(const e of s.events) if(e.ft&&!e.ok&&!e.bs&&e.p>=0&&e.p<s.text.length) {
+    const u=s.units?.find(v=>v.start<=e.p&&e.p<(v.start+v.length||v.end));
+    const i=u?.word??s.text.slice(0,e.p).split(sep).length-1;
+    if(words[i]) selected.add(words[i]);
+  }
+  let chosen=selected.size?[...selected]:words;
+  if(track==='en'&&!s.bankId&&!s.units?.length) {
+    const errors=extractDrillWords(s,summary);
+    if(errors.length) chosen=errors.map(word=>({word}));
+  }
+  const prepared=track==='code'?prepareCodeText(chosen.map(w=>w.word).join('\n'),
+    !!s.displayText&&prepareCodeText(s.displayText).targetKeys!==s.text):prepareText(chosen,schemeId);
+  let warning='';
+  if(!prepared.targetKeys) {
+    warning='original_text';
+    Object.assign(prepared,{displayText:s.displayText,targetKeys:s.text,units:s.units||[],
+      keyToUnit:Array(s.text.length).fill(-1),unitToWord:[]});
+    prepared.units.forEach((u,i)=>{
+      prepared.keyToUnit.fill(i,u.start,u.start+u.length||u.end);
+      prepared.unitToWord.push(u.word);
+    });
+  }
+  return {...prepared,prepared,warning,text:prepared.targetKeys,parts:'t'.repeat(prepared.targetKeys.length),
+    drill:true,drillWords:chosen.map(w=>w.word),focus:[],...focusMask(track,prepared,[]),
+    mode:s.mode==='bigram'?'bigram':'letter',track,schemeId,layout:s.layout||'qwerty',
+    partitionId:s.partitionId??(s.source==='sandbox'?s.bankHash||s.bankId||'sandbox':''),
+    bankId:s.bankId,bankHash:s.bankHash,source:s.source||(s.bankId?'installed':'builtin'),probePlan:[],seed:0};
 }

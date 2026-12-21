@@ -5,7 +5,8 @@
     "track": [
       "en",
       "zh-quanpin",
-      "zh-shuangpin"
+      "zh-shuangpin",
+      "code"
     ],
     "schemeId": [
       "none",
@@ -14,7 +15,12 @@
       "ziranma",
       "microsoft",
       "sogou",
-      "abc"
+      "abc",
+      "code_symbols",
+      "code_cpp",
+      "code_python",
+      "code_jsts",
+      "code_java"
     ],
     "source": [
       "builtin",
@@ -70,6 +76,11 @@
       "key_slots",
       "sp_pairs",
       "cross_char"
+    ],
+    "code": [
+      "symbols",
+      "operators",
+      "shift"
     ]
   },
   "validTrackSchemes": {
@@ -85,11 +96,61 @@
       "microsoft",
       "sogou",
       "abc"
+    ],
+    "code": [
+      "code_symbols",
+      "code_cpp",
+      "code_python",
+      "code_jsts",
+      "code_java"
     ]
   },
   "defaultSchemeByTrack": {
     "en": "none",
     "zh-quanpin": "quanpin",
-    "zh-shuangpin": "xiaohe"
+    "zh-shuangpin": "xiaohe",
+    "code": "code_symbols"
+  },
+  "capabilities": {
+    "en": {
+      "usesRuby": false,
+      "usesShift": false,
+      "isChinese": false,
+      "isCode": false,
+      "supportsWordBank": true,
+      "speedUnit": "Wpm",
+      "lengthUnit": "Words",
+      "keyDomain": "En26"
+    },
+    "zh-quanpin": {
+      "usesRuby": true,
+      "usesShift": false,
+      "isChinese": true,
+      "isCode": false,
+      "supportsWordBank": true,
+      "speedUnit": "CpmHanzi",
+      "lengthUnit": "Hanzi",
+      "keyDomain": "En26"
+    },
+    "zh-shuangpin": {
+      "usesRuby": true,
+      "usesShift": false,
+      "isChinese": true,
+      "isCode": false,
+      "supportsWordBank": true,
+      "speedUnit": "CpmHanzi",
+      "lengthUnit": "Hanzi",
+      "keyDomain": "Sp27"
+    },
+    "code": {
+      "usesRuby": false,
+      "usesShift": true,
+      "isChinese": false,
+      "isCode": true,
+      "supportsWordBank": false,
+      "speedUnit": "CpmChars",
+      "lengthUnit": "Chars",
+      "keyDomain": "CodeAscii95"
+    }
   }
 }

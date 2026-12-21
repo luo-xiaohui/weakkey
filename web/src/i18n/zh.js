@@ -392,6 +392,11 @@ export const ZH = {
   'rel.other': '其他',
 
   // v3.0 Canonical Glossary Terms
+  'track.code': '编程',
+  'stats.subtab.symbols': '符号',
+  'stats.subtab.operators': '运算符',
+  'stats.subtab.shift': 'Shift',
+  'custom.code_desc': '粘贴 ASCII 代码，保留大小写、标点和换行。',
   'track.en': '英文',
   'track.zh-quanpin': '中文全拼',
   'track.zh-shuangpin': '中文双拼',

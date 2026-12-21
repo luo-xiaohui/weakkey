@@ -100,6 +100,7 @@ class MainWindow : public QMainWindow {
   void onToggleManualFocus(bool isLetter, const QString& key, bool allowUndo);
   void undoManualFocus(const QString& key);
   void clearManualFocus(core::Mode mode);
+  std::vector<std::string>& scopedManual(bool isLetter);
   void applyManualFocus();
   void replayRecord(const QString& sessionId);
   bool blockDuringTimedTest();

@@ -26,7 +26,7 @@ void RecordsTableModel::setSessions(const std::vector<core::SessionRecord>& sess
     else if (it->manual) tag = Tag::Manual;
     else if (it->mode == core::Mode::Custom) tag = Tag::Custom;
     rows_.push_back({QString::fromStdString(it->id), it->mode, it->startedAtMs, focus.join(QLatin1Char(' ')),
-                     summary.wpm, summary.acc, summary.rhythmIqr, summary.hesitations, tag});
+                     summary.speed, summary.acc, summary.rhythmIqr, summary.hesitations, tag});
   }
   endResetModel();
 }

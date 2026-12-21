@@ -2,8 +2,8 @@
 
 #include "core/zh_error_classifier.hpp"
 #include "core/deterministic_math.hpp"
-#include "core/zh_word_bank.hpp"
 #include <charconv>
+#include <sstream>
 #include "core/word_bank.hpp"
 #include "core/training_policy.hpp"
 
@@ -95,7 +95,7 @@ ErrorDiagnosis diagnosis(const SessionRecord& s,const KeystrokeEvent& e,const Pr
   ZhErrorContext ctx{s.text,e.pos,e.typed,s.layout,v3::parseSchemeId(s.schemeId).value_or(v3::SchemeId::None)};
   PreparedUnit found;
   std::string prev;
-  if (!unit && s.track!="en") for (const auto& raw:s.units) {
+  if (!unit && v3::capabilities(s.track).isChinese) for (const auto& raw:s.units) {
     found=decodeUnit(raw);
     if (found.start>=0 && e.pos>=found.start && e.pos-found.start<found.length) {
       unit=&found;
@@ -394,6 +394,34 @@ SessionSummary MetricsEngine::computeSummary(const SessionRecord& session) {
   }
   result.errors = result.keys - result.ok;
   result.chars = session.pos;
+  result.completedUnits=completedUnits(session);
+  result.speedUnit=v3::capabilities(session.track).speedUnit;
+  result.speed=result.wpm;
+  result.probeSpeed=result.probeWpm.value_or(0);
+  if(result.speedUnit!=v3::SpeedUnit::Wpm) {
+    result.speed=result.durationMs?result.completedUnits*60000./result.durationMs:0;
+    int end=0,probe=0,keys=0;
+    for(auto& u:decodedUnits(session)) if(u.start+u.length<=session.pos) {
+      end=std::max(end,u.start+u.length);
+      probe+=charAt(session.parts,u.start)=='p';
+    }
+    if(session.track=="code" && session.units.empty()) end=result.completedUnits;
+    double ms=0;
+    for(auto& e:session.events) {
+      if(e.pos>=0 && e.pos<end) {
+        keys+=!e.isBackspace;
+        if(charAt(session.parts,e.pos)=='p') ms+=e.dtMs;
+      }
+      if(session.track=="code" && !e.isBackspace) {
+        const char t=charAt(session.text,e.pos);
+        auto kind=classifyCodeError(t,e.typed);
+        if(!kind.empty()) ++result.codeErrors[kind];
+        if(sameHandShift(t,e.shift.value_or(ShiftSide::Unknown),session.layout)) ++result.codeErrors["same_hand_shift"];
+      }
+    }
+    result.keysPerUnit=result.completedUnits?double(keys)/result.completedUnits:0;
+    result.probeSpeed=session.drill?0:isTest?result.speed:ms>0?probe*60000./ms:0;
+  }
   return result;
 }
 
@@ -836,22 +864,136 @@ double medianBin(const auto& hist,double fallback) {
     if ((n-=2LL*hist[i])<=0) return static_cast<double>(i);
   return fallback;
 }
-bool topSyllable(const std::string& syllable) {
-  static const auto top=[] {
-    std::map<std::string,int> counts;
-    for (auto& w:ZhWordBank::instance().entries()) for (auto& s:w.syllables) ++counts[s];
-    std::vector<std::pair<int,std::string>> sorted;
-    for (auto& [s,n]:counts) sorted.emplace_back(-n,s);
-    std::sort(sorted.begin(),sorted.end());
-    std::unordered_set<std::string> result;
-    for (auto& entry:sorted) if (result.size()<80) result.insert(entry.second);
-    return result;
-  }();
-  return top.contains(syllable);
+constexpr std::string_view plain="\x60""1234567890-=[]\\;',./abcdefghijklmnopqrstuvwxyz";
+constexpr std::string_view shifted="~!@#$%^&*()_+{}|:\"<>?ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+char physical(char t) {
+  auto i=shifted.find(t);
+  return i==shifted.npos?t:plain[i];
 }
+bool symbol(char c) {
+  return c>32 && c<=126 && !isLowerLetter(c) && !(c>='A' && c<='Z');
+}
+}
+std::string classifyCodeError(char t,char32_t typed) {
+  if (typed>126 || typed==static_cast<unsigned char>(t)) return {};
+  char k=static_cast<char>(typed);
+  if (physical(t)==k) return "shift_missed";
+  if (physical(k)==t) return "shift_extra";
+  constexpr std::string_view brackets="()[]{}<>";
+  return brackets.find(t)!=brackets.npos && brackets.find(k)!=brackets.npos?"bracket_mismatch":"";
+}
+bool sameHandShift(char t,ShiftSide side,KeyboardLayoutId layout) {
+  if (side==ShiftSide::Unknown || physical(t)==t) return false;
+  auto hand=KeyboardLayout::hand(static_cast<unsigned char>(physical(t)),layout);
+  return hand && ((*hand==Hand::Left)==(side==ShiftSide::L));
+}
+std::vector<PreparedUnit> decodedUnits(const SessionRecord& s) {
+  std::vector<PreparedUnit> result;
+  for(auto& raw:s.units) {
+    auto u=decodeUnit(raw);
+    if(u.start>=0 && u.length>0 && static_cast<std::size_t>(u.start)+static_cast<std::size_t>(u.length)<=s.text.size())
+      result.push_back(std::move(u));
+  }
+  return result;
+}
+int completedUnits(const SessionRecord& s) {
+  if(s.track=="en" || (s.track=="code" && s.units.empty())) return std::clamp(s.pos,0,static_cast<int>(s.text.size()));
+  int count=0;
+  for(auto& raw:s.units) {
+    const auto u=decodeUnit(raw);
+    if(u.start>=0 && u.length>0 && static_cast<std::size_t>(u.start)+static_cast<std::size_t>(u.length)<=s.text.size() &&
+       u.start+u.length<=s.pos) ++count;
+  }
+  return count;
+}
+std::vector<std::string> channelsAt(std::string_view track,std::string_view text,int p,const PreparedUnit* u) {
+  const auto i=static_cast<std::size_t>(p);
+  char t=text[i],a=p?text[i-1]:0;
+  std::vector<std::string> ids;
+  if(track=="code") {
+    if(symbol(t)) ids.push_back(std::string("sym:")+t);
+    if(symbol(a)&&symbol(t)) ids.push_back("cpair:"+std::string{a,t});
+    return ids;
+  }
+  if(t==' ') return ids;
+  ids.emplace_back(1,t);
+  if(track=="en") {
+    if(p && a!=' ') ids.push_back({a,t});
+    return ids;
+  }
+  const auto* info=u?lookupSyllable(u->syllable):nullptr;
+  if(!info) return ids;
+  int offset=p-u->start;
+  if(track=="zh-quanpin") {
+    auto len=info->initialId==kZeroInitialId?0:kInitials23[info->initialId].size();
+    ids.push_back("dim:"+std::to_string(static_cast<std::size_t>(offset)<len?info->initialId:24+info->finalId));
+    if(!len && !offset) ids.push_back("dim:23");
+    ids.push_back("syl:"+u->syllable);
+  } else if(track=="zh-shuangpin") {
+    if(offset) ids.push_back(std::string("final:")+t+":"+std::string(kFinals34[info->finalId]));
+    if(p && a!=' ') ids.push_back((offset?"in_syllable:":"cross_syllable:")+std::string{a,t});
+  }
+  return ids;
+}
+std::vector<std::vector<std::string>> sessionChannels(const SessionRecord& s) {
+  auto units=decodedUnits(s);
+  std::vector<std::vector<std::string>> result;
+  std::size_t j=0;
+  for(int p=0;p<static_cast<int>(s.text.size());++p) {
+    while(j<units.size() && units[j].start+units[j].length<=p) ++j;
+    result.push_back(channelsAt(s.track,s.text,p,j<units.size() && units[j].start<=p?&units[j]:nullptr));
+  }
+  return result;
+}
+std::map<char,RawKeyStat> heatmapV3(std::span<const SessionRecord> sessions,const ScopeKey& scope) {
+  std::map<char,RawKeyStat> out;
+  for(auto& s:sessions) if(trainingScope(s)==scope) for(auto& e:s.events) {
+    char t=charAt(s.text,e.pos);
+    if(!e.firstTry || e.isBackspace || !t) continue;
+    auto& v=out[physical(t)];
+    ++v.n;
+    v.err+=!e.ok;
+    if(e.ok && e.latMs && *e.latMs>0) {v.latSum+=*e.latMs; ++v.latN;}
+  }
+  return out;
+}
+std::map<std::string,int> zhErrorCounts(std::span<const SessionRecord> sessions,std::string_view key,std::optional<ScopeKey> scope) {
+  std::map<std::string,int> counts;
+  for(auto& s:sessions) if(capabilities(s.track).isChinese && (!scope || trainingScope(s)==*scope)) {
+    auto ids=sessionChannels(s);
+    std::istringstream input(s.displayText);
+    std::vector<std::string> words;
+    for(std::string w;input>>w;) words.push_back(w);
+    auto units=decodedUnits(s);
+    for(auto& e:s.events) if(e.firstTry && !e.ok && !e.isBackspace && e.pos>=0 && static_cast<std::size_t>(e.pos)<ids.size()) {
+      auto& keys=ids[static_cast<std::size_t>(e.pos)];
+      if(!key.empty() && std::find(keys.begin(),keys.end(),key)==keys.end()) continue;
+      for(auto& u:units) if(u.start<=e.pos && e.pos<u.start+u.length && static_cast<std::size_t>(u.word)<words.size()) {
+        ++counts[words[static_cast<std::size_t>(u.word)]];
+        break;
+      }
+    }
+  }
+  return counts;
+}
+std::vector<std::string> extractZhErrorWords(std::span<const SessionRecord> sessions,std::string_view key) {
+  auto counts=zhErrorCounts(sessions,key);
+  std::vector<std::string> out;
+  for(auto& [word,n]:counts) out.push_back(word);
+  std::stable_sort(out.begin(),out.end(),[&](auto& a,auto& b){return counts[a]>counts[b];});
+  return out;
+}
+bool impactBefore(const CausalReasonVM& a,std::string_view ka,const CausalReasonVM& b,std::string_view kb) {
+  if(a.hasSamples!=b.hasSamples) return a.hasSamples;
+  if(a.savedSecPerK!=b.savedSecPerK) return a.savedSecPerK>b.savedSecPerK;
+  return a.excessLowMs!=b.excessLowMs?a.excessLowMs>b.excessLowMs:ka<kb;
 }
 EngineV3::EngineV3(ScopeKey scope,const EngineV3* source):scope_(std::move(scope)) {
-  if (!isValidTrackScheme(scope_.track,scope_.schemeId)) throw std::invalid_argument("track/scheme");
+  if (!isValidTrackScheme(scope_.track,scope_.schemeId)) {
+    auto track=parseTrack(scope_.track);
+    if(!track) throw std::invalid_argument("unknown track");
+    scope_.schemeId=toString(defaultSchemeForTrack(*track));
+  }
   if (!source || scope_.layout!=source->scope_.layout || scope_.partitionId!=source->scope_.partitionId ||
       scope_==source->scope_) return;
   for (std::size_t i=0;i<4;++i) {
@@ -886,9 +1028,13 @@ bool EngineV3::append(const SessionRecord& s) {
   h.maxObservedDay=std::max(h.maxObservedDay,static_cast<int>((s.startedAtMs+60000LL*s.utcOffsetMin)/86400000));
   if (!s.drill) ++h.regularSeq;
   const auto d=domainOf(s);
+  if(s.track=="en") {
+    for(int j=0;j<std::min(s.pos,static_cast<int>(s.text.size()));++j)
+      if(charAt(s.text,j)!=' ' && (j+1==static_cast<int>(s.text.size()) || charAt(s.text,j+1)==' ')) ++completed_;
+  } else completed_+=completedUnits(s);
   std::vector<PreparedUnit> units;
   std::vector<int> index(s.text.size(),-1);
-  if (s.track!="en") for (auto& entry:s.units) {
+  if (v3::capabilities(s.track).isChinese) for (auto& entry:s.units) {
     auto u=decodeUnit(entry);
     if (u.start>=0 && u.length>0 && static_cast<std::size_t>(u.start)+static_cast<std::size_t>(u.length)<=index.size())
       std::fill_n(index.begin()+u.start,u.length,static_cast<int>(units.size()));
@@ -913,6 +1059,27 @@ bool EngineV3::append(const SessionRecord& s) {
     const auto* prev=i<=0?nullptr:u-1;
     const bool first=a==' ' || (u && u->start==p && (!prev || prev->word!=u->word));
     const double y=e.ok && lat>0 && dirty!=p-1 && dirty!=p && p>0?logLatency(lat):0;
+    auto ids=channelsAt(s.track,s.text,p,u);
+    for(auto& id:ids) {
+      if(p<s.pos && (!u || u->start+u->length<=s.pos)) ++occurrences_[id];
+      if(id.size()>2) add(id,y,!e.ok);
+    }
+    if(s.track=="code") {
+      const auto side=e.shift.value_or(ShiftSide::Unknown);
+      if(side!=ShiftSide::Unknown && physical(t)!=t) {
+        add(side==ShiftSide::L?"shift:L":"shift:R",y,!e.ok);
+        if(sameHandShift(t,side,s.layout)) {
+          ++codeErrors_["same_hand_shift"];
+          add("shift:same_hand",y,false);
+        }
+      }
+      auto kind=classifyCodeError(t,e.typed);
+      if(!kind.empty()) ++codeErrors_[kind];
+      if(!e.ok) dirty=p;
+      add("global",y,!e.ok);
+      if(y>0) ++lat_[static_cast<std::size_t>(std::clamp(std::round(lat),20.,2000.))];
+      continue;
+    }
     bool error=swap==p;
     if (!e.ok) {
       dirty=p;
@@ -946,19 +1113,7 @@ bool EngineV3::append(const SessionRecord& s) {
       if (!s.drill && y>0) add("source:"+c,y,false);
       if (y>0) ++lat_[static_cast<std::size_t>(std::clamp(std::round(lat),20.,2000.))];
     }
-    if (!u) continue;
-    const auto* info=lookupSyllable(u->syllable);
-    if (!info) continue;
-    const auto offset=static_cast<std::size_t>(p-u->start);
-    if (s.track=="zh-quanpin") {
-      auto len=info->initialId==kZeroInitialId?0:kInitials23[info->initialId].size();
-      add("dim:"+std::to_string(offset<len?info->initialId:24+info->finalId),y,!e.ok);
-      if (!len && !offset) add("dim:23",y,!e.ok);
-      if (topSyllable(u->syllable)) add("syl:"+u->syllable,y,!e.ok);
-    } else {
-      if (offset) add(std::string("final:")+t+":"+std::string(kFinals34[info->finalId]),y,!e.ok);
-      if (p && a!=' ') add((offset?"in_syllable:":"cross_syllable:")+std::string{a,t},y,!e.ok);
-    }
+
   }
   return true;
 }
@@ -1007,7 +1162,7 @@ ImpactV3 EngineV3::impact() const {
     out.units[id]=reason(read(id),common,h);
   }
   for (auto& [id,raw]:raw_) {
-    if (!id.starts_with("syl:") && !id.starts_with("final:") &&
+    if (!id.starts_with("sym:") && !id.starts_with("cpair:") && !id.starts_with("shift:") && !id.starts_with("syl:") && !id.starts_with("final:") &&
         !id.starts_with("in_syllable:") && !id.starts_with("cross_syllable:")) continue;
     auto parent=common;
     auto m=read(id);
@@ -1019,6 +1174,13 @@ ImpactV3 EngineV3::impact() const {
     auto& u=out.units[id]=reason(m,parent,h,false,id.starts_with("syl:")?12:kLatSmoothingK);
     if (id.starts_with("final:"))
       out.mastery.levels[id]=m.latW<4?0:u.predicted>1.5*h.medIn?1:u.predicted>1.15*h.medIn?2:3;
+  }
+  out.scope=scope_;
+  out.codeErrors=codeErrors_;
+  for(auto& [id,u]:out.units) {
+    u.hasSamples=u.attempts>0;
+    // ms per occurrence * occurrences per 1000 completed units / 1000 ms per second.
+    if(completed_ && occurrences_.contains(id)) u.savedSecPerK=u.excessLowMs*occurrences_.at(id)/completed_;
   }
   return out;
 }

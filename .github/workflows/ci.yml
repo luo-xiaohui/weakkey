@@ -30,6 +30,7 @@ jobs:
           node-version: '20'
       - run: node scripts/sync-tokens.mjs --check
       - run: node scripts/generate-word-bank.mjs --check
+      - run: node scripts/generate-code-packs.mjs --check
       - run: node scripts/generate-canonical.mjs --check
       - run: node scripts/generate-pinyin-tables.mjs --check
       - run: node scripts/generate-zh-assets.mjs --check

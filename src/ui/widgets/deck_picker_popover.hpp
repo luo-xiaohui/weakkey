@@ -64,7 +64,7 @@ class DeckPickerPopover : public QFrame {
   std::vector<DeckItem> customDecks_;
 
   QWidget* card_ = nullptr;
-  std::array<QPushButton*, 3> trackBtns_{};
+  std::array<QPushButton*, 4> trackBtns_{};
   QWidget* schemeSection_ = nullptr;
   std::array<QPushButton*, 5> schemeBtns_{};
   QLabel* layoutHintBanner_ = nullptr;

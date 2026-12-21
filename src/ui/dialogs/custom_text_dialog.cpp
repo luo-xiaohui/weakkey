@@ -17,7 +17,7 @@
 
 namespace weakkey::ui {
 
-CustomTextDialog::CustomTextDialog(const core::CustomTextRequest& initial, QWidget* parent) : QDialog(parent) {
+CustomTextDialog::CustomTextDialog(const core::CustomTextRequest& initial, QWidget* parent,bool code,bool skipIndent) : QDialog(parent),code_(code),skipIndent_(skipIndent) {
   // Fit short laptop screens (e.g. 1366×768 @125% ≈ 574 px usable height) without clipping.
   QScreen* scr = parent ? parent->screen() : nullptr;
   if (scr == nullptr) scr = QGuiApplication::primaryScreen();
@@ -115,6 +115,11 @@ void CustomTextDialog::retranslateUi() {
                         "Line breaks and repeated spaces are folded; characters you can't type on a US keyboard are dropped.",
                         "粘贴一段英文——文章、代码注释或自己的笔记都可以。换行和多余空格会被合并，"
                         "美式键盘打不出的字符会被去掉。"));
+  if(code_) {
+    hintLabel_->setText(L("Paste ASCII code. Case, punctuation and line breaks are preserved.",
+                         "粘贴 ASCII 代码，保留大小写、标点和换行。"));
+    keepCase_->hide(); keepPunct_->hide();
+  }
   editor_->setPlaceholderText(L("Paste or type text here…", "在此粘贴或输入文本…"));
   keepCase_->setText(L("Keep capitals", "保留大小写"));
   keepPunct_->setText(L("Keep punctuation", "保留标点"));
@@ -136,7 +141,7 @@ void CustomTextDialog::refreshTheme() {
 
 void CustomTextDialog::refreshPreview() {
   const auto req = request();
-  const std::string normalized = core::CustomTextGenerator::normalize(req);
+  const std::string normalized = code_?core::prepareCodeText(req.text.substr(0,core::kMaxCustomChars),skipIndent_).targetKeys:core::CustomTextGenerator::normalize(req);
   preview_->setPlainText(QString::fromStdString(normalized));
   const auto count = static_cast<long long>(normalized.size());
   const bool truncated = req.text.size() > 0 && count >= static_cast<long long>(core::kMaxCustomChars);

@@ -258,7 +258,7 @@ class ResultScrollArea final : public QScrollArea {
 };
 
 std::vector<RubyWord> buildRubyWords(const core::PreparedText& prep,
-                                     const std::vector<std::string>& focus,
+                                     const std::vector<bool>& mask,
                                      bool highlightFocus) {
   std::vector<QString> glyphs;
   const QString display = QString::fromStdString(prep.displayText);
@@ -290,58 +290,15 @@ std::vector<RubyWord> buildRubyWords(const core::PreparedText& prep,
     }
     rc.keyStart = u.start;
     rc.keyCount = u.length;
-    if (highlightFocus && !focus.empty()) {
-      const std::string sylKey = "syl:" + u.syllable;
-      for (const auto& f : focus) {
-        if (f == u.syllable || f == sylKey ||
-            (f.rfind("final:", 0) == 0 && rc.pinyin.size() >= 2 &&
-             f.size() > 7 && f[6] == rc.pinyin[1].toLatin1())) {
-          rc.isFocus = true;
-          break;
-        }
-      }
-    }
+    if (highlightFocus) for(int j=u.start;j<u.start+u.length;++j)
+      if(static_cast<std::size_t>(j)<mask.size() && mask[static_cast<std::size_t>(j)]) rc.isFocus=true;
     words.back().chars.push_back(std::move(rc));
   }
   return words;
 }
 
-int completedHanziCount(const core::PreparedText& prep, int cursorPos) {
-  int count = 0;
-  for (const auto& u : prep.units) {
-    if (u.start + u.length <= cursorPos) ++count;
-  }
-  return count;
-}
-
-int recordHanziCount(const core::SessionRecord& rec) {
-  if (!rec.units.empty()) {
-    return static_cast<int>(rec.units.size());
-  }
-  if (!rec.displayText.empty()) {
-    int n = 0;
-    const QString s = QString::fromStdString(rec.displayText);
-    for (int i = 0; i < s.size(); ++i) {
-      if (s[i].isSpace()) continue;
-      if (s[i].isHighSurrogate() && i + 1 < s.size() && s[i + 1].isLowSurrogate()) ++i;
-      ++n;
-    }
-    return n;
-  }
-  return 0;
-}
-
-double computeChineseCpm(const core::SessionRecord& rec, const core::SessionSummary& sum) {
-  const int hanzi = recordHanziCount(rec);
-  if (hanzi <= 0 || sum.durationMs <= 0) return 0.0;
-  return static_cast<double>(hanzi) / (static_cast<double>(sum.durationMs) / 60000.0);
-}
-
-double computeKeysPerChar(const core::SessionRecord& rec, const core::SessionSummary& sum) {
-  const int hanzi = recordHanziCount(rec);
-  if (hanzi <= 0) return 0.0;
-  return static_cast<double>(sum.keys) / static_cast<double>(hanzi);
-}
+double computeChineseCpm(const core::SessionRecord&,const core::SessionSummary& sum) {return sum.speed;}
+double computeKeysPerChar(const core::SessionRecord&,const core::SessionSummary& sum) {return sum.keysPerUnit;}
 
 PracticeView::PracticeView(QWidget* parent) : QWidget(parent) {
   setFocusPolicy(Qt::StrongFocus);
@@ -1311,7 +1268,7 @@ void PracticeView::resetShuangpinFadeSlot(const QString& slotKey) {
 }
 
 const core::WordBankRecord* PracticeView::activeWordBank() const {
-  if (settings_.activeBankId.empty()) return nullptr;
+  if (!v3::capabilities(settings_.track).supportsWordBank || settings_.activeBankId.empty()) return nullptr;
   for (const auto& bank : wordBanks_) {
     if (bank.id == settings_.activeBankId) return &bank;
   }
@@ -1389,13 +1346,13 @@ void PracticeView::syncShuangpinKeyboard() {
 void PracticeView::applyCanvasForSession(const core::GeneratedSession& gen) {
   if (!canvas_) return;
   const v3::Track track = v3::parseTrack(gen.scope.track).value_or(v3::Track::En);
-  if (gen.prepared && track != v3::Track::En && !gen.prepared->units.empty()) {
-    const auto rubyWords = buildRubyWords(*gen.prepared, gen.focus, settings_.highlightFocus);
+  if (gen.prepared && v3::capabilities(track).usesRuby && !gen.prepared->units.empty()) {
+    const auto rubyWords = buildRubyWords(*gen.prepared, gen.highlightMask, settings_.highlightFocus);
     canvas_->setRubyContent(rubyWords,
                             v3::parseRubyLayout(settings_.rubyLayout).value_or(v3::RubyLayout::PinyinTop),
                             v3::parseHintMode(settings_.hintMode).value_or(v3::HintMode::Always));
   } else {
-    canvas_->setSessionData(gen.text, gen.parts, gen.mode, gen.focus, settings_.highlightFocus);
+    canvas_->setSessionData(gen.text, gen.parts, gen.mode, gen.focus, settings_.highlightFocus,gen.highlightMask);
   }
 }
 
@@ -1408,8 +1365,8 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
   const bool paceChanged = settings_.paceOn != settings.paceOn || settings_.paceLock != settings.paceLock;
   const bool paceCaretChanged = settings_.paceCaret != settings.paceCaret;
   const bool wrongCharHintChanged = settings_.wrongCharHint != settings.wrongCharHint;
-  const bool manualLetterChanged = settings_.manualLetter != settings.manualLetter;
-  const bool manualBigramChanged = settings_.manualBigram != settings.manualBigram;
+  const bool manualLetterChanged = settings_.manualLetter != settings.manualLetter || settings_.manualFocusByScope!=settings.manualFocusByScope;
+  const bool manualBigramChanged = settings_.manualBigram != settings.manualBigram || settings_.manualFocusByScope!=settings.manualFocusByScope;
   const bool kbChanged = settings_.kbMode != settings.kbMode;
   const bool layoutChanged = settings_.layout != settings.layout;
   const bool trackChanged = settings_.track != settings.track ||
@@ -1476,7 +1433,7 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
       });
     } else if (lenChanged && gen.mode != core::Mode::Test && gen.mode != core::Mode::Custom) {
       const int len = settings_.len;
-      const bool zh = v3::parseTrack(settings_.track).value_or(v3::Track::En) != v3::Track::En;
+      const bool zh = v3::capabilities(settings_.track).isChinese;
       showPendingSettingsHint([len, zh] {
         return L("Round length set to %1 — starts with the next round", "每组长度已改为 %1，将从下一组生效")
             .arg(zh ? charsText(len) : wordsText(len));
@@ -1528,7 +1485,9 @@ void PracticeView::refreshHistoryContext(
   historyContextReady_ = true;
 
   if (keyboard_ && stageStack_->currentIndex() == 0) {
-    keyboard_->setAggregateStats(agg_);
+    core::AggregateStats heat;
+    heat.letters=core::heatmapV3(sessions_,core::trainingScope(controller_.currentRecord()));
+    keyboard_->setAggregateStats(heat);
   }
   if (historyReplay_) {
     return;  // keep the replayed record on screen; the next group is generated on exit
@@ -1588,6 +1547,14 @@ void PracticeView::startFreshSession(bool sameText) {
       controller_.generated().scope.track == genSettings.track &&
       controller_.generated().scope.schemeId == genSettings.schemeId) {
     gen = controller_.generated();
+  } else if (activeTrack==v3::Track::Code && genSettings.mode==core::Mode::Custom) {
+    gen.layout=genSettings.layout;
+    gen.mode=core::Mode::Custom;
+    gen.scope={gen.layout,genSettings.track,genSettings.schemeId,{}};
+    gen.prepared=core::prepareCodeText(customRequest_.text.substr(0,core::kMaxCustomChars),
+                                       genSettings.trackPrefs["code"].codeAutoSkipIndent);
+    gen.text=gen.prepared->targetKeys;
+    gen.parts.assign(gen.text.size(),'c');
   } else if (useV3) {
     v3::SchemeId scheme = v3::parseSchemeId(genSettings.schemeId).value_or(v3::defaultSchemeForTrack(activeTrack));
     if (!v3::isValidTrackScheme(activeTrack, scheme)) {
@@ -1603,16 +1570,13 @@ void PracticeView::startFreshSession(bool sameText) {
     core::GenerationV3 req;
     req.scope = scope;
     req.seed = static_cast<std::uint32_t>(sharedRng()());
-    req.count = genSettings.mode == core::Mode::Test ? 120 : genSettings.len;
+    req.count=genSettings.len;
     req.mode = genSettings.mode;
-    req.focus = (genSettings.mode == core::Mode::Letter) ? genSettings.manualLetter : genSettings.manualBigram;
-    if (bank != nullptr) {
-      const core::BankDataV3 bankData{
-          *bank, core::computeEffectiveFrequencies(*bank), core::exportWordBankTsv(*bank)};
-      gen = core::nextSessionV3(eng, std::move(req), &bankData);
-    } else {
-      gen = core::nextSessionV3(eng, std::move(req), nullptr);
-    }
+    req.focus=genSettings.manualFor(req.mode,scope.partitionId);
+    auto snapshot=eng.metrics.impact();
+    req.impact=&snapshot;
+    req.states=eng.capsules();
+    gen=bank?core::generateV3(req,*bank):core::generateV3(req);
     if (gen.prepared && !gen.prepared->targetKeys.empty()) {
       gen.text = gen.prepared->targetKeys;
     }
@@ -1668,7 +1632,9 @@ void PracticeView::startFreshSession(bool sameText) {
     keyboard_->setHeatmapMode(settings_.heatMode);
     keyboard_->setLayoutId(gen.layout);
     syncShuangpinKeyboard();
-    keyboard_->setAggregateStats(agg_);
+    core::AggregateStats heat;
+    heat.letters=core::heatmapV3(sessions_,core::trainingScope(controller_.currentRecord()));
+    keyboard_->setAggregateStats(heat);
     keyboard_->setFocusKeys(gen.focus, gen.mode);
   }
   updateKeyboardVisibility();
@@ -1691,7 +1657,7 @@ void PracticeView::startDrillForRecord(const core::SessionRecord& record,
       (record.mode == core::Mode::Test || record.mode == core::Mode::Custom) ? core::Mode::Letter : record.mode;
   core::DrillSessionGenerator drillGen(record, summary, drillMode);
   core::GeneratorContext ctx{settings_, sessions_, agg_, impact_, sharedRng(), historyCache_};
-  const auto gen = drillGen.generate(ctx);
+  const auto gen = record.track=="en" && !record.bankId?drillGen.generate(ctx):core::generateDrillV3(record,summary);
 
   controller_.startNewSession(gen, std::nullopt);
   canvas_->setCapsLockWarning(false);
@@ -1707,7 +1673,9 @@ void PracticeView::startDrillForRecord(const core::SessionRecord& record,
     keyboard_->setHeatmapMode(settings_.heatMode);
     keyboard_->setLayoutId(gen.layout);
     syncShuangpinKeyboard();
-    keyboard_->setAggregateStats(agg_);
+    core::AggregateStats heat;
+    heat.letters=core::heatmapV3(sessions_,core::trainingScope(controller_.currentRecord()));
+    keyboard_->setAggregateStats(heat);
     keyboard_->setFocusKeys(gen.focus, gen.mode);
   }
   updateKeyboardVisibility();
@@ -1808,6 +1776,15 @@ void PracticeView::completeSession() {
 }
 
 void PracticeView::keyPressEvent(QKeyEvent* event) {
+  if(event->key()==Qt::Key_Shift) {
+#ifdef Q_OS_MACOS
+    const auto k=event->nativeVirtualKey();
+    shiftSide_=k==56?core::ShiftSide::L:k==60?core::ShiftSide::R:core::ShiftSide::Unknown;
+#elif defined(Q_OS_WIN)
+    const auto k=event->nativeScanCode();
+    shiftSide_=k==42?core::ShiftSide::L:k==54?core::ShiftSide::R:core::ShiftSide::Unknown;
+#endif
+  }
   if (event->key() == Qt::Key_Alt) {
     if (keyboard_) keyboard_->setAltRevealActive(true);
     event->accept();
@@ -1882,7 +1859,8 @@ void PracticeView::keyPressEvent(QKeyEvent* event) {
   }
 
   if (controller_.state() == core::SessionState::Ready &&
-      (key == Qt::Key_Space || key == Qt::Key_Backspace)) {
+      (key == Qt::Key_Backspace || (key == Qt::Key_Space &&
+        (controller_.currentRecord().text.empty() || controller_.currentRecord().text.front()!=' ')))) {
     event->accept();
     return;
   }
@@ -1908,7 +1886,8 @@ void PracticeView::keyPressEvent(QKeyEvent* event) {
     return;
   }
 
-  const QString text = event->text();
+  const bool code=controller_.currentRecord().track=="code";
+  const QString text = code && (key==Qt::Key_Return || key==Qt::Key_Enter)?QStringLiteral("\n"):event->text();
   if (text.size() != 1) {
     QWidget::keyPressEvent(event);
     return;
@@ -1924,7 +1903,7 @@ void PracticeView::keyPressEvent(QKeyEvent* event) {
   }
 
   const unsigned char uch = static_cast<unsigned char>(qch.unicode());
-  if (uch < 0x20 || uch > 0x7E) {
+  if ((uch < 0x20 && !(code && uch==10)) || uch > 0x7E) {
     event->accept();
     return;
   }
@@ -1966,7 +1945,7 @@ void PracticeView::keyPressEvent(QKeyEvent* event) {
 
   canvas_->setImeWarning(QString());
 
-  const auto outcome = controller_.handlePrintableKey(static_cast<unsigned char>(ch));
+  const auto outcome = controller_.handlePrintableKey(static_cast<unsigned char>(ch),code && shiftHeld?std::optional(shiftSide_):std::nullopt);
   if (controller_.state() == core::SessionState::Running && !tickTimer_->isActive()) {
     tickTimer_->start();
   }
@@ -1986,6 +1965,7 @@ void PracticeView::keyPressEvent(QKeyEvent* event) {
 }
 
 void PracticeView::keyReleaseEvent(QKeyEvent* event) {
+  if(event->key()==Qt::Key_Shift) shiftSide_=core::ShiftSide::Unknown;
   if (event->key() == Qt::Key_Alt) {
     if (keyboard_) keyboard_->setAltRevealActive(false);
     event->accept();
@@ -2111,7 +2091,7 @@ void PracticeView::updateLiveBar() {
   }
 
   const auto lm = controller_.liveMetrics();
-  const bool isZh = v3::parseTrack(gen.scope.track) != v3::Track::En;
+  const bool isZh = lm.speedUnit!=v3::SpeedUnit::Wpm;
   QStringList parts;
   if (gen.mode == core::Mode::Test) {
     parts.push_back(QStringLiteral("<b style='color:%1'>%2s</b>")
@@ -2119,9 +2099,7 @@ void PracticeView::updateLiveBar() {
                         .arg(lm.remainingSec));
   }
   if (isZh && gen.prepared && !gen.prepared->units.empty()) {
-    const int doneHanzi = completedHanziCount(*gen.prepared, controller_.cursorPos());
-    const double keysPerChar = doneHanzi > 0 ? static_cast<double>(controller_.cursorPos()) / doneHanzi : 2.0;
-    const double cpm = keysPerChar > 0.0 ? (lm.wpm * 5.0 / keysPerChar) : 0.0;
+    const double cpm=lm.speed;
     parts.push_back(QStringLiteral("<b>%1</b> %2").arg(std::round(cpm), 0, 'f', 0).arg(L("CPM", "字/分")));
   } else {
     parts.push_back(QStringLiteral("<b>%1</b> WPM").arg(std::round(lm.wpm), 0, 'f', 0));
@@ -2200,7 +2178,7 @@ void PracticeView::renderStatusBanner() {
   } else if (gen.mode == core::Mode::Test) {
     statusLabel_->setText(QStringLiteral("<b>%1</b> · %2%3")
                               .arg(modeName,
-                                   genTrack == v3::Track::En ? L("360 most common words", "最常用 360 词")
+                                   genTrack == v3::Track::Code ? L("Code benchmark","编程标准测试") : genTrack == v3::Track::En ? L("360 most common words", "最常用 360 词")
                                                              : L("Standard Chinese benchmark", "中文常用词标准测试"),
                                    sandboxPill));
   } else if (gen.cold) {
@@ -2314,7 +2292,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   const bool accHigh = core::accTenths(sum.acc) >= (settings_.targetAcc + 1) * 10;
 
   const std::string recTrack = rec.track.empty() ? "en" : rec.track;
-  const bool isZhRec = v3::parseTrack(recTrack).value_or(v3::Track::En) != v3::Track::En;
+  const bool isZhRec = v3::capabilities(recTrack).speedUnit!=v3::SpeedUnit::Wpm;
   const double curSpeed = isZhRec ? computeChineseCpm(rec, sum) : sum.wpm;
 
   // Recent-5 baseline delta (same track & mode, non-drill, prior to this session)
@@ -2714,7 +2692,8 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       }
       keyboard_->setSessionLetterStats(&customLetters);
     } else {
-      keyboard_->setSessionLetterStats(&one.letters);
+      auto heat=core::heatmapV3(std::span(&rec,1),core::trainingScope(rec));
+      keyboard_->setSessionLetterStats(&heat);
     }
   }
   if (resultScroll_) resultScroll_->updateGeometry();

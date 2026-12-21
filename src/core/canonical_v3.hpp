@@ -11,16 +11,17 @@
 namespace weakkey::v3 {
 
 inline constexpr std::string_view kCanonicalVersion = "3.0.0";
-inline constexpr std::string_view kCanonicalSpecHash = "ddb7af510ed597e0";
+inline constexpr std::string_view kCanonicalSpecHash = "aa87529db0109620";
 
 enum class Track : std::uint8_t {
   En = 0,
   ZhQuanpin = 1,
-  ZhShuangpin = 2
+  ZhShuangpin = 2,
+  Code = 3
 };
 
-inline constexpr std::array<Track, 3> kAllTracks = {
-  Track::En, Track::ZhQuanpin, Track::ZhShuangpin
+inline constexpr std::array<Track, 4> kAllTracks = {
+  Track::En, Track::ZhQuanpin, Track::ZhShuangpin, Track::Code
 };
 
 constexpr std::string_view toString(Track value) noexcept {
@@ -28,6 +29,7 @@ constexpr std::string_view toString(Track value) noexcept {
     case Track::En: return "en";
     case Track::ZhQuanpin: return "zh-quanpin";
     case Track::ZhShuangpin: return "zh-shuangpin";
+    case Track::Code: return "code";
   }
   return "";
 }
@@ -36,6 +38,7 @@ constexpr std::optional<Track> parseTrack(std::string_view raw) noexcept {
   if (raw == "en") return Track::En;
   if (raw == "zh-quanpin") return Track::ZhQuanpin;
   if (raw == "zh-shuangpin") return Track::ZhShuangpin;
+  if (raw == "code") return Track::Code;
   return std::nullopt;
 }
 
@@ -46,11 +49,16 @@ enum class SchemeId : std::uint8_t {
   Ziranma = 3,
   Microsoft = 4,
   Sogou = 5,
-  Abc = 6
+  Abc = 6,
+  CodeSymbols = 7,
+  CodeCpp = 8,
+  CodePython = 9,
+  CodeJsts = 10,
+  CodeJava = 11
 };
 
-inline constexpr std::array<SchemeId, 7> kAllSchemeIds = {
-  SchemeId::None, SchemeId::Quanpin, SchemeId::Xiaohe, SchemeId::Ziranma, SchemeId::Microsoft, SchemeId::Sogou, SchemeId::Abc
+inline constexpr std::array<SchemeId, 12> kAllSchemeIds = {
+  SchemeId::None, SchemeId::Quanpin, SchemeId::Xiaohe, SchemeId::Ziranma, SchemeId::Microsoft, SchemeId::Sogou, SchemeId::Abc, SchemeId::CodeSymbols, SchemeId::CodeCpp, SchemeId::CodePython, SchemeId::CodeJsts, SchemeId::CodeJava
 };
 
 constexpr std::string_view toString(SchemeId value) noexcept {
@@ -62,6 +70,11 @@ constexpr std::string_view toString(SchemeId value) noexcept {
     case SchemeId::Microsoft: return "microsoft";
     case SchemeId::Sogou: return "sogou";
     case SchemeId::Abc: return "abc";
+    case SchemeId::CodeSymbols: return "code_symbols";
+    case SchemeId::CodeCpp: return "code_cpp";
+    case SchemeId::CodePython: return "code_python";
+    case SchemeId::CodeJsts: return "code_jsts";
+    case SchemeId::CodeJava: return "code_java";
   }
   return "";
 }
@@ -74,6 +87,11 @@ constexpr std::optional<SchemeId> parseSchemeId(std::string_view raw) noexcept {
   if (raw == "microsoft") return SchemeId::Microsoft;
   if (raw == "sogou") return SchemeId::Sogou;
   if (raw == "abc") return SchemeId::Abc;
+  if (raw == "code_symbols") return SchemeId::CodeSymbols;
+  if (raw == "code_cpp") return SchemeId::CodeCpp;
+  if (raw == "code_python") return SchemeId::CodePython;
+  if (raw == "code_jsts") return SchemeId::CodeJsts;
+  if (raw == "code_java") return SchemeId::CodeJava;
   return std::nullopt;
 }
 
@@ -279,11 +297,14 @@ enum class WeaknessSubTab : std::uint8_t {
   Syllables = 4,
   KeySlots = 5,
   SpPairs = 6,
-  CrossChar = 7
+  CrossChar = 7,
+  Symbols = 8,
+  Operators = 9,
+  Shift = 10
 };
 
-inline constexpr std::array<WeaknessSubTab, 8> kAllWeaknessSubTabs = {
-  WeaknessSubTab::Letters, WeaknessSubTab::Bigrams, WeaknessSubTab::Keys, WeaknessSubTab::InitialsFinals, WeaknessSubTab::Syllables, WeaknessSubTab::KeySlots, WeaknessSubTab::SpPairs, WeaknessSubTab::CrossChar
+inline constexpr std::array<WeaknessSubTab, 11> kAllWeaknessSubTabs = {
+  WeaknessSubTab::Letters, WeaknessSubTab::Bigrams, WeaknessSubTab::Keys, WeaknessSubTab::InitialsFinals, WeaknessSubTab::Syllables, WeaknessSubTab::KeySlots, WeaknessSubTab::SpPairs, WeaknessSubTab::CrossChar, WeaknessSubTab::Symbols, WeaknessSubTab::Operators, WeaknessSubTab::Shift
 };
 
 constexpr std::string_view toString(WeaknessSubTab value) noexcept {
@@ -296,6 +317,9 @@ constexpr std::string_view toString(WeaknessSubTab value) noexcept {
     case WeaknessSubTab::KeySlots: return "key_slots";
     case WeaknessSubTab::SpPairs: return "sp_pairs";
     case WeaknessSubTab::CrossChar: return "cross_char";
+    case WeaknessSubTab::Symbols: return "symbols";
+    case WeaknessSubTab::Operators: return "operators";
+    case WeaknessSubTab::Shift: return "shift";
   }
   return "";
 }
@@ -309,9 +333,34 @@ constexpr std::optional<WeaknessSubTab> parseWeaknessSubTab(std::string_view raw
   if (raw == "key_slots") return WeaknessSubTab::KeySlots;
   if (raw == "sp_pairs") return WeaknessSubTab::SpPairs;
   if (raw == "cross_char") return WeaknessSubTab::CrossChar;
+  if (raw == "symbols") return WeaknessSubTab::Symbols;
+  if (raw == "operators") return WeaknessSubTab::Operators;
+  if (raw == "shift") return WeaknessSubTab::Shift;
   return std::nullopt;
 }
 
+enum class SpeedUnit { Wpm, CpmHanzi, CpmChars };
+enum class LengthUnit { Words, Hanzi, Chars };
+enum class KeyDomainId { En26, Sp27, CodeAscii95 };
+struct TrackCapabilities {
+  bool usesRuby, usesShift, isChinese, isCode, supportsWordBank;
+  SpeedUnit speedUnit;
+  LengthUnit lengthUnit;
+  KeyDomainId keyDomain;
+};
+constexpr TrackCapabilities capabilities(Track track) noexcept {
+  switch (track) {
+    case Track::En: return {false, false, false, false, true, SpeedUnit::Wpm, LengthUnit::Words, KeyDomainId::En26};
+    case Track::ZhQuanpin: return {true, false, true, false, true, SpeedUnit::CpmHanzi, LengthUnit::Hanzi, KeyDomainId::En26};
+    case Track::ZhShuangpin: return {true, false, true, false, true, SpeedUnit::CpmHanzi, LengthUnit::Hanzi, KeyDomainId::Sp27};
+    case Track::Code: return {false, true, false, true, false, SpeedUnit::CpmChars, LengthUnit::Chars, KeyDomainId::CodeAscii95};
+  }
+  return {};
+}
+constexpr TrackCapabilities capabilities(std::string_view raw) noexcept {
+  auto t = parseTrack(raw);
+  return t ? capabilities(*t) : TrackCapabilities{};
+}
 constexpr bool isShuangpinScheme(SchemeId scheme) noexcept {
   return scheme == SchemeId::Xiaohe || scheme == SchemeId::Ziranma || scheme == SchemeId::Microsoft || scheme == SchemeId::Sogou || scheme == SchemeId::Abc;
 }
@@ -321,6 +370,7 @@ constexpr bool isValidTrackScheme(Track track, SchemeId scheme) noexcept {
     case Track::En: return scheme == SchemeId::None;
     case Track::ZhQuanpin: return scheme == SchemeId::Quanpin;
     case Track::ZhShuangpin: return scheme == SchemeId::Xiaohe || scheme == SchemeId::Ziranma || scheme == SchemeId::Microsoft || scheme == SchemeId::Sogou || scheme == SchemeId::Abc;
+    case Track::Code: return scheme == SchemeId::CodeSymbols || scheme == SchemeId::CodeCpp || scheme == SchemeId::CodePython || scheme == SchemeId::CodeJsts || scheme == SchemeId::CodeJava;
   }
   return false;
 }
@@ -336,6 +386,7 @@ constexpr SchemeId defaultSchemeForTrack(Track track) noexcept {
     case Track::En: return SchemeId::None;
     case Track::ZhQuanpin: return SchemeId::Quanpin;
     case Track::ZhShuangpin: return SchemeId::Xiaohe;
+    case Track::Code: return SchemeId::CodeSymbols;
   }
   return SchemeId::None;
 }
@@ -349,12 +400,16 @@ inline constexpr std::array<WeaknessSubTab, 3> kWeaknessSubTabsZhQuanpin = {
 inline constexpr std::array<WeaknessSubTab, 3> kWeaknessSubTabsZhShuangpin = {
   WeaknessSubTab::KeySlots, WeaknessSubTab::SpPairs, WeaknessSubTab::CrossChar
 };
+inline constexpr std::array<WeaknessSubTab, 3> kWeaknessSubTabsCode = {
+  WeaknessSubTab::Symbols, WeaknessSubTab::Operators, WeaknessSubTab::Shift
+};
 
 constexpr std::span<const WeaknessSubTab> weaknessSubTabsForTrack(Track track) noexcept {
   switch (track) {
     case Track::En: return kWeaknessSubTabsEn;
     case Track::ZhQuanpin: return kWeaknessSubTabsZhQuanpin;
     case Track::ZhShuangpin: return kWeaknessSubTabsZhShuangpin;
+    case Track::Code: return kWeaknessSubTabsCode;
   }
   return {};
 }

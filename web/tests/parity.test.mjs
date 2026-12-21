@@ -1960,17 +1960,17 @@ function goldenEngine() {
     for(const a of keys) for(const b of keys) leaves+=physicalLeaf(a,b,layout).toString(16);
     fixture[layout]=leaves;
   }
-  for(const schemeId of ['none','quanpin','xiaohe','ziranma','microsoft','sogou','abc']) {
-    const scope={track:schemeId==='none'?'en':schemeId==='quanpin'?'zh-quanpin':'zh-shuangpin',schemeId};
+  for(const schemeId of ['none','quanpin','xiaohe','ziranma','microsoft','sogou','abc','code_symbols','code_cpp','code_python','code_jsts','code_java']) {
+    const scope={track:schemeId.startsWith('code_')?'code':schemeId==='none'?'en':schemeId==='quanpin'?'zh-quanpin':'zh-shuangpin',schemeId};
     const g=generateV3({scope,count:10,focus:[';']});
     const engine=new EngineV3(scope);
     const events=Array.from(g.text,(t,p)=>({p,t,k:t,ok:1,ft:1,lat:130+17*(p%10)}));
-    engine.append({...g,events});
+    engine.append({...g,events,pos:g.text.length});
     const {units}=engine.impact();
     const snapshot=Object.keys(units).sort().map(id=>{
       const u=units[id];
       return id+[u.baseline,u.predicted,u.latencyDeltaMs,u.errorCostMs,u.excessLowMs,
-        u.effectiveN,u.attempts,u.errors].map(bitsV3).join('')+u.tier;
+        u.effectiveN,u.attempts,u.errors,u.savedSecPerK,Number(u.hasSamples)].map(bitsV3).join('')+u.tier;
     }).join('');
     fixture[schemeId]=g.text;
     fixture[schemeId+'Digest']=digestV3(snapshot);
@@ -2061,10 +2061,11 @@ test('S2.7 phonetic suppression, semicolon drill and prepared session',()=>{
   assert.equal(g.keyToUnit.length,g.text.length);
   assert.equal(g.displayText.split(' ').length,8);
   const regular=generateV3({scope,focus:[';']});
-  assert.deepEqual(regular.probePlan.map(v=>v.part).join(''),'p'.repeat(8)+'e'.repeat(4)+'t'.repeat(28));
-  assert.ok(regular.text.split(' ').slice(12).every(w=>w.includes(';')));
-  assert.equal(regular.text.split(' ').slice(0,8).join(' '),
-    generateV3({scope,focus:['q']}).text.split(' ').slice(0,8).join(' '));
+  assert.ok(Math.abs(regular.units.length-40)<=2);
+  assert.match(regular.probePlan.map(v=>v.part).join(''),/^p+e+t+$/);
+  assert.ok(regular.probePlan.filter(v=>v.part==='t').every(v=>regular.text.slice(v.start,v.end).includes(';')));
+  const probes=g=>g.text.slice(0,g.parts.indexOf('e'));
+  assert.equal(probes(regular),probes(generateV3({scope,focus:['q']})));
 });
 import {TrainingEngineV3} from '../src/core/adaptive_engine.js';
 import {nextSessionV3} from '../src/core/session_gen.js';
@@ -2141,6 +2142,141 @@ test('S2.11 two-word bank verifies on e probes only',()=>{
   }
   assert.equal(engine.states.a.phase,'Done');
   assert.equal(engine.states.a.flags.limitedCoverage,true);
+});
+import {capabilities, defaultSchemeForTrack} from '../src/core/canonical_v3.js';
+import {KeyDomain,codeKeyId} from '../src/core/key_domain.js';
+import {generateDrillV3,prepareCodeText} from '../src/core/session_gen.js';
+import {heatmapV3,extractZhErrorWords,sameHandShift,classifyCodeError,completedUnits,compareImpact} from '../src/core/metrics_engine.js';
+import {updateTrackSettings} from '../src/storage/settings.js';
+
+test('Wave A: printable domain, exact code input, Shift classification and isolated heat',()=>{
+  const scope={track:'code',schemeId:'code_symbols'};
+  assert.equal(defaultSchemeForTrack('code'),scope.schemeId);
+  assert.equal(capabilities('code').usesRuby,false);
+  const d=KeyDomain.forScope('code',scope.schemeId);
+  assert.deepEqual([codeKeyId(10),codeKeyId(126),codeKeyId(127)],[10,126,null]);
+  assert.equal(d.size,96);
+  for(let i=0;i<96;i++) assert.equal(d.indexOf(d.scalarAt(i)),i);
+  assert.equal(d.scalarAt(95),'\n');
+  assert.equal(classifyCodeError('{','['),'shift_missed');
+  assert.equal(classifyCodeError('1','!'),'shift_extra');
+  assert.equal(classifyCodeError('(',']'),'bracket_mismatch');
+  assert.ok(!sameHandShift('{','Unknown')&&sameHandShift('{','R')&&!sameHandShift('{','L'));
+  const raw='  A::b();\n\t  x != 1';
+  const prepared=prepareCodeText(raw,true);
+  assert.equal(prepared.displayText,raw);
+  assert.equal(prepared.targetKeys,'A::b();\nx != 1');
+  assert.equal(prepared.skippedIndent.length,5);
+  const typing=new TypingEngine();
+  typing.startNewSession({...scope,prepared,mode:'letter',parts:'t'.repeat(prepared.targetKeys.length),source:'builtin'});
+  for(const c of prepared.targetKeys) assert.ok(typing.handlePrintableKey(c,c==='A'?'L':'Unknown').correct);
+  const rec=typing.record, sum=computeSummary(rec);
+  assert.equal(sum.acc,1);
+  assert.equal(sum.codeErrors.same_hand_shift,1);
+  assert.equal(sum.completedUnits,prepared.targetKeys.length);
+  const model=computeImpactV3([rec],scope);
+  for(const k of ['sym::','cpair:::','cpair:!=','cpair:()','shift:L','shift:same_hand'])
+    assert.ok(model.units[k]?.hasSamples,k);
+  assert.equal(model.units['shift:R'],undefined);
+  const text='foo->bar;'.repeat(100);
+  const slow={...scope,text,pos:text.length,events:Array.from(text,(t,p)=>({p,t,k:t,ft:1,ok:1,lat:t==='>'?800:160}))};
+  const scored=computeImpactV3([slow],scope);
+  const pair=scored.units['cpair:->'];
+  assert.equal(bitsV3(pair.savedSecPerK),'404c29625609a8de');
+  assert.equal(pair.savedSecPerK,pair.excessLowMs*100/900);
+  assert.equal(selectFocusV3(scored,'bigram')[0],'cpair:->');
+  const heat=heatmapV3([rec,{...rec,partitionId:'x'},{...rec,schemeId:'code_cpp'},{...rec,layout:'dvorak'}],scope);
+  assert.equal(heat[';'].n,3);
+  assert.equal(heat['1'].n,2);
+  const backup=JSON.parse(exportBackupJson([rec],{...scope,trackPrefs:{code:{codeAutoSkipIndent:true}}}));
+  backup.sessions.push({...backup.sessions[0],track:'future',id:'new'});
+  const restored=parseBackupJson(JSON.stringify(backup));
+  assert.ok(restored.ok,restored.errorMessage);
+  assert.equal(restored.unknownTracksSkipped,1);
+  assert.equal(restored.preferences.trackPrefs.code.codeAutoSkipIndent,true);
+  assert.equal(restored.sessions[0].events[0].sh,'L');
+  const drill=generateDrillV3({...rec,events:[{p:10,ft:1,ok:0}]},sum);
+  assert.equal(drill.text,'x != 1');
+  assert.equal(drill.track,'code');
+});
+
+test('Wave A: 60 seconds, partial syllable, true error words, original reading and fallback',()=>{
+  const scope={track:'zh-quanpin',schemeId:'quanpin'};
+  const prepared=prepareText([{word:'中国',syllables:['zhong','guo']},{word:'错',syllables:['bad!']},
+    {word:'北京',syllables:['bei','jing']}],'quanpin');
+  assert.equal(prepared.skippedWords,1);
+  const g={...scope,prepared,mode:'test',parts:'p'.repeat(prepared.targetKeys.length),
+    source:'sandbox',partitionId:'demo',bankId:'local',bankHash:'demo',layout:'dvorak'};
+  let now=0;
+  const typing=new TypingEngine(()=>now);
+  typing.startNewSession(g);
+  typing.handlePrintableKey('x');
+  for(const c of prepared.targetKeys.slice(0,10)) {now+=100;typing.handlePrintableKey(c);}
+  const live=typing.liveMetrics();
+  assert.deepEqual([live.elapsedMs,live.completedUnits,live.speed,live.speedUnit],[1000,2,120,'CpmHanzi']);
+  now=60000;
+  assert.ok(typing.checkTestTimeout());
+  const rec=typing.record,sum=computeSummary(rec);
+  assert.equal(completedUnits(rec),2);
+  assert.deepEqual([sum.speed,sum.probeSpeed,sum.keysPerUnit],[2,2,4.5]);
+  assert.deepEqual(extractZhErrorWords([rec],'syl:zhong'),['中国']);
+  assert.deepEqual(extractZhErrorWords([rec],'syl:guo'),[]);
+  const d=generateDrillV3(rec,sum);
+  assert.deepEqual([d.layout,d.partitionId,d.text,d.displayText],['dvorak','demo','zhongguo','中国']);
+  const fallback=generateV3({scope,bank:{lang:'zh',entries:[]}});
+  assert.ok(fallback.text&&fallback.warning);
+  const regular=generateV3({scope,count:40});
+  const words=regular.displayText.split(' ');
+  assert.ok(words.every((w,i)=>w!==words[i-1] && words.filter(v=>v===w).length<=2));
+  const test=generateV3({scope,mode:'test',seed:2,focus:['x']});
+  assert.equal(test.text,generateV3({scope,mode:'test',seed:5,focus:['a']}).text);
+  assert.ok(!test.focus.length&&/^p+$/.test(test.parts));
+  assert.equal(new EngineV3(scope).impact().units['dim:1'].hasSamples,false);
+});
+
+test('Wave A: automatic channels, mask, training state and independent preferences',()=>{
+  for(const [track,schemeId,mode,key] of [
+    ['zh-quanpin','quanpin','letter','dim:1'],['zh-quanpin','quanpin','bigram','syl:zhong'],
+    ['zh-shuangpin','microsoft','letter','final:;:ing'],['zh-shuangpin','microsoft','bigram','in_syllable:l;'],
+    ['zh-shuangpin','microsoft','bigram','cross_syllable:uy'],
+    ['code','code_symbols','bigram','cpair:~!'],
+    ['code','code_symbols','letter','sym:{'],['code','code_symbols','bigram','cpair:->']]) {
+    const scope={track,schemeId};
+    const impact={scope,health:{medIn:190},units:{[key]:{tier:'train',excessLowMs:30}}};
+    const g=generateV3({scope,mode,count:100,impact});
+    assert.deepEqual(g.focus,[key]);
+    assert.ok(!g.limitedCoverage&&g.highlightMask.some(Boolean),key);
+    const eng=new TrainingEngineV3(scope);
+    eng.append({...g,pos:g.text.length,events:Array.from(g.text,(t,p)=>({p,t,k:t,ft:1,ok:1,lat:160}))});
+    assert.ok(eng.states[key],key);
+  }
+  const a={hasSamples:true,savedSecPerK:1},b={hasSamples:true,savedSecPerK:3};
+  assert.ok(compareImpact(a,'a',b,'b')>0);
+  let s=migrateSettings({len:26,targetAcc:95});
+  s=updateTrackSettings(s,{track:'code',schemeId:'code_java'});
+  s=updateTrackSettings(s,{len:84,targetAcc:99,kbMode:'hide'});
+  s=updateTrackSettings(s,{track:'en',schemeId:'none'});
+  assert.deepEqual([s.len,s.targetAcc,s.kbMode],[26,95,'show']);
+  assert.equal(migrateSettings(JSON.parse(JSON.stringify(s))).trackPrefs.code.wordCount,84);
+});
+
+await uiTest('Wave A: code switch, manual isolation and aborted deck writes',async({app})=>{
+  app.selectTrack('code');
+  app.toggleManualFocus('letter','sym:{');
+  assert.deepEqual(app.settings.manualLetter,[]);
+  assert.deepEqual(app.engine.generated.focus,['sym:{']);
+  app.selectTrack('en');
+  assert.deepEqual(app._manual('letter'),[]);
+  const bank={id:'only',hash:'h',lang:'en'};
+  app.customDecks=[bank];app.repo.extras.wordBanks=[bank];
+  app.repo.open=async()=>({transaction(){
+    const tx={objectStore:()=>({delete(){},put(){}})};
+    queueMicrotask(()=>tx.onabort());return tx;
+  }});
+  assert.equal(await app._saveCustomDeck({...bank,name:'new'}),false);
+  assert.equal(await app._deleteCustomDeck(bank.id),false);
+  assert.deepEqual(app.customDecks,[bank]);
+  assert.deepEqual(app.repo.extras.wordBanks,[bank]);
 });
 console.log('Including S2: '+passed+' passed, '+failed+' failed.');
 

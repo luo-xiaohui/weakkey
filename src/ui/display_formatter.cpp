@@ -20,7 +20,9 @@ QString mode(core::Mode m) {
 }
 
 QString modeForTrack(core::Mode m, v3::Track track) {
-  if (track == v3::Track::En) {
+  if (track==v3::Track::Code && m==core::Mode::Letter) return L("Symbols","符号");
+  if (track==v3::Track::Code && m==core::Mode::Bigram) return L("Operators","运算符");
+  if (!v3::capabilities(track).isChinese) {
     return mode(m);
   }
   switch (m) {

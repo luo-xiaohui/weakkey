@@ -392,6 +392,11 @@ export const EN = {
   'rel.other': 'Other',
 
   // v3.0 Canonical Glossary Terms
+  'track.code': 'Code',
+  'stats.subtab.symbols': 'Symbols',
+  'stats.subtab.operators': 'Operators',
+  'stats.subtab.shift': 'Shift',
+  'custom.code_desc': 'Paste ASCII code. Case, punctuation and line breaks are preserved.',
   'track.en': 'English',
   'track.zh-quanpin': 'Chinese Quanpin',
   'track.zh-shuangpin': 'Chinese Shuangpin',

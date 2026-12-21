@@ -41,7 +41,7 @@ class TypingCanvasWidget : public QWidget {
                       const std::string& parts,
                       core::Mode mode,
                       const std::vector<std::string>& focus,
-                      bool highlightFocus);
+                      bool highlightFocus,const std::vector<bool>& mask={});
   void updateProgress(int cursorPos,
                       const std::vector<std::optional<bool>>& firstTryMarks,
                       bool lastKeyWrong,

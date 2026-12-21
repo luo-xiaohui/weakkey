@@ -202,7 +202,10 @@ int AdaptiveEngine::computeAutoPace(
   std::vector<Sample> all, same, paced;
   for (const auto& session : sessions) {
     const auto it = summaries.find(session.id);
-    if (!isEnBaselineSession(session) || !trainingPolicy(session).contributesPace || it == summaries.end()) continue;
+    const bool inScope=settings.track=="en" && settings.activeBankId.empty()?isEnBaselineSession(session):
+      session.track==settings.track && session.schemeId==settings.schemeId && session.layout==settings.layout &&
+      (session.source=="sandbox"?session.bankId==settings.activeBankId:settings.activeBankId.empty() || session.bankId==settings.activeBankId);
+    if (!inScope || !trainingPolicy(session).contributesPace || it == summaries.end()) continue;
     const Sample sample{session, it->second};
     all.push_back(sample);
     if (session.mode != mode) continue;
@@ -281,14 +284,22 @@ FocusCapsuleVM reduceFocus(FocusCapsuleVM s, const FocusEvidence& e) {
   s.errors=s.slipRetries=0;
   return s;
 }
+bool validFocus(std::string_view track,Mode mode,std::string_view k) {
+  if(mode!=Mode::Letter && mode!=Mode::Bigram) return false;
+  bool single=mode==Mode::Letter;
+  if(track=="code") return single?k.starts_with("sym:")&&k.size()==5:k.starts_with("cpair:")&&k.size()==8;
+  if(track=="en") return k.size()==(single?1u:2u) && k.find(' ')==k.npos;
+  if(single && k.size()==1 && k!=" ") return true;
+  if(track=="zh-quanpin") return single?k.starts_with("dim:"):k.starts_with("syl:");
+  return track=="zh-shuangpin" && (single?k.starts_with("final:"):k.starts_with("in_syllable:")||k.starts_with("cross_syllable:"));
+}
 std::vector<std::string> selectFocusV3(const ImpactV3& impact, Mode mode) {
   std::vector<std::string> keys;
   const bool letter=mode==Mode::Letter;
   for (const auto& [k,u]:impact.units)
-    if (k.size()==(letter?1u:2u) && k.front()!=' ' && u.tier=="train") keys.push_back(k);
-  auto score=[&](const std::string& k){return impact.units.at(k).excessLowMs;};
+    if (validFocus(impact.scope.track,mode,k) && u.tier=="train") keys.push_back(k);
   std::sort(keys.begin(),keys.end(),[&](auto& a,auto& b){
-    return score(a)==score(b) ? a<b : score(a)>score(b);
+    return impactBefore(impact.units.at(a),a,impact.units.at(b),b);
   });
   const std::size_t cap=letter?3:4;
   if (keys.size()>cap) {
@@ -318,7 +329,7 @@ bool TrainingEngineV3::append(const SessionRecord& s) {
   const auto& h=metrics.health();
   advanceClock(h.maxObservedTsMs,h.maxObservedDay);
   if (s.drill || (s.mode!=Mode::Letter && s.mode!=Mode::Bigram)) return true;
-  for (auto& key:s.focus) if (key.size()==1 || key.size()==2) states_.try_emplace(key);
+  for (auto& key:s.focus) if (validFocus(s.track,s.mode,key)) states_.try_emplace(key);
   if (states_.empty()) return true;
   const auto median=metrics.medianLatency();
   // Track all focused attempts independently of holdout-only verification.
@@ -327,6 +338,7 @@ bool TrainingEngineV3::append(const SessionRecord& s) {
   for (const auto& key : s.focus) if (states_.contains(key)) focused.try_emplace(key);
   std::map<std::string,FocusEvidence> samples;
   std::map<std::string,std::pair<double,int>> speeds;
+  const auto channels=sessionChannels(s);
   std::size_t plan=0;
   int dirty=-2;
   for (auto& ev:s.events) {
@@ -334,8 +346,7 @@ bool TrainingEngineV3::append(const SessionRecord& s) {
     const auto p=static_cast<std::size_t>(ev.pos);
     while (plan<s.probePlan.size() && probeEnd(s.probePlan[plan])<=ev.pos) ++plan;
     const bool held=plan<s.probePlan.size() && holdoutAt(s.probePlan[plan],ev.pos);
-    for (std::size_t n=1;n<=2 && n<=p+1;++n) {
-      auto key=s.text.substr(p+1-n,n);
+    for (auto& key:channels[p]) {
       auto it=states_.find(key);
       if (it==states_.end()) continue;
       const auto phase=it->second.phase;

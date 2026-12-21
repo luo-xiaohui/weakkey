@@ -39,6 +39,11 @@ function _toScalarCode(key) {
   return -1;
 }
 
+export function codeKeyId(key) {
+  const c=_toScalarCode(key);
+  return c===10 || (c>=32 && c<=126) ? c : null;
+}
+
 export function packStablePairId(keyA, keyB) {
   const a = typeof keyA === 'string' && keyA.length > 0 ? keyA.codePointAt(0) : keyA;
   const b = typeof keyB === 'string' && keyB.length > 0 ? keyB.codePointAt(0) : keyB;
@@ -62,9 +67,9 @@ export function unpackUnitValue(unitId) {
 }
 
 export class KeyDomain {
-  constructor(includesSemicolon) {
+  constructor(includesSemicolon,code=false) {
     this.includesSemicolon = Boolean(includesSemicolon);
-    this.size = this.includesSemicolon ? SHUANGPIN_27_SIZE : ASCII_26_SIZE;
+    this.size = code ? 96 : this.includesSemicolon ? SHUANGPIN_27_SIZE : ASCII_26_SIZE;
     this.pairCount = this.size * this.size;
     Object.freeze(this);
   }
@@ -77,7 +82,9 @@ export class KeyDomain {
     return _SHUANGPIN_27;
   }
 
+  static codeAscii95() { return codeDomain; }
   static forScope(track, schemeId) {
+    if (track === 'code') return codeDomain;
     if (track === 'zh-shuangpin' && schemeUsesSemicolon(schemeId)) {
       return _SHUANGPIN_27;
     }
@@ -86,6 +93,7 @@ export class KeyDomain {
 
   indexOf(key) {
     const code = _toScalarCode(key);
+    if(this.size===96) return code===10?95:code>=32&&code<=126?code-32:-1;
     if (code >= _CODE_A && code <= _CODE_Z) {
       return code - _CODE_A;
     }
@@ -107,6 +115,7 @@ export class KeyDomain {
     if (!Number.isInteger(index) || index < 0 || index >= this.size) {
       return null;
     }
+    if(this.size===96) return String.fromCharCode(this.codePointAt(index));
     return _CHARS_27[index];
   }
 
@@ -114,6 +123,7 @@ export class KeyDomain {
     if (!Number.isInteger(index) || index < 0 || index >= this.size) {
       return INVALID_KEY_INDEX;
     }
+    if(this.size===96) return index===95?10:index+32;
     return index === SEMICOLON_INDEX ? _CODE_SEMICOLON : (_CODE_A + index);
   }
 
@@ -150,10 +160,11 @@ export class KeyDomain {
   decodePair(pairIdx) {
     const indices = this.decodePairIndices(pairIdx);
     if (!indices) return null;
-    return [_CHARS_27[indices[0]], _CHARS_27[indices[1]]];
+    return [this.scalarAt(indices[0]), this.scalarAt(indices[1])];
   }
 }
 
+const codeDomain=new KeyDomain(true,true);
 const _ASCII_26 = new KeyDomain(false);
 const _SHUANGPIN_27 = new KeyDomain(true);
 

@@ -265,8 +265,12 @@ void testRepository(ISessionRepository& repo) {
   settings.freqMode = "bank_only";
   settings.rubyLayout = "hanzi_top";
   settings.hintMode = "error_only";
+  settings.rememberTrack();
+  settings.trackPrefs["code"].codeAutoSkipIndent=true;
+  settings.manualFor(Mode::Letter,"isolated")={"final:;:ing"};
   repo.saveSettings(settings);
   const auto stored = repo.loadSettings();
+  check(stored.trackPrefs==settings.trackPrefs && stored.manualFocusByScope==settings.manualFocusByScope,"track preference persistence");
   check(stored.track == settings.track && stored.schemeId == settings.schemeId &&
         stored.activeBankId == settings.activeBankId && stored.freqMode == settings.freqMode &&
         stored.rubyLayout == settings.rubyLayout && stored.hintMode == settings.hintMode, "v3 settings");

@@ -1,6 +1,7 @@
 #include "storage/sqlite_repository.hpp"
 
 #include "storage/mini_json.hpp"
+#include "storage/track_settings.hpp"
 #include "storage/sqlite_raii.hpp"
 
 #include <algorithm>
@@ -110,6 +111,10 @@ AppSettings readSettings(const Value& value) {
   if (theme == "light") settings.theme = ThemeMode::Light;
   if (theme == "dark") settings.theme = ThemeMode::Dark;
   if (const auto* ts = value.find("backupTs"); ts && ts->integer()) settings.backupTsMs = *ts->integer();
+  if(!v3::parseTrack(settings.track)) settings.track="en";
+  if(!v3::isValidTrackScheme(settings.track,settings.schemeId))
+    settings.schemeId=v3::toString(v3::defaultSchemeForTrack(*v3::parseTrack(settings.track)));
+  readTrackSettings(settings,value);
   return settings;
 }
 
@@ -602,7 +607,9 @@ void backupSqliteFile(const std::string& sourcePath, const std::string& stagingP
 }
 
 json::Value settingsToJson(const AppSettings& settings) {
+  auto tracks=trackSettingsJson(settings);
   return Value::Object{
+      {"trackPrefs",*tracks.find("trackPrefs")},{"manualFocusByScope",*tracks.find("manualFocusByScope")},
       {"mode", modeToString(settings.mode)}, {"len", settings.len}, {"target", settings.targetAcc},
       {"hl", settings.highlightFocus}, {"kbmode", settings.kbMode == KeyboardDisplayMode::Hide ? "hide" : "show"},
       {"heat", heatName(settings.heatMode)},

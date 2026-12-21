@@ -17,7 +17,7 @@ class CustomTextDialog : public QDialog {
   Q_OBJECT
 
  public:
-  explicit CustomTextDialog(const core::CustomTextRequest& initial, QWidget* parent = nullptr);
+  explicit CustomTextDialog(const core::CustomTextRequest& initial, QWidget* parent = nullptr,bool code=false,bool skipIndent=false);
   core::CustomTextRequest request() const;
 
  private:
@@ -25,6 +25,7 @@ class CustomTextDialog : public QDialog {
   void refreshTheme();
   void refreshPreview();
 
+  bool code_,skipIndent_;
   QLabel* titleLabel_ = nullptr;
   QLabel* hintLabel_ = nullptr;
   QPlainTextEdit* editor_ = nullptr;

@@ -5,6 +5,7 @@
 namespace weakkey::v3 {
 
 KeyDomain KeyDomain::forScope(Track track, SchemeId schemeId) noexcept {
+  if (track == Track::Code) return codeAscii95();
   if (track == Track::ZhShuangpin && schemeUsesSemicolon(schemeId)) {
     return shuangpin27();
   }
@@ -12,6 +13,7 @@ KeyDomain KeyDomain::forScope(Track track, SchemeId schemeId) noexcept {
 }
 
 KeyDomain KeyDomain::forScope(std::string_view trackRaw, std::string_view schemeRaw) noexcept {
+  if(trackRaw=="code") return codeAscii95();
   const auto track = parseTrack(trackRaw);
   const auto scheme = parseSchemeId(schemeRaw);
   if (!track.has_value() || !scheme.has_value()) {

@@ -47,6 +47,7 @@ class AdaptiveEngine {
 
 namespace weakkey::core {
 FocusCapsuleVM reduceFocus(FocusCapsuleVM state, const FocusEvidence& evidence);
+bool validFocus(std::string_view track,Mode mode,std::string_view key);
 std::vector<std::string> selectFocusV3(const ImpactV3& impact, Mode mode);
 }
 

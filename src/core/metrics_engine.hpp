@@ -115,6 +115,16 @@ class MetricsEngine {
 } // namespace weakkey::core
 
 namespace weakkey::core {
+int completedUnits(const SessionRecord&);
+std::vector<PreparedUnit> decodedUnits(const SessionRecord&);
+std::vector<std::string> channelsAt(std::string_view track,std::string_view text,int pos,const PreparedUnit* unit);
+std::vector<std::vector<std::string>> sessionChannels(const SessionRecord&);
+std::map<char,RawKeyStat> heatmapV3(std::span<const SessionRecord>,const ScopeKey&);
+std::map<std::string,int> zhErrorCounts(std::span<const SessionRecord>,std::string_view,std::optional<ScopeKey> scope={});
+std::vector<std::string> extractZhErrorWords(std::span<const SessionRecord>,std::string_view unitKey);
+std::string classifyCodeError(char target,char32_t typed);
+bool sameHandShift(char target,ShiftSide side,KeyboardLayoutId layout);
+bool impactBefore(const CausalReasonVM&,std::string_view,const CausalReasonVM&,std::string_view);
 struct RawMoment {
   double latW=0, latW2=0, logSum=0, logSqSum=0, attempts=0, attemptW2=0, errors=0;
   std::int64_t lastK=0, freshCount=0;
@@ -141,6 +151,8 @@ class EngineV3 {
   std::array<unsigned,3001> recovery_{};
   std::unordered_map<std::string,RawMoment> raw_;
   PhoneticConfusionSummaryVM phonetic_;
+  std::map<std::string,int> codeErrors_,occurrences_;
+  int completed_=0;
   std::array<double,4> transfer_{};
 };
 ImpactV3 computeImpactV3(std::span<const SessionRecord>,ScopeKey scope={},const EngineV3* source=nullptr);

@@ -103,6 +103,8 @@ struct GenerationV3 {
   std::vector<std::string> focus{},drillWords{};
   std::map<std::string,FocusCapsuleVM> states{};
 };
+PreparedText prepareCodeText(std::string_view text,bool autoSkipIndent=false);
+GeneratedSession generateDrillV3(const SessionRecord&,const SessionSummary&);
 PreparedText prepareText(std::span<const ZhWordEntry> words,std::string_view schemeId="none");
 // The codec belongs to weakkey_storage. Only clients using installed banks
 // instantiate this adapter. The core library consumes decoded data only.
@@ -113,8 +115,15 @@ struct BankDataV3 {
 };
 GeneratedSession generateV3(const GenerationV3& request, const BankDataV3* bank=nullptr);
 inline GeneratedSession generateV3(const GenerationV3& request,const WordBankRecord& record) {
-  const BankDataV3 bank{record,computeEffectiveFrequencies(record),exportWordBankTsv(record)};
-  return generateV3(request,&bank);
+  try {
+    const BankDataV3 bank{record,computeEffectiveFrequencies(record),exportWordBankTsv(record)};
+    return generateV3(request,&bank);
+  } catch(const std::exception&) {
+    auto fallback=generateV3(request);
+    fallback.warning="invalid_bank";
+    fallback.skippedWords=static_cast<int>(record.entries.size());
+    return fallback;
+  }
 }
 }
 

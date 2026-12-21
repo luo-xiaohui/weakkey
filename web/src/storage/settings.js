@@ -1,9 +1,12 @@
 import { STATS_RANGES, normalizeLayout, normalizeMode } from '../core/constants.js';
 
+import {TRACKS,SCHEME_IDS,capabilities,isValidTrackScheme,defaultSchemeForTrack} from '../core/canonical_v3.js';
+
 export const SETTINGS_STORAGE_KEY = 'tt.settings.v1';
 
 export const DEFAULT_SETTINGS = Object.freeze({
   track: 'en',
+  manualFocusByScope: {}, trackPrefs: {},
   schemeId: 'none',
   activeBankId: '',
   freqMode: 'general',
@@ -59,8 +62,8 @@ export function normalizeStatsRange(raw) {
 }
 
 export const V3_CHOICES = Object.freeze({
-  track: ['en', 'zh-quanpin', 'zh-shuangpin'],
-  schemeId: ['none', 'quanpin', 'xiaohe', 'ziranma', 'microsoft', 'sogou', 'abc'],
+  track: TRACKS,
+  schemeId: SCHEME_IDS,
   freqMode: ['general', 'auto', 'bank_only'],
   rubyLayout: ['pinyin_top', 'hanzi_top'],
   hintMode: ['always', 'smart_fade', 'error_only'],
@@ -110,6 +113,8 @@ export function migrateSettings(raw) {
     merged.paceLock != null && Number(merged.paceLock) > 0 ? Math.round(Number(merged.paceLock)) : null;
   merged.backupTs = Number(merged.backupTs) > 0 ? Number(merged.backupTs) : 0;
 
+  if(!isValidTrackScheme(merged.track,merged.schemeId)) merged.schemeId=defaultSchemeForTrack(merged.track);
+  Object.assign(merged,cleanTrackSettings(src));
   return merged;
 }
 
@@ -131,4 +136,47 @@ export function saveSettings(settings) {
   } catch {
     // Ignore quota/private mode errors
   }
+}
+
+export function cleanTrackSettings(s) {
+  const trackPrefs={},manualFocusByScope={};
+  for(const [k,v] of Object.entries(s.manualFocusByScope||{}))
+    if(k.includes('|')&&k.length<=512&&Array.isArray(v))
+      manualFocusByScope[k]=v.filter(x=>typeof x==='string'&&x.length<=64).slice(0,4);
+  for(const id of ['en','zh','code']) {
+    const row=s.trackPrefs?.[id];
+    if(!row||typeof row!=='object') continue;
+    const p=trackPrefs[id]={mode:normalizeMode(row.mode),heatMode:['lat','err'].includes(row.heatMode)?row.heatMode:'off'};
+    for(const [k,lo,hi,d] of [['wordCount',10,200,40],['targetAcc',90,99,96]])
+      p[k]=Number.isInteger(row[k])&&row[k]>=lo&&row[k]<=hi?row[k]:d;
+    for(const k of ['showKeyboard','pacer','codeShiftGuide','codeAutoSkipIndent'])
+      p[k]=typeof row[k]==='boolean'?row[k]:k!=='codeAutoSkipIndent';
+    p.rubyLayout=V3_CHOICES.rubyLayout.includes(row.rubyLayout)?row.rubyLayout:'pinyin_top';
+    for(const k of ['zhHintMode','spHintMode']) p[k]=V3_CHOICES.hintMode.includes(row[k])?row[k]:'always';
+  }
+  return {trackPrefs,manualFocusByScope};
+}
+const family=t=>capabilities(t).isChinese?'zh':t;
+const hintKey=t=>t==='zh-shuangpin'?'spHintMode':'zhHintMode';
+export function updateTrackSettings(s,patch) {
+  const prefs={...s.trackPrefs,...patch.trackPrefs};
+  function remember(v) {
+    const id=family(v.track);
+    prefs[id]={...prefs[id],mode:v.mode,wordCount:v.len,targetAcc:v.targetAcc,showKeyboard:v.kbMode!=='hide',
+      heatMode:v.heatMode,pacer:v.paceOn,rubyLayout:v.rubyLayout,[hintKey(v.track)]:v.hintMode};
+  }
+  if(!patch.trackPrefs) remember(s);
+  const track=patch.track||s.track;
+  let next={...s,...patch,trackPrefs:prefs};
+  if(track!==s.track||patch.trackPrefs) {
+    const id=family(track);
+    const p=cleanTrackSettings({trackPrefs:{[id]:prefs[id]||{}}}).trackPrefs[id];
+    next={...next,mode:p.mode,len:p.wordCount,targetAcc:p.targetAcc,kbMode:p.showKeyboard?'show':'hide',
+      heatMode:p.heatMode,paceOn:p.pacer,rubyLayout:p.rubyLayout,hintMode:p[hintKey(track)],...patch,trackPrefs:prefs};
+  }
+  remember(next);
+  return next;
+}
+export function focusScope(s,mode,partition='') {
+  return [s.track,s.schemeId,s.layout,partition,mode].join('|');
 }
