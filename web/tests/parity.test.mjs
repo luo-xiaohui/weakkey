@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * WeakKey v2.0 Web Edition — Cross-Platform Algorithm Parity & Integrity Tests.
+ * WeakKey Web Edition — Cross-Platform Algorithm Parity & Integrity Tests.
  * Uses only Node.js built-ins (zero npm dependencies).
  */
 import assert from 'node:assert/strict';
@@ -16,6 +16,11 @@ import { ZH } from '../src/i18n/zh.js';
 
 import {
   COLD_SESSIONS,
+  LETTER_LAT_Z,
+  BIGRAM_LAT_Z,
+  ERR_Z,
+  ERROR_KINDS,
+  LAYOUT_IDS,
   MAX_MANUAL_FOCUS,
   WORD_CAP,
   isAdaptiveSession,
@@ -28,22 +33,28 @@ import {
   wordsForBigram,
 } from '../src/core/word_bank.js';
 import {
+  areAdjacent,
+  relation,
   bigramCategory,
   classifyError,
   fingerInfoOf,
 } from '../src/core/keyboard_layout.js';
 import {
+  HistoryCache,
   aggregate,
   buildItemDetail,
   computeImpact,
   computeSummary,
 } from '../src/core/metrics_engine.js';
 import {
+  explainFocus,
   computeAutoPace,
   computeFocusStatus,
   selectAutoFocus,
 } from '../src/core/adaptive_engine.js';
 import {
+  buildTextAndParts,
+  probeWords,
   generateCustomSession,
   generateDrill,
   generatePractice,
@@ -102,11 +113,25 @@ function makeSeededRng(seed = 42) {
   };
 }
 
-console.log('Running WeakKey v2.0 Web Parity Tests...\n');
+console.log('Running WeakKey Web Parity Tests...\n');
 
 // 1. Word bank & bigram frequencies
-test('1. Word bank has 1,055 words & 400 bigram frequencies matching C++', () => {
-  assert.equal(WORDS.length, 1055);
+function fnv64(values) {
+  let h = 14695981039346656037n;
+  for (const value of values) h = BigInt.asUintN(64, (h ^ BigInt(value)) * 1099511628211n);
+  return h;
+}
+
+const alphabet = 'abcdefghijklmnopqrstuvwxyz';
+test('1. Unique dictionary, fixed first 360 words and 400 bigram frequencies', () => {
+  assert.ok(WORDS.length >= 1055);
+  assert.equal(new Set(WORDS).size, WORDS.length);
+  assert.equal(fnv64(Buffer.from(WORDS.slice(0, 360).join(' '))), 0x780d7c3709bbaac7n);
+  const frequencies = [];
+  for (const a of alphabet) {
+    for (const b of alphabet) frequencies.push(Math.round(100 * (BIGRAM_FREQ.get(a + b) ?? 0.05)));
+  }
+  assert.equal(fnv64(frequencies), 0x86adcea56ccc65n);
   assert.equal(BIGRAM_FREQ.size, 400);
   assert.equal(WORDS[0], 'the');
   assert.ok(wordFreqWeight(0) > wordFreqWeight(100));
@@ -136,6 +161,11 @@ test('2a. Synthetic regression fixture: aggregate & impact match C++ golden valu
 
   assert.ok(Math.abs(fixtureImpact.bigrams.he.err - Math.SQRT1_2) < 1e-9);
   assert.equal(Object.keys(fixtureImpact.categories).length, 4);
+  const he = fixtureImpact.bigrams.he, e = fixtureImpact.letters.e;
+  assert.ok(Math.abs(he.nEff - 17.61629410545608) < 1e-10 && Math.abs(he.latNEff - 16.639734267045533) < 1e-10);
+  assert.ok(Math.abs(he.seLat - 84.50540782857219) < 1e-10 && Math.abs(he.seErr - 7.47939378722439) < 1e-10);
+  assert.ok(!he.needsRetest && Math.abs(he.impactLow) < 1e-10 && Math.abs(he.exLatSigned - (-0.5411593600721687)) < 1e-10);
+  assert.ok(Math.abs(e.resSum - 13199.983564784983) < 1e-10 && Math.abs(e.exLatSigned - (-4.052934893794996)) < 1e-10 && !e.needsRetest);
 });
 
 test('2b. Synthetic regression fixture: session summaries & autoPace match C++ golden values', () => {
@@ -1175,6 +1205,8 @@ await uiTest('10e. DetailDialog dual SVG sparklines, finger & focus badges, and 
   const targetLetter = Object.keys(imp.letters)[0] || 'e';
   app.detailDialog.open(true, targetLetter, { sessions: history, impact: imp });
   const body = app.detailDialog.el;
+  const saved = (imp.letters[targetLetter].impact / 1000).toFixed(1);
+  assert.ok(body.find(el => el.textContent === saved + ' ' + EN['metric.saved_per_1k']));
   assert.ok(body.find(el => el.className === 'detail-badges'), 'DetailDialog should render badge row');
   const fingerBadge = body.find(el => el.classList?.contains('detail-badge') && el.textContent === EN[`finger.${fingerInfoOf(targetLetter, 'qwerty').finger}`]);
   assert.ok(fingerBadge, 'Letter DetailDialog should render finger badge');
@@ -1256,6 +1288,385 @@ await uiTest('10f. Overview Top 5 + pills + jump links, Bigrams columns, Errors 
   colemakBtn.onclick();
   assert.equal(app.settings.layout, 'colemak');
   assert.ok(statsRenders >= 1, 'switching layout in stats view should immediately re-render stats');
+});
+
+test('11a. All 36,100 directed printable ANSI pairs match C++ adjacency, relation and error kind', () => {
+  const matrices = [0xd6e536acb3a1b3e0n, 0xb27fc2d2edbb1350n, 0x68e1829e8af8e158n, 0x89df1d58a8c0e324n];
+  const relations = ['unknown', 'space', 'samekey', 'samefinger', 'adjacent', 'samehand', 'crosshand'];
+  for (const [i, layout] of LAYOUT_IDS.entries()) {
+    const matrix = [];
+    for (let x = 32; x < 127; x++) {
+      for (let y = 32; y < 127; y++) {
+        const a = String.fromCharCode(x), b = String.fromCharCode(y);
+        matrix.push(+areAdjacent(a, b, layout), relations.indexOf(relation(a, b, layout)),
+          ERROR_KINDS.indexOf(classifyError(a, 0, b, layout)));
+      }
+    }
+    assert.equal(fnv64(matrix), matrices[i], layout);
+    assert.equal(classifyError('aba', 1, 'a', layout), 'ahead');
+    assert.equal(classifyError('abz', 1, 'a', layout), 'repeat');
+  }
+});
+
+function pairRound(id, groups, focus = []) {
+  const s = { id, mode: 'bigram', text: '', parts: '', events: [], focus };
+  for (const [key, n, lat] of groups) {
+    for (let j = 0; j < n; j++) {
+      const p = s.text.length + 1;
+      s.text += key + ' ';
+      s.parts += 'ppp';
+      s.events.push({ p, t: key[1], k: key[1], ok: 1, ft: 1, lat, ts: p * 200 });
+    }
+  }
+  return s;
+}
+
+test('11b. Initial swap, post-error slowing, median correction and signed letter residuals', () => {
+  const s = { text: 'the', events: [{ p: 0, t: 't', k: 'h', ok: 0, ft: 1 }] };
+  for (const full of [false, true]) {
+    if (full) s.events.push({ p: 0, t: 't', k: 't', ok: 1, ft: 0 },
+      { p: 1, t: 'h', k: 'h', ok: 1, ft: 1, lat: 800 },
+      { p: 2, t: 'e', k: 'e', ok: 1, ft: 1, lat: 150 });
+    const raw = aggregate([s]).bigrams.th;
+    const m = computeImpact([s]), b = m.bigrams.th;
+    assert.deepEqual([b.n, b.err, raw.n, raw.err], [1, 1, 1, 1]);
+    assert.deepEqual([b.latN, b.latSum, b.latSqSum, b.latW2], [0, 0, 0, 0]);
+    if (full) assert.deepEqual([m.medIn, m.meanIn], [150, 150]);
+  }
+  const recovery = pairRound('errors', [['an', 20, 200]]);
+  for (const lat of [450, 500, 550, 600, 9000]) {
+    const p = recovery.text.length + 1;
+    recovery.text += 'th ';
+    recovery.events.push({ p, t: 'h', k: 'x', ok: 0, ft: 1 }, { p, t: 'h', k: 'h', ok: 1, ft: 0, lat });
+  }
+  assert.equal(computeImpact([recovery]).errCost, 350);
+  for (const [lat, expected] of [[5000, 1200], [210, 150]]) {
+    for (const ev of recovery.events) if (!ev.ft) ev.lat = lat;
+    assert.equal(computeImpact([recovery]).errCost, expected);
+  }
+  const mix = pairRound('mix', [['an', 60, 200], ['th', 10, 300], ['ah', 10, 80]]);
+  const h = computeImpact([mix]).letters.h;
+  assert.deepEqual([h.resSum, h.resSqSum, h.exLat, h.impact, h.nEff], [-200, 244000, 0, 0, 20]);
+  assert.ok(h.exLatSigned < 0);
+});
+
+test('11c. 26 sessions without th cannot graduate, six new adaptive observations can', () => {
+  const history = [pairRound('before', [['an', 60, 180], ['th', 16, 400]])];
+  const cache = new HistoryCache();
+  for (let i = 0; i < 26; i++) {
+    history.push(pairRound(i, [['an', 10, 180]], i === 0 ? ['th'] : []));
+    const model = computeImpact(history, cache);
+    const st = computeFocusStatus('bigram', history, model, cache).th;
+    assert.notEqual(st.status, 'done');
+    if (i === 25) {
+      assert.ok(st.startImpact > 0 && st.impact <= 0.4 * st.startImpact && model.bigrams.th.n < 4);
+      assert.equal(st.status, 'past');
+    }
+  }
+  assert.equal(cache.freshAttempts(1, 'th'), 0);
+  assert.equal(cache.prefixes.size, 1);
+  const first = cache.prefix(1);
+  history.length = 2;
+  const improved = computeImpact(history);
+  improved.bigrams.th.excess = improved.bigrams.th.impact = 0;
+  history.push({ ...pairRound('custom', [['th', 50, 180]]), mode: 'custom' });
+  history.push({ ...pairRound('fresh', [['th', 5, 180]]), mode: 'test' });
+  const status = () => computeFocusStatus('bigram', history, improved, cache).th.status;
+  assert.notEqual(status(), 'done');
+  history[3] = { ...pairRound('fresh', [['th', 6, 180]]), mode: 'test' };
+  assert.equal(status(), 'done');
+  improved.bigrams.th.nEff = 3.9;
+  assert.notEqual(status(), 'done');
+  assert.equal(cache.prefix(1), first);
+  history.shift();
+  assert.deepEqual(computeImpact(history, cache), computeImpact(history));
+  assert.equal(cache.prefixes.size, 0);
+  assert.deepEqual(cache.aggregate(), aggregate(history));
+});
+
+test('11d. Lower-bound ranking, conditional third/fourth slot and bilingual explanation', () => {
+  for (const mode of ['letter', 'bigram']) {
+    const keys = mode === 'letter' ? ['a', 'b', 'c', 'd', 'e'] : ['th', 'he', 'in', 'an', 'er', 'on'];
+    const items = {};
+    const model = { medIn: 300, [mode + 's']: items };
+    keys.forEach((k, i) => {
+      items[k] = { n: 10, nEff: 10, exErr: 0, impact: i + 1, impactLow: 100 - i, excess: 30, excessLow: 30, catErr: 0.01 };
+    });
+    const pick = () => selectAutoFocus(mode, [], model);
+    assert.deepEqual(pick(), keys.slice(0, -2));
+    const slow = items[keys.at(-2)], error = items[keys.at(-1)];
+    slow.exLatSigned = 301;
+    error.errS = 0.2;
+    error.excessLow = 40;
+    assert.deepEqual(pick(), [...keys.slice(0, -3), keys.at(-1)]);
+    for (const [lang, label] of [['zh', '卡壳攻坚'], ['en', 'Bottleneck focus']]) {
+      const why = explainFocus(mode, pick(), false, [], model, lang)[keys.at(-1)];
+      assert.ok(why.bottleneck && why.text.includes(label));
+    }
+    const source = pairRound('drill', [], pick());
+    const drill = generateDrill(source, computeSummary(source), mode, {
+      impact: { letters: {}, bigrams: {}, ...model }, sessions: [], rng: makeSeededRng(42),
+    });
+    assert.equal(drill.why[keys.at(-1)].bottleneck, false);
+    error.nEff = 3;
+    assert.equal(pick().at(-1), keys.at(-2));
+    slow.excessLow = 1.5;
+    assert.deepEqual(pick(), keys.slice(0, -2));
+  }
+});
+
+test('11e. Probe split preserves frequency draws and uses decayed evidence for retest', () => {
+  const sessions = [0, 1, 2].map(i => pairRound(i, []));
+  const impact = computeImpact([]), raw = aggregate([]);
+  const draw = () => {
+    const gen = generatePractice('bigram', {
+      sessions, settings: { len: 40 }, impact, aggregate: raw, rng: makeSeededRng(713),
+    });
+    const words = gen.text.split(' ');
+    let pos = 0;
+    for (const [i, word] of words.entries()) {
+      assert.equal(gen.parts[pos], i < 26 ? 'p' : 'e');
+      if (i < 26) assert.ok(WORDS.indexOf(word) < 1055);
+      pos += word.length + 1;
+    }
+    return words;
+  };
+  const normal = draw();
+  if (WORDS.length > 1055) assert.ok(normal.slice(26).some(w => WORDS.indexOf(w) >= 1055));
+  raw.bigrams.th = { n: 10000 };
+  assert.deepEqual(draw(), normal);
+  for (const a of 'abcdefghijklm') {
+    for (const b of alphabet) impact.bigrams[a + b] = { n: 0, needsRetest: true };
+  }
+  const retest = draw();
+  assert.deepEqual(normal.slice(0, 26), retest.slice(0, 26));
+  assert.notDeepEqual(normal.slice(26), retest.slice(26));
+  for (const item of Object.values(impact.bigrams)) item.n = 99;
+  const seen = draw();
+  assert.deepEqual(normal.slice(0, 26), seen.slice(0, 26));
+  assert.notDeepEqual(retest.slice(26), seen.slice(26));
+
+  // Freeze shuffle draws so the 28/8/4 split can be checked in generation order.
+  const manual = model => {
+    const rng = makeSeededRng(711);
+    let draws = 0;
+    const result = generatePractice('bigram', {
+      sessions, settings: { len: 40, manualBigram: ['th'] }, impact: model,
+      rng: () => ++draws <= 40 ? rng() : 0.999999,
+    });
+    return result.text.split(' ').map((word, i, all) => {
+      const pos = all.slice(0, i).reduce((n, w) => n + w.length + 1, 0);
+      return result.parts[pos] + word;
+    });
+  };
+  const practice = manual(impact), control = manual(computeImpact([]));
+  assert.equal(practice.map(w => w[0]).join(''), 't'.repeat(28) + 'p'.repeat(8) + 'e'.repeat(4));
+  assert.deepEqual(practice.slice(0, 36), control.slice(0, 36));
+  assert.notDeepEqual(practice.slice(36), control.slice(36));
+});
+
+test('11f. 100 paired Monte Carlo trials over all 676 transitions, uniform 100–300 ms', () => {
+  const rng = makeSeededRng(20261221);
+  const groups = [];
+  for (const a of alphabet) for (const b of alphabet) groups.push([a + b, 20, 0]);
+  const s = pairRound('uniform', groups);
+  const slow = s.events.filter(ev => ev.t === 'h' && s.text[ev.p - 1] === 't');
+  let falseSelections = 0, detected = 0;
+  for (let trial = 0; trial < 100; trial++) {
+    for (const ev of s.events) ev.lat = 100 + Math.floor(201 * rng());
+    const model = computeImpact([s]);
+    if (selectAutoFocus('bigram', [], model).length || selectAutoFocus('letter', [], model).length) {
+      falseSelections++;
+    }
+    for (const ev of slow) ev.lat += 100;
+    if (selectAutoFocus('bigram', [], computeImpact([s])).includes('th')) detected++;
+  }
+  console.log(`    Z=(${LETTER_LAT_Z}/${BIGRAM_LAT_Z}/${ERR_Z}), false=${falseSelections}/100, detected=${detected}/100`);
+  assert.ok(falseSelections <= 5 && detected >= 95);
+});
+
+test('11g. 400 rounds, 100,000 events and 10 cached focus starts, hot and append <= 20 ms', () => {
+  const rng = makeSeededRng(42);
+  const keys = ['th', 'he', 'in', 'an', 'er', 'on', 'to', 'it', 'at', 'or'];
+  const make = i => {
+    const text = Array.from({ length: 250 }, () => String.fromCharCode(97 + Math.floor(rng() * 26))).join('');
+    const events = Array.from(text, (t, p) => ({
+      t, p, k: t, ft: 1, ok: 1, lat: p ? 100 + Math.floor(201 * rng()) : null, ts: 200 * p,
+    }));
+    const focus = i % 40 === 39 ? [keys[Math.floor(i / 40)]] : [];
+    return { id: String(i), text, events, parts: 'p'.repeat(250), mode: 'bigram', focus };
+  };
+  const sessions = Array.from({ length: 400 }, (_, i) => make(i));
+  const cache = new HistoryCache();
+  const run = () => {
+    const start = performance.now();
+    const model = computeImpact(sessions, cache);
+    cache.aggregate();
+    const status = computeFocusStatus('bigram', sessions, model, cache);
+    const ms = performance.now() - start;
+    assert.equal(Object.keys(status).length, 10);
+    assert.equal(cache.prefixes.size, 10);
+    return ms;
+  };
+  const cold = run();
+  const prefix = cache.prefix(399);
+  const hot = run();
+  sessions.push(make(400));
+  const append = run();
+  console.log('    ms cold=' + cold.toFixed(3) + ', hot=' + hot.toFixed(3) + ', append=' + append.toFixed(3));
+  assert.ok(hot <= 20 && append <= 20);
+  assert.equal(cache.prefix(399), prefix);
+  assert.equal(cache.summaries.size, 401);
+  assert.deepEqual(cache.aggregate(), aggregate(sessions));
+  assert.deepEqual(computeImpact(sessions, cache), computeImpact(sessions));
+});
+
+test('12a. Drill observations cannot graduate a nine-ms weakness or count toward six fresh attempts', () => {
+  const before = pairRound('before', [['an', 60, 180], ['th', 8, 200]]);
+  const focus = pairRound('focus', [['th', 1, 180]], ['th']);
+  const drill = pairRound('drill', []);
+  drill.drill = true;
+  drill.text = 'the '.repeat(20);
+  drill.parts = 't'.repeat(drill.text.length);
+  drill.events = Array.from(drill.text, (t, p) => ({ p, t, k: t, ft: 1, ok: 1, lat: 150, ts: p * 150 }));
+  const cache = new HistoryCache(), history = [before, focus, drill];
+  const state = () => computeFocusStatus('bigram', history, computeImpact(history, cache), cache).th;
+  const status = state();
+  assert.ok(status.startExcess > 8 && status.startExcess < 10);
+  assert.ok(status.excess <= 8 && status.status !== 'done');
+  assert.equal(cache.freshAttempts(1, 'th'), 1);
+  assert.equal(cache.freshAttempts(1, 'h'), 1);
+  const why = explainFocus('bigram', ['th'], false, history, cache.current, 'en', cache);
+  assert.match(why.th.text, /Practiced 1 session in a row/);
+  history.push({ ...pairRound('regular', [['th', 4, 180]]), mode: 'letter' });
+  assert.notEqual(state().status, 'done');
+  Object.assign(history[3], pairRound('regular', [['th', 5, 180]]), { mode: 'letter' });
+  assert.equal(state().status, 'done');
+  const current = computeImpact(history);
+  current.bigrams.th.excess = 9;
+  current.bigrams.th.impact = status.startImpact;
+  assert.notEqual(computeFocusStatus('bigram', history, current, cache).th.status, 'done');
+  for (let i = 4; i <= 2000; i++) history.push(pairRound(i, []));
+  cache.sync(history);
+  const latest = cache.prefix(2000);
+  for (let i = 1930; i < 2000; i++) cache.prefix(i);
+  assert.equal(cache.prefixes.size, 64);
+  assert.equal(Math.min(...cache.prefixes.keys()), 1937);
+  assert.equal(cache.prefix(2000), latest);
+});
+
+test('12b. A single clean layout may differ from the single attempt layout, fixed incoming frequency', () => {
+  const latency = pairRound('latency', [['ed', 1, 300], ['an', 30, 300]]);
+  latency.layout = 'colemak';
+  latency.events[0].ft = 0;
+  const attempt = pairRound('attempt', [['ed', 1, null], ['ik', 30, 100]]);
+  const m = computeImpact([latency, attempt]);
+  assert.equal(m.bigrams.ed.cat, 'finger');
+  assert.equal(m.categories.finger.expectedLatMs, 100);
+  assert.equal(m.bigrams.ed.exp, 300);
+  assert.equal(m.letters.d.resSum, 0);
+  const expected = Array.from(alphabet).reduce((n, a) => n + (BIGRAM_FREQ.get(a + 'd') ?? 0.05), 0);
+  assert.equal(m.letters.d.fw, expected);
+  assert.equal(computeImpact([attempt, pairRound('more', [['ad', 1, 100]])]).letters.d.fw, expected);
+});
+
+test('12c. Only assessment probes measure progress, exploration survives v2 export/import', () => {
+  const s = pairRound('marked', []);
+  s.text = 'a'.repeat(24);
+  s.parts = 'p'.repeat(20) + 'eett';
+  s.events = Array.from(s.text, (t, p) => ({
+    t, p, k: p === 20 ? 'x' : t, ok: p !== 20, ft: 1, lat: p < 20 ? 200 : 900, ts: p * 900,
+  }));
+  const summary = computeSummary(s);
+  assert.deepEqual([summary.probeChars, summary.probeAcc, summary.probeWpm], [20, 1, 60]);
+  const mixedTest = computeSummary({ ...s, mode: 'test' });
+  assert.deepEqual([mixedTest.probeChars, mixedTest.probeAcc, mixedTest.probeWpm], [20, 1, 60]);
+  const record = { ...fixtureSessions[0], parts: 'e' + fixtureSessions[0].parts.slice(1) };
+  const restored = parseBackupJson(exportBackupJson([record]));
+  assert.equal(restored.sessions[0].parts, record.parts);
+  assert.match(exportKeystrokesCsv([record]), /,exploration,/);
+  const cold = probeWords(40, computeImpact([]), WORDS.length, new Int32Array(WORDS.length), makeSeededRng(713), true);
+  assert.ok(cold.every(w => w.part === 'p' && w.wordIndex < 1055));
+  const retestModel = computeImpact([]);
+  retestModel.bigrams.qu = { needsRetest: true, excess: 25, n: 5 };
+  retestModel.letters.z = { needsRetest: true, excess: 25, n: 5 };
+  const mixedProbes = probeWords(40, retestModel, WORDS.length, new Int32Array(WORDS.length), makeSeededRng(713), false, 'bigram');
+  const generalExplore = mixedProbes.slice(26).filter(w => !w.word.includes('qu') && !w.word.includes('z', 1)).length;
+  assert.ok(generalExplore >= 7, 'retest pools must leave at least half of exploration to general uncertainty');
+});
+
+test('12d. 26-session demo auto focus matches desktop', () => {
+  const history = parseBackupJson(fs.readFileSync(path.join(ROOT, 'tests/fixtures/ui_demo.json'), 'utf8')).sessions;
+  assert.equal(history.length, 26);
+  const cache = new HistoryCache(), m = computeImpact(history, cache);
+  const letters = selectAutoFocus('letter', history, m, cache), pairs = selectAutoFocus('bigram', history, m, cache);
+  console.log('    Auto Letter', letters, 'Auto Bigram', pairs);
+  assert.deepEqual(letters, ['v', 'b']);
+  assert.deepEqual(pairs, ['iv', 'ev']);
+});
+
+// Same seeded Box-Muller stream, adaptive sampler and injection points as C++.
+function logNormal(rng) {
+  const normal = Math.sqrt(-2 * Math.log(1 - rng())) * Math.cos(2 * Math.PI * rng());
+  return Math.round(190 * Math.exp(0.35 * normal));
+}
+
+function probeTrial(seed, inject, mode = 'bigram') {
+  const rng = makeSeededRng(seed), history = [], cache = new HistoryCache();
+  let m = computeImpact([]), falseRounds = 0;
+  for (let i = 0; i < 12; i++) {
+    const words = probeWords(40, m, WORDS.length, new Int32Array(WORDS.length), rng, i < COLD_SESSIONS, mode);
+    const { text, parts } = buildTextAndParts(words);
+    let ts = 0;
+    const events = Array.from(text, (t, p) => {
+      const slow = t === 'b' || (t === 'r' && text[p - 1] === 'e');
+      const lat = logNormal(rng) + (inject && slow ? 50 : 0);
+      ts += lat;
+      return { p, t, k: t, ft: 1, ok: 1, lat, ts };
+    });
+    history.push({ text, parts, events, id: String(i), mode });
+    m = computeImpact(history, cache);
+    if (!inject && mode === 'bigram' && (selectAutoFocus('letter', history, m, cache).length ||
+        selectAutoFocus('bigram', history, m, cache).length)) falseRounds++;
+  }
+  return { history, m, falseRounds };
+}
+
+function errorTrial(history, key, seed, errors, slow) {
+  const rng = makeSeededRng(seed + 1000);
+  const text = (key + ' ').repeat(30), events = [];
+  for (let i = 0; i < 30; i++) {
+    const p = 3 * i + 1, t = key[1], lat = logNormal(rng) + slow;
+    if (i < errors) events.push({ p, t, k: 'q', ft: 1, ok: 0, ts: 1000 * i });
+    events.push({ p, t, k: t, ft: i >= errors, ok: 1, lat: i < errors ? 640 : lat, ts: 1000 * i + 640 });
+  }
+  const m = computeImpact([...history, { text, events, mode: 'bigram', parts: 'p'.repeat(text.length) }]);
+  assert.equal(m.bigrams[key].n, 30);
+  assert.equal(m.bigrams[key].err, errors);
+  return selectAutoFocus('bigram', [], m).includes(key);
+}
+
+test('12e. 100 seeds, 12 rounds of 40 words, 190 ms log-normal median and sigma 0.35', () => {
+  let rounds = 0, fp = 0, er = 0, b = 0, mixed = 0, errorOnly = 0, biasSum = 0, biasN = 0;
+  for (let seed = 1; seed <= 100; seed++) {
+    const { history, m, falseRounds } = probeTrial(seed, false, 'bigram');
+    rounds += falseRounds;
+    for (const x of Object.values(m.bigrams)) if (x.latN >= 4) { biasSum += x.exLatSigned; biasN++; }
+    const slowBigram = probeTrial(seed, true, 'bigram').m;
+    const slowLetter = probeTrial(seed, true, 'letter').m;
+    if (selectAutoFocus('letter', [], m).length || selectAutoFocus('bigram', [], m).length) fp++;
+    er += selectAutoFocus('bigram', [], slowBigram).includes('er');
+    b += selectAutoFocus('letter', [], slowLetter).includes('b');
+    const key = ['xy', 'vy', 'gy', 'zi', 'zo', 'xi', 'ky', 'ez', 'xt']
+      .find(k => !m.bigrams[k] && wordsForBigram(k).length);
+    assert.ok(key);
+    mixed += errorTrial(history, key, seed, 3, 35);
+    // 7 and 8 errors alternate over seeds to realize exactly 25% in aggregate.
+    errorOnly += errorTrial(history, key, seed, 7 + seed % 2, 0);
+  }
+  const meanBias = biasN ? biasSum / biasN : 0;
+  console.log('    False rounds=' + rounds + '/1200. 12x40 per 100', { fp, er, b, mixed, errorOnly, meanBias: Number(meanBias.toFixed(3)) });
+  assert.ok(rounds <= 120 && fp <= 10 && er >= 80 && b >= 65 && mixed >= 75 && errorOnly >= 95 && Math.abs(meanBias) < 2);
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

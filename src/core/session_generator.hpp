@@ -2,7 +2,9 @@
 
 #include "core/types.hpp"
 
+#include <functional>
 #include <memory>
+#include <span>
 #include <random>
 #include <string>
 #include <utility>
@@ -30,9 +32,15 @@ struct CustomTextRequest {
 
 struct WordPiece {
   std::string word;
-  char part = 'p'; // 't' or 'p'
+  char part = 'p'; // 't' target, 'p' assessment, 'e' exploration
   int wordIndex = -1;
 };
+
+// Shared sampler for practice, standard tests and reproducible calibration.
+// The caller supplies independent uniform draws in [0, 1).
+std::vector<WordPiece> probeWords(std::size_t amount, const ImpactModel* impact, std::size_t poolSize,
+                                 std::span<int> counts, const std::function<double()>& draw,
+                                 bool cold = false, Mode mode = Mode::Bigram);
 
 // Strategy Pattern: Abstract base class for session text generation
 class ISessionGenerator {

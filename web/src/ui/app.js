@@ -5,7 +5,7 @@ import {
   isAdaptiveSession,
 } from '../core/constants.js';
 import {
-  aggregate,
+  HistoryCache,
   computeImpact,
   computeSummary,
   roundStats,
@@ -43,7 +43,8 @@ export class WeakKeyApp {
     this.currentSessionOrigin = 'real';
     this.customSession = null;
 
-    this.summaries = new Map();
+    this.historyCache = new HistoryCache();
+    this.summaries = this.historyCache.summaries;
     this.aggCache = null;
     this.impactCache = null;
     this.view = 'practice'; // 'practice' | 'stats'
@@ -64,6 +65,7 @@ export class WeakKeyApp {
     });
 
     this.detailDialog = new DetailDialog(this.dom.detailDialog, {
+      historyCache: this.historyCache,
       getSessions: () => this.activeSessions(),
       getImpact: () => this.impactCache,
       getLayout: () => this.settings.layout,
@@ -80,7 +82,7 @@ export class WeakKeyApp {
       getSummaries: () => this.summaries,
       getAggregate: () => this.aggCache,
       getImpact: () => this.impactCache,
-      getAppVersion: () => window.__WEAKKEY_VERSION__ || '2.1.0',
+      getAppVersion: () => window.__WEAKKEY_VERSION__ || '2.2.0',
       getPendingCount: () => this.repo.getPendingCount(),
       isDemoMode: () => this.demoMode,
       onImportAtomic: async (records) => {
@@ -150,6 +152,7 @@ export class WeakKeyApp {
       getSessions: () => this.activeSessions(),
       getSummaries: () => this.summaries,
       getSettings: () => this.settings,
+      historyCache: this.historyCache,
       getGlobalImpact: () => this.impactCache,
       getActiveFocus: (mode) => this._getActiveFocus(mode),
       isDemoMode: () => this.demoMode,
@@ -257,12 +260,9 @@ export class WeakKeyApp {
 
   _rebuildCaches() {
     const list = this.activeSessions();
-    this.summaries = new Map();
-    for (const s of list) {
-      this.summaries.set(s.id, computeSummary(s));
-    }
-    this.aggCache = aggregate(list);
-    this.impactCache = computeImpact(list);
+    this.impactCache = computeImpact(list, this.historyCache);
+    this.summaries = this.historyCache.summaries;
+    this.aggCache = this.historyCache.aggregate();
     this._updateKeyboardHeatmap();
   }
 
@@ -292,7 +292,7 @@ export class WeakKeyApp {
     const sessions = this.activeSessions();
     const adaptiveNormal = sessions.filter((s) => isAdaptiveSession(s) && !s.drill).length;
     if (adaptiveNormal < COLD_SESSIONS) return [];
-    return selectAutoFocus(mode, sessions, this.impactCache);
+    return selectAutoFocus(mode, sessions, this.impactCache, this.historyCache);
   }
 
   async deleteSessionById(id, nextSel) {
@@ -618,7 +618,7 @@ export class WeakKeyApp {
     const shortcuts = document.createElement('span');
     shortcuts.textContent = t('disp.shortcuts_hint');
     const verEl = document.createElement('span');
-    verEl.textContent = t('disp.version', { ver: (typeof window !== 'undefined' && window.__WEAKKEY_VERSION__) || '2.1.0' });
+    verEl.textContent = t('disp.version', { ver: (typeof window !== 'undefined' && window.__WEAKKEY_VERSION__) || '2.2.0' });
     foot.appendChild(shortcuts);
     foot.appendChild(verEl);
     menu.appendChild(foot);
@@ -684,6 +684,7 @@ export class WeakKeyApp {
         sessions,
         settings: this.settings,
         aggregate: this.aggCache,
+        cache: this.historyCache,
         impact: this.impactCache,
         lang: getLang(),
       });
@@ -711,6 +712,7 @@ export class WeakKeyApp {
     const gen = generateDrill(sourceRecord, sourceSummary, sourceRecord.mode, {
       sessions,
       aggregate: this.aggCache,
+      cache: this.historyCache,
       impact: this.impactCache,
       lang: getLang(),
     });
@@ -901,7 +903,7 @@ export class WeakKeyApp {
   _exportQuickBackup() {
     const sessions = this.activeSessions();
     if (!sessions.length) return;
-    const json = exportBackupJson(sessions, this.settings, window.__WEAKKEY_VERSION__ || '2.1.0');
+    const json = exportBackupJson(sessions, this.settings, window.__WEAKKEY_VERSION__ || '2.2.0');
     const dateStr = new Date().toISOString().slice(0, 10);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);

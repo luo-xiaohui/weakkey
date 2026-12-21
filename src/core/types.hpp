@@ -20,9 +20,19 @@ constexpr double kTargetShare = 0.7;
 constexpr int kWordCap = 2;
 constexpr std::size_t kDrillWordCount = 20;
 constexpr double kHalfLifeSessions = 8.0;
-constexpr double kSmoothingK = 10.0;
-constexpr double kMinEffectiveN = 8.0;
+constexpr double kSmoothingK = 10.0; // Legacy v2 summary metadata only.
+constexpr double kLatSmoothingK = 8.0;
+constexpr double kErrSmoothingK = 20.0;
+// Bonferroni-scaled latency & error confidence multipliers (26 letters vs 676 bigrams).
+constexpr double kLetterLatZ = 2.7;
+constexpr double kBigramLatZ = 3.6;
+constexpr double kErrZ = 2.0;
+constexpr double kMinExcessLowMs = 2.0;
+constexpr double kMinEffectiveN = 4.0;
 constexpr double kMinExcessMs = 8.0;
+constexpr double thresholdMs(double medIn) {
+  return 0.04 * medIn > kMinExcessMs ? 0.04 * medIn : kMinExcessMs;
+}
 constexpr int kDoneGuardMs = 500;
 
 enum class Mode {
@@ -147,6 +157,7 @@ struct FocusExplanation {
   double errorCostMs = 0;
   std::optional<double> secondsPerThousandWords;
   int consecutiveSessions = 0;
+  bool bottleneck = false;
   bool operator==(const FocusExplanation&) const = default;
 };
 
@@ -168,7 +179,7 @@ struct SessionRecord {
   Mode mode = Mode::Letter;
   int64_t startedAtMs = 0; // Unix epoch milliseconds
   std::string text;
-  std::string parts; // 't' (target), 'p' (probe), or 'c' (custom), same length as text
+  std::string parts; // 't' (target), 'p' (assessment), 'e' (exploration), or 'c' (custom), same length as text
   std::vector<std::string> focus;
   bool cold = false;
   bool manual = false;
@@ -274,6 +285,16 @@ struct BigramImpact {
   double excess = 0.0;
   double freq = 0.05;
   double impact = 0.0; // Extra ms per 1000 words
+  double latSqSum = 0.0;
+  double w2 = 0.0;
+  double latW2 = 0.0;
+  double nEff = 0.0;
+  double latNEff = 0.0;
+  double seLat = 0.0;
+  double seErr = 0.0;
+  double excessLow = 0.0;
+  double impactLow = 0.0;
+  bool needsRetest = false;
   bool operator==(const BigramImpact&) const = default;
 };
 
@@ -293,6 +314,20 @@ struct LetterImpact {
   std::optional<double> exp;
   std::optional<double> exLatSigned;
   double exErr = 0.0;
+  double resSum = 0.0;
+  double resSqSum = 0.0;
+  double catErr = 0.0;
+  double errS = 0.0;
+  double exLat = 0.0;
+  double w2 = 0.0;
+  double latW2 = 0.0;
+  double nEff = 0.0;
+  double latNEff = 0.0;
+  double seLat = 0.0;
+  double seErr = 0.0;
+  double excessLow = 0.0;
+  double impactLow = 0.0;
+  bool needsRetest = false;
   bool operator==(const LetterImpact&) const = default;
 };
 

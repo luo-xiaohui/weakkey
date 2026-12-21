@@ -1,35 +1,16 @@
 import {
   MIN_EFFECTIVE_N,
-  MIN_EXCESS_MS,
+  MIN_EXCESS_LOW_MS,
+  thresholdMs,
   accTenths,
   isAdaptiveSession,
   isLowerLetter,
 } from './constants.js';
-import { computeImpact } from './metrics_engine.js';
+import { HistoryCache } from './metrics_engine.js';
 import { wordsForBigram, wordsForLetter } from './word_bank.js';
 
 function findFocus(mode, impact, key) {
-  if (mode === 'letter') {
-    if (!key || key.length !== 1) return null;
-    const x = impact.letters[key];
-    if (!x) return null;
-    return {
-      n: x.n,
-      impact: x.impact,
-      excess: x.excess,
-      exLatSigned: x.exLatSigned,
-      exErr: x.exErr,
-    };
-  }
-  const x = impact.bigrams[key];
-  if (!x) return null;
-  return {
-    n: x.n,
-    impact: x.impact,
-    excess: x.excess,
-    exLatSigned: x.exLatSigned,
-    exErr: x.exErr,
-  };
+  return (mode === 'letter' ? impact.letters : impact.bigrams)[key] ?? null;
 }
 
 function fixed(num, decimals) {
@@ -45,34 +26,28 @@ function paceAsInt(pace) {
 }
 
 export function rankImpact(mode, impact) {
+  if (mode === 'custom') return [];
   const ranked = [];
-  if (mode === 'letter') {
-    for (const [key, item] of Object.entries(impact.letters)) {
-      if (item.n >= MIN_EFFECTIVE_N && isLowerLetter(key) && wordsForLetter(key).length > 0) {
-        ranked.push({ key, impact: item.impact, excess: item.excess, n: item.n });
-      }
-    }
-  } else {
-    for (const [key, item] of Object.entries(impact.bigrams)) {
-      if (item.n >= MIN_EFFECTIVE_N && wordsForBigram(key).length > 0) {
-        ranked.push({ key, impact: item.impact, excess: item.excess, n: item.n });
-      }
-    }
+  const letter = mode === 'letter';
+  for (const [key, item] of Object.entries(letter ? impact.letters : impact.bigrams)) {
+    if (!(item.nEff >= MIN_EFFECTIVE_N && item.excess >= thresholdMs(impact.medIn) &&
+          item.excessLow >= MIN_EXCESS_LOW_MS)) continue;
+    if (letter ? !isLowerLetter(key) || !wordsForLetter(key).length : !wordsForBigram(key).length) continue;
+    const extreme = impact.medIn > 0 &&
+      (item.exLatSigned > impact.medIn || item.errS > Math.max(0.12, 3 * item.catErr));
+    const { impact: score, excess, n, impactLow, excessLow } = item;
+    ranked.push({ key, impact: score, excess, n, impactLow, excessLow, extreme });
   }
-  ranked.sort((a, b) => {
-    if (b.impact !== a.impact) return b.impact - a.impact;
-    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
-  });
-  return ranked;
+  return ranked.sort((a, b) => b.impactLow - a.impactLow || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
-export function computeFocusStatus(mode, sessions, currentImpact) {
-  const adaptive = sessions.filter(isAdaptiveSession);
+export function computeFocusStatus(mode, sessions, currentImpact, cache = null) {
+  if (mode === 'custom') return Object.create(null);
   const modeSessions = [];
   const runs = new Map();
 
-  for (let i = 0; i < adaptive.length; i++) {
-    const session = adaptive[i];
+  for (let i = 0; i < sessions.length; i++) {
+    const session = sessions[i];
     if (session.drill || session.mode !== mode) continue;
     const idx = modeSessions.length;
     modeSessions.push(i);
@@ -87,17 +62,14 @@ export function computeFocusStatus(mode, sessions, currentImpact) {
     }
   }
 
-  const baselines = new Map();
   const result = Object.create(null);
-
-  for (const [key, run] of runs.entries()) {
+  if (!runs.size) return result;
+  cache ??= new HistoryCache();
+  cache.sync(sessions);
+  for (const [key, run] of runs) {
     const end = modeSessions[run.start];
-    let baseImpact = baselines.get(end);
-    if (!baseImpact) {
-      baseImpact = computeImpact(adaptive.slice(0, end));
-      baselines.set(end, baseImpact);
-    }
-
+    const baseImpact = cache.prefix(end);
+    const freshN = cache.freshAttempts(end, key);
     const start = findFocus(mode, baseImpact, key);
     const current = findFocus(mode, currentImpact, key);
     const item = {
@@ -112,12 +84,12 @@ export function computeFocusStatus(mode, sessions, currentImpact) {
       excluded: false,
     };
 
-    const wasWeak = Boolean(start && start.excess > 10);
-    if (
-      wasWeak &&
+    const wasWeak = start && start.excess > thresholdMs(baseImpact.medIn);
+    if (!current || current.n < 4) {
+      item.status = 'past';
+    } else if (wasWeak && freshN >= 6 && current.nEff >= 4 &&
       ((start.impact > 0 && item.impact <= 0.4 * start.impact) ||
-        (current && item.excess <= 10))
-    ) {
+        item.excess <= thresholdMs(currentImpact.medIn))) {
       item.status = 'done';
     } else if (!wasWeak && item.since > 0) {
       item.status = 'past';
@@ -137,31 +109,33 @@ export function computeFocusStatus(mode, sessions, currentImpact) {
   return result;
 }
 
-export function selectAutoFocus(mode, sessions, currentImpact) {
-  const adaptive = sessions.filter(isAdaptiveSession);
-  const statuses = computeFocusStatus(mode, adaptive, currentImpact);
-  const ranked = rankImpact(mode, currentImpact);
+function choose(mode, impact, statuses) {
   const limit = mode === 'letter' ? 3 : 4;
-  const focus = [];
-
-  for (const item of ranked) {
-    if (item.excess < MIN_EXCESS_MS) continue;
-    const st = statuses[item.key];
-    if (st && st.excluded) continue;
-    focus.push(item.key);
-    if (focus.length === limit) break;
+  const keys = [];
+  let bottleneck = null;
+  for (const item of rankImpact(mode, impact)) {
+    if (statuses[item.key]?.excluded) continue;
+    if (keys.length < limit) keys.push(item.key);
+    else if (item.extreme && item.excessLow > (bottleneck?.excessLow ?? 0)) bottleneck = item;
   }
-  return focus;
+  if (bottleneck) keys[limit - 1] = bottleneck.key;
+  return { keys, bottleneck: bottleneck?.key };
 }
 
-export function explainFocus(mode, focus, manual, sessions, currentImpact, lang = 'zh') {
-  const adaptive = sessions.filter(isAdaptiveSession);
-  const statuses = computeFocusStatus(mode, adaptive, currentImpact);
+export function selectAutoFocus(mode, sessions, currentImpact, cache = null) {
+  return choose(mode, currentImpact, computeFocusStatus(mode, sessions, currentImpact, cache)).keys;
+}
+
+export function explainFocus(mode, focus, manual, sessions, currentImpact, lang = 'zh', cache = null, drill = false) {
+  const statuses = computeFocusStatus(mode, sessions, currentImpact, cache);
+  const special = manual || drill ? null : choose(mode, currentImpact, statuses).bottleneck;
   const result = Object.create(null);
   const isEn = lang === 'en';
 
   for (const key of focus) {
     const parts = [];
+    const bottleneck = special === key;
+    if (bottleneck) parts.push(isEn ? 'Bottleneck focus' : '卡壳攻坚');
     if (manual) parts.push(isEn ? 'Pinned manually' : '手动指定');
     const item = findFocus(mode, currentImpact, key);
     if (item && item.n >= 1) {
@@ -192,11 +166,11 @@ export function explainFocus(mode, focus, manual, sessions, currentImpact, lang 
     }
     const st = statuses[key];
     if (st && st.since === 0) {
-      parts.push(isEn ? `Practiced ${st.run} sessions in a row` : `已连续练了 ${st.run} 组`);
+      parts.push(isEn ? `Practiced ${st.run} session${st.run === 1 ? '' : 's'} in a row` : `已连续练了 ${st.run} 组`);
     } else {
       parts.push(isEn ? 'Newly picked' : '这组新选上');
     }
-    result[key] = parts.join(' · ');
+    result[key] = { bottleneck, text: parts.join(' · ') };
   }
   return result;
 }

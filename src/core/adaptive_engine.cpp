@@ -15,6 +15,7 @@ namespace {
 
 struct FocusMetrics {
   double n;
+  double nEff;
   double impact;
   double excess;
   std::optional<double> exLatSigned;
@@ -27,12 +28,12 @@ std::optional<FocusMetrics> findFocus(Mode mode, const ImpactModel& impact, cons
     const auto it = impact.letters.find(key[0]);
     if (it == impact.letters.end()) return std::nullopt;
     const auto& x = it->second;
-    return FocusMetrics{x.n, x.impact, x.excess, x.exLatSigned, x.exErr};
+    return FocusMetrics{x.n, x.nEff, x.impact, x.excess, x.exLatSigned, x.exErr};
   }
   const auto it = impact.bigrams.find(key);
   if (it == impact.bigrams.end()) return std::nullopt;
   const auto& x = it->second;
-  return FocusMetrics{x.n, x.impact, x.excess, x.exLatSigned, x.exErr};
+  return FocusMetrics{x.n, x.nEff, x.impact, x.excess, x.exLatSigned, x.exErr};
 }
 
 int paceAsInt(double pace) {
@@ -46,21 +47,24 @@ std::vector<RankedImpact> AdaptiveEngine::rankImpact(Mode mode, const ImpactMode
   if (mode == Mode::Custom) return {};
   const auto& bank = WordBank::instance();
   std::vector<RankedImpact> ranked;
+  const auto add = [&](std::string key, const auto& x) {
+    if (!(x.nEff >= kMinEffectiveN && x.excess >= thresholdMs(impact.medIn) &&
+          x.excessLow >= kMinExcessLowMs)) return;
+    const bool extreme = impact.medIn > 0 &&
+        (x.exLatSigned > impact.medIn || x.errS > std::max(0.12, 3 * x.catErr));
+    ranked.push_back({key, x.impact, x.excess, x.n, x.impactLow, x.excessLow, extreme});
+  };
   if (mode == Mode::Letter) {
     for (const auto& [key, item] : impact.letters) {
-      if (item.n >= kMinEffectiveN && isLowerLetter(key) && !bank.wordsForLetter(key).empty()) {
-        ranked.push_back({std::string(1, key), item.impact, item.excess, item.n});
-      }
+      if (isLowerLetter(key) && !bank.wordsForLetter(key).empty()) add(std::string(1, key), item);
     }
   } else {
     for (const auto& [key, item] : impact.bigrams) {
-      if (item.n >= kMinEffectiveN && !bank.wordsForBigram(key).empty()) {
-        ranked.push_back({key, item.impact, item.excess, item.n});
-      }
+      if (!bank.wordsForBigram(key).empty()) add(key, item);
     }
   }
   std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
-    return a.impact != b.impact ? a.impact > b.impact : a.key < b.key;
+    return a.impactLow != b.impactLow ? a.impactLow > b.impactLow : a.key < b.key;
   });
   return ranked;
 }
@@ -68,7 +72,8 @@ std::vector<RankedImpact> AdaptiveEngine::rankImpact(Mode mode, const ImpactMode
 std::map<std::string, FocusItemStatus> AdaptiveEngine::computeFocusStatus(
     Mode mode, const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact, HistoryCache* cache) {
   if (mode == Mode::Custom) return {};
-  if (cache) cache->sync(sessions);
+  HistoryCache local;
+  if (!cache) cache = &local;
   std::vector<std::size_t> modeSessions;
   struct Run {
     std::size_t start = 0;
@@ -89,17 +94,14 @@ std::map<std::string, FocusItemStatus> AdaptiveEngine::computeFocusStatus(
     }
   }
 
-  std::map<std::size_t, ImpactModel> local;
-  auto& baselines = cache ? cache->prefixes_ : local;
+  if (runs.empty()) return {};
+  cache->sync(sessions);
   std::map<std::string, FocusItemStatus> result;
   for (const auto& [key, run] : runs) {
     const auto end = modeSessions[run.start];
-    const auto [it, inserted] = baselines.try_emplace(end);
-    if (inserted) {
-      it->second = MetricsEngine::computeImpact(std::span(sessions).first(end));
-    }
-
-    const auto start = findFocus(mode, it->second, key);
+    const auto base = cache->prefix(end);
+    const auto start = findFocus(mode, *base, key);
+    const int freshN = cache->freshAttempts(end, key);
     const auto current = findFocus(mode, currentImpact, key);
     auto& x = result[key];
     x.key = key;
@@ -114,9 +116,12 @@ std::map<std::string, FocusItemStatus> AdaptiveEngine::computeFocusStatus(
       x.excess = current->excess;
     }
 
-    const bool wasWeak = start && start->excess > 10.0;
-    if (wasWeak && ((start->impact > 0.0 && x.impact <= 0.4 * start->impact) ||
-                    (current && x.excess <= 10.0))) {
+    const bool wasWeak = start && start->excess > thresholdMs(base->medIn);
+    if (!current || current->n < 4.0) {
+      x.status = FocusState::Past;
+    } else if (wasWeak && freshN >= 6 && current->nEff >= 4.0 &&
+               ((start->impact > 0.0 && x.impact <= 0.4 * start->impact) ||
+                x.excess <= thresholdMs(currentImpact.medIn))) {
       x.status = FocusState::Done;
     } else if (!wasWeak && x.since > 0) {
       x.status = FocusState::Past;
@@ -131,31 +136,49 @@ std::map<std::string, FocusItemStatus> AdaptiveEngine::computeFocusStatus(
   return result;
 }
 
-std::vector<std::string> AdaptiveEngine::selectAutoFocus(
-    Mode mode, const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact, HistoryCache* cache) {
-  const auto statuses = computeFocusStatus(mode, sessions, currentImpact, cache);
-  const auto ranked = rankImpact(mode, currentImpact);
+namespace {
+
+struct Selection {
+  std::vector<std::string> keys;
+  std::string bottleneck;
+};
+
+Selection choose(Mode mode, const ImpactModel& impact, const std::map<std::string, FocusItemStatus>& statuses) {
   const auto limit = mode == Mode::Letter ? 3U : 4U;
-  std::vector<std::string> focus;
-  for (const auto& item : ranked) {
-    if (item.excess < kMinExcessMs) continue;
+  Selection result;
+  double best = 0;
+  for (const auto& item : AdaptiveEngine::rankImpact(mode, impact)) {
     const auto it = statuses.find(item.key);
     if (it != statuses.end() && it->second.excluded) continue;
-    focus.push_back(item.key);
-    if (focus.size() == limit) break;
+    if (result.keys.size() < limit) {
+      result.keys.push_back(item.key);
+    } else if (item.extreme && item.excessLow > best) {
+      best = item.excessLow;
+      result.bottleneck = item.key;
+    }
   }
-  return focus;
+  if (!result.bottleneck.empty()) result.keys.back() = result.bottleneck;
+  return result;
+}
+
+} // namespace
+
+std::vector<std::string> AdaptiveEngine::selectAutoFocus(
+    Mode mode, const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact, HistoryCache* cache) {
+  return choose(mode, currentImpact, computeFocusStatus(mode, sessions, currentImpact, cache)).keys;
 }
 
 std::map<std::string, FocusExplanation> AdaptiveEngine::explainFocus(
     Mode mode, const std::vector<std::string>& focus, bool manual,
-    const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact, HistoryCache* cache) {
+    const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact, HistoryCache* cache, bool drill) {
   const auto statuses = computeFocusStatus(mode, sessions, currentImpact, cache);
   std::map<std::string, FocusExplanation> result;
   if (mode == Mode::Custom) return result;
+  const auto bottleneck = manual || drill ? std::string{} : choose(mode, currentImpact, statuses).bottleneck;
   for (const auto& key : focus) {
     auto& explanation = result[key];
     explanation.manual = manual;
+    explanation.bottleneck = !bottleneck.empty() && key == bottleneck;
     if (const auto item = findFocus(mode, currentImpact, key); item && item->n >= 1) {
       explanation.latencyDeltaMs = item->exLatSigned;
       explanation.errorCostMs = item->exErr;

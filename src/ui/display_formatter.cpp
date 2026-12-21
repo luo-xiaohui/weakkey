@@ -145,6 +145,7 @@ QString focusState(core::FocusState s) {
 
 QString focusExplanation(const core::FocusExplanation& why) {
   QStringList parts;
+  if (why.bottleneck) parts << L("Bottleneck focus", "卡壳攻坚");
   if (why.manual) parts << T("focus.manual");
   if (why.latencyDeltaMs && std::abs(*why.latencyDeltaMs) >= 1.0) {
     const double d = *why.latencyDeltaMs;

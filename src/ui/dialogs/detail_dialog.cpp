@@ -1,6 +1,5 @@
 #include "ui/dialogs/detail_dialog.hpp"
 
-#include "core/adaptive_engine.hpp"
 #include "core/keyboard_layout.hpp"
 #include "ui/display_formatter.hpp"
 #include "ui/i18n.hpp"
@@ -88,6 +87,7 @@ DetailDialog::DetailDialog(bool isLetter,
                            const core::AggregateStats& agg,
                            const core::ImpactModel& impact,
                            const core::AppSettings& settings,
+                           FocusMap globalFocus,
                            QWidget* parent)
     : QDialog(parent),
       isLetter_(isLetter),
@@ -96,7 +96,8 @@ DetailDialog::DetailDialog(bool isLetter,
       sessions_(sessions),
       agg_(agg),
       impact_(impact),
-      settings_(settings) {
+      settings_(settings),
+      globalFocus_(std::move(globalFocus)) {
   setupUi();
   refreshNearby();
   refreshTheme();
@@ -384,10 +385,8 @@ void DetailDialog::loadKey() {
     metaBadge = fmt::category(core::KeyboardLayout::bigramCategory(keyStd[0], keyStd[1], layoutId));
   }
 
-  const core::Mode mode = isLetter_ ? core::Mode::Letter : core::Mode::Bigram;
-  const auto focusMap = core::AdaptiveEngine::computeFocusStatus(mode, sessions_, impact_);
   QString stBadge;
-  if (auto it = focusMap.find(keyStd); it != focusMap.end()) {
+  if (auto it = globalFocus_.find(keyStd); it != globalFocus_.end()) {
     stBadge = focusStateBadge(it->second.status, pal);
   }
 

@@ -5,7 +5,7 @@ import {
   extractDrillWords,
   filterSessions,
 } from '../core/metrics_engine.js';
-import { computeFocusStatus } from '../core/adaptive_engine.js';
+import { computeFocusStatus, rankImpact } from '../core/adaptive_engine.js';
 import { visibleChar, bigramCategory, relationKind } from '../core/keyboard_layout.js';
 import { getLang, t } from '../i18n/index.js';
 import { renderTrendView } from './trend_chart.js';
@@ -138,6 +138,7 @@ export class StatsView {
       getSummaries,
       getSettings,
       getActiveFocus,
+      historyCache,
       getGlobalImpact,
       isDemoMode,
       onUpdateSettings,
@@ -153,6 +154,7 @@ export class StatsView {
     }
   ) {
     this.root = rootEl;
+    this.historyCache = historyCache;
     this.getGlobalImpact = getGlobalImpact;
     this.recordRowHeight = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--record-row-h'));
     this.getSessions = getSessions;
@@ -403,8 +405,9 @@ export class StatsView {
       return;
     }
 
-    const agg = aggregate(filtered);
-    const imp = computeImpact(filtered);
+    const cache = filtered.length === allSessions.length ? this.historyCache : null;
+    const imp = computeImpact(filtered, cache);
+    const agg = cache ? cache.aggregate() : aggregate(filtered);
     const detailSnapshot = { sessions: filtered, impact: imp };
 
     if (settings.statsTab === 'overview') {
@@ -583,11 +586,12 @@ export class StatsView {
     const fGrid = document.createElement('div');
     fGrid.className = 'focus-status-grid';
     const history = this.getSessions();
-    const globalImpact = this.getGlobalImpact?.() ?? computeImpact(history);
+    const globalImpact = this.historyCache ? computeImpact(history, this.historyCache) :
+      this.getGlobalImpact?.() ?? computeImpact(history);
     const globalSnapshot = { sessions: history, impact: globalImpact };
     const focusMaps = {
-      letter: computeFocusStatus('letter', history, globalImpact),
-      bigram: computeFocusStatus('bigram', history, globalImpact),
+      letter: computeFocusStatus('letter', history, globalImpact, this.historyCache),
+      bigram: computeFocusStatus('bigram', history, globalImpact, this.historyCache),
     };
 
     for (const mode of ['letter', 'bigram']) {
@@ -659,11 +663,9 @@ export class StatsView {
       h.textContent = t(titleKey);
       box.appendChild(h);
 
-      const ranked = Object.entries(map || {})
-        .map(([key, item]) => ({ key, ...item }))
-        .filter((x) => x.impact > 0)
-        .sort((a, b) => b.impact - a.impact)
-        .slice(0, 5);
+      const ranked = rankImpact(isLetter ? 'letter' : 'bigram', imp)
+        .slice(0, 5)
+        .map(({ key }) => map[key]);
 
       if (!ranked.length) {
         const empty = document.createElement('div');
@@ -1313,7 +1315,9 @@ export class StatsView {
         tdPair.textContent = `${visibleChar(c.expected, lang)} \u2192 ${visibleChar(c.typed, lang)}`;
 
         const rel = relationKind(c.expected, c.typed, agg.confMeta && agg.confMeta[c.pair], layoutId);
-        const relBase = rel && rel.primary ? t(`rel.${rel.primary}`) : t('rel.other');
+        const relBase = rel.primary === 'unknown' ? t('rel.other') :
+          rel.primary === 'samekey' ? t('cat.same') :
+          rel.primary === 'adjacent' ? t('err.adjacent') : t(`rel.${rel.primary}`);
         const tdRel = document.createElement('td');
         tdRel.className = 'sub';
         tdRel.textContent = rel && rel.aheadHeavy ? `${relBase} \u00b7 ${t('rel.ahead_heavy')}` : relBase;

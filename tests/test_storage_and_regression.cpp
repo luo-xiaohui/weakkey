@@ -1,5 +1,7 @@
 #include "core/adaptive_engine.hpp"
 #include "core/metrics_engine.hpp"
+#include "core/session_generator.hpp"
+#include "core/word_bank.hpp"
 #include "storage/backup_codec.hpp"
 #include "storage/mini_json.hpp"
 #include "storage/sqlite_raii.hpp"
@@ -14,7 +16,9 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <numbers>
 #include <random>
+#include <tuple>
 #include <source_location>
 #include <stdexcept>
 #include <string>
@@ -463,7 +467,128 @@ ImportResult loadFixture(const std::filesystem::path& path) {
   return BackupCodec::parseBackupJson(std::string{std::istreambuf_iterator<char>(input), {}});
 }
 
+// Use the same 32-bit stream and Box-Muller transform as web/tests/parity.test.mjs.
+struct PowerRng {
+  std::uint32_t seed;
+  double draw() {
+    seed = seed * 1664525U + 1013904223U;
+    return static_cast<double>(seed) / 4294967296.0;
+  }
+  double latency() {
+    const double radius = std::sqrt(-2 * std::log(1 - draw()));
+    const double normal = radius * std::cos(2 * std::numbers::pi * draw());
+    return std::round(190 * std::exp(0.35 * normal));
+  }
+};
+
+ImpactModel probeTrial(std::uint32_t seed, bool inject, std::vector<SessionRecord>& history,
+                       int& falseRounds, Mode mode = Mode::Bigram) {
+  PowerRng rng{seed};
+  ImpactModel model;
+  HistoryCache cache;
+  const auto size = WordBank::instance().words().size();
+  for (int round = 0; round < 12; ++round) {
+    std::vector<int> counts(size);
+    const auto words = probeWords(40, &model, size, counts, [&] { return rng.draw(); }, round < kColdSessions, mode);
+    auto& s = history.emplace_back();
+    s.mode = mode;
+    s.id = std::to_string(round);
+    std::tie(s.text, s.parts) = ISessionGenerator::buildTextAndParts(words);
+    double ts = 0;
+    for (std::size_t i = 0; i < s.text.size(); ++i) {
+      const auto t = s.text[i];
+      const bool slow = t == 'b' || (i && s.text[i - 1] == 'e' && t == 'r');
+      const double lat = rng.latency() + (inject && slow ? 50 : 0);
+      ts += lat;
+      s.events.push_back({static_cast<int>(i), t, static_cast<unsigned char>(t), true, true, false, lat, lat, ts});
+    }
+    cache.sync(history);
+    model = cache.impact();
+    if (!inject && mode == Mode::Bigram &&
+        (!AdaptiveEngine::selectAutoFocus(Mode::Letter, history, model, &cache).empty() ||
+         !AdaptiveEngine::selectAutoFocus(Mode::Bigram, history, model, &cache).empty())) ++falseRounds;
+  }
+  return model;
+}
+
+bool picked(const ImpactModel& m, Mode mode, const std::string& key) {
+  const auto picks = AdaptiveEngine::selectAutoFocus(mode, {}, m);
+  return std::find(picks.begin(), picks.end(), key) != picks.end();
+}
+
+// Add exactly 30 observations on an unseen, trainable pair to the same baseline.
+// Alternating 7 and 8 first-try mistakes realizes 25% over the paired seeds.
+bool errorTrial(std::vector<SessionRecord>& history, const std::string& key,
+                std::uint32_t seed, unsigned errors, int slow) {
+  PowerRng rng{seed + 1000};
+  auto& s = history.emplace_back();
+  s.mode = Mode::Bigram;
+  for (unsigned i = 0; i < 30; ++i) {
+    const int pos = static_cast<int>(s.text.size()) + 1;
+    s.text += key + " ";
+    s.parts += "ppp";
+    const double lat = rng.latency() + slow;
+    if (i < errors) s.events.push_back({pos, key[1], 'q', false, true, false, 100, {}, 1000.0 * i});
+    s.events.push_back({pos, key[1], static_cast<unsigned char>(key[1]), true, i >= errors, false,
+                        lat, i < errors ? 640.0 : lat, 1000.0 * i + 640});
+  }
+  const auto m = MetricsEngine::computeImpact(history);
+  history.pop_back();
+  check(m.bigrams.at(key).n == 30 && m.bigrams.at(key).err == errors, "controlled 30-attempt signal");
+  return picked(m, Mode::Bigram, key);
+}
+
+void testPower() {
+  int falseRounds = 0, fp = 0, er = 0, b = 0, mixed = 0, errorOnly = 0;
+  double biasSum = 0;
+  int biasCount = 0;
+  for (std::uint32_t seed = 1; seed <= 100; ++seed) {
+    std::vector<SessionRecord> baseline, injectedBigram, injectedLetter;
+    const auto control = probeTrial(seed, false, baseline, falseRounds, Mode::Bigram);
+    for (const auto& [k, x] : control.bigrams) {
+      if (x.latN >= 4) { biasSum += x.exLatSigned; ++biasCount; }
+    }
+    const auto slowBigram = probeTrial(seed, true, injectedBigram, falseRounds, Mode::Bigram);
+    const auto slowLetter = probeTrial(seed, true, injectedLetter, falseRounds, Mode::Letter);
+    if (!AdaptiveEngine::selectAutoFocus(Mode::Letter, {}, control).empty() ||
+        !AdaptiveEngine::selectAutoFocus(Mode::Bigram, {}, control).empty()) ++fp;
+    er += picked(slowBigram, Mode::Bigram, "er");
+    b += picked(slowLetter, Mode::Letter, "b");
+    std::string key;
+    for (const auto candidate : {"xy", "vy", "gy", "zi", "zo", "xi", "ky", "ez", "xt"}) {
+      if (!control.bigrams.contains(candidate) && !WordBank::instance().wordsForBigram(candidate).empty()) {
+        key = candidate;
+        break;
+      }
+    }
+    check(!key.empty(), "unseen pair for controlled challenge");
+    mixed += errorTrial(baseline, key, seed, 3, 35);
+    errorOnly += errorTrial(baseline, key, seed, 7 + seed % 2, 0);
+  }
+  const double meanBias = biasCount > 0 ? biasSum / biasCount : 0;
+  std::cout << "False rounds=" << falseRounds << "/1200. " << "12x40 per 100: false=" << fp << ", er=" << er << ", b=" << b
+            << ", mixed=" << mixed << ", errors=" << errorOnly << ", meanBias=" << meanBias << "ms\n";
+  check(falseRounds <= 120 && fp <= 10 && er >= 80 && b >= 65 && mixed >= 75 && errorOnly >= 95 &&
+        std::abs(meanBias) < 2.0,
+        "debiased log-normal 12-round power with decay");
+}
+
 void testSyntheticRegression(const std::filesystem::path& root) {
+  const auto demo = loadFixture(root / "tests/fixtures/ui_demo.json");
+  check(demo.ok() && demo.sessions.size() == 26, "26-session demo imports");
+  HistoryCache demoCache;
+  demoCache.sync(demo.sessions);
+  const auto demoModel = demoCache.impact();
+  const auto letters = AdaptiveEngine::selectAutoFocus(Mode::Letter, demo.sessions, demoModel, &demoCache);
+  const auto pairs = AdaptiveEngine::selectAutoFocus(Mode::Bigram, demo.sessions, demoModel, &demoCache);
+  check(letters == std::vector<std::string>{"v", "b"} && pairs == std::vector<std::string>{"iv", "ev"},
+        "demo auto letter and bigram selection");
+  auto marked = sample("explore", 100);
+  marked.parts = "eeetpp";
+  const auto restored = BackupCodec::parseBackupJson(BackupCodec::exportBackupJson({marked}));
+  check(restored.ok() && restored.sessions.size() == 1 && restored.sessions.front().parts == marked.parts &&
+        BackupCodec::exportKeystrokesCsv({marked}).find(",exploration,") != std::string::npos,
+        "exploration survives v2 backup and CSV");
   const auto imported = loadFixture(root / "tests/fixtures/synthetic_regression.json");
   const auto& sessions = imported.sessions;
   check(imported.ok() && sessions.size() == 6 && imported.invalidSkipped == 0, "synthetic fixture imports");
@@ -484,6 +609,19 @@ void testSyntheticRegression(const std::filesystem::path& root) {
         "synthetic swap and first attempts");
   check(near(impact.bigrams.at("he").err, std::sqrt(0.5)) && impact.categories.size() == 4,
         "synthetic historical weighting");
+  const auto& he = impact.bigrams.at("he");
+  const auto& e = impact.letters.at('e');
+  check(near(he.nEff, 17.61629410545608) && near(he.latNEff, 16.639734267045533) &&
+        near(he.seLat, 84.50540782857219) && near(he.seErr, 7.47939378722439) &&
+        !he.needsRetest && near(he.impactLow, 0.0) && near(he.exLatSigned, -0.5411593600721687) &&
+        near(e.resSum, 13199.983564784983) &&
+        e.exLatSigned && near(*e.exLatSigned, -4.052934893794996) && !e.needsRetest, "v2.2 confidence golden values");
+  HistoryCache cache;
+  cache.sync(persisted);
+  check(cache.impact() == impact && *cache.prefix(3) == MetricsEngine::computeImpact(std::span(persisted).first(3)),
+        "cached model and prefix match SQLite roundtrip");
+  check(backup.find("needsRetest") == std::string::npos && backup.find("latNEff") == std::string::npos,
+        "derived metrics stay out of v2 backups");
   std::unordered_map<std::string, SessionSummary> summaries;
   for (const auto& record : persisted) summaries.emplace(record.id, MetricsEngine::computeSummary(record));
   check(near(summaries.at("synthetic-1").wpm, 60) && summaries.at("synthetic-2").backspaces == 1 &&
@@ -515,6 +653,7 @@ int main() {
     testSummaryRounding();
     const std::filesystem::path root(u8"" WEAKKEY_SOURCE_DIR);
     testSyntheticRegression(root);
+    testPower();
     std::cout << "All JSON, SQLite, repository and regression checks passed.\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

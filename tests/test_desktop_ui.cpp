@@ -1,5 +1,6 @@
 #include "test_support.hpp"
 #include "ui/demo_data.hpp"
+#include "ui/display_formatter.hpp"
 #include "ui/dialogs/about_dialog.hpp"
 #include "ui/dialogs/detail_dialog.hpp"
 #include "ui/i18n.hpp"
@@ -217,6 +218,16 @@ void checkHintPainting() {
 }
 
 void checkFilteredFocus() {
+  // No local records: the badge must still represent the unfiltered history.
+  DetailDialog::FocusMap global;
+  global["th"].status = weakkey::core::FocusState::Rest;
+  DetailDialog detail(false, QStringLiteral("th"), {}, {}, {}, {}, {}, global);
+  const auto badge = fmt::focusState(weakkey::core::FocusState::Rest);
+  bool found = false;
+  for (auto* label : detail.findChildren<QLabel*>()) {
+    if (label->text().contains(badge) && label->text().contains(QStringLiteral(">th<"))) found = true;
+  }
+  require(found, "detail uses global focus state independently of filtered metrics");
   ScatterPlotWidget chart;
   chart.resize(680, 320);
   ScatterDatum point;

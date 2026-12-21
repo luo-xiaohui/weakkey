@@ -1129,7 +1129,7 @@ void MainWindow::recomputeDerivedStats() {
   historyCache_.sync(sessions_);
   summaries_ = historyCache_.summaries();
   agg_ = core::MetricsEngine::aggregate(sessions_);
-  impact_ = core::MetricsEngine::computeImpact(sessions_);
+  impact_ = historyCache_.impact();
 }
 
 void MainWindow::pushHistoryToViews() {
@@ -1375,19 +1375,22 @@ void MainWindow::openDetailDialogFor(bool isLetter, const QString& key, const QS
   auto toggleFromDetail = [this](bool letter, const QString& item) {
     onToggleManualFocus(letter, item, false);
   };
+  // Keep global badges across filtered detail views and letter-to-pair navigation.
+  auto globalFocus = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, sessions_, impact_, &historyCache_);
+  globalFocus.merge(core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, sessions_, impact_, &historyCache_));
   const bool useFiltered = (mainStack_ && mainStack_->currentIndex() == 1 && statsView_);
   if (useFiltered) {
     const auto filtered = statsView_->activeFilteredSessions();
     if (filtered.size() != sessions_.size()) {
       const auto filtAgg = core::MetricsEngine::aggregate(filtered);
       const auto filtImp = core::MetricsEngine::computeImpact(filtered);
-      DetailDialog dlg(isLetter, key, nearby, filtered, filtAgg, filtImp, settings_, this);
+      DetailDialog dlg(isLetter, key, nearby, filtered, filtAgg, filtImp, settings_, std::move(globalFocus), this);
       connect(&dlg, &DetailDialog::toggleManualFocusRequested, this, toggleFromDetail);
       dlg.exec();
       return;
     }
   }
-  DetailDialog dlg(isLetter, key, nearby, sessions_, agg_, impact_, settings_, this);
+  DetailDialog dlg(isLetter, key, nearby, sessions_, agg_, impact_, settings_, std::move(globalFocus), this);
   connect(&dlg, &DetailDialog::toggleManualFocusRequested, this, toggleFromDetail);
   dlg.exec();
 }

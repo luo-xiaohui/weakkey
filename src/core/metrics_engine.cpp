@@ -14,6 +14,13 @@
 #include <unordered_map>
 #include <unordered_set>
 
+// Keep intermediate products rounded as in ES2022.
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize ("fp-contract=off")
+#endif
+
 namespace weakkey::core {
 namespace {
 
@@ -66,22 +73,24 @@ bool matchesSwap(const KeystrokeEvent& event, char next, ErrorKind kind) {
 void HistoryCache::clear() {
   summaries_.clear();
   ids_.clear();
+  features_.clear();
   prefixes_.clear();
 }
 
 void HistoryCache::sync(std::span<const SessionRecord> sessions) {
   std::size_t common = 0;
-  while (common < ids_.size() && common < sessions.size() && ids_[common] == sessions[common].id) ++common;
+  while (common < ids_.size() && common < sessions.size() && ids_[common] == sessions[common].id &&
+         features_[common].eventCount == sessions[common].events.size()) ++common;
   if (common == ids_.size() && common == sessions.size()) return;
   prefixes_.erase(prefixes_.upper_bound(common), prefixes_.end());
   if (common < ids_.size()) {
-    std::unordered_set<std::string_view> retained;
-    for (const auto& session : sessions) retained.insert(session.id);
-    std::erase_if(summaries_, [&](const auto& item) { return !retained.contains(item.first); });
+    for (std::size_t i = common; i < ids_.size(); ++i) summaries_.erase(ids_[i]);
   }
   ids_.resize(common);
+  features_.resize(common);
   for (const auto& session : sessions.subspan(common)) {
     if (!summaries_.contains(session.id)) summaries_.emplace(session.id, MetricsEngine::computeSummary(session));
+    features_.push_back(extract(session));
     ids_.push_back(session.id);
   }
 }
@@ -326,7 +335,7 @@ SessionSummary MetricsEngine::computeSummary(const SessionRecord& session) {
   result.activeWpm = activeWpm(latN, latSum);
   result.wpm = isTest ? (result.ok / 5.0) / (result.durationMs / 60000.0) : result.activeWpm;
   if (result.keys) result.acc = static_cast<double>(result.ok) / result.keys;
-  if (isTest) {
+  if (isTest && probeKeys == result.keys && !session.drill) {
     result.probeWpm = result.wpm;
     result.probeAcc = result.acc;
   } else {
@@ -338,7 +347,83 @@ SessionSummary MetricsEngine::computeSummary(const SessionRecord& session) {
   return result;
 }
 
+HistoryCache::Features HistoryCache::extract(const SessionRecord& session) {
+  Features result;
+  result.eventCount = session.events.size();
+  if (!trainingPolicy(session).contributesImpact) return result;
+  result.adaptive = true;
+  result.observations.reserve(session.events.size());
+  FirstTryPositions positions(session);
+  std::unordered_set<int> errors;
+  for (const auto& ev : session.events) {
+    if (!ev.isBackspace && !ev.ok) errors.insert(ev.pos);
+  }
+  for (const auto& ev : session.events) {
+    if (ev.isBackspace) continue;
+    const char prev = charAt(session.text, ev.pos - 1);
+    bool error = false;
+    if (ev.firstTry && !ev.ok) {
+      const auto kind = KeyboardLayout::classifyError(session.text, ev.pos, ev.typed, session.layout);
+      const char next = charAt(session.text, ev.pos + 1);
+      if (matchesSwap(ev, next, kind)) {
+        result.observations.push_back({-1, ev.target, next,
+            KeyboardLayout::bigramCategory(ev.target, next, session.layout), positions.registerSwap(ev.pos), true});
+      } else {
+        error = !positions.incomingAlreadyCharged(ev.pos);
+      }
+    }
+    if (!MetricsEngine::isInWordTransition(prev, ev.target)) continue;
+    double lat = -1;
+    if (ev.ok && ev.latMs) {
+      if (errors.contains(ev.pos)) result.recovery.push_back(std::min(*ev.latMs, 3000.0));
+      else if (!errors.contains(ev.pos - 1) && *ev.latMs < kLatencyCapMs) lat = *ev.latMs;
+    }
+    if (ev.firstTry || lat >= 0) {
+      result.observations.push_back({lat, prev, ev.target,
+          KeyboardLayout::bigramCategory(prev, ev.target, session.layout), ev.firstTry, error});
+    }
+  }
+  if (trainingPolicy(session).contributesRotation) {
+    for (const auto& obs : result.observations) {
+      if (!obs.attempt) continue;
+      const auto target = static_cast<std::size_t>(obs.to - 'a');
+      ++result.fresh[target];
+      ++result.fresh[26 + static_cast<std::size_t>(obs.from - 'a') * 26 + target];
+    }
+  }
+  return result;
+}
+
+int HistoryCache::freshAttempts(std::size_t start, std::string_view key) const {
+  if ((key.size() != 1 && key.size() != 2) || !std::all_of(key.begin(), key.end(), isLowerLetter)) return 0;
+  auto index = static_cast<std::size_t>(key.back() - 'a');
+  if (key.size() == 2) index += 26 + static_cast<std::size_t>(key.front() - 'a') * 26;
+  int n = 0;
+  for (std::size_t i = start; i < features_.size(); ++i) n += features_[i].fresh[index];
+  return n;
+}
+
+std::shared_ptr<const ImpactModel> HistoryCache::prefix(std::size_t end) {
+  if (end > features_.size()) throw std::out_of_range("Invalid history prefix");
+  if (auto it = prefixes_.find(end); it != prefixes_.end()) return it->second;
+  auto model = std::make_shared<const ImpactModel>(buildImpact(std::span(features_).first(end)));
+  prefixes_.emplace(end, model);
+  if (prefixes_.size() > 64) prefixes_.erase(prefixes_.begin());
+  return model;
+}
+
+ImpactModel HistoryCache::impact() const {
+  return buildImpact(features_);
+}
+
 ImpactModel MetricsEngine::computeImpact(std::span<const SessionRecord> sessions) {
+  std::vector<HistoryCache::Features> features;
+  features.reserve(sessions.size());
+  for (const auto& session : sessions) features.push_back(HistoryCache::extract(session));
+  return HistoryCache::buildImpact(features);
+}
+
+ImpactModel HistoryCache::buildImpact(std::span<const Features> features) {
   struct CategorySamples {
     std::vector<std::pair<double, double>> latency;
     double n = 0.0;
@@ -349,76 +434,66 @@ ImpactModel MetricsEngine::computeImpact(std::span<const SessionRecord> sessions
   std::array<CategorySamples, kCategories.size()> categorySamples;
   std::vector<std::string> bigramOrder;
   std::map<std::string, std::map<Category, double>> latencyWeights;
-  double inSum = 0.0, inWeight = 0.0, errorSum = 0.0, errorWeight = 0.0;
+  double inSum = 0.0, inWeight = 0.0, errorWeight = 0.0;
+  std::vector<std::pair<double, double>> recovery;
+  std::array<BigramImpact*, 676> pairs{};
+  const auto pairId = [](char a, char b) { return static_cast<std::size_t>((a - 'a') * 26 + (b - 'a')); };
   const auto getBigram = [&](char a, char b, Category cat) -> BigramImpact& {
+    auto& pair = pairs[pairId(a, b)];
+    if (pair) return *pair;
     auto [it, inserted] = result.bigrams.try_emplace(std::string{a, b});
     if (inserted) {
       bigramOrder.push_back(it->first);
       it->second.key = it->first;
       it->second.cat = cat;
     }
-    return it->second;
+    pair = &it->second;
+    return *pair;
   };
-  const auto history = filterAdaptiveHistory(sessions);
-  for (std::size_t i = 0; i < history.size(); ++i) {
-    const auto& session = *history[i];
-    const double weight = std::pow(0.5, static_cast<double>(history.size() - 1 - i) / kHalfLifeSessions);
-    FirstTryPositions positions(session);
-    std::unordered_set<int> errorPositions;
-    for (const auto& event : session.events) {
-      if (!event.isBackspace && !event.ok) errorPositions.insert(event.pos);
+  // Fixed eighth roots keep decay identical across libm and JavaScript engines.
+  constexpr std::array decay{1.0, 0.9170040432046712, 0.8408964152537145, 0.7711054127039704,
+                             0.7071067811865476, 0.6484197773255048, 0.5946035575013605, 0.5452538663326288};
+  static_assert(kHalfLifeSessions == decay.size());
+  std::vector<double> weights(features.size());
+  std::size_t age = 0;
+  for (std::size_t i = features.size(); i-- > 0;) {
+    if (!features[i].adaptive) continue;
+    weights[i] = std::ldexp(decay[age % decay.size()], -static_cast<int>(age / decay.size()));
+    ++age;
+  }
+  for (std::size_t i = 0; i < features.size(); ++i) {
+    const double w = weights[i];
+    for (const auto lat : features[i].recovery) {
+      recovery.emplace_back(lat, w);
+      errorWeight += w;
     }
-    for (const auto& event : session.events) {
-      if (event.isBackspace) continue;
-      const char prev = charAt(session.text, event.pos - 1), target = event.target;
-      if (!isInWordTransition(prev, target)) continue;
-      const auto category = KeyboardLayout::bigramCategory(prev, target, session.layout);
-      auto& samples = categorySamples[static_cast<std::size_t>(category)];
-      if (event.firstTry) {
-        auto& bigram = getBigram(prev, target, category);
-        bigram.n += weight;
-        bigram.categoryWeights[category] += weight;
-        samples.n += weight;
-        if (!event.ok) {
-          const char next = charAt(session.text, event.pos + 1);
-          const auto kind = KeyboardLayout::classifyError(session.text, event.pos, event.typed, session.layout);
-          if (matchesSwap(event, next, kind)) {
-            const auto outgoingCategory = KeyboardLayout::bigramCategory(target, next, session.layout);
-            auto& outgoing = getBigram(target, next, outgoingCategory);
-            auto& swappedSamples = categorySamples[static_cast<std::size_t>(outgoingCategory)];
-            outgoing.err += weight;
-            swappedSamples.errors += weight;
-            if (positions.registerSwap(event.pos)) {
-              outgoing.n += weight;
-              outgoing.categoryWeights[outgoingCategory] += weight;
-              swappedSamples.n += weight;
-            }
-          } else if (!positions.incomingAlreadyCharged(event.pos)) {
-            bigram.err += weight;
-            samples.errors += weight;
-          }
-        }
+    for (const auto& obs : features[i].observations) {
+      auto& b = getBigram(obs.from, obs.to, obs.category);
+      auto& samples = categorySamples[static_cast<std::size_t>(obs.category)];
+      if (obs.attempt) {
+        b.n += w;
+        b.w2 += w * w;
+        b.categoryWeights[obs.category] += w;
+        samples.n += w;
       }
-
-      if (!event.ok || !event.latMs) continue;
-      if (errorPositions.contains(event.pos)) {
-        errorSum += weight * std::min(*event.latMs, 3000.0);
-        errorWeight += weight;
-        continue;
+      if (obs.error) {
+        b.err += w;
+        samples.errors += w;
       }
-      if (*event.latMs >= kLatencyCapMs) continue;
-      auto& bigram = getBigram(prev, target, category);
-      bigram.latSum += weight * *event.latMs;
-      bigram.latN += weight;
-      latencyWeights[bigram.key][category] += weight;
-      samples.latency.emplace_back(*event.latMs, weight);
-      inSum += weight * *event.latMs;
-      inWeight += weight;
+      const double lat = obs.latency;
+      if (lat < 0) continue;
+      b.latSum += w * lat;
+      b.latN += w;
+      b.latSqSum += w * lat * lat;
+      b.latW2 += w * w;
+      latencyWeights[b.key][obs.category] += w;
+      samples.latency.emplace_back(lat, w);
+      inSum += w * lat;
+      inWeight += w;
     }
   }
 
   if (inWeight > 0.0) result.meanIn = inSum / inWeight;
-  if (errorWeight >= 5.0) result.errCost = std::max(150.0, errorSum / errorWeight - result.meanIn);
 
   std::vector<std::pair<double, double>> allLatencies;
   double totalN = 0.0, totalErrors = 0.0;
@@ -427,66 +502,105 @@ ImpactModel MetricsEngine::computeImpact(std::span<const SessionRecord> sessions
     totalN += samples.n;
     totalErrors += samples.errors;
   }
-  result.medIn = weightedMedian(std::move(allLatencies)).value_or(result.meanIn);
+  result.medIn = MetricsEngine::weightedMedian(std::move(allLatencies)).value_or(result.meanIn);
+  if (errorWeight >= 5.0) {
+    result.errCost = std::clamp(*MetricsEngine::weightedMedian(std::move(recovery)) - result.medIn, 150.0, 1200.0);
+  }
   const double overallError = totalErrors / std::max(1.0, totalN);
   for (const auto category : kCategories) {
     auto& samples = categorySamples[static_cast<std::size_t>(category)];
     const double expected = samples.latency.size() >= 20 ?
-        *weightedMedian(std::move(samples.latency)) : result.medIn;
+        *MetricsEngine::weightedMedian(std::move(samples.latency)) : result.medIn;
     result.categories[category] = {expected, samples.n >= 20.0 ? samples.errors / samples.n :
                                  overallError, samples.n};
   }
+  const double skewGap = std::max(0.0, result.meanIn - result.medIn);
+  const auto finish = [&](auto& x, double sum, double sqSum, double exp, double delta, double freq, double zLat) {
+    x.nEff = x.w2 > 0 ? x.n * x.n / x.w2 : 0;
+    x.latNEff = x.latW2 > 0 ? x.latN * x.latN / x.latW2 : 0;
+    const double mean = x.latN > 0 ? sum / x.latN : 0;
+    const double rawVar = x.latN > 0 ? std::max(0.0, sqSum / x.latN - mean * mean) : 0;
+    const double prior = 0.35 * exp;
+    const double postVar = (x.latN * rawVar + kLatSmoothingK * (prior * prior)) / (x.latN + kLatSmoothingK);
+    x.seLat = std::sqrt(postVar * x.latW2) / (x.latN + kLatSmoothingK);
+    x.errS = (x.err + kErrSmoothingK * x.catErr) / (x.n + kErrSmoothingK);
+    x.seErr = std::sqrt(std::max(0.0, x.errS * (1 - x.errS)) * x.w2) /
+              (x.n + kErrSmoothingK) * result.errCost;
+    x.exLat = std::max(0.0, delta);
+    x.exErr = std::max(0.0, x.errS - x.catErr) * result.errCost;
+    x.excess = x.exLat + x.exErr;
+    x.impact = freq * x.excess;
+    const double latMargin = zLat * x.seLat;
+    const double errMargin = kErrZ * x.seErr;
+    x.excessLow = std::max(0.0, x.excess - std::sqrt(latMargin * latMargin + errMargin * errMargin));
+    x.impactLow = freq * x.excessLow;
+    const double threshold = thresholdMs(result.medIn);
+    x.needsRetest = x.excess >= threshold && x.excessLow < kMinExcessLowMs && x.n >= 2;
+  };
   for (const auto& key : bigramOrder) {
     auto& b = result.bigrams.at(key);
     // A pair can change category across layouts. Mix the error baseline by attempts
     // and the latency baseline by clean latency samples, never by the current UI layout.
     const auto& latWeights = latencyWeights[key];
-    if (b.categoryWeights.size() > 1 || latWeights.size() > 1) {
+    if (b.categoryWeights.size() > 1 || latWeights.size() > 1 ||
+        (!b.categoryWeights.empty() && !latWeights.empty() &&
+         b.categoryWeights.begin()->first != latWeights.begin()->first)) {
       double dominant = -1.0;
       for (const auto& [category, n] : b.categoryWeights) {
         if (n > dominant) { dominant = n; b.cat = category; }
         if (b.n > 0) b.catErr += result.categories.at(category).errorRate * (n / b.n);
       }
-      const auto& weights = b.latN > 0 ? latWeights : b.categoryWeights;
+      const auto& baselineWeights = b.latN > 0 ? latWeights : b.categoryWeights;
       const double total = b.latN > 0 ? b.latN : b.n;
       if (total > 0) {
-        for (const auto& [category, n] : weights) b.exp += result.categories.at(category).expectedLatMs * (n / total);
+        for (const auto& [category, n] : baselineWeights) b.exp += result.categories.at(category).expectedLatMs * (n / total);
       }
     } else {
+      if (!b.categoryWeights.empty()) b.cat = b.categoryWeights.begin()->first;
+      else if (!latWeights.empty()) b.cat = latWeights.begin()->first;
       const auto& baseline = result.categories.at(b.cat);
       b.exp = baseline.expectedLatMs;
       b.catErr = baseline.errorRate;
     }
     if (b.latN > 0.0) b.lat = b.latSum / b.latN;
-    b.latS = (b.latSum + kSmoothingK * b.exp) / (b.latN + kSmoothingK);
-    b.errS = (b.err + kSmoothingK * b.catErr) / (b.n + kSmoothingK);
-    b.exLatSigned = b.latS - b.exp;
-    b.exLat = std::max(0.0, b.exLatSigned);
-    b.exErr = std::max(0.0, b.errS - b.catErr) * result.errCost;
-    b.excess = b.exLat + b.exErr;
+    b.latS = (b.latSum + kLatSmoothingK * b.exp) / (b.latN + kLatSmoothingK);
+    b.exLatSigned = (b.latSum - b.latN * (b.exp + skewGap)) / (b.latN + kLatSmoothingK);
     b.freq = WordBank::instance().bigramFrequency(key);
-    b.impact = b.freq * b.excess;
+    finish(b, b.latSum, b.latSqSum, b.exp, b.exLatSigned, b.freq, kBigramLatZ);
 
     auto& l = result.letters[key[1]];
     l.key = key[1];
     l.n += b.n;
+    l.w2 += b.w2;
     l.err += b.err;
-    l.fw += b.freq;
-    l.impact += b.impact;
+    l.catErr += b.catErr * b.n;
     l.latSum += b.latSum;
     l.latN += b.latN;
+    l.latW2 += b.latW2;
     l.expSum += b.exp * b.latN;
-    l.exLatSum += b.exLatSigned * b.latN;
-    l.exErrSum += b.exErr * b.n;
   }
-  for (auto& [key, letter] : result.letters) {
-    if (letter.fw > 0.0) letter.excess = letter.impact / letter.fw;
-    if (letter.latN > 0.0) {
-      letter.lat = letter.latSum / letter.latN;
-      letter.exp = letter.expSum / letter.latN;
-      letter.exLatSigned = letter.exLatSum / letter.latN;
+  // Pool signed residuals before truncating, including fast incoming transitions.
+  for (std::size_t i = 0; i < features.size(); ++i) {
+    for (const auto& obs : features[i].observations) {
+      if (obs.latency < 0) continue;
+      const auto& b = *pairs[pairId(obs.from, obs.to)];
+      auto& l = result.letters.at(obs.to);
+      const double r = obs.latency - b.exp;
+      l.resSum += weights[i] * r;
+      l.resSqSum += weights[i] * r * r;
     }
-    if (letter.n > 0.0) letter.exErr = letter.exErrSum / letter.n;
+  }
+  for (auto& [key, l] : result.letters) {
+    for (char prev = 'a'; prev <= 'z'; ++prev) l.fw += WordBank::instance().bigramFrequency({prev, key});
+    if (l.latN > 0) {
+      l.lat = l.latSum / l.latN;
+      l.exp = l.expSum / l.latN;
+      l.exLatSigned = (l.resSum - l.latN * skewGap) / (l.latN + kLatSmoothingK);
+    }
+    if (l.n > 0) l.catErr /= l.n;
+    finish(l, l.resSum, l.resSqSum, l.exp.value_or(result.medIn), l.exLatSigned.value_or(0), l.fw, kLetterLatZ);
+    l.exLatSum = l.resSum;
+    l.exErrSum = l.exErr * l.n;
   }
   return result;
 }

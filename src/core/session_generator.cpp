@@ -20,9 +20,9 @@ double uniform(std::mt19937& rng) {
   return std::generate_canonical<double, 53>(rng);
 }
 
-int weightedPick(const std::vector<int>& candidates, const std::vector<double>& weights,
-                 std::mt19937& rng) {
-  double draw = uniform(rng) * std::accumulate(weights.begin(), weights.end(), 0.0);
+int weightedPick(std::span<const int> candidates, std::span<const double> weights,
+                 const std::function<double()>& rng) {
+  double draw = rng() * std::accumulate(weights.begin(), weights.end(), 0.0);
   for (std::size_t i = 0; i < candidates.size(); ++i) {
     draw -= weights[i];
     if (draw <= 0.0) return candidates[i];
@@ -30,8 +30,8 @@ int weightedPick(const std::vector<int>& candidates, const std::vector<double>& 
   return candidates.back();
 }
 
-std::optional<int> pickCapped(const std::vector<int>& candidates, const std::vector<double>& weights,
-                              std::span<int> counts, int last, std::mt19937& rng) {
+std::optional<int> pickCapped(std::span<const int> candidates, std::span<const double> weights,
+                              std::span<int> counts, int last, const std::function<double()>& rng) {
   if (candidates.empty()) return std::nullopt;
   for (int tries = 0; tries < 12; ++tries) {
     const int selected = weightedPick(candidates, weights, rng);
@@ -54,46 +54,121 @@ std::optional<int> pickCapped(const std::vector<int>& candidates, const std::vec
   return selected;
 }
 
-std::vector<WordPiece> probeWords(std::size_t amount, const AggregateStats* aggregate, std::size_t poolSize,
-                                 std::span<int> counts, std::mt19937& rng) {
+struct RetestPool {
+  std::vector<int> indices;
+  std::vector<double> weights;
+};
+
+// Recheck up to one needsRetest letter and one needsRetest bigram (current mode first),
+// capped at half the exploration stream so general exploration always retains >= 50%.
+std::vector<RetestPool> retestPools(Mode mode, const ImpactModel& impact, const std::vector<double>& explore) {
   const auto& bank = WordBank::instance();
+  const auto bestLetter = [&]() -> std::optional<RetestPool> {
+    std::vector<std::pair<double, char>> letters;
+    for (const auto& [key, item] : impact.letters) {
+      if (item.needsRetest) letters.emplace_back(-item.excess, key);
+    }
+    std::sort(letters.begin(), letters.end());
+    for (const auto& entry : letters) {
+      const char key = entry.second;
+      RetestPool pool;
+      for (const int index : bank.wordsForLetter(key)) {
+        const auto i = static_cast<std::size_t>(index);
+        if (bank.words()[i].find(key, 1) == std::string::npos || i >= explore.size()) continue;
+        pool.indices.push_back(index);
+        pool.weights.push_back(explore[i]);
+      }
+      if (pool.indices.size() >= 4) return pool;
+    }
+    return std::nullopt;
+  };
+  const auto bestBigram = [&]() -> std::optional<RetestPool> {
+    std::vector<std::pair<double, std::string>> bigrams;
+    for (const auto& [key, item] : impact.bigrams) {
+      if (item.needsRetest) bigrams.emplace_back(-item.excess, key);
+    }
+    std::sort(bigrams.begin(), bigrams.end());
+    for (const auto& entry : bigrams) {
+      RetestPool pool;
+      for (const int index : bank.wordsForBigram(entry.second)) {
+        const auto i = static_cast<std::size_t>(index);
+        if (i >= explore.size()) continue;
+        pool.indices.push_back(index);
+        pool.weights.push_back(explore[i]);
+      }
+      if (pool.indices.size() >= 2) return pool;
+    }
+    return std::nullopt;
+  };
+  std::vector<RetestPool> pools;
+  auto first = mode == Mode::Letter ? bestLetter() : bestBigram();
+  auto second = mode == Mode::Letter ? bestBigram() : bestLetter();
+  if (first) pools.push_back(std::move(*first));
+  if (second) pools.push_back(std::move(*second));
+  return pools;
+}
+
+} // namespace
+
+std::vector<WordPiece> probeWords(std::size_t amount, const ImpactModel* impact, std::size_t poolSize,
+                                 std::span<int> counts, const std::function<double()>& rng, bool cold, Mode mode) {
+  const auto& bank = WordBank::instance();
+  if (poolSize > bank.words().size() || (!counts.empty() && counts.size() < poolSize)) {
+    throw std::invalid_argument("Invalid probe pool");
+  }
+  if (!poolSize || !amount) return {};
   std::vector<int> candidates(poolSize);
   std::iota(candidates.begin(), candidates.end(), 0);
-  std::vector<double> weights;
-  weights.reserve(poolSize);
-  for (const int index : candidates) {
-    const auto& word = bank.words()[static_cast<std::size_t>(index)];
-    double uncertainty = 0.0;
-    if (aggregate && word.size() > 1) {
-      for (std::size_t j = 1; j < word.size(); ++j) {
-        const auto it = aggregate->bigrams.find(word.substr(j - 1, 2));
-        const int seen = it == aggregate->bigrams.end() ? 0 : it->second.n;
-        uncertainty += 1.0 / std::sqrt(1.0 + seen);
-      }
-      uncertainty /= static_cast<double>(word.size() - 1);
+  // Hold the reference distribution fixed as the training dictionary grows.
+  const auto core = std::min<std::size_t>(WordBank::kCoreWordCount, poolSize);
+  const auto evaluate = !impact || cold ? amount : amount * 2 / 3;
+  std::vector<double> frequency(poolSize), explore(poolSize);
+  for (std::size_t i = 0; i < poolSize; ++i) {
+    frequency[i] = bank.wordFreqWeight(candidates[i]);
+    if (evaluate == amount) continue;
+    const auto& word = bank.words()[i];
+    double uncertainty = 0;
+    for (std::size_t j = 1; j < word.size(); ++j) {
+      const auto it = impact->bigrams.find(word.substr(j - 1, 2));
+      const auto* b = it == impact->bigrams.end() ? nullptr : &it->second;
+      uncertainty += (b && b->needsRetest ? 2.5 : 1.0) / std::sqrt(1.0 + (b ? b->n : 0.0));
     }
-    weights.push_back(bank.wordFreqWeight(index) * (1.0 + 2.0 * uncertainty));
+    explore[i] = frequency[i] * (word.size() > 1 ? uncertainty / static_cast<double>(word.size() - 1) : 1.0);
   }
+  const auto retests = evaluate < amount ? retestPools(mode, *impact, explore) : std::vector<RetestPool>{};
   std::vector<WordPiece> items;
   items.reserve(amount);
   int last = -1;
   while (items.size() < amount) {
+    const bool assessment = items.size() < evaluate;
+    const auto pool = std::span(candidates).first(assessment ? core : poolSize);
+    const auto weights = std::span(assessment ? frequency : explore).first(pool.size());
     int index = 0;
     if (!counts.empty()) {
-      const auto picked = pickCapped(candidates, weights, counts, last, rng);
+      std::optional<int> picked;
+      if (!assessment && !retests.empty()) {
+        const std::size_t exploreIdx = items.size() - evaluate;
+        if (exploreIdx % 2 == 0) {
+          const auto& retest = retests[(exploreIdx / 2) % retests.size()];
+          picked = pickCapped(retest.indices, retest.weights, counts, last, rng);
+        }
+      }
+      if (!picked) picked = pickCapped(pool, weights, counts, last, rng);
       if (!picked) break;
       index = *picked;
     } else {
       for (int tries = 0; tries < 5; ++tries) {
-        index = weightedPick(candidates, weights, rng);
+        index = weightedPick(pool, weights, rng);
         if (index != last) break;
       }
     }
-    items.push_back({bank.words()[static_cast<std::size_t>(index)], 'p', index});
+    items.push_back({bank.words()[static_cast<std::size_t>(index)], assessment ? 'p' : 'e', index});
     last = index;
   }
   return items;
 }
+
+namespace {
 
 void shuffleAndSeparate(std::vector<WordPiece>& pieces, std::mt19937& rng) {
   for (std::size_t i = pieces.size(); i > 1; --i) {
@@ -153,6 +228,7 @@ GeneratedSession generatePractice(Mode mode, const GeneratorContext& ctx) {
   if (result.manual) result.focus = manual;
   else if (!result.cold) result.focus = AdaptiveEngine::selectAutoFocus(mode, ctx.sessions, ctx.impact, ctx.cache);
 
+  const auto draw = [&] { return uniform(ctx.rng); };
   std::vector<int> counts(bankSize);
   if (result.focus.empty()) {
     if (!result.cold) {
@@ -160,12 +236,12 @@ GeneratedSession generatePractice(Mode mode, const GeneratorContext& ctx) {
       const auto status = AdaptiveEngine::computeFocusStatus(mode, ctx.sessions, ctx.impact, ctx.cache);
       for (const auto& ranked : AdaptiveEngine::rankImpact(mode, ctx.impact)) {
         const auto it = status.find(ranked.key);
-        if (ranked.excess < kMinExcessMs || it == status.end() || !it->second.excluded) continue;
+        if (it == status.end() || !it->second.excluded) continue;
         auto& keys = it->second.status == FocusState::Done ? result.idle->done : result.idle->rest;
         if (keys.size() < 4) keys.push_back(ranked.key);
       }
     }
-    auto items = probeWords(length, result.cold ? nullptr : &ctx.aggregate, bankSize, counts, ctx.rng);
+    auto items = probeWords(length, &ctx.impact, bankSize, counts, draw, result.cold, mode);
     auto [text, parts] = ISessionGenerator::buildTextAndParts(items);
     result.text = std::move(text);
     result.parts = std::move(parts);
@@ -182,13 +258,13 @@ GeneratedSession generatePractice(Mode mode, const GeneratorContext& ctx) {
     std::optional<int> index;
     for (std::size_t attempt = 0; attempt < pools.size() && !index; ++attempt) {
       const auto& pool = pools[nextPool++ % pools.size()];
-      index = pickCapped(pool.candidates, pool.weights, counts, last, ctx.rng);
+      index = pickCapped(pool.candidates, pool.weights, counts, last, draw);
     }
     if (!index) break;
     pieces.push_back({bank.words()[static_cast<std::size_t>(*index)], 't', *index});
   }
-  auto probes = probeWords(length - pieces.size(), &ctx.aggregate, bankSize,
-                           counts, ctx.rng);
+  auto probes = probeWords(length - pieces.size(), &ctx.impact, bankSize,
+                           counts, draw, false, mode);
   for (auto& probe : probes) pieces.push_back(std::move(probe));
   shuffleAndSeparate(pieces, ctx.rng);
 
@@ -245,7 +321,7 @@ GeneratedSession StandardTestGenerator::generate(const GeneratorContext& ctx) co
   GeneratedSession result;
   result.layout = ctx.settings.layout;
   result.mode = mode();
-  const auto items = probeWords(360, nullptr, 360, {}, ctx.rng);
+  const auto items = probeWords(360, nullptr, 360, {}, [&] { return uniform(ctx.rng); });
   auto [text, parts] = buildTextAndParts(items);
   result.text = std::move(text);
   result.parts = std::move(parts);
@@ -270,7 +346,7 @@ GeneratedSession DrillSessionGenerator::generate(const GeneratorContext& ctx) co
   if (pool.size() < 4) {
     const auto bankSize = WordBank::instance().words().size();
     std::vector<int> counts(bankSize);
-    auto probes = probeWords(4 - pool.size(), &ctx.aggregate, bankSize, counts, ctx.rng);
+    auto probes = probeWords(4 - pool.size(), &ctx.impact, bankSize, counts, [&] { return uniform(ctx.rng); });
     for (auto& probe : probes) {
       if (std::find(pool.begin(), pool.end(), probe.word) == pool.end()) pool.push_back(std::move(probe.word));
     }
@@ -282,7 +358,7 @@ GeneratedSession DrillSessionGenerator::generate(const GeneratorContext& ctx) co
   result.text = std::move(text);
   result.parts = std::move(parts);
   result.why = AdaptiveEngine::explainFocus(mode(), result.focus, sourceRecord_.manual,
-                                           ctx.sessions, ctx.impact, ctx.cache);
+                                           ctx.sessions, ctx.impact, ctx.cache, true);
   return result;
 }
 

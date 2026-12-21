@@ -5,9 +5,17 @@ export const TARGET_SHARE = 0.7;
 export const WORD_CAP = 2;
 export const DRILL_WORD_COUNT = 20;
 export const HALF_LIFE_SESSIONS = 8;
-export const SMOOTHING_K = 10;
-export const MIN_EFFECTIVE_N = 8;
+export const SMOOTHING_K = 10; // Legacy v2 summary metadata only.
+export const LAT_SMOOTHING_K = 8;
+export const ERR_SMOOTHING_K = 20;
+// Bonferroni-scaled latency & error confidence multipliers (26 letters vs 676 bigrams).
+export const LETTER_LAT_Z = 2.7;
+export const BIGRAM_LAT_Z = 3.6;
+export const ERR_Z = 2.0;
+export const MIN_EXCESS_LOW_MS = 2;
+export const MIN_EFFECTIVE_N = 4;
 export const MIN_EXCESS_MS = 8;
+export const thresholdMs = (medIn) => Math.max(MIN_EXCESS_MS, 0.04 * medIn);
 export const DONE_GUARD_MS = 500;
 export const MAX_MANUAL_FOCUS = 4;
 

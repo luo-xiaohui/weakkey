@@ -92,8 +92,9 @@ function buildSparklineSvg(values, { color, baseline = null, minFloor = 0, forma
 }
 
 export class DetailDialog {
-  constructor(dialogEl, { getSessions, getImpact, getLayout, getManualList, onTogglePin }) {
+  constructor(dialogEl, { historyCache, getSessions, getImpact, getLayout, getManualList, onTogglePin }) {
     this.el = dialogEl;
+    this.historyCache = historyCache;
     this.getSessions = getSessions;
     this.getImpact = getImpact;
     this.getLayout = getLayout || (() => 'qwerty');
@@ -141,7 +142,7 @@ export class DetailDialog {
     const { isLetter, key } = current;
     const sessions = (this.snapshot && this.snapshot.sessions) || this.getSessions();
     const impact = (this.snapshot && this.snapshot.impact) || this.getImpact();
-    const detail = buildItemDetail(sessions, isLetter, key);
+    const detail = buildItemDetail(sessions, isLetter, key, impact);
     const impItem = isLetter ? impact.letters[key] : impact.bigrams[key];
     const manualList = this.getManualList(isLetter ? 'letter' : 'bigram');
     const isPinned = manualList.includes(key);
@@ -190,7 +191,7 @@ export class DetailDialog {
     }
     const allSessions = this.getSessions();
     const allImpact = this.getImpact();
-    const focusMap = computeFocusStatus(isLetter ? 'letter' : 'bigram', allSessions, allImpact);
+    const focusMap = computeFocusStatus(isLetter ? 'letter' : 'bigram', allSessions, allImpact, this.historyCache);
     const focusSt = focusMap && focusMap[key];
     if (focusSt && focusSt.status) {
       const stBadge = document.createElement('span');
@@ -245,7 +246,7 @@ export class DetailDialog {
       ],
       [
         t('metric.impact'),
-        impItem ? `${(impItem.impact / 1000).toFixed(2)} ${t('metric.saved_per_1k')}` : '—',
+        impItem ? `${(impItem.impact / 1000).toFixed(1)} ${t('metric.saved_per_1k')}` : '—',
       ],
     ];
     for (const [lbl, val] of cards) {
@@ -345,7 +346,7 @@ export class DetailDialog {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'focus-chip';
-        btn.textContent = `${bg} (${(imp / 1000).toFixed(2)}s)`;
+        btn.textContent = `${bg} (${(imp / 1000).toFixed(1)}s)`;
         btn.addEventListener('click', () => this.push(false, bg));
         row.appendChild(btn);
       }

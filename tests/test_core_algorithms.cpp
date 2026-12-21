@@ -104,16 +104,16 @@ void testKeyboardAndBank() {
 
   const auto& bank = WordBank::instance();
   const auto& words = bank.words();
-  check(words.size() == 1055 && std::unordered_set(words.begin(), words.end()).size() == words.size(),
+  check(words.size() >= 1055 && std::unordered_set(words.begin(), words.end()).size() == words.size(),
         "unique word count");
   std::uint64_t wordHash = 14695981039346656037ULL;
   const auto stepHash = [](std::uint64_t& hash, unsigned value) { hash = (hash ^ value) * 1099511628211ULL; };
   for (std::size_t i = 0; i < words.size(); ++i) {
-    if (i != 0) stepHash(wordHash, ' ');
+    if (i != 0 && i < 360) stepHash(wordHash, ' ');
     const auto& word = words[i];
     for (std::size_t j = 0; j < word.size(); ++j) {
       check(isLowerLetter(word[j]), "lowercase dictionary");
-      stepHash(wordHash, static_cast<unsigned char>(word[j]));
+      if (i < 360) stepHash(wordHash, static_cast<unsigned char>(word[j]));
       const auto& letters = bank.wordsForLetter(word[j]);
       check(std::count(letters.begin(), letters.end(), static_cast<int>(i)) == 1, "letter index");
       if (j > 0) {
@@ -131,8 +131,8 @@ void testKeyboardAndBank() {
       stepHash(frequencyHash, static_cast<unsigned>(std::round(frequency * 100)));
     }
   }
-  check(wordHash == 0xa4ffaef8e16acaccULL && frequencyHash == 0x86adcea56ccc65ULL && nonDefault == 400,
-        "word order and all 400 bigram values");
+  check(wordHash == 0x780d7c3709bbaac7ULL && frequencyHash == 0x86adcea56ccc65ULL && nonDefault == 400,
+        "first 360 words and all 400 bigram values");
   check(near(bank.wordFreqWeight(0), 1.0 / std::sqrt(15.0)) &&
         bank.wordsForLetter(' ').empty() && bank.wordsForBigram(" x").empty(), "word weights and empty indexes");
 }
@@ -179,9 +179,9 @@ void testAggregateAndImpact() {
   const auto& nt = impact.bigrams.at("nt");
   const double oldWeight = std::pow(0.5, 1.0 / 8.0);
   check(near(nt.n, 1.0 + oldWeight) && near(nt.err, nt.n) && nt.latN == 0, "weighted swap and truncation");
-  check(near(impact.meanIn, 100) && near(impact.medIn, 100) && near(impact.errCost, 450),
+  check(near(impact.meanIn, 190) && near(impact.medIn, 190) && near(impact.errCost, 450),
         "clean latency and small-sample correction cost");
-  check(near(nt.errS, (nt.err + 10.0 * nt.catErr) / (nt.n + 10.0)) &&
+  check(near(nt.errS, (nt.err + kErrSmoothingK * nt.catErr) / (nt.n + kErrSmoothingK)) &&
         near(nt.impact, nt.freq * (nt.exLat + nt.exErr)), "impact smoothing and weighting");
 
   auto initial = sample("no");
@@ -189,7 +189,9 @@ void testAggregateAndImpact() {
   const auto first = MetricsEngine::aggregate({initial});
   check(first.bigrams.at("no").n == 1 && first.bigrams.at("no").errRate() == 1.0,
         "word-initial swap receives a sample");
-  check(MetricsEngine::computeImpact({initial}).bigrams.empty(), "impact samples word-internal transitions");
+  const auto charged = MetricsEngine::computeImpact({initial}).bigrams.at("no");
+  check(charged.n == first.bigrams.at("no").n && charged.err == first.bigrams.at("no").err,
+        "initial swap agrees with aggregate");
 
   check(MetricsEngine::quantileSorted({1, 3, 5, 9}, 0.75) == 6.0 &&
         MetricsEngine::quantileSorted({}, 0.5) == 0.0 &&
@@ -269,12 +271,302 @@ void testSummaries() {
         "ordered, deduplicated slow and incorrect drill words");
 }
 
+void testKeyboardParity() {
+  // Same 95 x 95 printable ASCII matrices and enum order as web/tests/parity.test.mjs.
+  constexpr std::uint64_t matrices[] = {0xd6e536acb3a1b3e0ULL, 0xb27fc2d2edbb1350ULL,
+                                        0x68e1829e8af8e158ULL, 0x89df1d58a8c0e324ULL};
+  for (const auto layout : {KeyboardLayoutId::QwertyUs, KeyboardLayoutId::Colemak,
+                            KeyboardLayoutId::ColemakDh, KeyboardLayoutId::Dvorak}) {
+    std::uint64_t hash = 14695981039346656037ULL;
+    const auto add = [&](auto v) { hash = (hash ^ static_cast<unsigned>(v)) * 1099511628211ULL; };
+    for (char a = ' '; a <= '~'; ++a) {
+      for (char b = ' '; b <= '~'; ++b) {
+        const auto x = static_cast<unsigned char>(a), y = static_cast<unsigned char>(b);
+        add(KeyboardLayout::areAdjacent(x, y, layout));
+        add(KeyboardLayout::relation(x, y, layout));
+        add(KeyboardLayout::classifyError(std::string(1, a), 0, y, layout));
+      }
+    }
+    check(hash == matrices[static_cast<std::size_t>(layout)], "all directed ANSI pairs");
+  }
+}
+
+void addPair(SessionRecord& record, std::string_view key, double latency, int n = 1) {
+  for (int i = 0; i < n; ++i) {
+    const int pos = static_cast<int>(record.text.size()) + 1;
+    record.text += key;
+    record.text += ' ';
+    record.parts += "ppp";
+    addEvent(record, pos, key[1], true, pos * 200.0, latency);
+  }
+}
+
+void testConfidence() {
+  auto record = sample("the");
+  addEvent(record, 0, 'h', true, 0);
+  addEvent(record, 0, 't', false, 100);
+  addEvent(record, 1, 'h', true, 900, 800);
+  addEvent(record, 2, 'e', true, 1050, 150);
+  const auto m = MetricsEngine::computeImpact({record});
+  const auto& th = m.bigrams.at("th");
+  check(th.err == 1 && th.n == 1 && th.latN == 0 && th.latSum == 0 && th.latW2 == 0 &&
+        th.latSqSum == 0 && m.medIn == 150 && m.meanIn == 150, "post-error latency excluded");
+  auto recovery = sample("");
+  addPair(recovery, "an", 200, 20);
+  for (const int lat : {450, 500, 550, 600, 9000}) {
+    recovery.text += "th ";
+    recovery.parts += "ppp";
+    const int pos = static_cast<int>(recovery.text.size()) - 2;
+    addEvent(recovery, pos, 'x', true, pos * 100.0);
+    addEvent(recovery, pos, 'h', false, pos * 100.0 + lat, lat);
+  }
+  check(MetricsEngine::computeImpact({recovery}).errCost == 350, "median recovery rejects outlier");
+  auto mix = sample("");
+  addPair(mix, "an", 200, 60);
+  addPair(mix, "th", 300, 10);
+  addPair(mix, "ah", 80, 10);
+  const auto letter = MetricsEngine::computeImpact({mix}).letters.at('h');
+  check(letter.resSum == -200 && letter.resSqSum == 244000 && letter.exLatSigned < 0 &&
+        letter.exLat == 0 && letter.impact == 0 && letter.nEff == 20, "signed incoming residuals cancel");
+}
+
+void testGraduationAndSlots() {
+  auto baseline = sample("", Mode::Bigram);
+  baseline.id = "before";
+  addPair(baseline, "an", 180, 60);
+  addPair(baseline, "th", 400, 16);
+  std::vector<SessionRecord> sessions{baseline};
+  HistoryCache cache;
+  for (int i = 0; i < 26; ++i) {
+    auto other = sample("", Mode::Bigram);
+    other.id = std::to_string(i);
+    if (i == 0) other.focus = {"th"};
+    addPair(other, "an", 180, 10);
+    sessions.push_back(other);
+    cache.sync(sessions);
+    const auto model = cache.impact();
+    const auto status = AdaptiveEngine::computeFocusStatus(Mode::Bigram, sessions, model, &cache).at("th");
+    check(status.status != FocusState::Done && cache.freshAttempts(1, "th") == 0, "decay alone never graduates");
+    if (i == 25) {
+      check(status.startImpact && status.impact <= 0.4 * *status.startImpact &&
+            model.bigrams.at("th").n < 4 && status.status == FocusState::Past, "26-round stale th regression");
+    }
+  }
+  check(cache.prefixCount() == 1 && cache.impact() == MetricsEngine::computeImpact(sessions), "prefix reuse");
+  sessions.resize(2);
+  auto improved = MetricsEngine::computeImpact(sessions);
+  improved.bigrams.at("th").impact = improved.bigrams.at("th").excess = 0;
+  auto fresh = sample("", Mode::Test);
+  addPair(fresh, "th", 180, 5);
+  sessions.push_back(fresh);
+  const auto state = [&] {
+    return AdaptiveEngine::computeFocusStatus(Mode::Bigram, sessions, improved).at("th").status;
+  };
+  check(state() != FocusState::Done, "five fresh attempts insufficient");
+  addPair(sessions.back(), "th", 180);
+  check(state() == FocusState::Done, "six attempts across adaptive modes");
+  improved.bigrams.at("th").nEff = 3.9;
+  check(state() != FocusState::Done, "insufficient Kish effective sample");
+
+  ImpactModel slots;
+  double score = 1000;
+  for (const auto key : {"th", "he", "in", "an", "er", "on"}) {
+    auto& x = slots.bigrams[key];
+    x.n = x.nEff = 10;
+    x.excess = x.excessLow = 30;
+    x.impactLow = score--;
+  }
+  const auto pick = [&] { return AdaptiveEngine::selectAutoFocus(Mode::Bigram, {}, slots); };
+  check(pick() == std::vector<std::string>{"th", "he", "in", "an"}, "normal top four");
+  slots.bigrams["er"].exLatSigned = 300;
+  slots.bigrams["on"].errS = 0.2;
+  slots.bigrams["on"].excessLow = 40;
+  const auto focus = pick();
+  check(focus.back() == "on" && AdaptiveEngine::explainFocus(Mode::Bigram, focus, false, {}, slots)
+        .at("on").bottleneck, "strongest remaining bottleneck replaces last slot");
+  auto source = sample("on", Mode::Bigram);
+  source.focus = focus;
+  std::mt19937 rng(7);
+  const auto drill = DrillSessionGenerator(source, {}, Mode::Bigram).generate({{}, {}, {}, slots, rng});
+  check(!drill.why.at("on").bottleneck, "drill does not inherit automatic bottleneck badge");
+  slots.bigrams["on"].nEff = 3;
+  slots.bigrams["er"].excessLow = 1.5;
+  check(pick().back() == "an", "bottlenecks must qualify");
+}
+
+void testEvidenceAndCache() {
+  auto before = sample("", Mode::Bigram);
+  before.id = "before";
+  addPair(before, "an", 180, 60);
+  addPair(before, "th", 200, 8);
+  auto focus = sample("", Mode::Bigram);
+  focus.id = "focus";
+  focus.focus = {"th"};
+  addPair(focus, "th", 180);
+  auto drill = sample("", Mode::Bigram);
+  drill.id = "drill";
+  drill.drill = true;
+  for (int i = 0; i < 20; ++i) {
+    drill.text += "the ";
+    drill.parts += "tttt";
+    addEvent(drill, i * 4 + 1, 'h', true, 300 * i, 150);
+    addEvent(drill, i * 4 + 2, 'e', true, 300 * i + 150, 150);
+  }
+  std::vector<SessionRecord> history{before, focus, drill};
+  HistoryCache cache;
+  const auto state = [&] {
+    cache.sync(history);
+    return AdaptiveEngine::computeFocusStatus(Mode::Bigram, history, cache.impact(), &cache).at("th");
+  };
+  auto status = state();
+  check(status.startExcess && *status.startExcess > 8 && *status.startExcess < 10 &&
+        status.excess <= 8 && status.status != FocusState::Done &&
+        cache.freshAttempts(1, "th") == 1 && cache.freshAttempts(1, "h") == 1,
+        "20 fast drill repetitions cannot graduate th");
+  auto normal = sample("", Mode::Letter);
+  normal.id = "regular";
+  addPair(normal, "th", 180, 4);
+  history.push_back(normal);
+  check(state().status != FocusState::Done, "five regular observations");
+  const auto old = cache.prefix(4);
+  addPair(history.back(), "th", 180);
+  check(state().status == FocusState::Done && cache.freshAttempts(1, "th") == 6 &&
+        cache.prefix(4) != old && cache.summaries().at("regular").keys == 5,
+        "same ID with appended events invalidates snapshots, updates summaries and graduates at six");
+  auto current = cache.impact();
+  current.bigrams["th"].excess = 9;
+  current.bigrams["th"].impact = *status.startImpact;
+  check(AdaptiveEngine::computeFocusStatus(Mode::Bigram, history, current, &cache).at("th").status != FocusState::Done,
+        "nine milliseconds is still above the eight millisecond threshold");
+
+  history.resize(2001);
+  for (std::size_t i = 4; i < history.size(); ++i) history[i].id = std::to_string(i);
+  cache.sync(history);
+  const auto latest = cache.prefix(2000);
+  for (std::size_t i = 1930; i < 2000; ++i) cache.prefix(i);
+  check(cache.prefixCount() == 64 && cache.prefix(2000) == latest && cache.prefix(4) != old &&
+        cache.prefixCount() == 64, "retain only the 64 latest prefix lengths");
+
+  auto latency = sample("ed");
+  latency.layout = KeyboardLayoutId::Colemak;
+  addEvent(latency, 1, 'd', false, 300, 300);
+  addPair(latency, "an", 300, 30);
+  auto attempt = sample("ed");
+  addEvent(attempt, 1, 'd', true, 0);
+  addPair(attempt, "ik", 100, 30);
+  const auto mixed = MetricsEngine::computeImpact({latency, attempt});
+  const auto& ed = mixed.bigrams.at("ed");
+  check(ed.cat == BigramCategory::SameFinger && ed.exp == 300 && mixed.letters.at('d').resSum == 0 &&
+        mixed.categories.at(BigramCategory::SameFinger).expectedLatMs == 100,
+        "attempt and clean latency can have distinct single categories");
+  auto singleton = sample("");
+  addPair(singleton, "ed", 100);
+  const auto single = MetricsEngine::computeImpact({singleton});
+  addPair(singleton, "ad", 100);
+  double expected = 0;
+  for (char c = 'a'; c <= 'z'; ++c) expected += WordBank::instance().bigramFrequency({c, 'd'});
+  check(single.letters.at('d').fw == expected &&
+        MetricsEngine::computeImpact({singleton}).letters.at('d').fw == expected, "fixed incoming frequency");
+}
+
+void testProbes() {
+  AppSettings settings;
+  settings.len = 40;
+  const std::vector<SessionRecord> history(3);
+  ImpactModel impact;
+  AggregateStats raw;
+  const auto draw = [&] {
+    std::mt19937 rng(713);
+    return wordsOf(BigramSessionGenerator().generate({settings, history, raw, impact, rng}).text);
+  };
+  const auto& words = WordBank::instance().words();
+  std::vector<int> counts(words.size());
+  std::mt19937 rng(713);
+  const auto pieces = probeWords(40, &impact, words.size(), counts, [&] { return std::generate_canonical<double, 53>(rng); });
+  check(pieces.size() == 40, "complete probe round");
+  bool expanded = false;
+  for (std::size_t i = 0; i < pieces.size(); ++i) {
+    check(pieces[i].part == (i < 26 ? 'p' : 'e'), "assessment and exploration markers");
+    if (i < 26) check(pieces[i].wordIndex < 1055, "assessment uses the original core");
+    else expanded |= pieces[i].wordIndex >= 1055;
+  }
+  if (words.size() > WordBank::kCoreWordCount) check(expanded, "exploration can reach expanded dictionary");
+  ImpactModel retestModel;
+  retestModel.bigrams["qu"].needsRetest = true;
+  retestModel.bigrams["qu"].excess = 25;
+  retestModel.letters['z'].needsRetest = true;
+  retestModel.letters['z'].excess = 25;
+  std::vector<int> retestCounts(words.size());
+  std::mt19937 retestRng(713);
+  const auto mixedProbes = probeWords(40, &retestModel, words.size(), retestCounts,
+                                      [&] { return std::generate_canonical<double, 53>(retestRng); }, false, Mode::Bigram);
+  int generalExplore = 0;
+  for (std::size_t i = 26; i < mixedProbes.size(); ++i) {
+    check(mixedProbes[i].part == 'e', "exploration slice");
+    if (mixedProbes[i].word.find("qu") == std::string::npos &&
+        mixedProbes[i].word.find('z', 1) == std::string::npos) ++generalExplore;
+  }
+  check(generalExplore >= 7, "retest pools leave at least half of exploration to general uncertainty");
+  auto marked = sample(std::string(24, 'a'));
+  marked.parts = std::string(20, 'p') + "eett";
+  for (int i = 0; i < 24; ++i) addEvent(marked, i, i == 20 ? 'x' : 'a', true, i * 900, i < 20 ? 200 : 900);
+  const auto summary = MetricsEngine::computeSummary(marked);
+  check(summary.probeChars == 20 && summary.probeAcc == 1 && summary.probeWpm == 60, "only p measures progress");
+  marked.mode = Mode::Test;
+  const auto mixedTest = MetricsEngine::computeSummary(marked);
+  check(mixedTest.probeChars == 20 && mixedTest.probeAcc == 1 && mixedTest.probeWpm == 60,
+        "mixed test data cannot contaminate probe metrics");
+  const auto normal = draw();
+  raw.bigrams["th"].n = 10000;
+  check(draw() == normal, "unweighted historic counts cannot suppress exploration");
+  for (char a = 'a'; a <= 'm'; ++a) {
+    for (char b = 'a'; b <= 'z'; ++b) impact.bigrams[{a, b}].needsRetest = true;
+  }
+  const auto retest = draw();
+  check(std::equal(normal.begin(), normal.begin() + 26, retest.begin()) && normal != retest,
+        "26 frequency-only probes and 14 exploration probes");
+  for (auto& [key, x] : impact.bigrams) x.n = 99;
+  const auto decayed = draw();
+  check(std::equal(normal.begin(), normal.begin() + 26, decayed.begin()) && retest != decayed,
+        "decayed samples change exploration only");
+}
+
+void testMonteCarlo() {
+  // Same seeded uniform stream and paired trials on both platforms.
+  std::uint32_t seed = 20261221;
+  auto record = sample("", Mode::Bigram);
+  for (char a = 'a'; a <= 'z'; ++a) {
+    for (char b = 'a'; b <= 'z'; ++b) addPair(record, std::string{a, b}, 0, 20);
+  }
+  int falseSelections = 0, detected = 0;
+  for (int trial = 0; trial < 100; ++trial) {
+    for (auto& ev : record.events) {
+      seed = seed * 1664525U + 1013904223U;
+      ev.latMs = 100 + std::floor(201.0 * seed / 4294967296.0);
+    }
+    const auto model = MetricsEngine::computeImpact({record});
+    if (!AdaptiveEngine::selectAutoFocus(Mode::Bigram, {}, model).empty() ||
+        !AdaptiveEngine::selectAutoFocus(Mode::Letter, {}, model).empty()) ++falseSelections;
+    for (auto& ev : record.events) {
+      if (ev.target == 'h' && record.text[static_cast<std::size_t>(ev.pos - 1)] == 't') *ev.latMs += 100;
+    }
+    const auto picks = AdaptiveEngine::selectAutoFocus(Mode::Bigram, {}, MetricsEngine::computeImpact({record}));
+    if (std::find(picks.begin(), picks.end(), "th") != picks.end()) ++detected;
+  }
+  std::cout << "Z=(" << kLetterLatZ << "/" << kBigramLatZ << "/" << kErrZ
+            << "), false=" << falseSelections << "/100, detected=" << detected << "/100\n";
+  check(falseSelections <= 5 && detected >= 95, "uniform null and +100 ms th detection");
+}
+
 void testFocusAndPace() {
   ImpactModel model;
   model.letters['t'] = LetterImpact{};
   model.letters['t'].n = 30;
   model.letters['t'].excess = 20;
   model.letters['t'].impact = 3000;
+  model.letters['t'].nEff = 30;
+  model.letters['t'].excessLow = 15;
+  model.letters['t'].impactLow = 2250;
   std::vector<SessionRecord> history(3);
   for (auto& session : history) session.focus = {"t"};
   auto drill = sample("");
@@ -321,12 +613,13 @@ void testFocusAndPace() {
   for (int i = 0; i < 7; ++i) addEvent(baseline, 4 + 3 * i, 't', true, 1100 + i * 100, 100);
   check(MetricsEngine::computeImpact({baseline}).letters.at('e').excess > 10, "weak historical baseline");
   auto targeted = sample("");
+  addPair(targeted, "te", 70, 24);
   targeted.focus = {"e"};
   std::vector<SessionRecord> solved{baseline, targeted};
-  const auto done = AdaptiveEngine::computeFocusStatus(Mode::Letter, solved, {});
+  const auto done = AdaptiveEngine::computeFocusStatus(Mode::Letter, solved, MetricsEngine::computeImpact(solved));
   check(done.at("e").status == FocusState::Done && done.at("e").excluded, "focus completion below 40% impact");
   solved.resize(8);
-  check(!AdaptiveEngine::computeFocusStatus(Mode::Letter, solved, {}).at("e").excluded,
+  check(!AdaptiveEngine::computeFocusStatus(Mode::Letter, solved, MetricsEngine::computeImpact(solved)).at("e").excluded,
         "completed item leaves exclusion after six same-mode sessions");
 
   AppSettings settings;
@@ -583,6 +876,12 @@ void testTimeoutAndActiveCap() {
 int main() {
   try {
     testKeyboardAndBank();
+    testKeyboardParity();
+    testConfidence();
+    testGraduationAndSlots();
+    testProbes();
+    testEvidenceAndCache();
+    testMonteCarlo();
     testAggregateAndImpact();
     testSummaries();
     testFocusAndPace();

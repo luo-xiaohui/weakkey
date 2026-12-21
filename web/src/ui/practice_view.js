@@ -326,7 +326,7 @@ export class PracticeView {
         chip.type = 'button';
         chip.className = 'focus-chip';
         chip.textContent = fk;
-        const why = gen.why && gen.why[fk] ? gen.why[fk] : '';
+        const why = gen.why?.[fk]?.text ?? gen.why?.[fk] ?? '';
         chip.addEventListener('click', () => this.onOpenDetail(isLetter, fk));
         if (why) {
           chip.addEventListener('mouseenter', (ev) => this.showTip(ev, `${fk}: ${why}`));

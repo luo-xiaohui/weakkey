@@ -132,7 +132,7 @@ function readSession(raw, legacy, forceCustom = false) {
   if ((forceCustom && text.length > MAX_CUSTOM_CHARS) || !isPrintableAscii(text)) {
     return null;
   }
-  const allowedParts = forceCustom ? /^c*$/ : /^[pt]*$/;
+  const allowedParts = forceCustom ? /^c*$/ : /^[pte]*$/;
   if (!allowedParts.test(parts)) return null;
 
   let layout = 'qwerty';
@@ -367,7 +367,7 @@ function serializeSession(session) {
   };
 }
 
-export function exportBackupJson(sessions, settings = null, appVersion = '2.1.0') {
+export function exportBackupJson(sessions, settings = null, appVersion = '2.2.0') {
   const adaptiveSessions = [];
   const customSessions = [];
   for (const s of sessions) {
@@ -435,7 +435,8 @@ export function exportKeystrokesCsv(sessions) {
       const ev = session.events[i];
       const prev = ev.p > 0 && ev.p - 1 < session.text.length ? session.text[ev.p - 1] : '';
       const partChar = ev.p < session.parts.length ? session.parts[ev.p] : '';
-      const partName = partChar === 't' ? 'target' : partChar === 'c' ? 'custom' : 'probe';
+      const partName = partChar === 't' ? 'target' : partChar === 'c' ? 'custom' :
+        partChar === 'e' ? 'exploration' : 'probe';
       const errKind =
         ev.ok || ev.bs ? '' : classifyError(session.text, ev.p, ev.k, layout);
       const wordInitial = ev.p === 0 || prev === ' ' ? '1' : '0';
@@ -475,7 +476,7 @@ export function exportSummaryJson(
   summaries,
   aggregateStats,
   impact,
-  appVersion = '2.1.0'
+  appVersion = '2.2.0'
 ) {
   const sessionRows = sessions.map((s) => {
     const sum =

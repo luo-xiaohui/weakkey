@@ -28,7 +28,6 @@ const LAYOUT_SPECS = {
   qwerty: {
     id: 'qwerty',
     name: 'QWERTY',
-    adjRows: ['qwertyuiop', 'asdfghjkl;', 'zxcvbnm,./'],
     homeKeys: 'asdfjkl;',
     bumpKeys: 'fj',
     visualRows: [
@@ -52,7 +51,6 @@ const LAYOUT_SPECS = {
   colemak: {
     id: 'colemak',
     name: 'Colemak',
-    adjRows: ['qwfpgjluy;', 'arstdhneio', 'zxcvbkm,./'],
     homeKeys: 'arstneio',
     bumpKeys: 'tn',
     visualRows: [
@@ -76,7 +74,6 @@ const LAYOUT_SPECS = {
   'colemak-dh': {
     id: 'colemak-dh',
     name: 'Colemak-DH',
-    adjRows: ['qwfpbjluy;', 'arstgmneio', 'xcdvzkh,./'],
     homeKeys: 'arstneio',
     bumpKeys: 'tn',
     visualRows: [
@@ -100,7 +97,6 @@ const LAYOUT_SPECS = {
   dvorak: {
     id: 'dvorak',
     name: 'Dvorak',
-    adjRows: ["',.pyfgcrl", 'aoeuidhtns', ';qjkxbmwvz'],
     homeKeys: 'aoeuhtns',
     bumpKeys: 'uh',
     visualRows: [
@@ -137,11 +133,12 @@ for (const [id, spec] of Object.entries(LAYOUT_SPECS)) {
     }
   }
   const keyToCoord = new Map();
-  spec.adjRows.forEach((row, r) => {
+  spec.visualRows.forEach((row, r) => {
     for (let c = 0; c < row.length; c++) {
       keyToCoord.set(row[c], [r, c]);
     }
   });
+  keyToCoord.set(' ', [4, 0]);
   COMPILED[id] = {
     ...spec,
     keyToFinger,
@@ -156,29 +153,47 @@ export function getLayoutSpec(layoutId = 'qwerty') {
 export function fingerInfoOf(ch, layoutId = 'qwerty') {
   if (!ch || ch.length !== 1) return null;
   const spec = getLayoutSpec(layoutId);
-  return spec.keyToFinger.get(ch.toLowerCase()) || null;
+  return spec.keyToFinger.get(unshift(ch)) || null;
+}
+
+const OFFSETS = [0, 6, 7, 9];
+const SHIFTED = '~!@#$%^&*()_+{}|:"<>?';
+const PLAIN = "`1234567890-=[]\\;',./";
+
+export function unshift(ch) {
+  if (!ch || ch.length !== 1 || ch.charCodeAt(0) > 127) return '';
+  if (ch >= 'A' && ch <= 'Z') return ch.toLowerCase();
+  const i = SHIFTED.indexOf(ch);
+  return i < 0 ? ch : PLAIN[i];
 }
 
 export function areAdjacent(a, b, layoutId = 'qwerty') {
-  if (!a || !b || a.length !== 1 || b.length !== 1) return false;
-  const la = a.toLowerCase();
-  const lb = b.toLowerCase();
-  if (la === lb) return false;
-  const spec = getLayoutSpec(layoutId);
-  const ca = spec.keyToCoord.get(la);
-  const cb = spec.keyToCoord.get(lb);
-  if (!ca || !cb) return false;
-  return Math.abs(ca[0] - cb[0]) <= 1 && Math.abs(ca[1] - cb[1]) <= 1;
+  const { keyToCoord } = getLayoutSpec(layoutId);
+  const ca = keyToCoord.get(unshift(a));
+  const cb = keyToCoord.get(unshift(b));
+  if (!ca || !cb || ca[0] === 4 || cb[0] === 4 || Math.abs(ca[0] - cb[0]) > 1) return false;
+  const dx = Math.abs(4 * (ca[1] - cb[1]) + OFFSETS[ca[0]] - OFFSETS[cb[0]]);
+  return ca[0] === cb[0] ? dx === 4 : dx <= 4;
+}
+
+export function relation(a, b, layoutId = 'qwerty') {
+  if (a === ' ' || b === ' ') return 'space';
+  const first = fingerInfoOf(a, layoutId);
+  const second = fingerInfoOf(b, layoutId);
+  if (!first || !second) return 'unknown';
+  if (unshift(a) === unshift(b)) return 'samekey';
+  if (first.finger === second.finger) return 'samefinger';
+  if (areAdjacent(a, b, layoutId)) return 'adjacent';
+  return first.hand === second.hand ? 'samehand' : 'crosshand';
 }
 
 export function bigramCategory(a, b, layoutId = 'qwerty') {
-  if (!a || !b) return 'alt';
-  const la = a.toLowerCase();
-  const lb = b.toLowerCase();
-  if (la === lb) return 'same';
-  const first = fingerInfoOf(la, layoutId);
-  const second = fingerInfoOf(lb, layoutId);
+  if (a === b && a) return 'same';
+  if (a === ' ' || b === ' ') return 'alt';
+  const first = fingerInfoOf(a, layoutId);
+  const second = fingerInfoOf(b, layoutId);
   if (!first || !second) return 'alt';
+  if (unshift(a) === unshift(b)) return 'same';
   if (first.finger === second.finger) return 'finger';
   return first.hand === second.hand ? 'hand' : 'alt';
 }
@@ -187,29 +202,14 @@ export function classifyError(text, pos, typed, layoutId = 'qwerty') {
   if (pos < 0 || pos >= text.length) return 'other';
   if (pos + 1 < text.length && typed === text[pos + 1]) return 'ahead';
   if (pos > 0 && typed === text[pos - 1]) return 'repeat';
-  const target = text[pos];
-  const first = fingerInfoOf(target, layoutId);
-  const second = fingerInfoOf(typed, layoutId);
-  if (!first || !second) return 'other';
-  if (first.finger === second.finger) return 'samefinger';
-  if (areAdjacent(target, typed, layoutId)) return 'adjacent';
-  return first.hand === second.hand ? 'samehand' : 'crosshand';
+  const kind = relation(text[pos], typed, layoutId);
+  return ['unknown', 'samekey', 'space'].includes(kind) ? 'other' : kind;
 }
 
 export function relationKind(target, typed, meta, layoutId = 'qwerty') {
-  const parts = [];
-  if (target === ' ' || typed === ' ') {
-    parts.push('space');
-  } else {
-    const first = fingerInfoOf(target, layoutId);
-    const second = fingerInfoOf(typed, layoutId);
-    if (first && second) {
-      if (first.finger === second.finger) parts.push('samefinger');
-      else parts.push(first.hand === second.hand ? 'samehand' : 'crosshand');
-    }
-  }
+  const primary = relation(target, typed, layoutId);
   const aheadHeavy = Boolean(meta && meta.n > 0 && meta.ahead / meta.n >= 0.5);
-  return { primary: parts[0] || '', aheadHeavy };
+  return { primary, aheadHeavy };
 }
 
 export function encodeChar(ch) {

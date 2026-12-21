@@ -2,8 +2,10 @@
 
 #include "core/types.hpp"
 
+#include <array>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -56,14 +58,34 @@ class HistoryCache {
  public:
   void sync(std::span<const SessionRecord> sessions);
   void clear();
+  ImpactModel impact() const;
+  std::shared_ptr<const ImpactModel> prefix(std::size_t end);
+  int freshAttempts(std::size_t start, std::string_view key) const;
   const auto& summaries() const { return summaries_; }
   std::size_t prefixCount() const { return prefixes_.size(); }
 
  private:
-  friend class AdaptiveEngine;
+  friend class MetricsEngine;
+  struct Observation {
+    double latency;  // -1 when no clean latency is available
+    char from, to;
+    BigramCategory category;
+    bool attempt, error;
+  };
+  struct Features {
+    bool adaptive = false;
+    std::size_t eventCount = 0;
+    // The first 26 slots are target letters, the rest are directed pairs.
+    std::array<int, 26 + 26 * 26> fresh{};
+    std::vector<Observation> observations;
+    std::vector<double> recovery;
+  };
+  static Features extract(const SessionRecord& session);
+  static ImpactModel buildImpact(std::span<const Features> features);
+  std::vector<Features> features_;
   std::unordered_map<std::string, SessionSummary> summaries_;
   std::vector<std::string> ids_;
-  std::map<std::size_t, ImpactModel> prefixes_;
+  std::map<std::size_t, std::shared_ptr<const ImpactModel>> prefixes_;
 };
 
 class MetricsEngine {

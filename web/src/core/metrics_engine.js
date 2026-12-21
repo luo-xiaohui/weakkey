@@ -4,7 +4,13 @@ import {
   DRILL_WORD_COUNT,
   HALF_LIFE_SESSIONS,
   LATENCY_CAP_MS,
-  SMOOTHING_K,
+  LAT_SMOOTHING_K,
+  ERR_SMOOTHING_K,
+  LETTER_LAT_Z,
+  BIGRAM_LAT_Z,
+  ERR_Z,
+  MIN_EXCESS_LOW_MS,
+  thresholdMs,
   TEST_DURATION_MS,
   isAdaptiveSession,
   isLowerLetter,
@@ -109,7 +115,11 @@ export function roundStats(record) {
 }
 
 export function aggregate(sessions) {
-  const result = {
+  return appendAggregate(sessions, {});
+}
+
+function appendAggregate(sessions, state) {
+  const result = state.result ??= {
     letters: Object.create(null),
     bigrams: Object.create(null),
     confusions: Object.create(null),
@@ -121,11 +131,7 @@ export function aggregate(sessions) {
     startLat: 0,
     firstTryLetters: 0,
   };
-  let errors = 0;
-  let latN = 0;
-  let startN = 0;
-  let latSum = 0;
-  let startSum = 0;
+  let { errors = 0, latN = 0, startN = 0, latSum = 0, startSum = 0 } = state;
 
   for (const session of sessions) {
     if (!isAdaptiveSession(session)) continue;
@@ -216,6 +222,7 @@ export function aggregate(sessions) {
     }
   }
 
+  Object.assign(state, { errors, latN, startN, latSum, startSum });
   if (result.firstTryLetters) result.errRate = errors / result.firstTryLetters;
   if (latN) result.meanLat = latSum / latN;
   if (startN) result.startLat = startSum / startN;
@@ -268,7 +275,7 @@ export function computeSummary(session) {
       result.backspaces++;
       continue;
     }
-    const probe = isAdaptiveSession(session) && charAt(session.parts, ev.p) === 'p';
+    const probe = isAdaptiveSession(session) && !session.drill && charAt(session.parts || '', ev.p) === 'p';
     if (probe) probeKeys++;
     result.keys++;
     if (!ev.ok) {
@@ -386,7 +393,7 @@ export function computeSummary(session) {
   if (!Number.isFinite(result.wpm)) result.wpm = 0;
   if (result.keys) result.acc = result.ok / result.keys;
 
-  if (isTest) {
+  if (isTest && probeKeys === result.keys && !session.drill) {
     result.probeWpm = result.wpm;
     result.probeAcc = result.acc;
   } else {
@@ -398,156 +405,320 @@ export function computeSummary(session) {
   return result;
 }
 
-export function computeImpact(sessions) {
-  const adaptive = sessions.filter(isAdaptiveSession);
+// Match the desktop's binary64 decay factors even on engines with different pow implementations.
+const DECAY = [1, 0.9170040432046712, 0.8408964152537145, 0.7711054127039704,
+  0.7071067811865476, 0.6484197773255048, 0.5946035575013605, 0.5452538663326288];
+const pairKeys = Array.from({ length: 676 }, (_, i) =>
+  String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26));
+const incomingFrequency = Object.create(null);
+for (const key of pairKeys) {
+  const ch = key[1];
+  incomingFrequency[ch] = (incomingFrequency[ch] ?? 0) + bigramFrequency(key);
+}
+const ATTEMPT = 1;
+const ERROR = 2;
+
+// Decode strings and classify swaps only once per immutable completed record.
+function featuresOf(session) {
+  const positions = new FirstTryPositions(session);
+  const errors = new Set();
+  let firstErrors = 0;
+  for (const ev of session.events) {
+    if (ev.bs || ev.ok) continue;
+    errors.add(ev.p);
+    if (ev.ft) firstErrors++;
+  }
+  // A swap can produce both an outgoing charge and an incoming attempt.
+  const size = session.events.length + firstErrors;
+  const pairs = new Uint16Array(size);
+  const cats = new Uint8Array(size);
+  const flags = new Uint8Array(size);
+  const lat = new Float64Array(size);
+  const recovery = [];
+  const fresh = Object.create(null);
+  let count = 0;
+  function add(a, b, bits, latency) {
+    const pair = (a.charCodeAt(0) - 97) * 26 + b.charCodeAt(0) - 97;
+    pairs[count] = pair;
+    cats[count] = BIGRAM_CATEGORIES.indexOf(bigramCategory(a, b, session.layout));
+    flags[count] = bits;
+    lat[count++] = latency;
+    if (!session.drill && (bits & ATTEMPT)) {
+      const key = pairKeys[pair];
+      fresh[key] = (fresh[key] || 0) + 1;
+      fresh[b] = (fresh[b] || 0) + 1;
+    }
+  }
+  for (const ev of session.events) {
+    if (ev.bs) continue;
+    const prev = charAt(session.text, ev.p - 1);
+    let bits = ev.ft ? ATTEMPT : 0;
+    if (ev.ft && !ev.ok) {
+      const next = charAt(session.text, ev.p + 1);
+      const kind = classifyError(session.text, ev.p, ev.k, session.layout);
+      if (matchesSwap(ev, next, kind)) {
+        add(ev.t, next, ERROR | (positions.registerSwap(ev.p) ? ATTEMPT : 0), -1);
+      } else if (!positions.incomingAlreadyCharged(ev.p)) bits |= ERROR;
+    }
+    if (!isInWordTransition(prev, ev.t)) continue;
+    let latency = -1;
+    if (ev.ok && ev.lat != null) {
+      if (errors.has(ev.p)) recovery.push(Math.min(ev.lat, 3000));
+      else if (!errors.has(ev.p - 1) && ev.lat < LATENCY_CAP_MS) latency = ev.lat;
+    }
+    if (bits || latency >= 0) add(prev, ev.t, bits, latency);
+  }
+  return { pairs, cats, flags, lat, count, recovery, fresh };
+}
+
+// A single ordering serves all four categories, the pooled median and every prefix.
+// Ties follow category then session order, as in the stable desktop median.
+function sortedLatencies(features, start = 0, previous = null) {
+  const added = [];
+  for (let i = start; i < features.length; i++) {
+    const f = features[i];
+    if (!f) continue;
+    for (let j = 0; j < f.count; j++) {
+      if (f.lat[j] >= 0) added.push({ value: f.lat[j], cat: f.cats[j], index: i });
+    }
+  }
+  added.sort((a, b) => a.value - b.value || a.cat - b.cat || a.index - b.index);
+  // Merge only the new suffix. Keep fractional latencies exact, with two
+  // category bits in each session tag for sequential median scans.
+  const old = previous?.tags.length ?? 0;
+  if (previous && !added.length) return previous;
+  const values = new Float64Array(old + added.length);
+  const tags = new Uint32Array(values.length);
+  let j = 0;
+  for (let i = 0; i < old; i++) {
+    const value = previous.values[i], tag = previous.tags[i];
+    while (j < added.length && (added[j].value < value ||
+           (added[j].value === value && added[j].cat < (tag & 3)))) {
+      values[i + j] = added[j].value;
+      tags[i + j] = added[j].index * 4 + added[j].cat;
+      j++;
+    }
+    values[i + j] = value;
+    tags[i + j] = tag;
+  }
+  for (; j < added.length; j++) {
+    values[old + j] = added[j].value;
+    tags[old + j] = added[j].index * 4 + added[j].cat;
+  }
+  return { values, tags };
+}
+
+// Completed records are immutable. Object identity also detects replacement
+// by an imported record with the same id. Prefix lengths include custom rows.
+export class HistoryCache {
+  constructor() {
+    this.clear();
+  }
+
+  clear() {
+    this.records = [];
+    this.eventCounts = [];
+    this.aggregateState = {};
+    this.previous = null;
+    this.summaries = new Map();
+    this.features = [];
+    this.sorted = sortedLatencies([]);
+    this.prefixes = new Map();
+    this.current = null;
+  }
+
+  sync(sessions) {
+    let common = 0;
+    while (common < this.records.length && common < sessions.length &&
+           this.records[common] === sessions[common] &&
+           this.eventCounts[common] === sessions[common].events.length) common++;
+    if (common === this.records.length && common === sessions.length) return;
+    this.previous = common === this.records.length && this.current ? { end: common, model: this.current } : null;
+    if (common < this.records.length) {
+      this.aggregateState = {};
+      for (const end of this.prefixes.keys()) if (end > common) this.prefixes.delete(end);
+      for (let i = common; i < this.records.length; i++) this.summaries.delete(this.records[i].id);
+      this.sorted = null;
+      this.eventCounts.length = this.features.length = this.records.length = common;
+    }
+    this.current = null;
+    for (let i = common; i < sessions.length; i++) {
+      const s = sessions[i];
+      this.records.push(s);
+      this.eventCounts.push(s.events.length);
+      this.summaries.set(s.id, computeSummary(s));
+      const f = isAdaptiveSession(s) ? featuresOf(s) : null;
+      this.features.push(f);
+    }
+    this.sorted = sortedLatencies(this.features, this.sorted ? common : 0, this.sorted);
+  }
+
+  aggregate() {
+    const state = this.aggregateState;
+    if (state.end !== this.records.length) {
+      appendAggregate(this.records.slice(state.end ?? 0), state);
+      state.end = this.records.length;
+    }
+    return state.result;
+  }
+
+  freshAttempts(start, key) {
+    let count = 0;
+    for (let i = start; i < this.features.length; i++) count += this.features[i]?.fresh[key] ?? 0;
+    return count;
+  }
+
+  prefix(end) {
+    if (end < 0 || end > this.records.length) throw new RangeError('Invalid history prefix');
+    if (end === this.records.length) return this.current ??= buildImpact(this.features, this.sorted, end);
+    if (this.prefixes.has(end)) return this.prefixes.get(end);
+    const model = this.previous?.end === end ? this.previous.model : buildImpact(this.features, this.sorted, end);
+    this.prefixes.set(end, model);
+    if (this.prefixes.size > 64) this.prefixes.delete(Math.min(...this.prefixes.keys()));
+    return model;
+  }
+}
+
+export function computeImpact(sessions, cache = null) {
+  if (cache) {
+    cache.sync(sessions);
+    return cache.prefix(sessions.length);
+  }
+  const features = sessions.map(s => isAdaptiveSession(s) ? featuresOf(s) : null);
+  return buildImpact(features, sortedLatencies(features), features.length);
+}
+
+function finish(item, sum, sqSum, exp, signed, freq, model, zLat) {
+  const { n, w2, latN, latW2, catErr } = item;
+  item.nEff = w2 > 0 ? n * n / w2 : 0;
+  item.latNEff = latW2 > 0 ? latN * latN / latW2 : 0;
+  const mean = latN > 0 ? sum / latN : 0;
+  const rawVar = latN > 0 ? Math.max(0, sqSum / latN - mean * mean) : 0;
+  const prior = 0.35 * exp;
+  const postVar = (latN * rawVar + LAT_SMOOTHING_K * (prior * prior)) / (latN + LAT_SMOOTHING_K);
+  item.seLat = Math.sqrt(postVar * latW2) / (latN + LAT_SMOOTHING_K);
+  item.errS = (item.err + ERR_SMOOTHING_K * catErr) / (n + ERR_SMOOTHING_K);
+  item.seErr = Math.sqrt(Math.max(0, item.errS * (1 - item.errS)) * w2) /
+    (n + ERR_SMOOTHING_K) * model.errCost;
+  item.exLatSigned = signed;
+  item.exLat = Math.max(0, signed ?? 0);
+  item.exErr = Math.max(0, item.errS - catErr) * model.errCost;
+  item.excess = item.exLat + item.exErr;
+  item.impact = freq * item.excess;
+  const latMargin = zLat * item.seLat;
+  const errMargin = ERR_Z * item.seErr;
+  item.excessLow = Math.max(0, item.excess - Math.sqrt(latMargin * latMargin + errMargin * errMargin));
+  item.impactLow = freq * item.excessLow;
+  const threshold = thresholdMs(model.medIn);
+  item.needsRetest = item.excess >= threshold && item.excessLow < MIN_EXCESS_LOW_MS && n >= 2;
+}
+
+function buildImpact(features, sorted, end) {
   const result = {
-    bigrams: Object.create(null),
-    letters: Object.create(null),
-    categories: Object.create(null),
-    errCost: 450,
-    meanIn: 190,
-    medIn: 190,
+    bigrams: Object.create(null), letters: Object.create(null), categories: Object.create(null),
+    errCost: 450, meanIn: 190, medIn: 190,
   };
-
-  const categorySamples = {
-    same: { latency: [], n: 0, errors: 0 },
-    finger: { latency: [], n: 0, errors: 0 },
-    hand: { latency: [], n: 0, errors: 0 },
-    alt: { latency: [], n: 0, errors: 0 },
-  };
-  const bigramOrder = [];
-  const latencyWeights = Object.create(null);
-  let inSum = 0;
-  let inWeight = 0;
-  let errorSum = 0;
-  let errorWeight = 0;
-
-  const getBigram = (a, b, layout) => {
-    const key = a + b;
-    let item = result.bigrams[key];
-    if (!item) {
-      bigramOrder.push(key);
-      item = {
-        key,
-        n: 0,
-        err: 0,
-        latSum: 0,
-        latN: 0,
-        cat: bigramCategory(a, b, layout),
-        categoryWeights: Object.create(null),
-        exp: 0,
-        catErr: 0,
-        lat: null,
-        latS: 0,
-        errS: 0,
-        exLatSigned: 0,
-        exLat: 0,
-        exErr: 0,
-        excess: 0,
-        freq: 0.05,
-        impact: 0,
-      };
-      result.bigrams[key] = item;
+  const samples = BIGRAM_CATEGORIES.map(() => ({ count: 0, n: 0, errors: 0 }));
+  const byPair = new Array(676);
+  const attemptWeights = new Float64Array(676 * 4);
+  const latWeights = new Float64Array(676 * 4);
+  const targets = new Array(676);
+  const order = [];
+  const weights = new Float64Array(end);
+  const recoveries = [];
+  let inSum = 0, inWeight = 0, errorWeight = 0;
+  for (let i = end - 1, age = 0; i >= 0; i--) {
+    if (!features[i]) continue;
+    weights[i] = DECAY[age % HALF_LIFE_SESSIONS] * 2 ** -Math.floor(age / HALF_LIFE_SESSIONS);
+    age++;
+  }
+  for (let i = 0; i < end; i++) {
+    const f = features[i];
+    if (!f) continue;
+    const w = weights[i];
+    for (const value of f.recovery) {
+      recoveries.push([value, w]);
+      errorWeight += w;
     }
-    return item;
-  };
-
-  for (let i = 0; i < adaptive.length; i++) {
-    const session = adaptive[i];
-    const layout = normalizeLayout(session.layout);
-    const weight = Math.pow(0.5, (adaptive.length - 1 - i) / HALF_LIFE_SESSIONS);
-    const positions = new FirstTryPositions(session);
-    const errorPositions = new Set();
-    for (const ev of session.events) {
-      if (!ev.bs && !ev.ok) errorPositions.add(ev.p);
-    }
-
-    for (const ev of session.events) {
-      if (ev.bs) continue;
-      const prev = charAt(session.text, ev.p - 1);
-      const target = ev.t;
-      if (!isInWordTransition(prev, target)) continue;
-      const category = bigramCategory(prev, target, layout);
-      const samples = categorySamples[category];
-
-      if (ev.ft) {
-        const bigram = getBigram(prev, target, layout);
-        bigram.n += weight;
-        bigram.categoryWeights[category] = (bigram.categoryWeights[category] || 0) + weight;
-        samples.n += weight;
-        if (!ev.ok) {
-          const next = charAt(session.text, ev.p + 1);
-          const kind = classifyError(session.text, ev.p, ev.k, layout);
-          if (matchesSwap(ev, next, kind)) {
-            const outgoingCategory = bigramCategory(target, next, layout);
-            const outgoing = getBigram(target, next, layout);
-            const swappedSamples = categorySamples[outgoingCategory];
-            outgoing.err += weight;
-            swappedSamples.errors += weight;
-            if (positions.registerSwap(ev.p)) {
-              outgoing.n += weight;
-              outgoing.categoryWeights[outgoingCategory] =
-                (outgoing.categoryWeights[outgoingCategory] || 0) + weight;
-              swappedSamples.n += weight;
-            }
-          } else if (!positions.incomingAlreadyCharged(ev.p)) {
-            bigram.err += weight;
-            samples.errors += weight;
-          }
-        }
+    for (let j = 0; j < f.count; j++) {
+      const id = f.pairs[j], c = f.cats[j];
+      const sample = samples[c];
+      let b = byPair[id];
+      if (!b) {
+        const key = pairKeys[id];
+        order.push(id);
+        b = byPair[id] = result.bigrams[key] = {
+          key, n: 0, err: 0, w2: 0, latSum: 0, latN: 0, latSqSum: 0, latW2: 0,
+          cat: BIGRAM_CATEGORIES[c], categoryWeights: Object.create(null), exp: 0, catErr: 0, lat: null,
+        };
       }
-
-      if (!ev.ok || ev.lat == null) continue;
-      if (errorPositions.has(ev.p)) {
-        errorSum += weight * Math.min(ev.lat, 3000);
-        errorWeight += weight;
-        continue;
+      if (f.flags[j] & ATTEMPT) {
+        b.n += w;
+        b.w2 += w * w;
+        attemptWeights[id * 4 + c] += w;
+        sample.n += w;
       }
-      if (ev.lat >= LATENCY_CAP_MS) continue;
-      const bigram = getBigram(prev, target, layout);
-      bigram.latSum += weight * ev.lat;
-      bigram.latN += weight;
-      if (!latencyWeights[bigram.key]) latencyWeights[bigram.key] = Object.create(null);
-      latencyWeights[bigram.key][category] = (latencyWeights[bigram.key][category] || 0) + weight;
-      samples.latency.push([ev.lat, weight]);
-      inSum += weight * ev.lat;
-      inWeight += weight;
+      if (f.flags[j] & ERROR) {
+        b.err += w;
+        sample.errors += w;
+      }
+      const lat = f.lat[j];
+      if (lat < 0) continue;
+      b.latSum += w * lat;
+      b.latN += w;
+      b.latSqSum += w * lat * lat;
+      b.latW2 += w * w;
+      latWeights[id * 4 + c] += w;
+      sample.count++;
+      inSum += w * lat;
+      inWeight += w;
     }
   }
-
   if (inWeight > 0) result.meanIn = inSum / inWeight;
-  if (errorWeight >= 5) result.errCost = Math.max(150, errorSum / errorWeight - result.meanIn);
-
-  const allLatencies = [];
-  let totalN = 0;
-  let totalErrors = 0;
-  for (const cat of BIGRAM_CATEGORIES) {
-    const s = categorySamples[cat];
-    for (let i = 0; i < s.latency.length; i++) allLatencies.push(s.latency[i]);
-    totalN += s.n;
-    totalErrors += s.errors;
+  const totals = new Float64Array(5), acc = new Float64Array(5);
+  const med = [null, null, null, null, null];
+  const { tags, values } = sorted;
+  for (let j = 0; j < tags.length; j++) {
+    const index = tags[j] >>> 2;
+    if (index >= end) continue;
+    totals[tags[j] & 3] += weights[index];
+    totals[4] += weights[index];
   }
-  const medAll = weightedMedian(allLatencies);
-  result.medIn = medAll !== null ? medAll : result.meanIn;
-  const overallError = totalErrors / Math.max(1, totalN);
-
-  for (const cat of BIGRAM_CATEGORIES) {
-    const s = categorySamples[cat];
-    const expected = s.latency.length >= 20 ? weightedMedian(s.latency) : result.medIn;
-    result.categories[cat] = {
-      expectedLatMs: expected,
-      errorRate: s.n >= 20 ? s.errors / s.n : overallError,
-      weightedN: s.n,
+  for (let j = 0; j < tags.length; j++) {
+    const index = tags[j] >>> 2, c = tags[j] & 3;
+    if (index >= end) continue;
+    const w = weights[index];
+    acc[c] += w;
+    acc[4] += w;
+    if (acc[c] >= totals[c] / 2) med[c] ??= values[j];
+    if (acc[4] >= totals[4] / 2) med[4] ??= values[j];
+  }
+  result.medIn = med[4] ?? result.meanIn;
+  if (errorWeight >= 5) {
+    result.errCost = Math.min(1200, Math.max(150, weightedMedian(recoveries) - result.medIn));
+  }
+  const overall = samples.reduce((n, s) => n + s.errors, 0) /
+    Math.max(1, samples.reduce((n, s) => n + s.n, 0));
+  samples.forEach((s, c) => {
+    result.categories[BIGRAM_CATEGORIES[c]] = {
+      expectedLatMs: s.count >= 20 ? med[c] : result.medIn,
+      errorRate: s.n >= 20 ? s.errors / s.n : overall, weightedN: s.n,
     };
-  }
-
-  for (const key of bigramOrder) {
-    const b = result.bigrams[key];
+  });
+  const skewGap = Math.max(0, result.meanIn - result.medIn);
+  for (const id of order) {
+    const b = byPair[id], key = b.key;
+    const latMap = Object.create(null);
+    for (let c = 0; c < 4; c++) {
+      const at = id * 4 + c;
+      if (attemptWeights[at]) b.categoryWeights[BIGRAM_CATEGORIES[c]] = attemptWeights[at];
+      if (latWeights[at]) latMap[BIGRAM_CATEGORIES[c]] = latWeights[at];
+    }
     const catKeys = Object.keys(b.categoryWeights);
-    const latMap = latencyWeights[key] || Object.create(null);
     const latKeys = Object.keys(latMap);
 
-    if (catKeys.length > 1 || latKeys.length > 1) {
+    if (catKeys.length > 1 || latKeys.length > 1 ||
+        (catKeys.length && latKeys.length && catKeys[0] !== latKeys[0])) {
       let dominantWeight = -1;
       let blendedErr = 0;
       for (const cat of BIGRAM_CATEGORIES) {
@@ -573,65 +744,55 @@ export function computeImpact(sessions) {
       }
       b.exp = blendedExp;
     } else {
-      if (catKeys.length === 1) b.cat = catKeys[0];
+      b.cat = catKeys[0] ?? latKeys[0] ?? b.cat;
       const baseline = result.categories[b.cat];
       b.exp = baseline.expectedLatMs;
       b.catErr = baseline.errorRate;
     }
     if (b.latN > 0) b.lat = b.latSum / b.latN;
-    b.latS = (b.latSum + SMOOTHING_K * b.exp) / (b.latN + SMOOTHING_K);
-    b.errS = (b.err + SMOOTHING_K * b.catErr) / (b.n + SMOOTHING_K);
-    b.exLatSigned = b.latS - b.exp;
-    b.exLat = Math.max(0, b.exLatSigned);
-    b.exErr = Math.max(0, b.errS - b.catErr) * result.errCost;
-    b.excess = b.exLat + b.exErr;
+    b.latS = (b.latSum + LAT_SMOOTHING_K * b.exp) / (b.latN + LAT_SMOOTHING_K);
     b.freq = bigramFrequency(key);
-    b.impact = b.freq * b.excess;
-
+    const signed = (b.latSum - b.latN * (b.exp + skewGap)) / (b.latN + LAT_SMOOTHING_K);
+    finish(b, b.latSum, b.latSqSum, b.exp, signed, b.freq, result, BIGRAM_LAT_Z);
     const ch = key[1];
-    let l = result.letters[ch];
-    if (!l) {
-      l = {
-        key: ch,
-        n: 0,
-        err: 0,
-        fw: 0,
-        impact: 0,
-        latSum: 0,
-        latN: 0,
-        expSum: 0,
-        exLatSum: 0,
-        exErrSum: 0,
-        excess: 0,
-        lat: null,
-        exp: null,
-        exLatSigned: null,
-        exErr: 0,
-      };
-      result.letters[ch] = l;
-    }
+    const l = result.letters[ch] ??= {
+      key: ch, n: 0, err: 0, fw: incomingFrequency[ch], w2: 0, latW2: 0, latSum: 0, latN: 0, expSum: 0,
+      resSum: 0, resSqSum: 0, catErr: 0, lat: null, exp: null,
+    };
+    targets[id] = l;
     l.n += b.n;
+    l.w2 += b.w2;
     l.err += b.err;
-    l.fw += b.freq;
-    l.impact += b.impact;
+    l.catErr += b.catErr * b.n;
     l.latSum += b.latSum;
     l.latN += b.latN;
+    l.latW2 += b.latW2;
     l.expSum += b.exp * b.latN;
-    l.exLatSum += b.exLatSigned * b.latN;
-    l.exErrSum += b.exErr * b.n;
   }
-
-  for (const ch of Object.keys(result.letters)) {
-    const l = result.letters[ch];
-    if (l.fw > 0) l.excess = l.impact / l.fw;
+  // Only truncate after pooling signed residuals from all incoming transitions.
+  for (let i = 0; i < end; i++) {
+    const f = features[i];
+    if (!f) continue;
+    for (let j = 0; j < f.count; j++) {
+      if (f.lat[j] < 0) continue;
+      const b = byPair[f.pairs[j]];
+      const l = targets[f.pairs[j]];
+      const r = f.lat[j] - b.exp;
+      l.resSum += weights[i] * r;
+      l.resSqSum += weights[i] * r * r;
+    }
+  }
+  for (const l of Object.values(result.letters)) {
     if (l.latN > 0) {
       l.lat = l.latSum / l.latN;
       l.exp = l.expSum / l.latN;
-      l.exLatSigned = l.exLatSum / l.latN;
     }
-    if (l.n > 0) l.exErr = l.exErrSum / l.n;
+    if (l.n > 0) l.catErr /= l.n;
+    const signed = l.latN > 0 ? (l.resSum - l.latN * skewGap) / (l.latN + LAT_SMOOTHING_K) : null;
+    finish(l, l.resSum, l.resSqSum, l.exp ?? result.medIn, signed, l.fw, result, LETTER_LAT_Z);
+    l.exLatSum = l.resSum;
+    l.exErrSum = l.exErr * l.n;
   }
-
   return result;
 }
 
@@ -678,7 +839,7 @@ export function extractDrillWords(session, summary) {
   return words;
 }
 
-export function buildItemDetail(sessions, isLetter, key) {
+export function buildItemDetail(sessions, isLetter, key, model = null) {
   const result = {
     isLetter,
     key,
@@ -775,7 +936,7 @@ export function buildItemDetail(sessions, isLetter, key) {
   }
 
   if (isLetter) {
-    const impact = computeImpact(sessions);
+    const impact = model ?? computeImpact(sessions);
     for (const [bg, stat] of Object.entries(impact.bigrams)) {
       if (bg[1] === key[0] && stat.n >= 2) {
         result.topSlowBigrams.push([bg, stat.impact]);

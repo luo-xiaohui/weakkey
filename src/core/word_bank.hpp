@@ -8,6 +8,7 @@ namespace weakkey::core {
 
 class WordBank {
  public:
+  static constexpr std::size_t kCoreWordCount = 1055;
   static const WordBank& instance();
 
   const std::vector<std::string>& words() const { return words_; }

@@ -148,7 +148,7 @@ std::optional<SessionRecord> readSession(const Value& value, bool legacy, bool c
 
   if ((custom && text->size() > kMaxCustomChars) ||
       !std::all_of(text->begin(), text->end(), [](char c) { return c >= ' ' && c <= '~'; }) ||
-      parts->find_first_not_of(custom ? "c" : "pt") != std::string::npos) return std::nullopt;
+      parts->find_first_not_of(custom ? "c" : "pte") != std::string::npos) return std::nullopt;
   SessionRecord session;
   session.id = *id;
   session.mode = *mode;
@@ -621,7 +621,8 @@ std::string BackupCodec::exportKeystrokesCsv(const std::vector<SessionRecord>& s
       const char previous = charAt(session.text, event.pos - 1);
       const std::array<std::string, 19> fields{
           session.id, mode, timestamp, session.mode == Mode::Custom ? "custom" :
-              charAt(session.parts, event.pos) == 't' ? "target" : "probe",
+              charAt(session.parts, event.pos) == 't' ? "target" :
+              charAt(session.parts, event.pos) == 'e' ? "exploration" : "probe",
           std::to_string(i), std::to_string(event.pos), KeyboardLayout::encodeChar(static_cast<unsigned char>(event.target)),
           KeyboardLayout::encodeChar(event.typed), event.ok ? "1" : "0", event.firstTry ? "1" : "0",
           event.isBackspace ? "1" : "0", event.ok || event.isBackspace ? "" :

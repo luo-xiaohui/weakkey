@@ -21,6 +21,7 @@ class DetailDialog : public QDialog {
   Q_OBJECT
 
  public:
+  using FocusMap = std::map<std::string, core::FocusItemStatus>;
   DetailDialog(bool isLetter,
                const QString& key,
                const QStringList& nearbyKeys,
@@ -28,6 +29,7 @@ class DetailDialog : public QDialog {
                const core::AggregateStats& agg,
                const core::ImpactModel& impact,
                const core::AppSettings& settings,
+               FocusMap globalFocus,
                QWidget* parent = nullptr);
 
  signals:
@@ -63,6 +65,7 @@ class DetailDialog : public QDialog {
   core::AggregateStats agg_;
   core::ImpactModel impact_;
   core::AppSettings settings_;
+  FocusMap globalFocus_;
 
   QLabel* titleLabel_ = nullptr;
   QLabel* summaryLabel_ = nullptr;
