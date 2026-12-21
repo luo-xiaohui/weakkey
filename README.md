@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Stop practicing what you're already good at.</strong><br />
-  An offline-first, adaptive touch-typing trainer for <strong>macOS</strong>, <strong>Windows</strong>, and the <strong>Web</strong> covering <strong>English</strong>, <strong>Chinese Quanpin &amp; 5-Scheme Shuangpin</strong>, and <strong>Custom Word Decks</strong>—ranking weak keys, bigrams, and pinyin units by <em>seconds lost per 1,000 words</em>.
+  An offline-first, adaptive touch-typing trainer for <strong>macOS</strong>, <strong>Windows</strong>, and the <strong>Web</strong> covering <strong>English</strong>, <strong>Chinese Quanpin &amp; 5-Scheme Shuangpin</strong>, <strong>Code &amp; Symbols</strong>, and <strong>Custom Word Decks</strong>—with independent per-track UI &amp; settings and quantified <em>seconds lost per 1,000 units</em> diagnosis.
 </p>
 
 <p align="center">
@@ -30,13 +30,13 @@
 
 ## Preview
 
-| Practice (Light) | Chinese Shuangpin (Ruby + 3-Zone Keys) |
+| Practice (Light) | Code &amp; Symbols (Opposite-Hand Shift Guide) |
 | :---: | :---: |
-| ![WeakKey Practice Light](docs/screenshots/01_practice_light.png) | ![WeakKey Chinese Shuangpin](docs/screenshots/zh_shuangpin_light.png) |
+| ![WeakKey Practice Light](docs/screenshots/01_practice_light.png) | ![WeakKey Code Practice](docs/screenshots/code_practice_light.png) |
 
-| Overview & Progress | Weak-Key Scatter & Practice Dark |
+| Chinese Shuangpin (Ruby + 3-Zone Keys) | Overview &amp; Practice Dark |
 | :---: | :---: |
-| ![WeakKey Overview](docs/screenshots/02_stats_overview_light.png) | ![WeakKey Practice Dark](docs/screenshots/09_practice_dark.png) |
+| ![WeakKey Chinese Shuangpin](docs/screenshots/zh_shuangpin_light.png) | ![WeakKey Practice Dark](docs/screenshots/09_practice_dark.png) |
 
 ---
 
@@ -63,7 +63,9 @@ It then builds drills from **real English words** (70% targeted at your top bott
 ## Key Features
 
 - **Interpretable Log-Space & Impact Diagnosis (v3 Engine)**: Exponential decay (half-life = 8 rounds), physical finger/movement baselines, empirical Bayes shrinkage, lower-confidence-bound ranking, 6-state focus lifecycle (`Active`, `PendingVerify`, `Graduated`, `ReviewDue`, `Relapsed`, `Resting`), and unbiased 20–30% holdout verification.
-- **Chinese Quanpin & 5-Scheme Shuangpin Studio**: Built-in 100% offline MIT-compatible 3,000-word Chinese lexicon + 8,105-character FMM polyphone annotator, 58-dimension initial/final diagnosis & 4-group phonetic confusion analysis (flat/retroflex, front/back nasal, `n/l`, `f/h`), **5 Shuangpin schemes** (Xiaohe, Ziranma, Microsoft, Sogou, Smart ABC) with dynamic 26/27-key domain (`;` key), Ruby 3-line canvas, 3-zone Shuangpin keycaps, and SmartFade mastery hints (with per-key L0 reset).
+- **Code &amp; Symbol Studio (5 Offline Packs &amp; Dual-Key Shift Guide)**: 100% original MIT offline corpus packs for **Symbols**, **C/C++**, **Python**, **JS/TS**, and **Java**; monospace ligature-free canvas, **opposite-hand Shift dual-key keyboard highlighting**, left/right Shift capture, and symbol / pair / Shift diagnosis (missed Shift, extra Shift, bracket mismatch, and non-penalized same-hand Shift ergonomic hints).
+- **Three Independent Track Studios**: **English**, **Chinese (Quanpin / Shuangpin)**, and **Code** each keep dedicated toolbar controls, track-only Display settings, per-track preferences, native result cards, and isolated WPM / CPM statistics without cross-track clutter.
+- **Chinese Quanpin & 5-Scheme Shuangpin Studio**: Built-in 100% offline MIT-compatible 3,000-word Chinese lexicon + 8,105-character FMM polyphone annotator, 58-dimension initial/final diagnosis & 4-group phonetic confusion analysis (flat/retroflex, front/back nasal, `n/l`, `f/h`), **5 Shuangpin schemes** (Xiaohe, Ziranma, Microsoft, Sogou, Smart ABC) with dynamic 26/27-key domain (`;` key), Ruby 3-line canvas, 3-zone Shuangpin keycaps, and SmartFade mastery hints.
 - **Custom Word Decks (6 Formats & Sandbox Isolation)**: Import `.wkpack.json`, Qwerty Learner JSON, WeakKey TSV, Anki exports, RFC 4180 CSV, or Excel/TXT pastes with interactive Chinese polyphone disambiguation, `τ = 5,000` empirical Bayes frequency shrinkage, and optional **Sandbox Isolation** so specialized decks never skew your long-term baseline.
 - **4 Physical Keyboard Layouts**: Native geometry, finger assignment, and error-kind attribution for **QWERTY**, **Colemak**, **Colemak-DH**, and **Dvorak**, recorded per session (with automatic non-QWERTY `;` key guidance for Microsoft/Sogou Shuangpin).
 - **Custom Text Mode (Isolated)**: Paste any passage (with optional case & punctuation preservation) without polluting your adaptive weak-key model.

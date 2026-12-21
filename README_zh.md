@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>别再反复练习你已经很熟的键位。</strong><br />
-  面向 <strong>macOS</strong>、<strong>Windows</strong> 与 <strong>HTML 网页端</strong>的本地优先自适应打字弱点训练器，完整覆盖<strong>英文</strong>、<strong>中文全拼与 5 套双拼</strong>及<strong>自定义词库</strong>，将每个字母、组合与拼音单元的弱点换算为<strong>“每千词拖慢你几秒”</strong>。
+  面向 <strong>macOS</strong>、<strong>Windows</strong> 与 <strong>HTML 网页端</strong>的本地优先自适应打字弱点训练器，完整覆盖<strong>英文</strong>、<strong>中文全拼与 5 套双拼</strong>、<strong>编程与符号练习</strong>及<strong>自定义词库</strong>，三模式界面与偏好完全独立，将每个薄弱键位与组合精确换算为<strong>“每千词/千字拖慢你几秒”</strong>。
 </p>
 
 <p align="center">
@@ -30,13 +30,13 @@
 
 ## 界面预览
 
-| 练习主界面（浅色） | 中文双拼（Ruby 注音 + 三区双拼键帽） |
+| 练习主界面（浅色） | 编程与符号练习（异侧 Shift 双键联动） |
 | :---: | :---: |
-| ![WeakKey 练习浅色](docs/screenshots/01_practice_light.png) | ![WeakKey 中文双拼](docs/screenshots/zh_shuangpin_light.png) |
+| ![WeakKey 练习浅色](docs/screenshots/01_practice_light.png) | ![WeakKey 编程练习](docs/screenshots/code_practice_light.png) |
 
-| 统计总览与进步对比 | 练习主界面（深色） |
+| 中文双拼（Ruby 注音 + 三区双拼键帽） | 练习主界面（深色） |
 | :---: | :---: |
-| ![WeakKey 总览](docs/screenshots/02_stats_overview_light.png) | ![WeakKey 练习深色](docs/screenshots/09_practice_dark.png) |
+| ![WeakKey 中文双拼](docs/screenshots/zh_shuangpin_light.png) | ![WeakKey 练习深色](docs/screenshots/09_practice_dark.png) |
 
 ---
 
@@ -63,7 +63,9 @@ WeakKey 精确记录每次击键的毫秒延迟与首试正误，将每个双字
 ## 核心特性
 
 - **可解释的 v3 弱点影响分模型**：半衰期 8 组指数衰减、物理指法基线、经验贝叶斯平滑、置信下界排序、6 态焦点生命周期（进行中 / 待验证 / 已毕业 / 待复习 / 回退复训 / 暂休）与无偏探针校验。
-- **中文全拼与 5 套双拼工作室**：内置 100% 离线、MIT 合规的 3,000 现代中文词库 + 8,105 字 FMM 多音字注音引擎；支持 58 维声韵母诊断与 4 组常见音系混淆归因（平翘舌、前后鼻音、`n/l`、`f/h`）；完整支持**小鹤、自然码、微软、搜狗、智能 ABC** 五套双拼方案（动态 26/27 键域含 `;` 键）、Ruby 三行注音画布、三区双拼微格键帽与 SmartFade 智能渐隐提示（支持单键位 L0 重置）。
+- **编程与符号练习（5 套离线语料 + 异侧 Shift 双键联动）**：内置 100% 原创 MIT 离线语料包（**高频符号、C/C++、Python、JS/TS、Java**）；等宽无连字代码画布、**异侧 Shift 双键高亮键盘**、左右 Shift 识别与独立诊断（漏按 Shift、多按 Shift、括号错配、以及不扣准确率的同手 Shift 指法提醒）。
+- **三模式独立 UI 与自定义偏好**：**英文 / 中文（全拼·双拼）/ 编程**三大模式各自独立维护工具栏、专属显示设置、练习偏好、原生结算卡与 WPM / CPM 统计体系，零无关置灰干扰。
+- **中文全拼与 5 套双拼工作室**：内置 100% 离线、MIT 合规的 3,000 现代中文词库 + 8,105 字 FMM 多音字注音引擎；支持 58 维声韵母诊断与 4 组常见音系混淆归因（平翘舌、前后鼻音、`n/l`、`f/h`）；完整支持**小鹤、自然码、微软、搜狗、智能 ABC** 五套双拼方案（动态 26/27 键域含 `;` 键）、Ruby 三行注音画布、三区双拼微格键帽与 SmartFade 智能渐隐提示。
 - **自定义词库（6 种格式与沙盒隔离）**：支持 `.wkpack.json`、Qwerty Learner JSON、WeakKey TSV、Anki 导出、RFC 4180 CSV 与 Excel/TXT 粘贴导入，内置中文多音字交互审校、`τ = 5,000` 词频收缩以及可选**沙盒隔离**（专项刷词不污染长期模型）。
 - **4 种物理键位布局**：完整内置 **QWERTY**、**Colemak**、**Colemak-DH** 与 **Dvorak** 的键位几何、八指归属与错因归类，按每组实际布局独立记录（微软/搜狗双拼在非 QWERTY 下提供 `;` 键位提示）。
 - **自定义文本模式（严格隔离）**：支持粘贴任意段落（可选保留大小写与标点），默认仅内存练习且通过 `TrainingPolicy` 严格隔离，绝不污染自适应弱点模型。
