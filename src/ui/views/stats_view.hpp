@@ -1,11 +1,14 @@
 #pragma once
 
+#include "core/canonical_v3.hpp"
 #include "core/types.hpp"
+#include "ui/dialogs/detail_dialog.hpp"
 
 #include <QStringList>
 #include <QWidget>
 #include <array>
 #include <map>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -58,6 +61,7 @@ class StatsView : public QWidget {
   int currentTab() const;
   // Shared cache; only ever synced against the full (unfiltered) history.
   void setHistoryCache(core::HistoryCache* cache) { historyCache_ = cache; }
+  void setWordBanks(const std::vector<core::WordBankRecord>& banks);
   void setDemoMode(bool demo);
   void retranslateUi();
 
@@ -70,6 +74,7 @@ class StatsView : public QWidget {
   void exploreDemoRequested();
   void settingsChanged(const core::AppSettings& settings);
   void openDetailRequested(bool isLetter, const QString& key, const QStringList& nearbyKeys);
+  void openV3DetailRequested(const QString& unitKey, const DetailDialog::V3Context& ctx);
   void toggleManualFocusRequested(bool isLetter, const QString& key);
   void clearManualFocusRequested(bool isLetter);
   void deleteSessionRequested(const QString& sessionId);
@@ -79,18 +84,25 @@ class StatsView : public QWidget {
   void startPracticeRequested();
 
  private:
-  static constexpr int kTabCount = 6;
+  static constexpr int kTabCount = 5;
 
   void setupUi();
   QWidget* buildOverviewPage();
   QWidget* buildTrendPage();
+  QWidget* buildWeaknessPage();
   QWidget* buildLettersPage();
   QWidget* buildBigramsPage();
+  QWidget* buildV3WeaknessPage();
   QWidget* buildErrorsPage();
   QWidget* buildRecordsPage();
 
   void rebuildFilteredViews();
   void repopulateViews();
+  void syncScopeCombos();
+  void syncSourceCombos();
+  void updateWeaknessSubTabs();
+  v3::Track effectiveStatsTrack() const;
+  v3::SchemeId effectiveStatsScheme() const;
   // Per-tab dirty flags: only the visible page is rebuilt eagerly; the rest on first show.
   void markAllTabsDirty();
   void refreshTabIfDirty(int index);
@@ -103,8 +115,10 @@ class StatsView : public QWidget {
                            const core::AggregateStats& agg,
                            const core::ImpactModel& imp);
   void populateTrendTab(const std::vector<core::SessionRecord>& filtered);
+  void populateWeaknessTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly = false);
   void populateLettersTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly = false);
   void populateBigramsTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly = false);
+  void populateV3WeaknessTab(v3::Track track, int subTab);
   void populateErrorsTab(const core::AggregateStats& agg);
   void populateRecordsTab(const std::vector<core::SessionRecord>& filtered);
   void restyleForTheme();
@@ -131,7 +145,12 @@ class StatsView : public QWidget {
 
   core::AppSettings settings_;
   core::HistoryCache* historyCache_ = nullptr;
+  std::vector<core::WordBankRecord> wordBanks_;
   bool demoMode_ = false;
+  std::string scopeTrack_ = "all";
+  std::string scopeLayout_ = "all";
+  std::string scopeBank_ = "default";
+  int weaknessSubIdx_ = 0;
   std::vector<core::SessionRecord> allSessions_;
   std::unordered_map<std::string, core::SessionSummary> summaries_;
   core::AggregateStats globalAgg_;
@@ -157,8 +176,11 @@ class StatsView : public QWidget {
   QPushButton* firstRunDemoBtn_ = nullptr;
 
   // Filter bar + left navigation
+  QComboBox* trackCombo_ = nullptr;
+  QComboBox* layoutCombo_ = nullptr;
+  QComboBox* bankCombo_ = nullptr;
+  QLabel* sandboxBadge_ = nullptr;
   QComboBox* rangeCombo_ = nullptr;
-  QComboBox* modeCombo_ = nullptr;
   QLabel* filterCountLabel_ = nullptr;
   QPushButton* resetFilterBtn_ = nullptr;
   QListWidget* statsNav_ = nullptr;
@@ -187,16 +209,31 @@ class StatsView : public QWidget {
   QLabel* errMixTitle_ = nullptr;
   QLabel* errMixBody_ = nullptr;
   QLabel* errMixLink_ = nullptr;
+  QFrame* crossTrackCard_ = nullptr;
+  QLabel* crossTrackTitle_ = nullptr;
+  QLabel* crossTrackBody_ = nullptr;
 
   // Trend tab
   QButtonGroup* trendMetricGroup_ = nullptr;
   QButtonGroup* trendBasisGroup_ = nullptr;
+  QComboBox* trendSourceCombo_ = nullptr;
   QLabel* trendHintLabel_ = nullptr;
   QLabel* trendRangeLabel_ = nullptr;
   QPushButton* trendResetZoomBtn_ = nullptr;
   TrendChartWidget* trendChart_ = nullptr;
 
-  // Letters tab
+  // Weakness tab (unified Letters + Bigrams + Chinese v3 diagnostics)
+  QButtonGroup* weaknessSubGroup_ = nullptr;
+  std::array<QPushButton*, 3> weaknessSubBtns_{};
+  QLabel* weaknessLimitedBadge_ = nullptr;
+  QLabel* weaknessCapsulesLabel_ = nullptr;
+  QStackedWidget* weaknessStack_ = nullptr;
+  QScrollArea* v3WeaknessScroll_ = nullptr;
+  QLabel* v3WeaknessTitle_ = nullptr;
+  QTableWidget* v3WeaknessTable_ = nullptr;
+  std::map<std::string, DetailDialog::V3Context> cachedV3Details_;
+
+  // Letters sub-view (inside Weakness tab)
   QScrollArea* lettersScroll_ = nullptr;
   QLabel* letterMapTitle_ = nullptr;
   QLabel* letterTableTitle_ = nullptr;
@@ -217,6 +254,12 @@ class StatsView : public QWidget {
 
   // Errors tab
   QScrollArea* errorsScroll_ = nullptr;
+  QFrame* zhPhoneticCard_ = nullptr;
+  QLabel* zhPhoneticTitle_ = nullptr;
+  QGridLayout* zhPhoneticGrid_ = nullptr;
+  QFrame* spTransferCard_ = nullptr;
+  QLabel* spTransferTitle_ = nullptr;
+  QLabel* spTransferBody_ = nullptr;
   QLabel* errorKindsTitle_ = nullptr;
   QLabel* errorKindsNote_ = nullptr;
   QGridLayout* errorKindsGrid_ = nullptr;
@@ -228,6 +271,7 @@ class StatsView : public QWidget {
   QTableWidget* confusionPairsTable_ = nullptr;
 
   // Records tab
+  QComboBox* recordsSourceCombo_ = nullptr;
   QTableView* recordsTable_ = nullptr;
   RecordsTableModel* recordsModel_ = nullptr;
   QLabel* recordsHint_ = nullptr;

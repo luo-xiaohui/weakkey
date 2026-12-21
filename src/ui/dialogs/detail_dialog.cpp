@@ -78,6 +78,35 @@ QString focusStateBadge(core::FocusState st, const ThemePalette& pal) {
       .arg(bg.name(), fg.name(), fmt::focusState(st));
 }
 
+QString capsuleBadgeHtml(const core::FocusCapsuleVM& cap, const ThemePalette& pal) {
+  QColor bg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
+  QColor fg = pal.accentText;
+  if (cap.flags.resting) {
+    bg = ThemeManager::blendOver(pal.focusSoft, pal.surface);
+    fg = pal.focus;
+  } else {
+    switch (cap.phase) {
+      case core::Phase::Done:
+        bg = ThemeManager::blendOver(pal.okSoft, pal.surface);
+        fg = pal.ok;
+        break;
+      case core::Phase::PendingVerify:
+      case core::Phase::ReviewDue:
+        bg = ThemeManager::blendOver(pal.focusSoft, pal.surface);
+        fg = pal.focus;
+        break;
+      case core::Phase::Relapsed:
+        bg = ThemeManager::blendOver(pal.errSoft, pal.surface);
+        fg = pal.err;
+        break;
+      case core::Phase::Active:
+        break;
+    }
+  }
+  return QStringLiteral(" <span style='background:%1;color:%2;padding:2px 7px;border-radius:10px;font-size:11px;'>%3</span>")
+      .arg(bg.name(), fg.name(), fmt::capsuleState(cap));
+}
+
 } // namespace
 
 DetailDialog::DetailDialog(bool isLetter,
@@ -108,10 +137,16 @@ DetailDialog::DetailDialog(bool isLetter,
   retranslateUi();
 }
 
+void DetailDialog::setV3Context(const V3Context& ctx) {
+  v3Ctx_ = ctx;
+  loadKey();
+}
+
 void DetailDialog::retranslateUi() {
   backBtn_->setText(L("← Back", "← 返回"));
   backBtn_->setToolTip(L("Previous item (%1 / Backspace / mouse back button)", "返回上一项（%1 / Backspace / 鼠标侧键）")
                            .arg(QKeySequence(QKeySequence::Back).toString(QKeySequence::NativeText)));
+  resetFadeBtn_->setText(L("Reset to L0 Always-Show", "重置为 L0 常显"));
   closeBtn_->setText(L("Close", "关闭"));
   refreshNearby();
   loadKey();
@@ -150,6 +185,13 @@ void DetailDialog::setupUi() {
   focusToggleBtn_ = new QPushButton(this);
   focusToggleBtn_->setCursor(Qt::PointingHandCursor);
   headerRow->addWidget(focusToggleBtn_);
+
+  resetFadeBtn_ = new QPushButton(this);
+  resetFadeBtn_->setObjectName(QStringLiteral("resetShuangpinFadeBtn"));
+  resetFadeBtn_->setCursor(Qt::PointingHandCursor);
+  resetFadeBtn_->setProperty("variant", QStringLiteral("ghost"));
+  resetFadeBtn_->hide();
+  headerRow->addWidget(resetFadeBtn_);
 
   closeBtn_ = new QPushButton(this);
   closeBtn_->setAutoDefault(false);
@@ -199,6 +241,12 @@ void DetailDialog::setupUi() {
 
   connect(closeBtn_, &QPushButton::clicked, this, &QDialog::accept);
   connect(backBtn_, &QPushButton::clicked, this, [this]() { goBack(); });
+  connect(resetFadeBtn_, &QPushButton::clicked, this, [this]() {
+    if (!v3Ctx_ || v3Ctx_->shuangpinSlotKey.isEmpty()) return;
+    v3Ctx_->shuangpinFadeLevel = 0;
+    emit resetShuangpinFadeRequested(v3Ctx_->shuangpinSlotKey);
+    loadKey();
+  });
 
   // Back-stack shortcuts: Backspace, Alt+← and the platform "Back" (⌘[ on macOS, Alt+← on Windows).
   const QKeySequence backSeqs[] = {QKeySequence(Qt::Key_Backspace), QKeySequence(Qt::ALT | Qt::Key_Left),
@@ -386,8 +434,24 @@ void DetailDialog::loadKey() {
   }
 
   QString stBadge;
-  if (auto it = globalFocus_.find(keyStd); it != globalFocus_.end()) {
+  if (v3Ctx_ && v3Ctx_->capsule) {
+    stBadge = capsuleBadgeHtml(*v3Ctx_->capsule, pal);
+  } else if (auto it = globalFocus_.find(keyStd); it != globalFocus_.end()) {
     stBadge = focusStateBadge(it->second.status, pal);
+  }
+
+  const bool isZh = v3Ctx_ && v3Ctx_->track != v3::Track::En;
+  const QString displayTitle = (v3Ctx_ && !v3Ctx_->displayLabel.isEmpty()) ? v3Ctx_->displayLabel : key;
+  const bool showResetFade = v3Ctx_ && v3Ctx_->track == v3::Track::ZhShuangpin &&
+                             v3Ctx_->shuangpinFadeLevel.has_value() && !v3Ctx_->shuangpinSlotKey.isEmpty();
+  if (resetFadeBtn_) {
+    resetFadeBtn_->setVisible(showResetFade);
+    resetFadeBtn_->setEnabled(showResetFade && *v3Ctx_->shuangpinFadeLevel > 0);
+  }
+  if (v3Ctx_ && v3Ctx_->shuangpinFadeLevel.has_value()) {
+    const QString levelText = QStringLiteral("L%1").arg(std::clamp(*v3Ctx_->shuangpinFadeLevel, 0, 3));
+    metaBadge = metaBadge.isEmpty() ? L("Fade %1", "渐隐等级 %1").arg(levelText)
+                                    : metaBadge + QStringLiteral(" · ") + L("Fade %1", "渐隐等级 %1").arg(levelText);
   }
 
   const QString badgeBg = ThemeManager::blendOver(pal.accentSoft, pal.surface).name();
@@ -399,9 +463,10 @@ void DetailDialog::loadKey() {
           " &nbsp;<span style='font-size:12px;color:%6;'>%7</span>%8")
           .arg(badgeBg,
                pal.accentText.name(),
-               htmlEsc(key),
+               htmlEsc(displayTitle),
                pal.text.name(),
-               isLetter_ ? L("Letter detail", "字母详情") : L("Bigram detail", "组合详情"),
+               isZh ? L("Weakness detail", "弱点详情")
+                    : (isLetter_ ? L("Letter detail", "字母详情") : L("Bigram detail", "组合详情")),
                pal.textMuted.name(),
                htmlEsc(metaBadge),
                stBadge, ThemeManager::monoCss()));
@@ -448,6 +513,18 @@ void DetailDialog::loadKey() {
     }
   }
 
+  if (v3Ctx_ && v3Ctx_->causal) {
+    const auto& c = *v3Ctx_->causal;
+    if (!hasRaw && c.attempts > 0.0) {
+      hasRaw = true;
+      sampleN = static_cast<int>(std::lround(c.attempts));
+      errRatePct = (c.errors / std::max(1.0, c.attempts)) * 100.0;
+    }
+    if (!exLat) exLat = c.latencyDeltaMs;
+    if (exErr <= 0.0) exErr = c.errorCostMs;
+    if (!impactSec) impactSec = std::max(0.0, c.excessLowMs) / 1000.0;
+  }
+
   const QString latStr = meanLat ? QStringLiteral("%1 ms").arg(std::round(*meanLat), 0, 'f', 0)
                                  : QStringLiteral("—");
   const QString exStr = exLat ? formatSignedMs(*exLat) : QStringLiteral("—");
@@ -479,7 +556,7 @@ void DetailDialog::loadKey() {
           .arg(pal.textMuted.name(), latStr, exStr, errStr, errSub, impStr,
                L("Samples", "样本次数"), L("Avg in-word time", "词内平均耗时"))
           .arg(L("vs similar (smoothed)", "比同类耗时（平滑）"), L("Error rate", "出错率"),
-               L("Saved / 1k words", "每千词可省")));
+               isZh ? L("Saved / 1k chars", "每千字可省") : L("Saved / 1k words", "每千词可省")));
 
   // Build item detail report & sparklines
   const auto report = core::MetricsEngine::buildItemDetail(sessions_, isLetter_, keyStd);
@@ -586,6 +663,33 @@ void DetailDialog::loadKey() {
       const QString relSuffix = relStr.isEmpty() ? QString() : QStringLiteral(" · %1").arg(htmlEsc(relStr));
       html += QStringLiteral("<tr><td class='mono'>%1</td><td class='right'>%2%3</td></tr>")
                   .arg(htmlEsc(leftLabel), timesText(count), relSuffix);
+    }
+    html += QStringLiteral("</table>");
+  }
+
+  // v3 Causal reason & Chinese top-5 error example words
+  if (v3Ctx_ && v3Ctx_->causal) {
+    const auto& c = *v3Ctx_->causal;
+    html += QStringLiteral("<h4>%1</h4>").arg(L("Weakness attribution", "弱点归因与状态"));
+    QStringList parts;
+    parts << L("Latency excess %1", "耗时超出 %1").arg(formatSignedMs(c.latencyDeltaMs));
+    if (c.errorCostMs >= 1.0) {
+      parts << L("Error penalty +%1 ms", "错误折合 +%1 ms").arg(std::round(c.errorCostMs), 0, 'f', 0);
+    }
+    parts << fmt::secondsPerThousand(std::max(0.0, c.excessLowMs) / 1000.0, isZh);
+    if (v3Ctx_->capsule) {
+      parts << L("State: %1", "当前状态：%1").arg(fmt::capsuleState(*v3Ctx_->capsule));
+    }
+    html += QStringLiteral("<div class='muted'>%1</div>").arg(htmlEsc(parts.join(QStringLiteral(" · "))));
+  }
+  if (v3Ctx_ && !v3Ctx_->zhErrorExamples.empty()) {
+    html += QStringLiteral("<h4>%1</h4>").arg(L("Top 5 error-prone Chinese words", "最易错中文例词 Top 5"));
+    html += QStringLiteral("<table class='list'>");
+    const std::size_t limit = std::min<std::size_t>(5, v3Ctx_->zhErrorExamples.size());
+    for (std::size_t i = 0; i < limit; ++i) {
+      const auto& [word, cnt] = v3Ctx_->zhErrorExamples[i];
+      html += QStringLiteral("<tr><td class='mono'>%1</td><td class='right'>%2</td></tr>")
+                  .arg(htmlEsc(word), timesText(cnt));
     }
     html += QStringLiteral("</table>");
   }

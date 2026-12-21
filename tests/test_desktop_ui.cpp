@@ -9,6 +9,8 @@
 #include "ui/theme_manager.hpp"
 #include "ui/views/practice_view.hpp"
 #include "ui/views/stats_view.hpp"
+#include "ui/widgets/deck_picker_popover.hpp"
+#include "ui/widgets/keyboard_heatmap.hpp"
 #include "ui/widgets/scatter_plot.hpp"
 #include "ui/widgets/trend_chart.hpp"
 #include "ui/widgets/typing_canvas.hpp"
@@ -249,9 +251,13 @@ void checkFilteredFocus() {
   }
 }
 
-void checkFocus(MainWindow& window, int tab) {
-  window.switchToStatsTab(tab);
+void checkFocus(MainWindow& window, int subTab) {
+  window.switchToStatsTab(2);
   settle();
+  if (auto* subBtn = window.findChild<QPushButton*>(QStringLiteral("weaknessSub%1").arg(subTab))) {
+    subBtn->click();
+    settle();
+  }
   auto* plot = visibleChild<ScatterPlotWidget>(window);
   auto* table = visibleChild<QTableWidget>(window);
   auto* scroll = visibleChild<QScrollArea>(window)->verticalScrollBar();
@@ -315,7 +321,7 @@ void checkDetailClick(QWidget* viewport, const QPoint& pos, const QString& expec
 }
 
 void checkErrors(MainWindow& window) {
-  window.switchToStatsTab(4);
+  window.switchToStatsTab(3);
   settle();
   auto* stats = visibleChild<StatsView>(window);
   auto* range = stats->findChild<QComboBox*>(QStringLiteral("statsRange"));
@@ -353,7 +359,7 @@ void checkErrors(MainWindow& window) {
       settle();
       checkDetailClick(table->viewport(), table->visualItemRect(cell).center(), key);
     }
-    require(stats->currentTab() == 4 && count->text() == L("10 / 26 sessions", "10 / 26 组"),
+    require(stats->currentTab() == 3 && count->text() == L("10 / 26 sessions", "10 / 26 组"),
             "detail preserves errors tab and filters");
   }
   setRange(weakkey::core::StatsRange::Last30Sessions);
@@ -396,7 +402,7 @@ void checkTrend(MainWindow& window) {
 }
 
 void checkRecords(MainWindow& window) {
-  window.switchToStatsTab(5);
+  window.switchToStatsTab(4);
   settle();
   auto* view = visibleChild<QTableView>(window);
   auto* stats = visibleChild<StatsView>(window);
@@ -432,6 +438,202 @@ void checkWideStatsLayout(MainWindow& window) {
   require(plot->width() > 1400, "stats content expands fluidly beyond 1280px");
 }
 
+void checkV3DeckPickerAndPractice(MainWindow& window, weakkey::storage::ISessionRepository& repo) {
+  I18n::instance().setLanguage(Language::Chinese, false);
+  window.switchToPracticeView();
+  settle();
+
+  auto* deckBtn = window.findChild<QPushButton*>(QStringLiteral("deckPickerBtn"));
+  auto* modeCombo = window.findChild<QComboBox*>(QStringLiteral("modeCombo"));
+  auto* lenSpin = window.findChild<QSpinBox*>(QStringLiteral("lenSpin"));
+  auto* practice = visibleChild<PracticeView>(window);
+  auto* canvas = visibleChild<TypingCanvasWidget>(*practice);
+  require(deckBtn && modeCombo && lenSpin && canvas, "v3 practice widgets");
+  require(deckBtn->width() >= tokens::kDeckCapsuleMinWidth && deckBtn->width() <= tokens::kDeckCapsuleMaxWidth,
+          "deck capsule width clamped to [124, 210]");
+  require(modeCombo->count() == 4, "mode combo keeps 4 items");
+  require(!canvas->isRubyMode(), "english track uses standard canvas");
+
+  // Open Deck Picker popover and switch to Quanpin.
+  deckBtn->click();
+  settle();
+  auto* pop = window.findChild<DeckPickerPopover*>();
+  require(pop && pop->isVisible(), "deck picker popover opens");
+  emit pop->trackSelected(weakkey::v3::Track::ZhQuanpin);
+  pop->close();
+  settle();
+
+  auto s = repo.loadSettings();
+  require(s.track == "zh-quanpin" && s.schemeId == "quanpin", "quanpin track and scheme persisted");
+  require(lenSpin->suffix().contains(QStringLiteral("字")), "chinese track length suffix uses chars");
+  require(canvas->isRubyMode(), "quanpin track activates Ruby canvas");
+  require(deckBtn->text().startsWith(QStringLiteral("全拼")), "deck capsule shows quanpin prefix");
+
+  // Switch to Shuangpin (Xiaohe).
+  deckBtn->click();
+  settle();
+  pop = window.findChild<DeckPickerPopover*>();
+  require(pop && pop->isVisible(), "deck picker reopens for shuangpin");
+  emit pop->trackSelected(weakkey::v3::Track::ZhShuangpin);
+  pop->close();
+  settle();
+
+  s = repo.loadSettings();
+  require(s.track == "zh-shuangpin" && s.schemeId == "xiaohe", "shuangpin defaults to xiaohe");
+  require(canvas->isRubyMode(), "shuangpin track activates Ruby canvas");
+  require(deckBtn->text().startsWith(QStringLiteral("双拼")), "deck capsule shows shuangpin prefix");
+
+  // Switch back to English track.
+  deckBtn->click();
+  settle();
+  pop = window.findChild<DeckPickerPopover*>();
+  require(pop && pop->isVisible(), "deck picker reopens for english");
+  emit pop->trackSelected(weakkey::v3::Track::En);
+  pop->close();
+  settle();
+
+  s = repo.loadSettings();
+  require(s.track == "en" && s.schemeId == "none", "back to english track");
+  require(!canvas->isRubyMode(), "english track restores standard canvas");
+}
+
+void checkV3FiveTabStatsAndDetail() {
+  I18n::instance().setLanguage(Language::Chinese, false);
+  auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+  auto& storage = *repo;
+
+  // Save a custom sandbox Chinese word bank.
+  weakkey::core::WordBankRecord sb;
+  sb.id = "bank-sb-1";
+  sb.hash = "hash-sb-1";
+  sb.name = "测试沙盒词库";
+  sb.lang = "zh";
+  sb.kind = "list";
+  sb.sandbox = true;
+  sb.entries = {{"{\"word\":\"中国\",\"pinyin\":\"zhong guo\",\"weight\":1}"},
+                {"{\"word\":\"开发\",\"pinyin\":\"kai fa\",\"weight\":1}"}};
+  storage.saveWordBank(sb);
+
+  auto makeKey = [](int pos, char ch, double dt, double ts) {
+    weakkey::core::KeystrokeEvent e;
+    e.pos = pos;
+    e.target = ch;
+    e.typed = static_cast<char32_t>(ch);
+    e.ok = true;
+    e.firstTry = true;
+    e.dtMs = dt;
+    e.latMs = dt;
+    e.tsMs = ts;
+    return e;
+  };
+
+  // Save 1 English session + 1 Quanpin session + 1 Shuangpin sandbox session.
+  weakkey::core::SessionRecord enRec;
+  enRec.id = "s-en-1";
+  enRec.startedAtMs = 1700000001000;
+  enRec.mode = weakkey::core::Mode::Letter;
+  enRec.track = "en";
+  enRec.schemeId = "none";
+  enRec.text = "the quick";
+  enRec.events = {makeKey(0, 't', 120, 120), makeKey(1, 'h', 110, 230), makeKey(2, 'e', 100, 330)};
+  storage.saveSession(enRec);
+
+  weakkey::core::SessionRecord qpRec;
+  qpRec.id = "s-qp-1";
+  qpRec.startedAtMs = 1700000002000;
+  qpRec.mode = weakkey::core::Mode::Letter;
+  qpRec.track = "zh-quanpin";
+  qpRec.schemeId = "quanpin";
+  qpRec.text = "zhongguo";
+  qpRec.displayText = "中国";
+  qpRec.events = {makeKey(0, 'z', 150, 150), makeKey(1, 'h', 140, 290), makeKey(2, 'o', 130, 420)};
+  storage.saveSession(qpRec);
+
+  weakkey::core::SessionRecord spRec;
+  spRec.id = "s-sp-1";
+  spRec.startedAtMs = 1700000003000;
+  spRec.mode = weakkey::core::Mode::Letter;
+  spRec.track = "zh-shuangpin";
+  spRec.schemeId = "xiaohe";
+  spRec.source = "sandbox";
+  spRec.bankId = "bank-sb-1";
+  spRec.bankHash = "hash-sb-1";
+  spRec.text = "vsgc";
+  spRec.displayText = "中国";
+  spRec.events = {makeKey(0, 'v', 160, 160), makeKey(1, 's', 150, 310)};
+  storage.saveSession(spRec);
+
+  MainWindow win(std::move(repo), {});
+  win.resize(1280, 820);
+  win.show();
+  win.switchToStatsTab(0);
+  settle();
+
+  auto* nav = win.findChild<QListWidget*>(QStringLiteral("statsNav"));
+  require(nav && nav->count() == 5, "5-tab stable stats IA");
+
+  auto* trackCombo = win.findChild<QComboBox*>(QStringLiteral("statsTrack"));
+  auto* bankCombo = win.findChild<QComboBox*>(QStringLiteral("statsBank"));
+  auto* sandboxBadge = win.findChild<QLabel*>(QStringLiteral("statsSandboxBadge"));
+  require(trackCombo && trackCombo->isVisible(), "track selector visible when >= 2 tracks");
+  require(bankCombo && bankCombo->isVisible(), "bank selector visible with custom bank");
+  require(sandboxBadge && !sandboxBadge->isVisible(), "sandbox badge hidden by default");
+
+  // Switch to Quanpin track -> Weakness shows 3 Quanpin sub-tabs.
+  win.switchToStatsTab(2);
+  settle();
+  const int qpIdx = trackCombo->findData(QStringLiteral("zh-quanpin"));
+  require(qpIdx >= 0, "quanpin option in statsTrack");
+  trackCombo->setCurrentIndex(qpIdx);
+  settle();
+  auto* sub0 = win.findChild<QPushButton*>(QStringLiteral("weaknessSub0"));
+  auto* sub1 = win.findChild<QPushButton*>(QStringLiteral("weaknessSub1"));
+  auto* sub2 = win.findChild<QPushButton*>(QStringLiteral("weaknessSub2"));
+  require(sub0 && sub1 && sub2 && sub0->isVisible() && sub1->isVisible() && sub2->isVisible(),
+          "quanpin weakness has 3 sub-tabs");
+
+  // Errors tab under Chinese track shows zhPhoneticCard.
+  win.switchToStatsTab(3);
+  settle();
+  auto* zhCard = win.findChild<QFrame*>(QStringLiteral("zhPhoneticCard"));
+  require(zhCard && zhCard->isVisible(), "chinese phonetic confusion card visible");
+
+  // Selecting sandbox bank lights up sandboxBadge.
+  const int sbIdx = bankCombo->findData(QStringLiteral("bank-sb-1"));
+  require(sbIdx >= 0, "sandbox bank in statsBank");
+  bankCombo->setCurrentIndex(sbIdx);
+  settle();
+  require(sandboxBadge->isVisible(), "sandbox badge lights up when viewing sandbox bank");
+
+  // DetailDialog v3 context & reset Shuangpin fade signal.
+  DetailDialog::V3Context ctx;
+  ctx.track = weakkey::v3::Track::ZhShuangpin;
+  ctx.scheme = weakkey::v3::SchemeId::Xiaohe;
+  ctx.displayLabel = QStringLiteral("双拼码位 · V (zh)");
+  weakkey::core::FocusCapsuleVM cap;
+  cap.phase = weakkey::core::Phase::PendingVerify;
+  ctx.capsule = cap;
+  weakkey::core::CausalReasonVM causal;
+  causal.latencyDeltaMs = 45.0;
+  causal.errorCostMs = 30.0;
+  causal.attempts = 20;
+  causal.errors = 2;
+  ctx.causal = causal;
+  ctx.zhErrorExamples = {{QStringLiteral("中国"), 3}};
+  ctx.shuangpinFadeLevel = 2;
+  ctx.shuangpinSlotKey = QStringLiteral("sp:initial:zh");
+
+  DetailDialog dlg(true, QStringLiteral("sp:initial:zh"), {}, {}, {}, {}, {}, {});
+  dlg.setV3Context(ctx);
+  QString resetSlot;
+  QObject::connect(&dlg, &DetailDialog::resetShuangpinFadeRequested,
+                   [&resetSlot](const QString& slot) { resetSlot = slot; });
+  auto* resetBtn = dlg.findChild<QPushButton*>(QStringLiteral("resetShuangpinFadeBtn"));
+  require(resetBtn && !resetBtn->isHidden(), "shuangpin fade reset button present");
+  resetBtn->click();
+  require(resetSlot == QStringLiteral("sp:initial:zh"), "reset fade emits slot key");
+}
+
 }
 
 int main(int argc, char** argv) try {
@@ -452,6 +654,7 @@ int main(int argc, char** argv) try {
   window.show();
   checkMistakes(window, storage);
   checkHintPainting();
+  checkV3DeckPickerAndPractice(window, storage);
   window.enterDemoMode();
   checkFilteredFocus();
   for (const auto language : {Language::English, Language::Chinese}) {
@@ -461,8 +664,8 @@ int main(int argc, char** argv) try {
     checkErrors(window);
     for (const int width : {900, 1280}) {
       window.resize(width, 820);
-      checkFocus(window, 2);
-      checkFocus(window, 3);
+      checkFocus(window, 0);
+      checkFocus(window, 1);
     }
   }
   checkTrend(window);
@@ -470,6 +673,7 @@ int main(int argc, char** argv) try {
   checkRecords(window);
   window.exitDemoMode();
   require(!window.hasHistory(), "demo isolation");
+  checkV3FiveTabStatsAndDetail();
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

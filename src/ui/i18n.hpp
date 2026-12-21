@@ -78,6 +78,7 @@ QString groupedNumber(long long n);
 
 // v3.0 canonical enum labels (backed by spec/i18n-glossary.json).
 QString trackLabel(v3::Track track);
+QString trackShortLabel(v3::Track track);
 QString schemeLabel(v3::SchemeId scheme);
 QString freqModeLabel(v3::FreqMode mode);
 QString lexiconKindLabel(v3::LexiconKind kind);

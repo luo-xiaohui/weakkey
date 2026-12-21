@@ -51,6 +51,9 @@ export class PracticeView {
     this.hideTip = hideTip;
 
     this.charEls = [];
+    this.rbChars = [];
+    this.rbCharByPos = [];
+    this.isRubySession = false;
     this.lastRenderedPos = -1;
     this.motion = new TypingMotion(dom.textCanvas);
     this.metricSlots = new Map();
@@ -138,6 +141,46 @@ export class PracticeView {
   applyWrongCharHint(enabled) {
     if (this.dom.textCanvas) {
       this.dom.textCanvas.classList.toggle('no-wrong-hint', !enabled);
+    }
+  }
+
+  applyRubySettings() {
+    const settings = this.getSettings();
+    const layout = settings.rubyLayout || 'pinyin_top';
+    this.motion.setRubyMode({
+      enabled: this.isRubySession,
+      layout,
+      visibleLines: 3,
+    });
+    if (this.isRubySession) {
+      this._syncRubyVis(this.engine.pos || 0, this.engine.firstTry || [], this.engine.lastWrongChar || '');
+    }
+  }
+
+  _syncRubyVis(pos, marks, wrongChar) {
+    const hm = this.getSettings().hintMode || 'smart_fade';
+    for (const rc of this.rbChars) {
+      const done = pos >= rc.end;
+      const active = pos >= rc.start && pos < rc.end;
+      let hasErr = false;
+      const limit = Math.min(pos, rc.end);
+      for (let i = rc.start; i < limit; i++) {
+        if (marks[i] === false) {
+          hasErr = true;
+          break;
+        }
+      }
+      rc.el.classList.toggle('done', done && !hasErr);
+      rc.el.classList.toggle('err', hasErr);
+      let vis = 'show';
+      if (hm === 'always') {
+        vis = hasErr || (active && wrongChar) ? 'err' : 'show';
+      } else if (hm === 'smart_fade') {
+        vis = hasErr || (active && wrongChar) ? 'err' : done ? 'fade' : 'show';
+      } else {
+        vis = hasErr || (active && wrongChar) ? 'err' : 'hide';
+      }
+      if (rc.el.dataset.pyVis !== vis) rc.el.dataset.pyVis = vis;
     }
   }
 
@@ -311,10 +354,7 @@ export class PracticeView {
       lbl.className = 'sub';
       lbl.textContent = `${t('focus.cold_title', { cur: count, total: COLD_SESSIONS })} · ${t('focus.cold_desc')}`;
       left.appendChild(lbl);
-      return;
-    }
-
-    if (gen.focus && gen.focus.length) {
+    } else if (gen.focus && gen.focus.length) {
       const tag = document.createElement('span');
       tag.className = 'sub';
       tag.textContent = gen.manual ? t('focus.manual') : t('focus.auto');
@@ -351,7 +391,28 @@ export class PracticeView {
       left.appendChild(idle);
     }
 
-    if (this.getSettings().paceOn && rec.pace != null) {
+    if (rec.source === 'sandbox') {
+      const sb = document.createElement('span');
+      sb.className = 'sandbox-pill';
+      sb.textContent = t('sandbox.badge');
+      left.appendChild(sb);
+    }
+
+    const activeLayout = rec.layout || this.getSettings().layout || 'qwerty';
+    if (
+      rec.track === 'zh-shuangpin' &&
+      (rec.schemeId === 'microsoft' || rec.schemeId === 'sogou') &&
+      activeLayout !== 'qwerty'
+    ) {
+      const warn = document.createElement('span');
+      warn.className = 'tag';
+      warn.textContent = t('deck.non_qwerty_semicolon_warn', {
+        layout: t(`layout.${activeLayout.replace('-', '_')}`),
+      });
+      left.appendChild(warn);
+    }
+
+    if (!rec.cold && this.getSettings().paceOn && rec.pace != null) {
       const paceBadge = document.createElement('span');
       paceBadge.className = 'tag';
       paceBadge.textContent = `${t('metric.pacer')} ${rec.pace} WPM`;
@@ -389,12 +450,16 @@ export class PracticeView {
     const rec = this.engine.record;
     const settings = this.getSettings();
     this.charEls = [];
+    this.rbChars = [];
+    this.rbCharByPos = [];
+    this.isRubySession = false;
     this.lastRenderedPos = 0;
     this.cursorEl = null;
     this.nextWord = null;
     this.words = [];
     this.wordAt = [];
     if (!rec) {
+      this.motion.setRubyMode({ enabled: false });
       canvas.replaceChildren();
       return;
     }
@@ -404,6 +469,82 @@ export class PracticeView {
     const isLetter = rec.mode === 'letter';
     const isBigram = rec.mode === 'bigram';
     const highlightFocus = Boolean(settings.highlightFocus && focusSet.size);
+
+    const isRuby = Boolean(
+      rec.track && rec.track !== 'en' && Array.isArray(rec.units) && rec.units.length > 0 && rec.displayText
+    );
+    this.isRubySession = isRuby;
+    this.motion.setRubyMode({
+      enabled: isRuby,
+      layout: settings.rubyLayout || 'pinyin_top',
+      visibleLines: 3,
+    });
+
+    if (isRuby) {
+      const frag = document.createDocumentFragment();
+      const dispWords = rec.displayText.split(' ');
+      const byWord = new Map();
+      for (const u of rec.units) {
+        if (!byWord.has(u.word)) byWord.set(u.word, []);
+        byWord.get(u.word).push(u);
+      }
+      let cursor = 0;
+      for (let wi = 0; wi < dispWords.length; wi++) {
+        const wStr = dispWords[wi];
+        const hzChars = Array.from(wStr);
+        const wUnits = byWord.get(wi) || [];
+        const wordEl = document.createElement('span');
+        wordEl.className = 'rb-word';
+        const wStart = wUnits.length ? wUnits[0].start : cursor;
+        const wEnd = wUnits.length ? wUnits[wUnits.length - 1].end : cursor;
+        const wordMeta = { el: wordEl, start: wStart, end: wEnd, index: this.words.length };
+        this.words.push(wordMeta);
+
+        for (let ui = 0; ui < wUnits.length; ui++) {
+          const u = wUnits[ui];
+          const rbChar = document.createElement('span');
+          rbChar.className = 'rb-char';
+          const pyEl = document.createElement('span');
+          pyEl.className = 'rb-py';
+          const hzEl = document.createElement('span');
+          hzEl.className = 'rb-hz';
+          hzEl.textContent = hzChars[ui] || u.syllable || '';
+          const rcMeta = { el: rbChar, start: u.start, end: u.end, syllable: u.syllable };
+          this.rbChars.push(rcMeta);
+
+          for (let p = u.start; p < u.end; p++) {
+            const span = document.createElement('span');
+            span.className = 'ch';
+            span.textContent = text[p] || '';
+            if (highlightFocus && rec.parts?.[p] === 't' && (focusSet.has(text[p]) || focusSet.has(u.syllable))) {
+              span.classList.add('focus');
+            }
+            this.charEls[p] = span;
+            this.wordAt[p] = wordMeta;
+            this.rbCharByPos[p] = rcMeta;
+            pyEl.appendChild(span);
+          }
+          rbChar.appendChild(pyEl);
+          rbChar.appendChild(hzEl);
+          wordEl.appendChild(rbChar);
+          cursor = u.end;
+        }
+        frag.appendChild(wordEl);
+        if (wi + 1 < dispWords.length && text[cursor] === ' ') {
+          const sp = document.createElement('span');
+          sp.className = 'ch';
+          sp.textContent = '\u00a0';
+          this.charEls[cursor] = sp;
+          this.wordAt[cursor] = wordMeta;
+          wordEl.appendChild(sp);
+          frag.appendChild(document.createElement('wbr'));
+          cursor++;
+        }
+      }
+      this.motion.mount(frag, this.charEls);
+      this._syncRubyVis(0, [], '');
+      return;
+    }
 
     const focusMask = new Array(text.length).fill(false);
     if (highlightFocus) {
@@ -497,6 +638,9 @@ export class PracticeView {
       next?.classList.add('next-word');
       this.nextWord = next;
     }
+    if (this.isRubySession) {
+      this._syncRubyVis(pos, marks, wrongChar);
+    }
     const pacer = live && settings.paceOn && settings.paceCaret &&
       this.engine.state === 'running' && this.engine.record.pace != null ? this.engine : null;
     this.motion.target(pos, Boolean(wrongChar), pacer, shake);
@@ -561,8 +705,21 @@ export class PracticeView {
       if (key !== 'time') setText(label, t(`metric.${key}`));
     };
     const sec = m.remainingSec ?? 60;
-    show('time', this.engine.record.mode === 'test' ? sec + 's' : null, sec <= 10 ? 'warn' : '');
-    show('wpm', m.wpm.toFixed(0));
+    const rec = this.engine.record;
+    const isZh = Boolean(rec && rec.track && rec.track !== 'en' && Array.isArray(rec.units) && rec.units.length > 0);
+    show('time', rec.mode === 'test' ? sec + 's' : null, sec <= 10 ? 'warn' : '');
+    if (isZh) {
+      let doneUnits = 0;
+      for (const u of rec.units) {
+        if (this.engine.pos >= u.end) doneUnits++;
+        else break;
+      }
+      const cpm = m.elapsedMs > 0 ? doneUnits / (m.elapsedMs / 60000) : 0;
+      show('wpm', cpm.toFixed(0));
+      setText(this.metricSlots.get('wpm').label, t('metric.cpm'));
+    } else {
+      show('wpm', m.wpm.toFixed(0));
+    }
     show('acc', (m.acc * 100).toFixed(1) + '%');
     show('streak', String(m.streak));
     const delta = this.getSettings().paceOn ? m.paceDeltaChars : null;
@@ -646,7 +803,16 @@ export class PracticeView {
       kpis.appendChild(card);
     };
 
-    addKpi(t('metric.wpm'), summary.wpm.toFixed(1));
+    const isZh = Boolean(record.track && record.track !== 'en' && Array.isArray(record.units) && record.units.length > 0);
+    if (isZh) {
+      const hanziCount = record.units.length;
+      const durMin = Math.max(1e-6, (summary.durationMs || 0) / 60000);
+      const cpm = summary.durationMs > 0 ? hanziCount / durMin : 0;
+      const kpc = hanziCount > 0 ? (summary.chars || record.text.length) / hanziCount : 0;
+      addKpi(t('metric.cpm'), cpm.toFixed(1), `${kpc.toFixed(2)} ${t('metric.kpc')}`);
+    } else {
+      addKpi(t('metric.wpm'), summary.wpm.toFixed(1));
+    }
     addKpi(
       t('metric.acc'),
       `${accPct.toFixed(1)}%`,

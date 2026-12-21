@@ -1,10 +1,13 @@
 #pragma once
 
+#include "core/canonical_v3.hpp"
 #include "core/metrics_engine.hpp"
 #include "core/types.hpp"
 
 #include <QDialog>
 #include <QStringList>
+#include <optional>
+#include <string>
 #include <vector>
 
 class QLabel;
@@ -32,9 +35,23 @@ class DetailDialog : public QDialog {
                FocusMap globalFocus,
                QWidget* parent = nullptr);
 
+  struct V3Context {
+    v3::Track track = v3::Track::En;
+    v3::SchemeId scheme = v3::SchemeId::None;
+    QString displayLabel;
+    std::optional<core::FocusCapsuleVM> capsule;
+    std::optional<core::CausalReasonVM> causal;
+    std::vector<std::pair<QString, int>> zhErrorExamples;  // (hanzi/word, count)
+    std::optional<int> shuangpinFadeLevel;                 // 0..3 (L0..L3)
+    QString shuangpinSlotKey;
+  };
+
+  void setV3Context(const V3Context& ctx);
+
  signals:
   void toggleManualFocusRequested(bool isLetter, const QString& key);
   void switchKeyRequested(bool isLetter, const QString& newKey);
+  void resetShuangpinFadeRequested(const QString& slotKey);
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -66,6 +83,7 @@ class DetailDialog : public QDialog {
   core::ImpactModel impact_;
   core::AppSettings settings_;
   FocusMap globalFocus_;
+  std::optional<V3Context> v3Ctx_;
 
   QLabel* titleLabel_ = nullptr;
   QLabel* summaryLabel_ = nullptr;
@@ -73,6 +91,7 @@ class DetailDialog : public QDialog {
   QTimer* evictionTimer_ = nullptr;
   QPushButton* backBtn_ = nullptr;
   QPushButton* focusToggleBtn_ = nullptr;
+  QPushButton* resetFadeBtn_ = nullptr;
   QPushButton* closeBtn_ = nullptr;
   QWidget* nearbyContainer_ = nullptr;
   QHBoxLayout* nearbyLayout_ = nullptr;

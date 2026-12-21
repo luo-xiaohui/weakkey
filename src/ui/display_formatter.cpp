@@ -1,9 +1,11 @@
 #include "ui/display_formatter.hpp"
 
 #include "core/keyboard_layout.hpp"
+#include "core/pinyin_tables.hpp"
 #include "ui/i18n.hpp"
 
 #include <cmath>
+#include <cstdlib>
 
 namespace weakkey::ui::fmt {
 
@@ -15,6 +17,23 @@ QString mode(core::Mode m) {
     case core::Mode::Custom: return T("mode.custom");
   }
   return {};
+}
+
+QString modeForTrack(core::Mode m, v3::Track track) {
+  if (track == v3::Track::En) {
+    return mode(m);
+  }
+  switch (m) {
+    case core::Mode::Letter:
+      return track == v3::Track::ZhShuangpin ? L("Key Slots", "双拼键位") : L("Initials & Finals", "声韵专练");
+    case core::Mode::Bigram:
+      return track == v3::Track::ZhShuangpin ? L("Shuangpin Pairs", "双拼连打") : L("Syllables", "音节连打");
+    case core::Mode::Test:
+      return T("mode.test");
+    case core::Mode::Custom:
+      return T("mode.custom");
+  }
+  return mode(m);
 }
 
 QString finger(core::Finger f) {
@@ -210,8 +229,85 @@ QString visibleChar(char32_t c) {
   return QString::fromStdString(core::utf8FromCodepoint(c));
 }
 
-QString secondsPerThousand(double seconds) {
-  return QStringLiteral("%1 %2").arg(seconds, 0, 'f', 1).arg(T("metric.saved_per_1k"));
+QString secondsPerThousand(double seconds, bool isChineseTrack) {
+  return QStringLiteral("%1 %2")
+      .arg(seconds, 0, 'f', 1)
+      .arg(T(isChineseTrack ? "metric.saved_per_1k_zh" : "metric.saved_per_1k"));
+}
+
+QString capsuleState(const core::FocusCapsuleVM& capsule) {
+  if (capsule.flags.resting) {
+    return L("Resting", "休整中");
+  }
+  switch (capsule.phase) {
+    case core::Phase::Active: return L("Active", "进行中");
+    case core::Phase::PendingVerify: return L("Verifying", "待验证");
+    case core::Phase::Done: return L("Graduated", "毕业");
+    case core::Phase::ReviewDue: return L("Review Due", "待复查");
+    case core::Phase::Relapsed: return L("Relapsed", "复发");
+  }
+  return L("Active", "进行中");
+}
+
+QString v3UnitLabel(const std::string& unitKey) {
+  if (unitKey.rfind("dim:", 0) == 0) {
+    const int idx = std::atoi(unitKey.c_str() + 4);
+    if (idx >= 0 && static_cast<std::size_t>(idx) < v3::kInitialCount) {
+      return QStringLiteral("%1 (%2)")
+          .arg(QString::fromLatin1(v3::kInitials23[static_cast<std::size_t>(idx)].data(),
+                                   static_cast<qsizetype>(v3::kInitials23[static_cast<std::size_t>(idx)].size())),
+               T("zh.diag.initial"));
+    }
+    if (idx == static_cast<int>(v3::kZeroInitialId)) {
+      return T("zh.diag.zero_initial");
+    }
+    const int fIdx = idx - static_cast<int>(v3::kInitialCount) - 1;
+    if (fIdx >= 0 && static_cast<std::size_t>(fIdx) < v3::kFinalCount) {
+      return QStringLiteral("%1 (%2)")
+          .arg(QString::fromLatin1(v3::kFinals34[static_cast<std::size_t>(fIdx)].data(),
+                                   static_cast<qsizetype>(v3::kFinals34[static_cast<std::size_t>(fIdx)].size())),
+               T("zh.diag.final"));
+    }
+  }
+  if (unitKey.rfind("syl:", 0) == 0) {
+    return QString::fromStdString(unitKey.substr(4));
+  }
+  if (unitKey.rfind("final:", 0) == 0) {
+    const std::string rest = unitKey.substr(6);
+    const std::size_t sep = rest.find(':');
+    if (sep != std::string::npos) {
+      return QStringLiteral("%1 · %2")
+          .arg(QString::fromStdString(rest.substr(0, sep)).toUpper(),
+               QString::fromStdString(rest.substr(sep + 1)));
+    }
+    return QString::fromStdString(rest);
+  }
+  if (unitKey.rfind("in_syllable:", 0) == 0) {
+    const std::string pair = unitKey.substr(12);
+    if (pair.size() == 2) {
+      return QStringLiteral("%1→%2").arg(QChar::fromLatin1(pair[0]), QChar::fromLatin1(pair[1]));
+    }
+    return QString::fromStdString(pair);
+  }
+  if (unitKey.rfind("cross_syllable:", 0) == 0) {
+    const std::string pair = unitKey.substr(15);
+    if (pair.size() == 2) {
+      return QStringLiteral("%1 → %2").arg(QChar::fromLatin1(pair[0]), QChar::fromLatin1(pair[1]));
+    }
+    return QString::fromStdString(pair);
+  }
+  return QString::fromStdString(unitKey);
+}
+
+QString phoneticAxis(const std::string& key) {
+  if (key == "flat_retroflex") return L("Flat vs Retroflex (z/c/s ↔ zh/ch/sh)", "平翘舌 (z/c/s ↔ zh/ch/sh)");
+  if (key == "front_back_nasal") return L("Front vs Back Nasal (-n ↔ -ng)", "前后鼻音 (-n ↔ -ng)");
+  if (key == "initial_nl") return L("Initial n ↔ l", "边鼻音 (n ↔ l)");
+  if (key == "initial_fh") return L("Initial f ↔ h", "唇齿舌根 (f ↔ h)");
+  if (key == "yu_v") return L("ü / v mapping", "ü / v 映射");
+  if (key == "cross_scheme") return L("Cross-scheme transfer", "跨双拼方案迁移干扰");
+  if (key == "scheme_variant") return L("Scheme variant slip", "方案变体键位误按");
+  return QString::fromStdString(key);
 }
 
 } // namespace weakkey::ui::fmt

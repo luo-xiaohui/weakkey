@@ -1,9 +1,11 @@
 #pragma once
 
+#include "core/canonical_v3.hpp"
 #include "core/metrics_engine.hpp"
 #include "core/session_generator.hpp"
 #include "core/types.hpp"
 #include "storage/session_repository.hpp"
+#include "ui/dialogs/detail_dialog.hpp"
 
 #include <QMainWindow>
 #include <QPointer>
@@ -27,6 +29,7 @@ class QTimer;
 namespace weakkey::ui {
 
 class DataDialog;
+class DeckPickerPopover;
 class PracticeView;
 class StatsView;
 
@@ -45,6 +48,8 @@ class MainWindow : public QMainWindow {
   void switchToPracticeView();
   bool importBackupFile(const QString& filePath, QString* messageOut = nullptr);
   void openDetailDialogFor(bool isLetter, const QString& key, const QStringList& nearby = {});
+  void openV3DetailDialogFor(const QString& unitKey, const DetailDialog::V3Context& ctx);
+  void openLexiconManager();
 
   // Demo Mode: synthetic history in a throw-away InMemorySessionRepository. Nothing reaches the
   // real repository while it is active; leaving restores the real history and settings.
@@ -75,6 +80,13 @@ class MainWindow : public QMainWindow {
   void fitToolbarControls();
   void resetDisplayButton();
   void openDisplayMenu();
+  void openDeckPicker();
+  void resetDeckButton();
+  void updateDeckCapsuleLabel();
+  void selectTrack(v3::Track track);
+  void selectScheme(v3::SchemeId scheme);
+  void selectDeck(const QString& bankId);
+  void pushWordBanksToViews();
   void openDataDialog();
   void refreshDataDialog();
   void showAboutDialog();
@@ -116,6 +128,7 @@ class MainWindow : public QMainWindow {
   FocusUndo letterUndo_;
   FocusUndo bigramUndo_;
   std::vector<core::SessionRecord> sessions_;
+  std::vector<core::WordBankRecord> wordBanks_;
   std::vector<core::SessionRecord> pendingUnsaved_;
   std::unordered_set<std::string> exportedPendingIds_;
   QPointer<DataDialog> activeDataDialog_;
@@ -132,6 +145,7 @@ class MainWindow : public QMainWindow {
   bool demoKeyboardDim_ = false;
   std::unique_ptr<storage::ISessionRepository> demoRepo_;
   std::vector<core::SessionRecord> realSessions_;
+  std::vector<core::WordBankRecord> realWordBanks_;
   core::AppSettings realSettings_;
   std::vector<core::SessionRecord> realPendingUnsaved_;
   std::unordered_set<std::string> realExportedPendingIds_;
@@ -143,6 +157,8 @@ class MainWindow : public QMainWindow {
   std::function<QString()> noticeText_;
 
   QWidget* practiceToolbarGroup_ = nullptr;
+  QPushButton* deckPickerBtn_ = nullptr;
+  QPointer<DeckPickerPopover> deckPopover_;
   QComboBox* modeCombo_ = nullptr;
   QSpinBox* lenSpin_ = nullptr;
   QComboBox* targetAccCombo_ = nullptr;

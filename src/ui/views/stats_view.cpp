@@ -111,24 +111,23 @@ QIcon makeNavIcon(int tabIndex, const QColor& color) {
       p.drawPolyline(arrow, 3);
       break;
     }
-    case 2: {  // Letters: crisp minimalist "A" glyph
-      const QPointF legs[] = {{3.0, 12.75}, {7.5, 2.25}, {12.0, 12.75}};
-      p.drawPolyline(legs, 3);
-      p.drawLine(QPointF(4.5, 9.25), QPointF(10.5, 9.25));
+    case 2: {  // Weakness: target crosshair / diagnostic pulse
+      p.drawEllipse(QPointF(7.5, 7.5), 5.2, 5.2);
+      p.drawEllipse(QPointF(7.5, 7.5), 2.1, 2.1);
+      p.drawLine(QPointF(7.5, 1.2), QPointF(7.5, 3.6));
+      p.drawLine(QPointF(7.5, 11.4), QPointF(7.5, 13.8));
+      p.drawLine(QPointF(1.2, 7.5), QPointF(3.6, 7.5));
+      p.drawLine(QPointF(11.4, 7.5), QPointF(13.8, 7.5));
       break;
     }
-    case 3:  // Bigrams: two overlapping paired mini keycaps
-      p.drawRoundedRect(QRectF(1.5, 2.0, 7.2, 7.2), 1.8, 1.8);
-      p.drawRoundedRect(QRectF(6.3, 5.8, 7.2, 7.2), 1.8, 1.8);
-      break;
-    case 4:  // Errors: subtle circle alert mark
+    case 3:  // Errors: subtle circle alert mark
       p.drawEllipse(QPointF(7.5, 7.5), 5.75, 5.75);
       p.drawLine(QPointF(7.5, 4.6), QPointF(7.5, 7.9));
       p.setPen(Qt::NoPen);
       p.setBrush(color);
       p.drawEllipse(QPointF(7.5, 10.4), 0.9, 0.9);
       break;
-    case 5:  // Records: 3-line list icon
+    case 4:  // Records: 3-line list icon
       p.drawLine(QPointF(4.75, 3.5), QPointF(13.25, 3.5));
       p.drawLine(QPointF(4.75, 7.5), QPointF(13.25, 7.5));
       p.drawLine(QPointF(4.75, 11.5), QPointF(13.25, 11.5));
@@ -491,10 +490,9 @@ QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal) {
 int tabNameToIndex(const std::string& name) {
   if (name == "overview") return 0;
   if (name == "trend") return 1;
-  if (name == "letters") return 2;
-  if (name == "bigrams") return 3;
-  if (name == "errors") return 4;
-  if (name == "records") return 5;
+  if (name == "weakness" || name == "letters" || name == "bigrams") return 2;
+  if (name == "errors") return 3;
+  if (name == "records") return 4;
   return 0;
 }
 
@@ -502,10 +500,9 @@ std::string tabIndexToName(int idx) {
   switch (idx) {
     case 0: return "overview";
     case 1: return "trend";
-    case 2: return "letters";
-    case 3: return "bigrams";
-    case 4: return "errors";
-    case 5: return "records";
+    case 2: return "weakness";
+    case 3: return "errors";
+    case 4: return "records";
     default: return "overview";
   }
 }
@@ -670,26 +667,30 @@ void StatsView::setDemoMode(bool demo) {
   demoMode_ = demo;
 }
 
+void StatsView::setWordBanks(const std::vector<core::WordBankRecord>& banks) {
+  wordBanks_ = banks;
+  syncScopeCombos();
+}
+
 void StatsView::retranslateUi() {
   const core::StatsRange ranges[] = {core::StatsRange::All, core::StatsRange::Today, core::StatsRange::Last7Days,
                                      core::StatsRange::Last30Days, core::StatsRange::Last10Sessions,
                                      core::StatsRange::Last30Sessions};
   for (int i = 0; i < rangeCombo_->count() && i < 6; ++i) rangeCombo_->setItemText(i, fmt::statsRange(ranges[i]));
-  // First items explain themselves, so the bar needs no "Range / Mode" captions.
   rangeCombo_->setItemText(0, L("All time", "全部时间"));
   rangeCombo_->setToolTip(L("Time range", "时间范围"));
-  modeCombo_->setItemText(0, L("All modes", "全部模式"));
-  modeCombo_->setItemText(1, fmt::mode(core::Mode::Letter));
-  modeCombo_->setItemText(2, fmt::mode(core::Mode::Bigram));
-  modeCombo_->setItemText(3, fmt::mode(core::Mode::Test));
-  modeCombo_->setItemText(4, fmt::mode(core::Mode::Custom));
-  modeCombo_->setToolTip(L("Practice mode", "练习模式"));
+  syncScopeCombos();
+  syncSourceCombos();
+  if (sandboxBadge_) {
+    sandboxBadge_->setText(T("sandbox.view"));
+    sandboxBadge_->setToolTip(L("Viewing an isolated sandbox deck", "当前正在查看沙盒隔离词库的统计"));
+  }
   resetFilterBtn_->setText(L("Reset", "重置"));
-  resetFilterBtn_->setToolTip(L("Back to all time · all modes", "恢复为全部时间 · 全部模式"));
+  resetFilterBtn_->setToolTip(L("Reset all scope filters", "恢复默认统计范围"));
   filterCountLabel_->setToolTip(L("Rounds matching the filters", "符合筛选条件的组数"));
 
-  const char* tabKeys[] = {"stats.tab.overview", "stats.tab.trend", "stats.tab.letters",
-                           "stats.tab.bigrams", "stats.tab.errors", "stats.tab.records"};
+  const char* tabKeys[] = {"stats.tab.overview", "stats.tab.trend", "stats.tab.weakness",
+                           "stats.tab.errors", "stats.tab.records"};
   for (int i = 0; i < statsNav_->count() && i < kTabCount; ++i) {
     if (QListWidgetItem* item = statsNav_->item(i)) {
       item->setText(T(tabKeys[i]));
@@ -698,6 +699,15 @@ void StatsView::retranslateUi() {
   }
   updateNavHint();
   syncNavFonts();
+  updateWeaknessSubTabs();
+  if (weaknessLimitedBadge_) {
+    weaknessLimitedBadge_->setText(T("stats.limited_coverage"));
+    weaknessLimitedBadge_->setToolTip(L("Current deck has limited coverage for some focus units",
+                                        "当前词库样本覆盖受限，部分弱点维度可能缺少例词"));
+  }
+  if (crossTrackTitle_) crossTrackTitle_->setText(L("Cross-track summary", "跨轨道汇总"));
+  if (zhPhoneticTitle_) zhPhoneticTitle_->setText(L("Chinese Phonetic Confusions", "中文音系混淆诊断"));
+  if (spTransferTitle_) spTransferTitle_->setText(L("Shuangpin Cross-Scheme Transfer", "双拼跨方案迁移干扰"));
 
   trendMetricGroup_->button(0)->setText(QStringLiteral("WPM"));
   trendMetricGroup_->button(0)->setToolTip(
@@ -899,6 +909,20 @@ void StatsView::setupUi() {
   auto* filterRow = new QHBoxLayout(filterBar);
   filterRow->setContentsMargins(0, 0, 0, 0);
   filterRow->setSpacing(8);
+  trackCombo_ = new QComboBox(filterBar);
+  trackCombo_->setObjectName(QStringLiteral("statsTrack"));
+  trackCombo_->hide();  // shown only when >= 2 tracks have history
+  filterRow->addWidget(trackCombo_);
+  layoutCombo_ = new QComboBox(filterBar);
+  layoutCombo_->setObjectName(QStringLiteral("statsLayout"));
+  filterRow->addWidget(layoutCombo_);
+  bankCombo_ = new QComboBox(filterBar);
+  bankCombo_->setObjectName(QStringLiteral("statsBank"));
+  filterRow->addWidget(bankCombo_);
+  sandboxBadge_ = new QLabel(filterBar);
+  sandboxBadge_->setObjectName(QStringLiteral("statsSandboxBadge"));
+  sandboxBadge_->hide();
+  filterRow->addWidget(sandboxBadge_);
   rangeCombo_ = new QComboBox(filterBar);
   rangeCombo_->setObjectName(QStringLiteral("statsRange"));
   for (auto r : {core::StatsRange::All, core::StatsRange::Today, core::StatsRange::Last7Days,
@@ -906,11 +930,6 @@ void StatsView::setupUi() {
     rangeCombo_->addItem(QString(), static_cast<int>(r));
   }
   filterRow->addWidget(rangeCombo_);
-  modeCombo_ = new QComboBox(filterBar);
-  for (const char* m : {"all", "letter", "bigram", "test", "custom"}) {
-    modeCombo_->addItem(QString(), QString::fromLatin1(m));
-  }
-  filterRow->addWidget(modeCombo_);
   filterRow->addStretch(1);
   filterCountLabel_ = new QLabel(filterBar);
   filterCountLabel_->setObjectName(QStringLiteral("filterCount"));
@@ -930,37 +949,69 @@ void StatsView::setupUi() {
   right->addWidget(pages_, 1);
   pages_->addWidget(buildOverviewPage());
   pages_->addWidget(buildTrendPage());
-  pages_->addWidget(buildLettersPage());
-  pages_->addWidget(buildBigramsPage());
+  pages_->addWidget(buildWeaknessPage());
   pages_->addWidget(buildErrorsPage());
   pages_->addWidget(buildRecordsPage());
   statsNav_->setCurrentRow(0);
 
   // ---- Signal connections ----
+  connect(trackCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+    if (idx < 0) return;
+    scopeTrack_ = trackCombo_->itemData(idx).toString().toStdString();
+    weaknessSubIdx_ = 0;
+    updateWeaknessSubTabs();
+    resetRecordScroll_ = true;
+    rebuildFilteredViews();
+  });
+  connect(layoutCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+    if (idx < 0) return;
+    scopeLayout_ = layoutCombo_->itemData(idx).toString().toStdString();
+    resetRecordScroll_ = true;
+    rebuildFilteredViews();
+  });
+  connect(bankCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+    if (idx < 0) return;
+    scopeBank_ = bankCombo_->itemData(idx).toString().toStdString();
+    syncScopeCombos();
+    resetRecordScroll_ = true;
+    rebuildFilteredViews();
+  });
   connect(rangeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
     settings_.statsRange = static_cast<core::StatsRange>(rangeCombo_->itemData(idx).toInt());
     resetRecordScroll_ = true;
     emitFilterChanges();
     rebuildFilteredViews();
   });
-  connect(modeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
-    settings_.statsMode = modeCombo_->itemData(idx).toString().toStdString();
+  auto onSourceChanged = [this](const QString& modeData) {
+    settings_.statsMode = modeData.toStdString();
+    syncSourceCombos();
     resetRecordScroll_ = true;
     emitFilterChanges();
     rebuildFilteredViews();
-  });
+  };
+  connect(trendSourceCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
+          [this, onSourceChanged](int idx) {
+            if (idx >= 0) onSourceChanged(trendSourceCombo_->itemData(idx).toString());
+          });
+  connect(recordsSourceCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
+          [this, onSourceChanged](int idx) {
+            if (idx >= 0) onSourceChanged(recordsSourceCombo_->itemData(idx).toString());
+          });
   connect(resetFilterBtn_, &QPushButton::clicked, this, [this]() {
     settings_.statsRange = core::StatsRange::All;
     settings_.statsMode = "all";
+    scopeTrack_ = "all";
+    scopeLayout_ = "all";
+    scopeBank_ = "default";
     resetRecordScroll_ = true;
     {
       const QSignalBlocker b1(rangeCombo_);
       const int rIdx = rangeCombo_->findData(static_cast<int>(core::StatsRange::All));
       if (rIdx >= 0) rangeCombo_->setCurrentIndex(rIdx);
-      const QSignalBlocker b2(modeCombo_);
-      const int mIdx = modeCombo_->findData(QStringLiteral("all"));
-      if (mIdx >= 0) modeCombo_->setCurrentIndex(mIdx);
     }
+    syncScopeCombos();
+    syncSourceCombos();
+    updateWeaknessSubTabs();
     emitFilterChanges();
     rebuildFilteredViews();
   });
@@ -1056,7 +1107,7 @@ void StatsView::setupUi() {
     bigramShowAll_ = false;
     emitFilterChanges();
     populateBigramsTab(cachedAgg_, cachedImp_);
-    tabDirty_[3] = false;
+    tabDirty_[2] = false;
   });
   connect(bigramScatter_, &ScatterPlotWidget::itemToggledFocus, this,
           [this](const QString& key) { emit toggleManualFocusRequested(false, key); });
@@ -1144,6 +1195,15 @@ QWidget* StatsView::buildOverviewPage() {
   makeBnCard(&bnBigramTitle_, &bnBigramBody_, &bnBigramLink_);
   makeBnCard(&errMixTitle_, &errMixBody_, &errMixLink_);
   lay->addLayout(bnRow);
+
+  crossTrackCard_ = makeCard(content, &cl);
+  crossTrackTitle_ = makeCardTitle(crossTrackCard_);
+  crossTrackBody_ = makeRichLabel(crossTrackCard_);
+  cl->addWidget(crossTrackTitle_);
+  cl->addWidget(crossTrackBody_);
+  crossTrackCard_->hide();
+  lay->addWidget(crossTrackCard_);
+
   lay->addStretch(1);
 
   for (QLabel* l : {progressBody_, focusLetterBody_, focusBigramBody_, bnLetterBody_, bnLetterLink_, bnBigramBody_,
@@ -1227,6 +1287,12 @@ QWidget* StatsView::buildTrendPage() {
   trendResetZoomBtn_->setEnabled(false);
   repolishWidget(trendResetZoomBtn_);
   trTop->addWidget(trendResetZoomBtn_);
+  trendSourceCombo_ = new QComboBox(trendTab);
+  trendSourceCombo_->setObjectName(QStringLiteral("trendSourceCombo"));
+  for (const char* m : {"all", "letter", "bigram", "test", "custom"}) {
+    trendSourceCombo_->addItem(QString(), QString::fromLatin1(m));
+  }
+  trTop->addWidget(trendSourceCombo_);
   trLayout->addLayout(trTop);
 
   trendChart_ = new TrendChartWidget(trendTab);
@@ -1235,7 +1301,100 @@ QWidget* StatsView::buildTrendPage() {
   return trendTab;
 }
 
-// Tab 2 · Letters: scatter card (comfortable height) + fully expanded 26-letter table card.
+// Tab 2 · Weakness: unified Letters + Bigrams + Chinese v3 diagnostics with track-aware segmented bar.
+QWidget* StatsView::buildWeaknessPage() {
+  auto* container = new QWidget(pages_);
+  auto* root = new QVBoxLayout(container);
+  root->setContentsMargins(0, 0, 0, 0);
+  root->setSpacing(8);
+
+  auto* subBar = new QHBoxLayout();
+  subBar->setContentsMargins(0, 0, 0, 0);
+  subBar->setSpacing(8);
+
+  auto* segFrame = new QFrame(container);
+  segFrame->setProperty("segmented", true);
+  segFrame->setFixedHeight(kFilterBarH);
+  auto* segLay = new QHBoxLayout(segFrame);
+  segLay->setContentsMargins(0, 0, 0, 0);
+  segLay->setSpacing(0);
+  weaknessSubGroup_ = new QButtonGroup(segFrame);
+  for (int i = 0; i < 3; ++i) {
+    auto* btn = new QPushButton(segFrame);
+    btn->setObjectName(QStringLiteral("weaknessSub%1").arg(i));
+    btn->setCursor(Qt::PointingHandCursor);
+    btn->setCheckable(true);
+    btn->setChecked(i == 0);
+    btn->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    weaknessSubGroup_->addButton(btn, i);
+    segLay->addWidget(btn);
+    weaknessSubBtns_[static_cast<std::size_t>(i)] = btn;
+  }
+  subBar->addWidget(segFrame);
+
+  weaknessLimitedBadge_ = new QLabel(container);
+  weaknessLimitedBadge_->setObjectName(QStringLiteral("weaknessLimitedBadge"));
+  weaknessLimitedBadge_->hide();
+  subBar->addWidget(weaknessLimitedBadge_);
+
+  weaknessCapsulesLabel_ = new QLabel(container);
+  weaknessCapsulesLabel_->setTextFormat(Qt::RichText);
+  weaknessCapsulesLabel_->setWordWrap(false);
+  weaknessCapsulesLabel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+  weaknessCapsulesLabel_->hide();
+  subBar->addWidget(weaknessCapsulesLabel_, 1);
+
+  root->addLayout(subBar);
+
+  weaknessStack_ = new QStackedWidget(container);
+  weaknessStack_->addWidget(buildLettersPage());
+  weaknessStack_->addWidget(buildBigramsPage());
+  weaknessStack_->addWidget(buildV3WeaknessPage());
+  root->addWidget(weaknessStack_, 1);
+
+  connect(weaknessSubGroup_, &QButtonGroup::idClicked, this, [this](int id) {
+    weaknessSubIdx_ = id;
+    populateWeaknessTab(cachedAgg_, cachedImp_, false);
+  });
+
+  return container;
+}
+
+QWidget* StatsView::buildV3WeaknessPage() {
+  QWidget* content = nullptr;
+  QVBoxLayout* lay = nullptr;
+  v3WeaknessScroll_ = makeScrollPage(weaknessStack_, &content, &lay);
+
+  QVBoxLayout* cl = nullptr;
+  auto* card = makeCard(content, &cl);
+  v3WeaknessTitle_ = makeCardTitle(card);
+  cl->addWidget(v3WeaknessTitle_);
+
+  v3WeaknessTable_ = new QTableWidget(card);
+  configureDataTable(v3WeaknessTable_);
+  configureExpandedTable(v3WeaknessTable_);
+  v3WeaknessTable_->verticalHeader()->setDefaultSectionSize(tokens::kRecordRowHeight);
+  v3WeaknessTable_->setProperty("clickableRows", true);
+  repolishWidget(v3WeaknessTable_);
+  v3WeaknessTable_->viewport()->setCursor(Qt::PointingHandCursor);
+  connect(v3WeaknessTable_, &QTableWidget::cellClicked, this, [this](int row, int) {
+    if (auto* item = v3WeaknessTable_->item(row, 0)) {
+      const QString key = item->data(kKeyIdRole).toString();
+      if (!key.isEmpty()) {
+        if (auto it = cachedV3Details_.find(key.toStdString()); it != cachedV3Details_.end()) {
+          emit openV3DetailRequested(key, it->second);
+        }
+      }
+    }
+  });
+  forwardWheelToOuterScroll(v3WeaknessTable_, v3WeaknessScroll_);
+  cl->addWidget(v3WeaknessTable_);
+  lay->addWidget(card);
+  lay->addStretch(1);
+  return v3WeaknessScroll_;
+}
+
+// Sub-page 0 · Letters: scatter card (comfortable height) + fully expanded 26-letter table card.
 QWidget* StatsView::buildLettersPage() {
   QWidget* content = nullptr;
   QVBoxLayout* lay = nullptr;
@@ -1363,6 +1522,30 @@ QWidget* StatsView::buildErrorsPage() {
   errorsScroll_->viewport()->installEventFilter(this);
 
   QVBoxLayout* cl = nullptr;
+
+  // Chinese Phonetic Confusion Card (4 fixed symmetric axes, shown on Chinese tracks)
+  zhPhoneticCard_ = makeCard(content, &cl);
+  zhPhoneticCard_->setObjectName(QStringLiteral("zhPhoneticCard"));
+  zhPhoneticTitle_ = makeCardTitle(zhPhoneticCard_);
+  cl->addWidget(zhPhoneticTitle_);
+  auto* phHost = new QWidget(zhPhoneticCard_);
+  zhPhoneticGrid_ = new QGridLayout(phHost);
+  zhPhoneticGrid_->setContentsMargins(0, 0, 0, 0);
+  zhPhoneticGrid_->setHorizontalSpacing(12);
+  zhPhoneticGrid_->setVerticalSpacing(6);
+  cl->addWidget(phHost);
+  zhPhoneticCard_->hide();
+  lay->addWidget(zhPhoneticCard_);
+
+  // Shuangpin Cross-Scheme Transfer Card (shown only when data > 0 on Shuangpin)
+  spTransferCard_ = makeCard(content, &cl);
+  spTransferTitle_ = makeCardTitle(spTransferCard_);
+  spTransferBody_ = makeRichLabel(spTransferCard_);
+  cl->addWidget(spTransferTitle_);
+  cl->addWidget(spTransferBody_);
+  spTransferCard_->hide();
+  lay->addWidget(spTransferCard_);
+
   auto* kindsCard = makeCard(content, &cl);
   auto* head = new QHBoxLayout();
   head->setSpacing(10);
@@ -1459,6 +1642,18 @@ QWidget* StatsView::buildErrorsPage() {
 QWidget* StatsView::buildRecordsPage() {
   QVBoxLayout* recLayout = nullptr;
   auto* recordsTab = makeCard(pages_, &recLayout);
+  auto* recTop = new QHBoxLayout();
+  recTop->setContentsMargins(0, 0, 0, 0);
+  recTop->setSpacing(8);
+  recTop->addStretch(1);
+  recordsSourceCombo_ = new QComboBox(recordsTab);
+  recordsSourceCombo_->setObjectName(QStringLiteral("recordsSourceCombo"));
+  for (const char* m : {"all", "letter", "bigram", "test", "custom"}) {
+    recordsSourceCombo_->addItem(QString(), QString::fromLatin1(m));
+  }
+  recTop->addWidget(recordsSourceCombo_);
+  recLayout->addLayout(recTop);
+
   recordsTable_ = new QTableView(recordsTab);
   recordsModel_ = new RecordsTableModel(recordsTable_);
   recordsTable_->setModel(recordsModel_);
@@ -1528,10 +1723,6 @@ void StatsView::refreshData(
     const int rIdx = rangeCombo_->findData(static_cast<int>(settings_.statsRange));
     if (rIdx >= 0) rangeCombo_->setCurrentIndex(rIdx);
 
-    const QSignalBlocker b2(modeCombo_);
-    const int mIdx = modeCombo_->findData(QString::fromStdString(settings_.statsMode));
-    if (mIdx >= 0) modeCombo_->setCurrentIndex(mIdx);
-
     const QSignalBlocker b3(minBigramNSpin_);
     minBigramNSpin_->setValue(std::clamp(settings_.minBigramN, 1, 200));
 
@@ -1540,22 +1731,179 @@ void StatsView::refreshData(
     trendBasisGroup_->button(settings_.basis == "probe" ? 1 : 0)->setChecked(true);
     trendChart_->setProbeBasis(settings_.basis == "probe");
   }
+  syncScopeCombos();
+  syncSourceCombos();
+  updateWeaknessSubTabs();
 
   rebuildFilteredViews();
+}
+
+void StatsView::syncScopeCombos() {
+  if (!trackCombo_ || !layoutCombo_ || !bankCombo_) return;
+  std::set<std::string> tracks;
+  std::set<core::KeyboardLayoutId> layouts;
+  std::map<std::string, std::pair<QString, bool>> banks;  // bankId -> (name, isSandbox)
+  for (const auto& b : wordBanks_) {
+    banks[b.id] = {QString::fromStdString(b.name.empty() ? b.id : b.name), b.sandbox};
+  }
+  for (const auto& s : allSessions_) {
+    tracks.insert(s.track.empty() ? "en" : s.track);
+    layouts.insert(s.layout);
+    if (s.bankId && !s.bankId->empty()) {
+      const bool isSb = (s.source == "sandbox");
+      if (banks.find(*s.bankId) == banks.end()) {
+        banks[*s.bankId] = {QString::fromStdString(*s.bankId), isSb};
+      } else if (isSb) {
+        banks[*s.bankId].second = true;
+      }
+    }
+  }
+
+  // Track combo: shown ONLY when >= 2 tracks have history.
+  {
+    const QSignalBlocker blk(trackCombo_);
+    trackCombo_->clear();
+    trackCombo_->addItem(L("All tracks", "全部轨道"), QStringLiteral("all"));
+    for (const auto& tr : tracks) {
+      trackCombo_->addItem(trackLabel(v3::parseTrack(tr).value_or(v3::Track::En)), QString::fromStdString(tr));
+    }
+    int idx = trackCombo_->findData(QString::fromStdString(scopeTrack_));
+    if (idx < 0) {
+      scopeTrack_ = "all";
+      idx = 0;
+    }
+    trackCombo_->setCurrentIndex(idx);
+    trackCombo_->setVisible(tracks.size() >= 2);
+  }
+
+  // Layout combo
+  {
+    const QSignalBlocker blk(layoutCombo_);
+    layoutCombo_->clear();
+    layoutCombo_->addItem(L("All layouts", "全部布局"), QStringLiteral("all"));
+    for (auto lid : layouts) {
+      layoutCombo_->addItem(fmt::layout(lid), QString::fromStdString(core::layoutToString(lid)));
+    }
+    int idx = layoutCombo_->findData(QString::fromStdString(scopeLayout_));
+    if (idx < 0) {
+      scopeLayout_ = "all";
+      idx = 0;
+    }
+    layoutCombo_->setCurrentIndex(idx);
+    layoutCombo_->setVisible(layouts.size() >= 2);
+  }
+
+  // Bank combo: excludes sandbox by default; selecting a sandbox deck lights up sandboxBadge_.
+  bool viewingSandbox = false;
+  {
+    const QSignalBlocker blk(bankCombo_);
+    bankCombo_->clear();
+    bankCombo_->addItem(L("Standard decks", "常规词库"), QStringLiteral("default"));
+    for (const auto& [bid, info] : banks) {
+      const QString label = info.second ? QStringLiteral("%1 (%2)").arg(info.first, T("sandbox.badge")) : info.first;
+      bankCombo_->addItem(label, QString::fromStdString(bid));
+    }
+    int idx = bankCombo_->findData(QString::fromStdString(scopeBank_));
+    if (idx < 0) {
+      scopeBank_ = "default";
+      idx = 0;
+    }
+    bankCombo_->setCurrentIndex(idx);
+    bankCombo_->setVisible(!banks.empty());
+    if (scopeBank_ != "default") {
+      if (auto it = banks.find(scopeBank_); it != banks.end() && it->second.second) {
+        viewingSandbox = true;
+      }
+    }
+  }
+  if (sandboxBadge_) {
+    sandboxBadge_->setVisible(viewingSandbox);
+  }
+  refitFilterControls();
+}
+
+void StatsView::syncSourceCombos() {
+  const v3::Track tr = effectiveStatsTrack();
+  auto fill = [this, tr](QComboBox* combo) {
+    if (!combo) return;
+    const QSignalBlocker blk(combo);
+    if (combo->count() >= 5) {
+      combo->setItemText(0, L("All sources", "全部来源"));
+      combo->setItemText(1, fmt::modeForTrack(core::Mode::Letter, tr));
+      combo->setItemText(2, fmt::modeForTrack(core::Mode::Bigram, tr));
+      combo->setItemText(3, fmt::modeForTrack(core::Mode::Test, tr));
+      combo->setItemText(4, fmt::modeForTrack(core::Mode::Custom, tr));
+    }
+    combo->setToolTip(L("Training source", "训练来源"));
+    const int idx = combo->findData(QString::fromStdString(settings_.statsMode));
+    if (idx >= 0) combo->setCurrentIndex(idx);
+  };
+  fill(trendSourceCombo_);
+  fill(recordsSourceCombo_);
+}
+
+v3::Track StatsView::effectiveStatsTrack() const {
+  if (scopeTrack_ != "all") {
+    return v3::parseTrack(scopeTrack_).value_or(v3::Track::En);
+  }
+  // If only one track exists in history, use it; otherwise fall back to active settings track.
+  std::set<std::string> tracks;
+  for (const auto& s : allSessions_) tracks.insert(s.track.empty() ? "en" : s.track);
+  if (tracks.size() == 1) {
+    return v3::parseTrack(*tracks.begin()).value_or(v3::Track::En);
+  }
+  return v3::parseTrack(settings_.track).value_or(v3::Track::En);
+}
+
+v3::SchemeId StatsView::effectiveStatsScheme() const {
+  const v3::Track tr = effectiveStatsTrack();
+  if (tr == v3::Track::En) return v3::SchemeId::None;
+  if (tr == v3::Track::ZhQuanpin) return v3::SchemeId::Quanpin;
+  for (auto it = cachedFiltered_.rbegin(); it != cachedFiltered_.rend(); ++it) {
+    const v3::SchemeId sc = v3::parseSchemeId(it->schemeId).value_or(v3::SchemeId::None);
+    if (v3::isShuangpinScheme(sc)) return sc;
+  }
+  const v3::SchemeId cfg = v3::parseSchemeId(settings_.schemeId).value_or(v3::SchemeId::None);
+  return v3::isShuangpinScheme(cfg) ? cfg : v3::SchemeId::Xiaohe;
+}
+
+void StatsView::updateWeaknessSubTabs() {
+  if (!weaknessSubGroup_) return;
+  const v3::Track tr = effectiveStatsTrack();
+  if (tr == v3::Track::En) {
+    weaknessSubBtns_[0]->setText(T("stats.subtab.letters"));
+    weaknessSubBtns_[1]->setText(T("stats.subtab.bigrams"));
+    weaknessSubBtns_[2]->hide();
+    if (weaknessSubIdx_ > 1) weaknessSubIdx_ = 0;
+  } else if (tr == v3::Track::ZhQuanpin) {
+    weaknessSubBtns_[0]->setText(T("stats.subtab.keys"));
+    weaknessSubBtns_[1]->setText(T("stats.subtab.initials_finals"));
+    weaknessSubBtns_[2]->setText(T("stats.subtab.syllables"));
+    weaknessSubBtns_[2]->show();
+  } else {
+    weaknessSubBtns_[0]->setText(T("stats.subtab.key_slots"));
+    weaknessSubBtns_[1]->setText(T("stats.subtab.sp_pairs"));
+    weaknessSubBtns_[2]->setText(T("stats.subtab.cross_char"));
+    weaknessSubBtns_[2]->show();
+  }
+  if (auto* btn = weaknessSubGroup_->button(weaknessSubIdx_)) {
+    const QSignalBlocker blk(weaknessSubGroup_);
+    btn->setChecked(true);
+  }
 }
 
 void StatsView::refreshManualFocus(const core::AppSettings& settings) {
   settings_.manualLetter = settings.manualLetter;
   settings_.manualBigram = settings.manualBigram;
-  tabDirty_[2] = tabDirty_[3] = true;
-  const int tab = currentTab();
-  if (tab == 2) populateLettersTab(cachedAgg_, cachedImp_, true);
-  if (tab == 3) populateBigramsTab(cachedAgg_, cachedImp_, true);
-  if (tab == 2 || tab == 3) tabDirty_[static_cast<size_t>(tab)] = false;
+  tabDirty_[2] = true;
+  if (currentTab() == 2) {
+    populateWeaknessTab(cachedAgg_, cachedImp_, true);
+    tabDirty_[2] = false;
+  }
 }
 
 void StatsView::jumpToRecord(const QString& sessionId) {
-  selectTab(5, /*silent=*/false);
+  selectTab(4, /*silent=*/false);
   const int row = recordsModel_->rowForId(sessionId);
   if (row < 0) return;
   recordsTable_->selectRow(row);
@@ -1567,34 +1915,41 @@ std::vector<core::SessionRecord> StatsView::activeFilteredSessions() const {
 }
 
 std::vector<core::SessionRecord> StatsView::filterSessions() const {
-  std::vector<core::SessionRecord> modeMatched;
-  modeMatched.reserve(allSessions_.size());
+  std::vector<core::SessionRecord> scoped;
+  scoped.reserve(allSessions_.size());
   for (const auto& s : allSessions_) {
-    if (settings_.statsMode == "all" || core::modeToString(s.mode) == settings_.statsMode) {
-      modeMatched.push_back(s);
+    const std::string sTrack = s.track.empty() ? "en" : s.track;
+    if (scopeTrack_ != "all" && sTrack != scopeTrack_) continue;
+    if (scopeLayout_ != "all" && core::layoutToString(s.layout) != scopeLayout_) continue;
+    if (scopeBank_ == "default") {
+      if (s.source == "sandbox") continue;
+    } else {
+      if (!s.bankId || *s.bankId != scopeBank_) continue;
     }
+    if (settings_.statsMode != "all" && core::modeToString(s.mode) != settings_.statsMode) continue;
+    scoped.push_back(s);
   }
-  const auto lastN = [&modeMatched](std::size_t n) -> std::vector<core::SessionRecord> {
-    if (modeMatched.size() <= n) return modeMatched;
-    return {modeMatched.end() - static_cast<std::ptrdiff_t>(n), modeMatched.end()};
+  const auto lastN = [&scoped](std::size_t n) -> std::vector<core::SessionRecord> {
+    if (scoped.size() <= n) return scoped;
+    return {scoped.end() - static_cast<std::ptrdiff_t>(n), scoped.end()};
   };
-  const auto since = [&modeMatched](int64_t cutoff) {
+  const auto since = [&scoped](int64_t cutoff) {
     std::vector<core::SessionRecord> out;
-    for (const auto& s : modeMatched) {
+    for (const auto& s : scoped) {
       if (s.startedAtMs >= cutoff) out.push_back(s);
     }
     return out;
   };
   const QDateTime now = QDateTime::currentDateTime();
   switch (settings_.statsRange) {
-    case core::StatsRange::All: return modeMatched;
+    case core::StatsRange::All: return scoped;
     case core::StatsRange::Today: return since(QDateTime(now.date(), QTime(0, 0)).toMSecsSinceEpoch());
     case core::StatsRange::Last7Days: return since(now.toMSecsSinceEpoch() - 7LL * 86400000LL);
     case core::StatsRange::Last30Days: return since(now.toMSecsSinceEpoch() - 30LL * 86400000LL);
     case core::StatsRange::Last10Sessions: return lastN(10);
     case core::StatsRange::Last30Sessions: return lastN(30);
   }
-  return modeMatched;
+  return scoped;
 }
 
 void StatsView::rebuildFilteredViews() {
@@ -1640,7 +1995,11 @@ void StatsView::repopulateViews() {
         : sessionsText(count));
   }
   if (resetFilterBtn_) {
-    resetFilterBtn_->setVisible(settings_.statsRange != core::StatsRange::All || settings_.statsMode != "all");
+    resetFilterBtn_->setVisible(settings_.statsRange != core::StatsRange::All ||
+                                settings_.statsMode != "all" ||
+                                scopeTrack_ != "all" ||
+                                scopeLayout_ != "all" ||
+                                scopeBank_ != "default");
   }
   // Only the visible page is rebuilt now; the others refresh when they are first shown.
   markAllTabsDirty();
@@ -1666,10 +2025,9 @@ void StatsView::populateTab(int index) {
   switch (index) {
     case 0: populateOverviewTab(cachedFiltered_, cachedAgg_, cachedImp_); break;
     case 1: populateTrendTab(cachedFiltered_); break;
-    case 2: populateLettersTab(cachedAgg_, cachedImp_); break;
-    case 3: populateBigramsTab(cachedAgg_, cachedImp_); break;
-    case 4: populateErrorsTab(cachedAgg_); break;
-    case 5: populateRecordsTab(cachedFiltered_); break;
+    case 2: populateWeaknessTab(cachedAgg_, cachedImp_); break;
+    case 3: populateErrorsTab(cachedAgg_); break;
+    case 4: populateRecordsTab(cachedFiltered_); break;
     default: break;
   }
 }
@@ -1699,7 +2057,17 @@ void StatsView::restyleForTheme() {
   // Only views that bake palette colours into rich text / item brushes need a re-render; they are
   // rebuilt from the cached filtered snapshot (no aggregation or impact recomputation), the
   // visible one now and the others on first show.
-  for (int idx : {0, 2, 3, 4, 5}) tabDirty_[static_cast<size_t>(idx)] = true;
+  if (sandboxBadge_) {
+    sandboxBadge_->setStyleSheet(
+        QStringLiteral("background:%1; color:%2; padding:2px 8px; border-radius:9px; font-size:11px; font-weight:600;")
+            .arg(ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.focus.name()));
+  }
+  if (weaknessLimitedBadge_) {
+    weaknessLimitedBadge_->setStyleSheet(
+        QStringLiteral("background:%1; color:%2; padding:2px 8px; border-radius:9px; font-size:11px; font-weight:600;")
+            .arg(ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.focus.name()));
+  }
+  for (int idx : {0, 2, 3, 4}) tabDirty_[static_cast<size_t>(idx)] = true;
   refreshTabIfDirty(currentTab());
   positionMatrixCorner();
 }
@@ -1944,6 +2312,81 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
                                   ? QStringLiteral("+%1 ms").arg(std::round(agg.startLat - agg.meanLat), 0, 'f', 0)
                                   : QStringLiteral("—");
 
+  // Single-track speed isolation (EN WPM vs ZH CPM) + multi-track cross-track summary.
+  struct TrackAgg {
+    int rounds = 0;
+    int64_t durMs = 0;
+    double sumSpeed = 0.0;
+    double bestSpeed = 0.0;
+    bool isZh = false;
+  };
+  std::map<std::string, TrackAgg> byTrack;
+  for (const auto& s : filtered) {
+    auto it = summaries_.find(s.id);
+    if (it == summaries_.end()) continue;
+    const std::string tr = s.track.empty() ? "en" : s.track;
+    auto& ta = byTrack[tr];
+    ta.isZh = (tr != "en");
+    ta.rounds += 1;
+    ta.durMs += it->second.durationMs;
+    double sp = it->second.wpm;
+    if (ta.isZh) {
+      const int hanzi = !s.units.empty() ? static_cast<int>(s.units.size()) : std::max(1, it->second.keys / 2);
+      sp = it->second.durationMs > 0 ? static_cast<double>(hanzi) / (static_cast<double>(it->second.durationMs) / 60000.0) : 0.0;
+    }
+    ta.sumSpeed += sp;
+    ta.bestSpeed = std::max(ta.bestSpeed, sp);
+  }
+  const bool hasEn = byTrack.count("en") > 0;
+  const bool hasZh = byTrack.count("zh-quanpin") > 0 || byTrack.count("zh-shuangpin") > 0;
+  const bool mixedUnits = hasEn && hasZh;
+
+  // Cross-track summary card (shown whenever >= 2 tracks exist in allSessions_).
+  if (crossTrackCard_ && crossTrackBody_) {
+    std::map<std::string, TrackAgg> allByTrack;
+    int64_t allDurMs = 0;
+    for (const auto& s : allSessions_) {
+      auto it = summaries_.find(s.id);
+      if (it == summaries_.end()) continue;
+      const std::string tr = s.track.empty() ? "en" : s.track;
+      auto& ta = allByTrack[tr];
+      ta.isZh = (tr != "en");
+      ta.rounds += 1;
+      ta.durMs += it->second.durationMs;
+      allDurMs += it->second.durationMs;
+      double sp = it->second.wpm;
+      if (ta.isZh) {
+        const int hanzi = !s.units.empty() ? static_cast<int>(s.units.size()) : std::max(1, it->second.keys / 2);
+        sp = it->second.durationMs > 0 ? static_cast<double>(hanzi) / (static_cast<double>(it->second.durationMs) / 60000.0) : 0.0;
+      }
+      ta.sumSpeed += sp;
+      ta.bestSpeed = std::max(ta.bestSpeed, sp);
+    }
+    if (allByTrack.size() >= 2) {
+      QString rows = QStringLiteral("<table class='mini'>");
+      for (const auto& [tr, ta] : allByTrack) {
+        const double avgSp = ta.rounds > 0 ? ta.sumSpeed / ta.rounds : 0.0;
+        const QString unit = ta.isZh ? L("CPM", "字/分") : QStringLiteral("WPM");
+        rows += QStringLiteral("<tr><td><b>%1</b></td><td>%2</td><td>%3</td><td align='right'>%4 %5</td></tr>")
+                    .arg(htmlEsc(trackLabel(v3::parseTrack(tr).value_or(v3::Track::En))),
+                         sessionsText(ta.rounds),
+                         fmtDuration(ta.durMs),
+                         QString::number(avgSp, 'f', 1),
+                         unit);
+      }
+      rows += QStringLiteral("</table><div class='muted' style='margin-top:6px;'>%1 · %2</div>")
+                  .arg(L("Total %1", "跨轨道总计 %1").arg(sessionsText(static_cast<long long>(allSessions_.size()))),
+                       fmtDuration(allDurMs));
+      crossTrackBody_->setText(
+          QStringLiteral("<style>.muted{color:%1;font-size:12px;}table.mini{width:100%;border-collapse:collapse;}"
+                         "table.mini td{padding:4px 2px;border-top:1px solid %2;font-size:12px;}</style>")
+              .arg(pal.textMuted.name(), pal.hair.name()) + rows);
+      crossTrackCard_->show();
+    } else {
+      crossTrackCard_->hide();
+    }
+  }
+
   // Focus status across all history
   const auto fsl = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, allSessions_, globalImpact_, historyCache_);
   const auto fsb = core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, allSessions_, globalImpact_, historyCache_);
@@ -2068,8 +2511,28 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     progressCard_->hide();
   }
 
-  overviewTiles_[0]->setValue(QString::number(avgWpm, 'f', 1));
-  overviewTiles_[0]->setSubtitle(L("best %1", "最好一组 %1").arg(std::round(bestWpm), 0, 'f', 0));
+  if (mixedUnits) {
+    overviewTiles_[0]->setTitle(L("Speed (by track)", "均速（分轨道）"));
+    overviewTiles_[0]->setValue(QStringLiteral("—"));
+    overviewTiles_[0]->setSubtitle(L("See cross-track rows below", "不混算 WPM/CPM，见下方汇总"));
+  } else if (hasZh && !hasEn) {
+    double sumCpm = 0.0;
+    double bestCpm = 0.0;
+    int zhRounds = 0;
+    for (const auto& [_, ta] : byTrack) {
+      sumCpm += ta.sumSpeed;
+      bestCpm = std::max(bestCpm, ta.bestSpeed);
+      zhRounds += ta.rounds;
+    }
+    const double avgCpm = zhRounds > 0 ? sumCpm / zhRounds : 0.0;
+    overviewTiles_[0]->setTitle(L("Avg CPM", "平均净字/分"));
+    overviewTiles_[0]->setValue(QString::number(avgCpm, 'f', 1));
+    overviewTiles_[0]->setSubtitle(L("best %1", "最好一组 %1").arg(std::round(bestCpm), 0, 'f', 0));
+  } else {
+    overviewTiles_[0]->setTitle(L("Avg WPM", "平均 WPM"));
+    overviewTiles_[0]->setValue(QString::number(avgWpm, 'f', 1));
+    overviewTiles_[0]->setSubtitle(L("best %1", "最好一组 %1").arg(std::round(bestWpm), 0, 'f', 0));
+  }
   overviewTiles_[1]->setValue(fmtPct(avgAcc),
                               core::isAccOk(avgAcc, settings_.targetAcc) ? MetricTile::Tone::Ok : MetricTile::Tone::Normal);
   overviewTiles_[1]->setSubtitle(L("target %1%", "目标 %1%").arg(settings_.targetAcc));
@@ -2163,6 +2626,170 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
     trendChart_->setTargetLine(std::nullopt);
   }
   trendChart_->setPoints(pts);
+}
+
+void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly) {
+  updateWeaknessSubTabs();
+  const v3::Track tr = effectiveStatsTrack();
+  const v3::SchemeId sc = effectiveStatsScheme();
+
+  // Compute v3 TrainingEngineV3 capsules & scope health for current scope.
+  core::ScopeKey scope{settings_.layout, std::string(v3::toString(tr)), std::string(v3::toString(sc)), ""};
+  core::TrainingEngineV3 eng(scope);
+  for (const auto& s : cachedFiltered_) eng.append(s);
+  const auto& capsules = eng.capsules();
+
+  bool anyLimited = false;
+  QStringList capChips;
+  const auto& pal = ThemeManager::instance().palette();
+  for (const auto& [unitKey, cap] : capsules) {
+    if (cap.flags.limitedCoverage) anyLimited = true;
+    if (capChips.size() < 6) {
+      capChips << QStringLiteral("<span style='background:%1;color:%2;padding:1px 6px;border-radius:8px;font-size:11px;'>%3 · %4</span>")
+                      .arg(ThemeManager::blendOver(pal.accentSoft, pal.surface).name(),
+                           pal.accentText.name(),
+                           htmlEsc(fmt::v3UnitLabel(unitKey)),
+                           htmlEsc(fmt::capsuleState(cap)));
+    }
+  }
+  if (weaknessLimitedBadge_) {
+    weaknessLimitedBadge_->setVisible(anyLimited);
+  }
+  if (weaknessCapsulesLabel_) {
+    weaknessCapsulesLabel_->setVisible(!capChips.isEmpty());
+    weaknessCapsulesLabel_->setText(capChips.join(QStringLiteral(" ")));
+  }
+
+  if (tr == v3::Track::En) {
+    if (weaknessSubIdx_ == 0) {
+      weaknessStack_->setCurrentIndex(0);
+      populateLettersTab(agg, imp, focusOnly);
+    } else {
+      weaknessStack_->setCurrentIndex(1);
+      populateBigramsTab(agg, imp, focusOnly);
+    }
+    return;
+  }
+  if (tr == v3::Track::ZhQuanpin && weaknessSubIdx_ == 0) {
+    weaknessStack_->setCurrentIndex(0);
+    populateLettersTab(agg, imp, focusOnly);
+    return;
+  }
+  weaknessStack_->setCurrentIndex(2);
+  populateV3WeaknessTab(tr, weaknessSubIdx_);
+}
+
+void StatsView::populateV3WeaknessTab(v3::Track track, int subTab) {
+  if (!v3WeaknessTable_) return;
+  const v3::SchemeId sc = effectiveStatsScheme();
+  core::ScopeKey scope{settings_.layout, std::string(v3::toString(track)), std::string(v3::toString(sc)), ""};
+  core::TrainingEngineV3 eng(scope);
+  for (const auto& s : cachedFiltered_) eng.append(s);
+  const auto impactV3 = eng.metrics.impact();
+  const auto& capsules = eng.capsules();
+  const bool isZh = track != v3::Track::En;
+
+  auto matchesSubTab = [track, subTab](const std::string& k) -> bool {
+    if (track == v3::Track::ZhQuanpin) {
+      if (subTab == 1) return k.rfind("dim:", 0) == 0;
+      if (subTab == 2) return k.rfind("syl:", 0) == 0;
+    } else if (track == v3::Track::ZhShuangpin) {
+      if (subTab == 0) return k.rfind("final:", 0) == 0;
+      if (subTab == 1) return k.rfind("in_syllable:", 0) == 0;
+      if (subTab == 2) return k.rfind("cross_syllable:", 0) == 0;
+    }
+    return false;
+  };
+
+  if (v3WeaknessTitle_) {
+    const QString subName = (subTab >= 0 && subTab < 3 && weaknessSubBtns_[static_cast<std::size_t>(subTab)])
+                                ? weaknessSubBtns_[static_cast<std::size_t>(subTab)]->text()
+                                : T("stats.tab.weakness");
+    v3WeaknessTitle_->setText(subName);
+  }
+
+  struct V3Row {
+    std::string key;
+    QString label;
+    core::CausalReasonVM causal;
+    std::optional<core::FocusCapsuleVM> capsule;
+    std::optional<int> fadeLevel;
+  };
+  std::vector<V3Row> rows;
+  cachedV3Details_.clear();
+
+  for (const auto& [k, causal] : impactV3.units) {
+    if (!matchesSubTab(k)) continue;
+    V3Row r;
+    r.key = k;
+    r.label = fmt::v3UnitLabel(k);
+    r.causal = causal;
+    if (auto cit = capsules.find(k); cit != capsules.end()) r.capsule = cit->second;
+    if (track == v3::Track::ZhShuangpin && k.rfind("final:", 0) == 0) {
+      if (auto mit = impactV3.mastery.levels.find(k); mit != impactV3.mastery.levels.end()) {
+        r.fadeLevel = mit->second;
+      } else {
+        r.fadeLevel = 0;
+      }
+    }
+
+    DetailDialog::V3Context ctx;
+    ctx.track = track;
+    ctx.scheme = sc;
+    ctx.displayLabel = r.label;
+    ctx.capsule = r.capsule;
+    ctx.causal = r.causal;
+    if (r.capsule) {
+      for (const auto& [w, cnt] : r.capsule->words) {
+        ctx.zhErrorExamples.push_back({QString::fromStdString(w), cnt});
+      }
+      std::sort(ctx.zhErrorExamples.begin(), ctx.zhErrorExamples.end(),
+                [](const auto& a, const auto& b) { return a.second > b.second; });
+    }
+    ctx.shuangpinFadeLevel = r.fadeLevel;
+    if (r.fadeLevel) ctx.shuangpinSlotKey = QString::fromStdString(k);
+    cachedV3Details_[k] = std::move(ctx);
+    rows.push_back(std::move(r));
+  }
+
+  std::sort(rows.begin(), rows.end(), [](const V3Row& a, const V3Row& b) {
+    return a.causal.excessLowMs > b.causal.excessLowMs;
+  });
+
+  v3WeaknessTable_->setSortingEnabled(false);
+  v3WeaknessTable_->clear();
+  v3WeaknessTable_->setColumnCount(6);
+  v3WeaknessTable_->setHorizontalHeaderLabels({
+      L("Unit", "诊断维度"),
+      L("Samples", "样本"),
+      L("vs Baseline", "比基线耗时"),
+      L("Errors", "出错率"),
+      isZh ? T("metric.saved_per_1k_zh") : T("metric.saved_per_1k"),
+      L("Status", "状态"),
+  });
+  v3WeaknessTable_->setRowCount(static_cast<int>(rows.size()));
+
+  for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+    const auto& r = rows[static_cast<std::size_t>(i)];
+    auto* kItem = NumericTableItem::makeText(r.label, r.label);
+    kItem->setData(kKeyIdRole, QString::fromStdString(r.key));
+    kItem->setFont(ThemeManager::monoFont(12, QFont::Bold));
+    v3WeaknessTable_->setItem(i, 0, kItem);
+    v3WeaknessTable_->setItem(i, 1, new NumericTableItem(QString::number(std::lround(r.causal.attempts)), r.causal.attempts));
+    v3WeaknessTable_->setItem(i, 2, new NumericTableItem(fmtSignedMs(r.causal.latencyDeltaMs), r.causal.latencyDeltaMs));
+    const double errRate = r.causal.attempts > 0.0 ? (r.causal.errors / r.causal.attempts) : 0.0;
+    v3WeaknessTable_->setItem(i, 3, new NumericTableItem(fmtPct(errRate), errRate));
+    const double impSec = std::max(0.0, r.causal.excessLowMs) / 1000.0;
+    v3WeaknessTable_->setItem(i, 4, new NumericTableItem(QStringLiteral("%1 s").arg(impSec, 0, 'f', 1), impSec));
+    QString stStr = r.capsule ? fmt::capsuleState(*r.capsule) : QStringLiteral("—");
+    if (r.fadeLevel) {
+      stStr += QStringLiteral(" · L%1").arg(std::clamp(*r.fadeLevel, 0, 3));
+    }
+    v3WeaknessTable_->setItem(i, 5, NumericTableItem::makeText(stStr, stStr));
+  }
+  v3WeaknessTable_->resizeColumnsToContents();
+  v3WeaknessTable_->setSortingEnabled(true);
+  fitTableHeight(v3WeaknessTable_);
 }
 
 void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly) {
@@ -2427,6 +3054,66 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
   const auto& pal = ThemeManager::instance().palette();
   const auto layoutId = settings_.layout;
 
+  // 0. Chinese Phonetic Confusion Card (4 fixed symmetric axes) + Shuangpin Cross-Scheme Transfer Card
+  const v3::Track effTrack = effectiveStatsTrack();
+  if (zhPhoneticCard_ && zhPhoneticGrid_) {
+    while (QLayoutItem* item = zhPhoneticGrid_->takeAt(0)) {
+      if (QWidget* w = item->widget()) {
+        w->hide();
+        w->deleteLater();
+      }
+      delete item;
+    }
+    if (effTrack != v3::Track::En) {
+      const v3::SchemeId sc = effectiveStatsScheme();
+      core::ScopeKey scope{settings_.layout, std::string(v3::toString(effTrack)), std::string(v3::toString(sc)), ""};
+      core::TrainingEngineV3 eng(scope);
+      for (const auto& s : cachedFiltered_) eng.append(s);
+      const auto& counts = eng.metrics.impact().phonetic.counts;
+
+      const char* kFixedAxes[] = {"flat_retroflex", "front_back_nasal", "initial_nl", "initial_fh"};
+      int maxAxis = 1;
+      for (const char* ax : kFixedAxes) {
+        if (auto it = counts.find(ax); it != counts.end()) maxAxis = std::max(maxAxis, it->second);
+      }
+      QWidget* host = zhPhoneticGrid_->parentWidget();
+      for (int row = 0; row < 4; ++row) {
+        const std::string axKey = kFixedAxes[row];
+        const int cnt = counts.count(axKey) ? counts.at(axKey) : 0;
+        auto* name = new QLabel(fmt::phoneticAxis(axKey), host);
+        name->setStyleSheet(QStringLiteral("font-weight: 600; background: transparent;"));
+        auto* bar = new KindBar(maxAxis > 0 ? static_cast<double>(cnt) / maxAxis : 0.0, host);
+        bar->setFixedWidth(180);
+        auto* countLbl = new QLabel(timesText(cnt), host);
+        countLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        enableTabularDigits(countLbl);
+        zhPhoneticGrid_->addWidget(name, row, 0);
+        zhPhoneticGrid_->addWidget(bar, row, 1, Qt::AlignVCenter);
+        zhPhoneticGrid_->addWidget(countLbl, row, 2);
+      }
+      zhPhoneticGrid_->setColumnStretch(1, 1);
+      zhPhoneticCard_->show();
+
+      if (spTransferCard_ && spTransferBody_) {
+        const int crossCnt = counts.count("cross_scheme") ? counts.at("cross_scheme") : 0;
+        const int variantCnt = counts.count("scheme_variant") ? counts.at("scheme_variant") : 0;
+        if (effTrack == v3::Track::ZhShuangpin && (crossCnt + variantCnt) > 0) {
+          spTransferBody_->setText(
+              L("Cross-scheme transfer slips: <b>%1</b> · Scheme variant slips: <b>%2</b>",
+                "跨双拼方案迁移误按：<b>%1</b> 次 · 同方案变体键位误按：<b>%2</b> 次")
+                  .arg(crossCnt)
+                  .arg(variantCnt));
+          spTransferCard_->show();
+        } else {
+          spTransferCard_->hide();
+        }
+      }
+    } else {
+      zhPhoneticCard_->hide();
+      if (spTransferCard_) spTransferCard_->hide();
+    }
+  }
+
   // 1. Error kinds summary
   std::vector<std::pair<core::ErrorKind, int>> kinds(agg.errorKinds.begin(), agg.errorKinds.end());
   std::sort(kinds.begin(), kinds.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
@@ -2656,8 +3343,12 @@ void StatsView::populateRecordsTab(const std::vector<core::SessionRecord>& filte
 
 // Filter combos are sized to their longest item and re-fitted on language / theme change.
 void StatsView::refitFilterControls() {
+  if (trackCombo_) fitComboBoxWidth(trackCombo_, kFilterBarH);
+  if (layoutCombo_) fitComboBoxWidth(layoutCombo_, kFilterBarH);
+  if (bankCombo_) fitComboBoxWidth(bankCombo_, kFilterBarH);
   fitComboBoxWidth(rangeCombo_, kFilterBarH);
-  fitComboBoxWidth(modeCombo_, kFilterBarH);
+  if (trendSourceCombo_) fitComboBoxWidth(trendSourceCombo_, kFilterBarH);
+  if (recordsSourceCombo_) fitComboBoxWidth(recordsSourceCombo_, kFilterBarH);
   fitSpinBoxWidth(minBigramNSpin_, QStringLiteral("200"), 28);
 }
 

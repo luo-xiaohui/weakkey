@@ -1,6 +1,7 @@
 #include "ui/views/practice_view.hpp"
 
 #include "core/adaptive_engine.hpp"
+#include "core/canonical_v3.hpp"
 #include "core/keyboard_layout.hpp"
 #include "core/metrics_engine.hpp"
 #include "core/custom_text_generator.hpp"
@@ -255,6 +256,92 @@ class ResultScrollArea final : public QScrollArea {
   bool natural_ = false;
   std::function<void()> onContentChanged_;
 };
+
+std::vector<RubyWord> buildRubyWords(const core::PreparedText& prep,
+                                     const std::vector<std::string>& focus,
+                                     bool highlightFocus) {
+  std::vector<QString> glyphs;
+  const QString display = QString::fromStdString(prep.displayText);
+  for (int i = 0; i < display.size(); ++i) {
+    const QChar c = display[i];
+    if (c.isSpace()) continue;
+    if (c.isHighSurrogate() && i + 1 < display.size() && display[i + 1].isLowSurrogate()) {
+      glyphs.push_back(display.mid(i, 2));
+      ++i;
+    } else {
+      glyphs.push_back(QString(c));
+    }
+  }
+  std::vector<RubyWord> words;
+  int currentWord = -1;
+  for (std::size_t i = 0; i < prep.units.size(); ++i) {
+    const auto& u = prep.units[i];
+    if (u.word != currentWord || words.empty()) {
+      words.push_back(RubyWord{});
+      currentWord = u.word;
+    }
+    RubyChar rc;
+    rc.hanzi = (i < glyphs.size()) ? glyphs[i] : QString::fromStdString(u.syllable);
+    if (u.start >= 0 && static_cast<std::size_t>(u.start + u.length) <= prep.targetKeys.size()) {
+      rc.pinyin = QString::fromStdString(prep.targetKeys.substr(static_cast<std::size_t>(u.start),
+                                                                static_cast<std::size_t>(u.length)));
+    } else {
+      rc.pinyin = QString::fromStdString(u.syllable);
+    }
+    rc.keyStart = u.start;
+    rc.keyCount = u.length;
+    if (highlightFocus && !focus.empty()) {
+      const std::string sylKey = "syl:" + u.syllable;
+      for (const auto& f : focus) {
+        if (f == u.syllable || f == sylKey ||
+            (f.rfind("final:", 0) == 0 && rc.pinyin.size() >= 2 &&
+             f.size() > 7 && f[6] == rc.pinyin[1].toLatin1())) {
+          rc.isFocus = true;
+          break;
+        }
+      }
+    }
+    words.back().chars.push_back(std::move(rc));
+  }
+  return words;
+}
+
+int completedHanziCount(const core::PreparedText& prep, int cursorPos) {
+  int count = 0;
+  for (const auto& u : prep.units) {
+    if (u.start + u.length <= cursorPos) ++count;
+  }
+  return count;
+}
+
+int recordHanziCount(const core::SessionRecord& rec) {
+  if (!rec.units.empty()) {
+    return static_cast<int>(rec.units.size());
+  }
+  if (!rec.displayText.empty()) {
+    int n = 0;
+    const QString s = QString::fromStdString(rec.displayText);
+    for (int i = 0; i < s.size(); ++i) {
+      if (s[i].isSpace()) continue;
+      if (s[i].isHighSurrogate() && i + 1 < s.size() && s[i + 1].isLowSurrogate()) ++i;
+      ++n;
+    }
+    return n;
+  }
+  return 0;
+}
+
+double computeChineseCpm(const core::SessionRecord& rec, const core::SessionSummary& sum) {
+  const int hanzi = recordHanziCount(rec);
+  if (hanzi <= 0 || sum.durationMs <= 0) return 0.0;
+  return static_cast<double>(hanzi) / (static_cast<double>(sum.durationMs) / 60000.0);
+}
+
+double computeKeysPerChar(const core::SessionRecord& rec, const core::SessionSummary& sum) {
+  const int hanzi = recordHanziCount(rec);
+  if (hanzi <= 0) return 0.0;
+  return static_cast<double>(sum.keys) / static_cast<double>(hanzi);
+}
 
 PracticeView::PracticeView(QWidget* parent) : QWidget(parent) {
   setFocusPolicy(Qt::StrongFocus);
@@ -933,6 +1020,11 @@ void PracticeView::updateTypingHint() {
   hint->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding-left: 2px;").arg(pal.textMuted.name()));
   QString text = L("Mistakes pause the cursor · %1 restart · %2 next round", "打错会停住，打对才前进 · %1 重来 · %2 换一组")
                      .arg(kbdChip(QStringLiteral("Esc"), pal), kbdChip(QStringLiteral("Tab"), pal));
+  if (v3::parseTrack(settings_.track) == v3::Track::ZhShuangpin &&
+      settings_.layout != core::KeyboardLayoutId::QwertyUs) {
+    text += L(" · Shuangpin keycaps follow QWERTY; hold Alt to peek",
+              " · 当前为非 QWERTY 布局，双拼码位按 QWERTY 标注（按住 Alt 可临时显码）");
+  }
   if (kbCollapsedForSpace_ && settings_.kbMode != core::KeyboardDisplayMode::Hide) {
     text += L(" · window is short, keyboard folded away", " · 窗口较矮，屏幕键盘已自动收起");
   }
@@ -1146,6 +1238,80 @@ void PracticeView::fitSummaryBrowser() {
   browser->setFixedHeight(std::clamp(h, 60, 600));
 }
 
+void PracticeView::setWordBanks(const std::vector<core::WordBankRecord>& banks) {
+  wordBanks_ = banks;
+}
+
+void PracticeView::resetShuangpinFadeSlot(const QString& slotKey) {
+  if (!slotKey.isEmpty()) {
+    shuangpinFadeOverrides_[slotKey.toStdString()] = 0;
+  }
+  syncShuangpinKeyboard();
+}
+
+const core::WordBankRecord* PracticeView::activeWordBank() const {
+  if (settings_.activeBankId.empty()) return nullptr;
+  for (const auto& bank : wordBanks_) {
+    if (bank.id == settings_.activeBankId) return &bank;
+  }
+  return nullptr;
+}
+
+void PracticeView::syncShuangpinKeyboard() {
+  if (!keyboard_) return;
+  const v3::Track track = v3::parseTrack(settings_.track).value_or(v3::Track::En);
+  if (track != v3::Track::ZhShuangpin) {
+    keyboard_->setShuangpinMode(v3::SchemeId::None);
+    return;
+  }
+  v3::SchemeId scheme = v3::parseSchemeId(settings_.schemeId).value_or(v3::SchemeId::Xiaohe);
+  if (!v3::isShuangpinScheme(scheme)) {
+    scheme = v3::SchemeId::Xiaohe;
+  }
+  keyboard_->setShuangpinMode(scheme);
+
+  const v3::HintMode hintMode = v3::parseHintMode(settings_.hintMode).value_or(v3::HintMode::Always);
+  if (hintMode == v3::HintMode::Always) {
+    keyboard_->setShuangpinFadeLevel(ShuangpinFadeLevel::L0_Always);
+  } else if (hintMode == v3::HintMode::ErrorOnly) {
+    keyboard_->setShuangpinFadeLevel(ShuangpinFadeLevel::L3_Hidden);
+  } else {
+    // SmartFade: derive level from v3 Shuangpin mastery (clamped to L0..L3, honoring L0 resets).
+    core::ScopeKey scope{settings_.layout, settings_.track, std::string(v3::toString(scheme)), ""};
+    core::TrainingEngineV3 eng(scope);
+    for (const auto& s : sessions_) eng.append(s);
+    const auto imp = eng.metrics.impact();
+    std::vector<int> levels;
+    levels.reserve(imp.mastery.levels.size());
+    for (const auto& [k, lv] : imp.mastery.levels) {
+      if (auto oit = shuangpinFadeOverrides_.find(k); oit != shuangpinFadeOverrides_.end()) {
+        levels.push_back(oit->second);
+      } else {
+        levels.push_back(std::clamp(lv, 0, 3));
+      }
+    }
+    int chosen = 0;
+    if (!levels.empty()) {
+      std::sort(levels.begin(), levels.end());
+      chosen = levels[levels.size() / 2];
+    }
+    keyboard_->setShuangpinFadeLevel(static_cast<ShuangpinFadeLevel>(std::clamp(chosen, 0, 3)));
+  }
+}
+
+void PracticeView::applyCanvasForSession(const core::GeneratedSession& gen) {
+  if (!canvas_) return;
+  const v3::Track track = v3::parseTrack(gen.scope.track).value_or(v3::Track::En);
+  if (gen.prepared && track != v3::Track::En && !gen.prepared->units.empty()) {
+    const auto rubyWords = buildRubyWords(*gen.prepared, gen.focus, settings_.highlightFocus);
+    canvas_->setRubyContent(rubyWords,
+                            v3::parseRubyLayout(settings_.rubyLayout).value_or(v3::RubyLayout::PinyinTop),
+                            v3::parseHintMode(settings_.hintMode).value_or(v3::HintMode::Always));
+  } else {
+    canvas_->setSessionData(gen.text, gen.parts, gen.mode, gen.focus, settings_.highlightFocus);
+  }
+}
+
 void PracticeView::refreshSettings(const core::AppSettings& settings) {
   const bool modeChanged = settings_.mode != settings.mode;
   const bool lenChanged = settings_.len != settings.len;
@@ -1159,6 +1325,11 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
   const bool manualBigramChanged = settings_.manualBigram != settings.manualBigram;
   const bool kbChanged = settings_.kbMode != settings.kbMode;
   const bool layoutChanged = settings_.layout != settings.layout;
+  const bool trackChanged = settings_.track != settings.track ||
+                            settings_.schemeId != settings.schemeId ||
+                            settings_.activeBankId != settings.activeBankId;
+  const bool rubyLayoutChanged = settings_.rubyLayout != settings.rubyLayout;
+  const bool hintModeChanged = settings_.hintMode != settings.hintMode;
 
   settings_ = settings;
 
@@ -1169,16 +1340,25 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
     if (lookChanged) {
       canvas_->setLookaheadEnabled(settings_.lookahead);
     }
+    if (rubyLayoutChanged && canvas_->isRubyMode()) {
+      canvas_->setRubyLayout(v3::parseRubyLayout(settings_.rubyLayout).value_or(v3::RubyLayout::PinyinTop));
+    }
+    if (hintModeChanged && canvas_->isRubyMode()) {
+      canvas_->setHintMode(v3::parseHintMode(settings_.hintMode).value_or(v3::HintMode::Always));
+    }
   }
   if (keyboard_) {
     keyboard_->setHeatmapMode(settings_.heatMode);
     if (controller_.state() != core::SessionState::Running && !historyReplay_) {
       keyboard_->setLayoutId(settings_.layout);
+      syncShuangpinKeyboard();
+    } else if (hintModeChanged) {
+      syncShuangpinKeyboard();
     }
     keyboard_->setDimmed(kbDimmed_);
   }
   updateKeyboardVisibility();
-  if (kbChanged) {
+  if (kbChanged || trackChanged || layoutChanged) {
     updateTypingHint();
   }
 
@@ -1196,12 +1376,24 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
       (manualBigramChanged && settings_.mode == core::Mode::Bigram);
 
   if (state == core::SessionState::Running) {
-    if (modeChanged) {
+    if (trackChanged) {
+      const v3::Track tr = v3::parseTrack(settings_.track).value_or(v3::Track::En);
+      showPendingSettingsHint([tr] {
+        return L("Switched to %1 — starts with the next round", "已切换为「%1」，将从下一组生效").arg(trackLabel(tr));
+      });
+    } else if (modeChanged) {
       const core::Mode m = settings_.mode;
-      showPendingSettingsHint([m] { return L("Switched to %1 — starts with the next round", "已切换为「%1」，将从下一组生效").arg(fmt::mode(m)); });
+      const v3::Track tr = v3::parseTrack(settings_.track).value_or(v3::Track::En);
+      showPendingSettingsHint([m, tr] {
+        return L("Switched to %1 — starts with the next round", "已切换为「%1」，将从下一组生效").arg(fmt::modeForTrack(m, tr));
+      });
     } else if (lenChanged && gen.mode != core::Mode::Test && gen.mode != core::Mode::Custom) {
       const int len = settings_.len;
-      showPendingSettingsHint([len] { return L("Round length set to %1 — starts with the next round", "每组词数已改为 %1，将从下一组生效").arg(wordsText(len)); });
+      const bool zh = v3::parseTrack(settings_.track).value_or(v3::Track::En) != v3::Track::En;
+      showPendingSettingsHint([len, zh] {
+        return L("Round length set to %1 — starts with the next round", "每组长度已改为 %1，将从下一组生效")
+            .arg(zh ? charsText(len) : wordsText(len));
+      });
     } else if (layoutChanged) {
       const auto id = settings_.layout;
       showPendingSettingsHint([id] { return L("Layout set to %1 — starts with the next round", "键位布局已改为 %1，将从下一组生效").arg(fmt::layout(id)); });
@@ -1216,7 +1408,7 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
     return;
   }
 
-  if (modeChanged || lenChanged || layoutChanged) {
+  if (modeChanged || lenChanged || layoutChanged || trackChanged) {
     if (!historyReplay_) {
       startFreshSession(false);
       return;
@@ -1298,9 +1490,47 @@ void PracticeView::startFreshSession(bool sameText) {
   if (genSettings.mode == core::Mode::Custom && core::CustomTextGenerator::normalize(customRequest_).size() < 10) {
     genSettings.mode = core::Mode::Letter;  // no usable custom text (yet): keep the user typing
   }
+  const v3::Track activeTrack = v3::parseTrack(genSettings.track).value_or(v3::Track::En);
+  const core::WordBankRecord* bank = activeWordBank();
+  const bool useV3 = (activeTrack != v3::Track::En || bank != nullptr) &&
+                     genSettings.mode != core::Mode::Custom;
+
   if (sameText && !controller_.generated().text.empty() &&
-      controller_.generated().mode == genSettings.mode && controller_.generated().layout == genSettings.layout) {
+      controller_.generated().mode == genSettings.mode &&
+      controller_.generated().layout == genSettings.layout &&
+      controller_.generated().scope.track == genSettings.track &&
+      controller_.generated().scope.schemeId == genSettings.schemeId) {
     gen = controller_.generated();
+  } else if (useV3) {
+    v3::SchemeId scheme = v3::parseSchemeId(genSettings.schemeId).value_or(v3::defaultSchemeForTrack(activeTrack));
+    if (!v3::isValidTrackScheme(activeTrack, scheme)) {
+      scheme = v3::defaultSchemeForTrack(activeTrack);
+    }
+    core::ScopeKey scope{
+        genSettings.layout,
+        std::string(v3::toString(activeTrack)),
+        std::string(v3::toString(scheme)),
+        (bank && bank->sandbox) ? (bank->hash.empty() ? bank->id : bank->hash) : std::string{}};
+    core::TrainingEngineV3 eng(scope);
+    for (const auto& s : sessions_) eng.append(s);
+    core::GenerationV3 req;
+    req.scope = scope;
+    req.seed = static_cast<std::uint32_t>(sharedRng()());
+    req.count = genSettings.mode == core::Mode::Test ? 120 : genSettings.len;
+    req.mode = genSettings.mode;
+    req.focus = (genSettings.mode == core::Mode::Letter) ? genSettings.manualLetter : genSettings.manualBigram;
+    if (bank != nullptr) {
+      const core::BankDataV3 bankData{
+          *bank, core::computeEffectiveFrequencies(*bank), core::exportWordBankTsv(*bank)};
+      gen = core::nextSessionV3(eng, std::move(req), &bankData);
+    } else {
+      gen = core::nextSessionV3(eng, std::move(req), nullptr);
+    }
+    if (gen.prepared && !gen.prepared->targetKeys.empty()) {
+      gen.text = gen.prepared->targetKeys;
+    }
+    gen.layout = genSettings.layout;
+    gen.mode = genSettings.mode;
   } else {
     auto generator = core::createSessionGenerator(genSettings.mode, customRequest_);
     core::GeneratorContext ctx{genSettings, sessions_, agg_, impact_, sharedRng(), historyCache_};
@@ -1327,13 +1557,14 @@ void PracticeView::startFreshSession(bool sameText) {
   setProperty("capsActive", false);
   syncCapsLockFromSystem();
   canvas_->setLookaheadEnabled(settings_.lookahead);
-  canvas_->setSessionData(gen.text, gen.parts, gen.mode, gen.focus, settings_.highlightFocus);
+  applyCanvasForSession(gen);
 
   stageStack_->setCurrentIndex(0);
   if (keyboard_) {
     keyboard_->setSessionLetterStats(nullptr);
     keyboard_->setHeatmapMode(settings_.heatMode);
     keyboard_->setLayoutId(gen.layout);
+    syncShuangpinKeyboard();
     keyboard_->setAggregateStats(agg_);
     keyboard_->setFocusKeys(gen.focus, gen.mode);
   }
@@ -1456,7 +1687,8 @@ bool PracticeView::eventFilter(QObject* watched, QEvent* event) {
 
 void PracticeView::completeSession() {
   syncTypingUi();  // The final key bypasses the normal per-keystroke refresh.
-  const auto rec = controller_.finalizeRecord();
+  auto rec = controller_.finalizeRecord();
+  rec.utcOffsetMin = QDateTime::currentDateTime().offsetFromUtc() / 60;
   const auto sum = core::MetricsEngine::computeSummary(rec);
   lastCompletedRecord_ = rec;
   lastCompletedSummary_ = sum;
@@ -1471,6 +1703,11 @@ void PracticeView::completeSession() {
 }
 
 void PracticeView::keyPressEvent(QKeyEvent* event) {
+  if (event->key() == Qt::Key_Alt) {
+    if (keyboard_) keyboard_->setAltRevealActive(true);
+    event->accept();
+    return;
+  }
   if (event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier | Qt::AltModifier)) {
     QWidget::keyPressEvent(event);
     return;
@@ -1632,6 +1869,7 @@ void PracticeView::keyPressEvent(QKeyEvent* event) {
   if (outcome.accepted) {
     if (keyboard_) {
       keyboard_->flashKey(static_cast<unsigned char>(ch), outcome.correct);
+      keyboard_->notifyShuangpinKeyActivity();
     }
     if (!outcome.correct) {
       canvas_->triggerErrorShake();
@@ -1643,6 +1881,11 @@ void PracticeView::keyPressEvent(QKeyEvent* event) {
 }
 
 void PracticeView::keyReleaseEvent(QKeyEvent* event) {
+  if (event->key() == Qt::Key_Alt) {
+    if (keyboard_) keyboard_->setAltRevealActive(false);
+    event->accept();
+    return;
+  }
   if (event->key() == Qt::Key_CapsLock) {
     if (const auto caps = systemCapsLockOn()) {
       setProperty("capsActive", *caps);
@@ -1697,12 +1940,25 @@ void PracticeView::syncTypingUi() {
     mistake = typed == U' ' ? QStringLiteral("␣") : fmt::visibleChar(typed);
   }
 
-  canvas_->updateProgress(controller_.cursorPos(),
-                          controller_.firstTryMarks(),
-                          controller_.lastKeyWrong(),
-                          mistake,
-                          paceEnabled,
-                          running);
+  if (canvas_->isRubyMode()) {
+    char32_t wrongCh = 0;
+    if (running && settings_.wrongCharHint && controller_.lastKeyWrong() &&
+        !record.events.empty() && !record.events.back().isBackspace) {
+      wrongCh = record.events.back().typed;
+    }
+    canvas_->setRubyFirstTryMarks(controller_.firstTryMarks());
+    canvas_->setRubyProgress(controller_.cursorPos(),
+                             paceEnabled ? controller_.paceVisualPosition() : -1.0,
+                             controller_.lastKeyWrong(),
+                             wrongCh);
+  } else {
+    canvas_->updateProgress(controller_.cursorPos(),
+                            controller_.firstTryMarks(),
+                            controller_.lastKeyWrong(),
+                            mistake,
+                            paceEnabled,
+                            running);
+  }
 
   if (keyboard_ && controller_.state() != core::SessionState::Done) {
     const int pos = controller_.cursorPos();
@@ -1750,13 +2006,21 @@ void PracticeView::updateLiveBar() {
   }
 
   const auto lm = controller_.liveMetrics();
+  const bool isZh = v3::parseTrack(gen.scope.track) != v3::Track::En;
   QStringList parts;
   if (gen.mode == core::Mode::Test) {
     parts.push_back(QStringLiteral("<b style='color:%1'>%2s</b>")
                         .arg((lm.remainingSec <= 10 ? pal.accentText : pal.text).name())
                         .arg(lm.remainingSec));
   }
-  parts.push_back(QStringLiteral("<b>%1</b> WPM").arg(std::round(lm.wpm), 0, 'f', 0));
+  if (isZh && gen.prepared && !gen.prepared->units.empty()) {
+    const int doneHanzi = completedHanziCount(*gen.prepared, controller_.cursorPos());
+    const double keysPerChar = doneHanzi > 0 ? static_cast<double>(controller_.cursorPos()) / doneHanzi : 2.0;
+    const double cpm = keysPerChar > 0.0 ? (lm.wpm * 5.0 / keysPerChar) : 0.0;
+    parts.push_back(QStringLiteral("<b>%1</b> %2").arg(std::round(cpm), 0, 'f', 0).arg(L("CPM", "字/分")));
+  } else {
+    parts.push_back(QStringLiteral("<b>%1</b> WPM").arg(std::round(lm.wpm), 0, 'f', 0));
+  }
   parts.push_back(QStringLiteral("%1").arg(pctStr(lm.acc)));
   parts.push_back(L("streak %1", "连对 %1").arg(lm.streak));
 
@@ -1805,7 +2069,14 @@ void PracticeView::renderStatusBanner() {
     return;
   }
 
-  const QString modeName = fmt::mode(gen.mode);
+  const v3::Track genTrack = v3::parseTrack(gen.scope.track).value_or(v3::Track::En);
+  const QString modeName = fmt::modeForTrack(gen.mode, genTrack);
+  const bool isSandbox = !gen.scope.partitionId.empty();
+  const QString sandboxPill =
+      isSandbox
+          ? QStringLiteral(" <span style='background:%1;color:%2;padding:2px 7px;border-radius:9px;font-size:11px;'>%3</span>")
+                .arg(ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.focus.name(), T("sandbox.badge"))
+          : QString();
   if (gen.mode == core::Mode::Custom) {
     statusLabel_->setText(QStringLiteral("<b>%1</b> · %2 <span style='background:%3;color:%4;padding:2px 7px;"
                                          "border-radius:9px;font-size:11px;'>%5</span>")
@@ -1822,24 +2093,29 @@ void PracticeView::renderStatusBanner() {
             .arg(T("mode.drill"), detail, ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.accentText.name(),
                  L("not in baseline", "不计入基线对比")));
   } else if (gen.mode == core::Mode::Test) {
-    statusLabel_->setText(QStringLiteral("<b>%1</b> · %2").arg(modeName, L("200 most common words", "最常用 200 词")));
+    statusLabel_->setText(QStringLiteral("<b>%1</b> · %2%3")
+                              .arg(modeName,
+                                   genTrack == v3::Track::En ? L("200 most common words", "最常用 200 词")
+                                                             : L("Standard Chinese benchmark", "中文常用词标准测试"),
+                                   sandboxPill));
   } else if (gen.cold) {
     const int current = std::min(calibrationRoundsDone() + 1, core::kColdSessions);
     QString dots;
     for (int i = 1; i <= core::kColdSessions; ++i) dots += i <= current ? QStringLiteral("●") : QStringLiteral("○");
-    statusLabel_->setText(QStringLiteral("<b>%1 <span style='color:%2;letter-spacing:2px;'>%3</span></b> · %4")
+    statusLabel_->setText(QStringLiteral("<b>%1 <span style='color:%2;letter-spacing:2px;'>%3</span></b> · %4%5")
                               .arg(L("Calibrating", "校准中"), pal.accentText.name(), dots,
-                                   L("common words to learn your hands", "先用常用词了解你的手感")));
+                                   L("common words to learn your hands", "先用常用词了解你的手感"), sandboxPill));
     statusLabel_->setToolTip(L("Round %1 of %2 — after three rounds WeakKey reveals your weakest keys.",
                                "第 %1 / %2 组——3 组后揭晓你最拖后腿的按键。").arg(current).arg(core::kColdSessions));
     return;
   } else if (!gen.focus.empty()) {
     statusLabel_->setText(
-        QStringLiteral("<b>%1</b> · %2%3")
+        QStringLiteral("<b>%1</b> · %2%3%4")
             .arg(modeName, L("focus", "本组重点"),
                  gen.manual ? QStringLiteral(" <span style='color:%1;font-size:11px;'>(%2)</span>")
                                   .arg(pal.accentText.name(), T("focus.manual"))
-                            : QString()));
+                            : QString(),
+                 sandboxPill));
     auto* layout = qobject_cast<QHBoxLayout*>(focusChipBar_->layout());
     const bool isLetter = (gen.mode == core::Mode::Letter);
     for (const auto& f : gen.focus) {
@@ -2157,9 +2433,24 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   }
 
   // Metric tiles
-  wpmTile_->setValue(QString::number(std::round(sum.wpm), 'f', 0));
-  wpmTile_->setTitle(rec.mode == core::Mode::Test ? L("WPM (60s net)", "WPM（60s 净速）") : QStringLiteral("WPM"));
-  wpmTile_->setSubtitle(deltaWpmHtml);
+  const bool isZhRec = v3::parseTrack(rec.track) != v3::Track::En;
+  if (isZhRec) {
+    const double cpm = computeChineseCpm(rec, sum);
+    const double kpc = computeKeysPerChar(rec, sum);
+    wpmTile_->setValue(QString::number(std::round(cpm), 'f', 0));
+    wpmTile_->setTitle(rec.mode == core::Mode::Test ? L("Net CPM (60s)", "净字/分（60s）")
+                                                    : L("Net CPM", "净字/分 (CPM)"));
+    const QString kpcStr = kpc > 0.0
+                               ? L("%1 keys/char", "%1 码/字").arg(kpc, 0, 'f', 2)
+                               : QString();
+    wpmTile_->setSubtitle(deltaWpmHtml.isEmpty() ? kpcStr
+                                                 : (kpcStr.isEmpty() ? deltaWpmHtml
+                                                                     : kpcStr + QStringLiteral(" · ") + deltaWpmHtml));
+  } else {
+    wpmTile_->setValue(QString::number(std::round(sum.wpm), 'f', 0));
+    wpmTile_->setTitle(rec.mode == core::Mode::Test ? L("WPM (60s net)", "WPM（60s 净速）") : QStringLiteral("WPM"));
+    wpmTile_->setSubtitle(deltaWpmHtml);
+  }
   accTile_->setValue(pctStr(sum.acc), accOk ? MetricTile::Tone::Ok : MetricTile::Tone::Err);
   accTile_->setInlineBadge(!accOk ? L("Below target", "未达标")
                                   : accHigh ? L("On target", "达标") : L("Just on target", "刚好达标"),

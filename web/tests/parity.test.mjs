@@ -1234,7 +1234,8 @@ await uiTest('10f. Overview Top 5 + pills + jump links, Bigrams columns, Errors 
   const jumpBigram = ovThree.find(el => el.dataset?.jumpTab === 'bigrams');
   assert.ok(jumpBigram);
   jumpBigram.onclick();
-  assert.equal(app.settings.statsTab, 'bigrams', 'Overview jump link should navigate to Bigrams tab');
+  assert.equal(app.settings.statsTab, 'weakness', 'Overview jump link should navigate to Weakness tab');
+  assert.equal(app.statsView.weaknessSubTab, 'bigrams', 'Overview jump link should select Bigrams sub-tab');
 
   // Bigrams: desktop-aligned 9 columns
   const bigramHeaders = [];
@@ -2066,4 +2067,155 @@ test('S2.11 two-word bank verifies on e probes only',()=>{
   assert.equal(engine.states.a.flags.limitedCoverage,true);
 });
 console.log('Including S2: '+passed+' passed, '+failed+' failed.');
+
+// --- S5: Web E2E Wiring & 5-Tab Stable Statistics IA ---
+function findAll(node, pred, out = []) {
+  if (!node) return out;
+  if (pred(node)) out.push(node);
+  for (const c of (node.children || [])) findAll(c, pred, out);
+  return out;
+}
+
+await uiTest('S5.1. 5-tab stats IA, legacy tab migration, dynamic weakness sub-tabs & local source filter', ({ app }) => {
+  window.__WEAKKEY_DEMO_FIXTURE__ = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/ui_demo.json')));
+  app.enterDemoMode();
+  const root = app.dom.statsView;
+
+  // Legacy letters/bigrams auto-migrate to weakness + sub-tab
+  app.settings.statsTab = 'letters';
+  app.setView('stats');
+  assert.equal(app.settings.statsTab, 'weakness');
+  assert.equal(app.statsView.weaknessSubTab, 'letters');
+
+  // Permanent 5 sidebar tabs
+  const navBtns = findAll(root, el => el.tagName === 'BUTTON' && Boolean(el.dataset?.tab));
+  assert.equal(navBtns.length, 5, 'Sidebar must have exactly 5 permanent tabs');
+  assert.deepEqual(navBtns.map(b => b.dataset.tab), ['overview', 'trend', 'weakness', 'errors', 'records']);
+
+  // Weakness sub-tabs for EN track
+  const subBtns = findAll(root, el => el.tagName === 'BUTTON' && Boolean(el.dataset?.subtab));
+  assert.deepEqual(subBtns.map(b => b.dataset.subtab), ['letters', 'bigrams']);
+
+  // Training Source filter is NOT in global bar, only in local bar of trend & records
+  const globalBar = root.find(el => el.classList?.contains('sfilter'));
+  assert.ok(globalBar && !globalBar.find(el => el.dataset?.filter === 'source'), 'Global scope bar must not contain Training Source');
+  for (const tab of ['trend', 'records']) {
+    app.settings.statsTab = tab;
+    app.statsView.render();
+    const localBar = root.find(el => el.classList?.contains('sfilter-local'));
+    assert.ok(localBar, `${tab} must render local Training Source filter bar`);
+  }
+});
+
+await uiTest('S5.2. ZH Ruby canvas, Deck Picker track switch, Display rubyLayout/hintMode & non-QWERTY Shuangpin warning', ({ app, view }) => {
+  // Switch to ZH Quanpin track
+  app.selectTrack('zh-quanpin');
+  assert.equal(app.settings.track, 'zh-quanpin');
+  const lenUnit = app.dom.wrapLen.find(el => el.classList?.contains('len-unit'));
+  assert.equal(lenUnit?.textContent, EN['toolbar.unit_chars']);
+
+  // Ruby 3-line canvas structure
+  assert.ok(view.dom.textCanvas.classList.contains('ruby'), 'ZH deck must enable .ruby class on text canvas');
+  const rbChars = findAll(view.dom.textCanvas, el => el.classList?.contains('rb-char'));
+  assert.ok(rbChars.length > 0, 'ZH canvas must render .rb-char elements');
+  assert.ok(rbChars[0].find(el => el.classList?.contains('rb-py')), 'Each .rb-char must contain .rb-py');
+  assert.ok(rbChars[0].find(el => el.classList?.contains('rb-hz')), 'Each .rb-char must contain .rb-hz');
+
+  // Display popover rubyLayout & hintMode live update
+  app.settings.rubyLayout = 'hanzi_top';
+  app.settings.hintMode = 'error_only';
+  view.applyRubySettings();
+  assert.equal(view.dom.textCanvas.dataset.rubyLayout, 'hanzi_top');
+  assert.equal(rbChars[0].dataset.pyVis, 'hide');
+
+  // Shuangpin (microsoft scheme) on non-QWERTY layout triggers semicolon warning tag in statusLeft
+  app.settings.layout = 'colemak';
+  app.settings.schemeId = 'microsoft';
+  app.selectTrack('zh-shuangpin');
+  app.selectScheme('microsoft');
+  assert.equal(app.settings.track, 'zh-shuangpin');
+  const warnTag = view.dom.statusLeft.find(el => el.textContent?.includes('Colemak'));
+  assert.ok(warnTag, 'Non-QWERTY Microsoft Shuangpin must show semicolon warning tag');
+});
+
+await uiTest('S5.3. ZH Result Card CPM+Keys/Char, Cross-Track Summary isolation & Sandbox View exclusion', ({ app }) => {
+  const now = Date.now();
+  const enSess = {
+    id: 'en1', startedAt: new Date(now - 3000).toISOString(), mode: 'adaptive', layout: 'qwerty', track: 'en',
+    text: 'the and for you', wpm: 68, rawWpm: 70, acc: 97, dur: 12,
+    events: [{ p: 0, t: 't', k: 't', ok: 1, ft: 1, lat: 140 }],
+  };
+  const zhSess = {
+    id: 'zh1', startedAt: new Date(now - 2000).toISOString(), mode: 'adaptive', layout: 'qwerty', track: 'zh-quanpin',
+    text: 'nihao', hanziCount: 2, keystrokes: 5, cpm: 42, keysPerChar: 2.5, wpm: 0, rawWpm: 0, acc: 96, dur: 10,
+    events: [{ p: 0, t: 'n', k: 'n', ok: 1, ft: 1, lat: 150 }],
+    phoneticConfusions: { flat_retroflex: { z_zh: 3, zh_z: 1 }, front_back_nasal: { in_ing: 2 } },
+  };
+  const sbSess = {
+    id: 'sb1', startedAt: new Date(now - 1000).toISOString(), mode: 'custom', source: 'sandbox', bankId: 'sb_deck',
+    layout: 'qwerty', track: 'en', text: 'sandbox text here', wpm: 99, rawWpm: 99, acc: 100, dur: 5,
+    events: [{ p: 0, t: 's', k: 's', ok: 1, ft: 1, lat: 100 }],
+  };
+  app.realSessions = [enSess, zhSess, sbSess];
+  app.statsView.scopeTrack = 'all';
+  app.statsView.scopeDeck = 'standard';
+  app.settings.statsTab = 'overview';
+  app.setView('stats');
+
+  const root = app.dom.statsView;
+  // Cross-track summary rendered, never mixing WPM and CPM
+  const crossBox = root.find(el => el.classList?.contains('cross-track-box'));
+  assert.ok(crossBox, 'All-tracks overview must render explicit Cross-Track Summary');
+  assert.ok(!root.find(el => el.classList?.contains('sandbox-pill')), 'Sandbox sessions must be excluded by default');
+
+  // Selecting sandbox deck shows Sandbox View badge
+  app.statsView.scopeDeck = 'sb_deck';
+  app.statsView.render();
+  assert.ok(root.find(el => el.classList?.contains('sandbox-pill')), 'Selecting sandbox deck must show Sandbox View pill');
+
+  // ZH track overview shows CPM, and errors tab shows 4-group phonetic card
+  app.statsView.scopeDeck = 'standard';
+  app.statsView.scopeTrack = 'zh-quanpin';
+  app.statsView.render();
+  const subTexts = findAll(root, el => el.classList?.contains('sub')).map(el => el.textContent);
+  assert.ok(subTexts.includes(EN['metric.cpm']), 'ZH overview must show CPM');
+
+  app.settings.statsTab = 'errors';
+  app.statsView.render();
+  const phoneticRows = findAll(root, el => el.classList?.contains('phonetic-row'));
+  assert.ok(phoneticRows.length >= 4, 'ZH errors tab must render 4-group phonetic confusion card');
+});
+
+await uiTest('S5.4. DetailDialog 6-state badge, limitedCoverage, ZH Top Error Words & Shuangpin L0 reset', ({ app }) => {
+  let resetCalled = null;
+  app.detailDialog.onResetShuangpinMastery = u => { resetCalled = u; };
+  app.detailDialog.open(true, 'final:ang:h', {
+    sessions: [],
+    impact: { letters: {}, bigrams: {} },
+    track: 'zh-shuangpin',
+    v3State: { phase: 'PendingVerify', flags: { limitedCoverage: true } },
+    v3Unit: { excessMs: 42, errRate: 0.12 },
+  });
+  const dlg = app.dom.detailDialog;
+  assert.ok(dlg.find(el => el.textContent === EN['focus.pending_verify']), 'DetailDialog must render 6-state focus badge');
+  assert.ok(dlg.find(el => el.textContent === EN['stats.limited_coverage']), 'DetailDialog must render limitedCoverage badge');
+  const resetBtn = dlg.find(el => el.dataset?.spReset === 'ang');
+  assert.ok(resetBtn, 'DetailDialog must render Shuangpin Reset Hint (L0) button');
+  resetBtn.onclick();
+  assert.equal(resetCalled, 'ang', 'Clicking Reset Hint (L0) must invoke resetShuangpinMastery');
+});
+
+test('S5.5. P0 XSS zero innerHTML in web/src/ui/* and EN/ZH i18n key parity', () => {
+  const uiDir = path.join(ROOT, 'web/src/ui');
+  for (const file of fs.readdirSync(uiDir)) {
+    if (!file.endsWith('.js')) continue;
+    const src = fs.readFileSync(path.join(uiDir, file), 'utf8');
+    assert.ok(!/\.(innerHTML|outerHTML|insertAdjacentHTML)\b/.test(src), `XSS violation in web/src/ui/${file}`);
+  }
+  const enKeys = Object.keys(EN).sort();
+  const zhKeys = Object.keys(ZH).sort();
+  assert.deepEqual(enKeys, zhKeys, 'EN and ZH i18n dictionaries must have identical key sets');
+});
+
+console.log('Including S5: '+passed+' passed, '+failed+' failed.');
 if(failed) process.exit(1);

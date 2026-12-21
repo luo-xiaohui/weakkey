@@ -91,15 +91,70 @@ function buildSparklineSvg(values, { color, baseline = null, minFloor = 0, forma
   return svg;
 }
 
+const PHASE_TO_STATE = {
+  Active: 'active',
+  PendingVerify: 'pending_verify',
+  Done: 'done',
+  ReviewDue: 'review_due',
+  Relapsed: 'relapsed',
+};
+
+function zhTopErrorWords(sessions, key) {
+  const counts = new Map();
+  const cleanKey = key.replace(/^(syl:|final:|in_syllable:|cross_syllable:)/, '');
+  const keySlot = key.startsWith('final:') ? key.split(':')[1] : cleanKey;
+  for (const s of sessions || []) {
+    if (!s || !s.displayText || !Array.isArray(s.units) || !Array.isArray(s.events)) continue;
+    const words = s.displayText.split(' ');
+    const errByPos = new Set();
+    for (const ev of s.events) {
+      if (ev && ev.ft && !ev.ok) errByPos.add(ev.p);
+    }
+    if (!errByPos.size) continue;
+    for (const u of s.units) {
+      const seg = (s.text || '').slice(u.start, u.end);
+      const match = u.syllable === cleanKey || seg.includes(keySlot);
+      if (!match) continue;
+      let errs = 0;
+      for (let p = u.start; p < u.end; p++) if (errByPos.has(p)) errs++;
+      if (!errs) continue;
+      const w = words[u.word];
+      if (!w) continue;
+      counts.set(w, (counts.get(w) || 0) + errs);
+    }
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 5);
+}
+
 export class DetailDialog {
-  constructor(dialogEl, { historyCache, getSessions, getImpact, getLayout, getManualList, onTogglePin }) {
+  constructor(
+    dialogEl,
+    {
+      historyCache,
+      getSessions,
+      getImpact,
+      getLayout,
+      getTrack,
+      getSchemeId,
+      getV3Engine,
+      getManualList,
+      onTogglePin,
+      onResetShuangpinMastery,
+    }
+  ) {
     this.el = dialogEl;
     this.historyCache = historyCache;
     this.getSessions = getSessions;
     this.getImpact = getImpact;
     this.getLayout = getLayout || (() => 'qwerty');
+    this.getTrack = getTrack || (() => 'en');
+    this.getSchemeId = getSchemeId || (() => 'none');
+    this.getV3Engine = getV3Engine || null;
     this.getManualList = getManualList;
     this.onTogglePin = onTogglePin;
+    this.onResetShuangpinMastery = onResetShuangpinMastery || null;
     this.stack = [];
     this.snapshot = null;
 
@@ -191,18 +246,65 @@ export class DetailDialog {
     }
     const allSessions = this.getSessions();
     const allImpact = this.getImpact();
-    const focusMap = computeFocusStatus(isLetter ? 'letter' : 'bigram', allSessions, allImpact, this.historyCache);
-    const focusSt = focusMap && focusMap[key];
-    if (focusSt && focusSt.status) {
+    const track = (this.snapshot && this.snapshot.track) || this.getTrack();
+    const isZhTrack = track && track !== 'en';
+    const v3Eng = this.snapshot?.v3Engine || (isZhTrack && this.getV3Engine ? this.getV3Engine({ track }) : null);
+    const v3State = this.snapshot?.v3State || (v3Eng && v3Eng.states && v3Eng.states[key]) || null;
+    const v3Impact = v3Eng ? v3Eng.metrics.impact() : null;
+    const v3Unit = this.snapshot?.v3Unit || (v3Impact && v3Impact.units && v3Impact.units[key]) || null;
+
+    let badgeStatus = null;
+    if (v3State) {
+      badgeStatus = v3State.flags?.resting ? 'rest' : PHASE_TO_STATE[v3State.phase] || 'active';
+    } else {
+      const focusMap = computeFocusStatus(isLetter ? 'letter' : 'bigram', allSessions, allImpact, this.historyCache);
+      const focusSt = focusMap && focusMap[key];
+      if (focusSt && focusSt.status) badgeStatus = focusSt.status;
+    }
+    if (badgeStatus) {
       const stBadge = document.createElement('span');
-      stBadge.className = `detail-badge ${focusSt.status}`;
-      stBadge.textContent = t(`focus.${focusSt.status}`);
+      stBadge.className = `detail-badge ${badgeStatus}`;
+      stBadge.textContent = t(`focus.${badgeStatus}`);
       badges.appendChild(stBadge);
+    }
+    if (v3State?.flags?.limitedCoverage) {
+      const lim = document.createElement('span');
+      lim.className = 'detail-badge rest';
+      lim.textContent = t('stats.limited_coverage');
+      badges.appendChild(lim);
+    }
+
+    // Shuangpin L0-L3 mastery level badge & reset button
+    const spKey = key.startsWith('final:') ? key.split(':')[1] : (key.length === 1 ? key : '');
+    let spLevel = null;
+    if (track === 'zh-shuangpin' && spKey && v3Impact?.mastery?.levels) {
+      for (const [uid, lvl] of Object.entries(v3Impact.mastery.levels)) {
+        if (uid === key || uid.startsWith(`final:${spKey}:`)) {
+          spLevel = spLevel == null ? lvl : Math.min(spLevel, lvl);
+        }
+      }
+      if (spLevel == null) spLevel = 0;
+      const lvlBadge = document.createElement('span');
+      lvlBadge.className = 'detail-badge';
+      lvlBadge.textContent = t('detail.sp_mastery', { lvl: spLevel });
+      badges.appendChild(lvlBadge);
     }
     if (badges.children.length) left.appendChild(badges);
 
     const right = document.createElement('div');
     right.className = 'row2';
+    if (track === 'zh-shuangpin' && spKey && this.onResetShuangpinMastery) {
+      const resetSpBtn = document.createElement('button');
+      resetSpBtn.type = 'button';
+      resetSpBtn.className = 'btn btn-sm';
+      resetSpBtn.dataset.spReset = spKey;
+      resetSpBtn.textContent = t('detail.sp_reset');
+      resetSpBtn.addEventListener('click', () => {
+        this.onResetShuangpinMastery(spKey);
+        this._render();
+      });
+      right.appendChild(resetSpBtn);
+    }
     const pinBtn = document.createElement('button');
     pinBtn.type = 'button';
     pinBtn.className = `btn btn-sm${isPinned ? ' primary' : ''}`;
@@ -229,24 +331,33 @@ export class DetailDialog {
     // Metric cards including category expected baseline
     const grid = document.createElement('div');
     grid.className = 'dmetrics';
+    const unitSavedKey = isZhTrack ? 'metric.saved_per_1k_chars' : 'metric.saved_per_1k';
+    const latVal = v3Unit ? v3Unit.predicted : impItem?.lat;
+    const baseVal = v3Unit ? v3Unit.baseline : impItem?.exp;
+    const exVal = v3Unit ? v3Unit.latencyDeltaMs : impItem?.exLatSigned;
+    const impVal = v3Unit ? (v3Unit.latencyDeltaMs + v3Unit.errorCostMs) : impItem ? impItem.impact / 1000 : null;
     const cards = [
       [
         t('metric.avg_lat'),
-        impItem && impItem.lat != null ? `${Math.round(impItem.lat)} ms` : '—',
+        latVal != null && Number.isFinite(latVal) ? `${Math.round(latVal)} ms` : '—',
       ],
       [
         t('detail.baseline'),
-        impItem && impItem.exp != null ? `${Math.round(impItem.exp)} ms` : '—',
+        baseVal != null && Number.isFinite(baseVal) ? `${Math.round(baseVal)} ms` : '—',
       ],
       [
         t('metric.excess_lat'),
-        impItem && impItem.exLatSigned != null
-          ? `${impItem.exLatSigned >= 0 ? '+' : ''}${Math.round(impItem.exLatSigned)} ms`
+        exVal != null && Number.isFinite(exVal)
+          ? `${exVal >= 0 ? '+' : ''}${Math.round(exVal)} ms`
           : '—',
       ],
       [
         t('metric.impact'),
-        impItem ? `${(impItem.impact / 1000).toFixed(1)} ${t('metric.saved_per_1k')}` : '—',
+        v3Unit
+          ? `${Math.max(0, impVal / 10).toFixed(1)} ${t(unitSavedKey)}`
+          : impItem
+            ? `${(impItem.impact / 1000).toFixed(1)} ${t(unitSavedKey)}`
+            : '—',
       ],
     ];
     for (const [lbl, val] of cards) {
@@ -263,6 +374,16 @@ export class DetailDialog {
       grid.appendChild(dm);
     }
     this.el.appendChild(grid);
+
+    if (v3Unit || impItem) {
+      const latPart = Math.round(v3Unit ? v3Unit.latencyDeltaMs : impItem?.exLatSigned || 0);
+      const errPart = Math.round(v3Unit ? v3Unit.errorCostMs : (impItem?.exErr || 0) * (impact?.errCost || 350));
+      const cause = document.createElement('div');
+      cause.className = 'sub';
+      cause.style.marginBottom = '10px';
+      cause.textContent = `${t('detail.cause')}: ${latPart >= 0 ? '+' : ''}${latPart} ms (${t('metric.excess_lat')}) · +${Math.max(0, errPart)} ms (${t('metric.errors')})`;
+      this.el.appendChild(cause);
+    }
 
     // Dual side-by-side pure-SVG Sparklines (historical in-word latency + error rate)
     const sparksWrap = document.createElement('div');
@@ -371,6 +492,25 @@ export class DetailDialog {
       const p = document.createElement('p');
       p.textContent = t('detail.no_data');
       this.el.appendChild(p);
+    }
+
+    // Chinese Top 5 Error Words
+    if (isZhTrack) {
+      const zhWords = zhTopErrorWords(sessions, key);
+      if (zhWords.length) {
+        const hZh = document.createElement('h4');
+        hZh.textContent = t('detail.zh_top_words');
+        this.el.appendChild(hZh);
+        const row = document.createElement('div');
+        row.className = 'row2';
+        for (const [w, cnt] of zhWords) {
+          const pill = document.createElement('span');
+          pill.className = 'pill mid';
+          pill.textContent = `${w} ×${cnt}`;
+          row.appendChild(pill);
+        }
+        this.el.appendChild(row);
+      }
     }
 
     // Related Slow / Missed Words

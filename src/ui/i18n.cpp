@@ -99,6 +99,9 @@ constexpr Term kGlossary[] = {
     {"metric.impact", "Impact Score", "弱点影响分"},
     {"metric.excess_lat", "Excess Latency", "耗时超出"},
     {"metric.saved_per_1k", "s / 1k words", "秒 / 千词"},
+    {"metric.saved_per_1k_zh", "s / 1k chars", "秒 / 千字"},
+    {"sandbox.view", "Sandbox View", "沙盒视图"},
+    {"stats.limited_coverage", "Limited deck sample", "词库样本受限"},
     {"metric.probe", "Probe Only", "探针"},
     {"metric.full_session", "Full Session", "整组"},
     {"metric.pacer", "Pacer", "领跑"},
@@ -275,6 +278,15 @@ QString trackLabel(v3::Track track) {
     case v3::Track::ZhShuangpin: return T("track.zh-shuangpin");
   }
   return T("track.en");
+}
+
+QString trackShortLabel(v3::Track track) {
+  switch (track) {
+    case v3::Track::En: return L("EN", "英文");
+    case v3::Track::ZhQuanpin: return L("QP", "全拼");
+    case v3::Track::ZhShuangpin: return L("SP", "双拼");
+  }
+  return L("EN", "英文");
 }
 
 QString schemeLabel(v3::SchemeId scheme) {

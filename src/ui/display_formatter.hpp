@@ -3,15 +3,19 @@
 // Formats language-neutral core / storage values into the current UI language.
 // The core layer carries no user-facing text; every label shown to users goes through here.
 
+#include "core/canonical_v3.hpp"
+#include "core/metrics_engine.hpp"
 #include "core/types.hpp"
 #include "storage/backup_codec.hpp"
 
 #include <QString>
 #include <optional>
+#include <string>
 
 namespace weakkey::ui::fmt {
 
 QString mode(core::Mode mode);
+QString modeForTrack(core::Mode mode, v3::Track track);
 QString finger(core::Finger finger);
 QString hand(core::Hand hand);
 // "Left index" / "左手食指" for the key on the given layout; empty when unknown. Space -> thumb.
@@ -34,7 +38,13 @@ QString errorExample(const core::ErrorExample& example);
 QString backupError(storage::BackupErrorCode code, const QString& param = {});
 // Visible glyph for a key: "Space" / "空格", "⌫", or the character itself.
 QString visibleChar(char32_t c);
-// Seconds saved per 1000 words, e.g. "2.4 s / 1k words".
-QString secondsPerThousand(double seconds);
+// Seconds saved per 1000 words (EN) or 1000 characters (ZH).
+QString secondsPerThousand(double seconds, bool isChineseTrack = false);
+// 6-state v3 focus capsule label.
+QString capsuleState(const core::FocusCapsuleVM& capsule);
+// Human-readable display label for a v3 weakness unit key.
+QString v3UnitLabel(const std::string& unitKey);
+// Phonetic confusion axis label.
+QString phoneticAxis(const std::string& key);
 
 } // namespace weakkey::ui::fmt

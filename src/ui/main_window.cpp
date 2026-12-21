@@ -11,11 +11,13 @@
 #include "ui/dialogs/custom_text_dialog.hpp"
 #include "ui/dialogs/data_dialog.hpp"
 #include "ui/dialogs/detail_dialog.hpp"
+#include "ui/dialogs/lexicon_manager_dialog.hpp"
 #include "ui/display_formatter.hpp"
 #include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
 #include "ui/views/practice_view.hpp"
 #include "ui/views/stats_view.hpp"
+#include "ui/widgets/deck_picker_popover.hpp"
 #include "ui/widgets/scatter_plot.hpp"
 
 #include <QAbstractButton>
@@ -86,10 +88,9 @@ std::string statsTabNameForIndex(int idx) {
   switch (idx) {
     case 0: return "overview";
     case 1: return "trend";
-    case 2: return "letters";
-    case 3: return "bigrams";
-    case 4: return "errors";
-    case 5: return "records";
+    case 2: return "weakness";
+    case 3: return "errors";
+    case 4: return "records";
     default: return "overview";
   }
 }
@@ -248,6 +249,7 @@ MainWindow::MainWindow(std::unique_ptr<storage::ISessionRepository> repo,
 
   practiceView_->setHistoryCache(&historyCache_);
   statsView_->setHistoryCache(&historyCache_);
+  pushWordBanksToViews();
   practiceView_->setKeyboardDimmed(keyboardVisual() == 1);
 
   syncToolbarControls();
@@ -331,6 +333,12 @@ void MainWindow::setupUi() {
   pracLayout->setContentsMargins(0, 0, 0, 0);
   pracLayout->setSpacing(8);
 
+  deckPickerBtn_ = new QPushButton(practiceToolbarGroup_);
+  deckPickerBtn_->setObjectName(QStringLiteral("deckPickerBtn"));
+  deckPickerBtn_->setFixedHeight(tokens::kControlHeight);
+  deckPickerBtn_->setCursor(Qt::PointingHandCursor);
+  deckPickerBtn_->setFocusPolicy(Qt::NoFocus);
+
   modeCombo_ = new QComboBox(practiceToolbarGroup_);
   modeCombo_->setObjectName(QStringLiteral("modeCombo"));
   modeCombo_->setFocusPolicy(Qt::NoFocus);
@@ -373,6 +381,7 @@ void MainWindow::setupUi() {
     grpLay->addWidget(b);
   }
 
+  pracLayout->addWidget(deckPickerBtn_);
   pracLayout->addWidget(modeCombo_);
   pracLayout->addWidget(lenSpin_);
   pracLayout->addWidget(targetAccCombo_);
@@ -526,6 +535,11 @@ void MainWindow::setupUi() {
             "QPushButton#tbSegLeft:hover, QPushButton#tbSegRight:hover { background: %5; }"
             "QPushButton#tbSegLeft:pressed, QPushButton#tbSegRight:pressed { background: %7; }"
             "QPushButton#displayBtn, QPushButton#dataBtn { padding: 0px 12px; }"
+            "QPushButton#deckPickerBtn { background: %4; border: 1px solid %2; border-radius: 8px;"
+            "  padding: 0px 10px; color: %6; font-size: 12px; font-weight: 500; }"
+            "QPushButton#deckPickerBtn:hover { background: %5; border-color: %2; }"
+            "QPushButton#deckPickerBtn:pressed, QPushButton#deckPickerBtn[popupOpen='true'] {"
+            "  background: %7; border-color: %2; }"
             "QPushButton#displayBtn:hover, QPushButton#dataBtn:hover { background: %5; border-color: %2; }"
             "QPushButton#displayBtn:pressed, QPushButton#dataBtn:pressed,"
             "QPushButton#displayBtn[popupOpen='true'] { background: %7; border-color: %2; }"
@@ -589,6 +603,7 @@ void MainWindow::setupUi() {
   });
 
   // Toolbar connections
+  connect(deckPickerBtn_, &QPushButton::clicked, this, &MainWindow::openDeckPicker);
   connect(modeCombo_, qOverload<int>(&QComboBox::activated), this, [this](int idx) {
     const auto mode = static_cast<core::Mode>(modeCombo_->itemData(idx).toInt());
     if (mode == core::Mode::Custom) {
@@ -652,6 +667,7 @@ void MainWindow::setupUi() {
   connect(statsView_, &StatsView::startPracticeRequested, this, &MainWindow::switchToPracticeView);
   connect(statsView_, &StatsView::exploreDemoRequested, this, &MainWindow::enterDemoMode);
   connect(statsView_, &StatsView::openDetailRequested, this, &MainWindow::openDetailDialogFor);
+  connect(statsView_, &StatsView::openV3DetailRequested, this, &MainWindow::openV3DetailDialogFor);
   connect(statsView_, &StatsView::clearManualFocusRequested, this, [this](bool isLetter) {
     clearManualFocus(isLetter ? core::Mode::Letter : core::Mode::Bigram);
   });
@@ -747,8 +763,8 @@ void MainWindow::setupActionsAndMenus() {
     modeActs_.push_back(a);
   }
 
-  const Qt::Key digitKeys[] = {Qt::Key_1, Qt::Key_2, Qt::Key_3, Qt::Key_4, Qt::Key_5, Qt::Key_6};
-  for (int i = 0; i < 6; ++i) {
+  const Qt::Key digitKeys[] = {Qt::Key_1, Qt::Key_2, Qt::Key_3, Qt::Key_4, Qt::Key_5};
+  for (int i = 0; i < 5; ++i) {
     tabActs_.push_back(makeAction(QKeySequence(Qt::CTRL | Qt::SHIFT | digitKeys[i]), [this, i]() { switchToStatsTab(i); }));
   }
 
@@ -829,15 +845,20 @@ void MainWindow::setupActionsAndMenus() {
 }
 
 void MainWindow::retranslateUi() {
-  const auto modeText = [](core::Mode m) {
-    return m == core::Mode::Custom ? T("mode.custom") + QStringLiteral("…") : fmt::mode(m);
+  const v3::Track curTrack = v3::parseTrack(settings_.track).value_or(v3::Track::En);
+  const bool zhTrack = curTrack != v3::Track::En;
+  const auto modeText = [curTrack](core::Mode m) {
+    return m == core::Mode::Custom ? T("mode.custom") + QStringLiteral("…") : fmt::modeForTrack(m, curTrack);
   };
   for (int i = 0; i < modeCombo_->count(); ++i) {
     modeCombo_->setItemText(i, modeText(static_cast<core::Mode>(modeCombo_->itemData(i).toInt())));
   }
   modeCombo_->setToolTip(L("Practice mode", "练习模式"));
-  lenSpin_->setSuffix(I18n::instance().isChinese() ? QStringLiteral(" 词") : QStringLiteral(" words"));
-  lenSpin_->setToolTip(L("Words per round", "每组词数"));
+  lenSpin_->setSuffix(zhTrack
+                          ? (I18n::instance().isChinese() ? QStringLiteral(" 字") : QStringLiteral(" chars"))
+                          : (I18n::instance().isChinese() ? QStringLiteral(" 词") : QStringLiteral(" words")));
+  lenSpin_->setToolTip(zhTrack ? L("Characters per round", "每组字数") : L("Words per round", "每组词数"));
+  updateDeckCapsuleLabel();
   targetAccCombo_->setToolTip(L("Target accuracy — the pacer and advice adapt to it", "目标准确率：领跑和建议会据此调整"));
   retryTbBtn_->setToolTip(L("Restart this round (Esc)", "重来本组（Esc）"));
   nextTbBtn_->setToolTip(L("Skip to a new round (Tab)", "换一组（Tab）"));
@@ -874,8 +895,8 @@ void MainWindow::retranslateUi() {
   githubAct_->setText(L("WeakKey on GitHub", "WeakKey GitHub 主页"));
   issuesAct_->setText(L("Report an Issue…", "反馈问题…"));
   for (QAction* a : modeActs_) a->setText(modeText(static_cast<core::Mode>(a->data().toInt())));
-  const char* tabKeys[] = {"stats.tab.overview", "stats.tab.trend", "stats.tab.letters",
-                           "stats.tab.bigrams", "stats.tab.errors", "stats.tab.records"};
+  const char* tabKeys[] = {"stats.tab.overview", "stats.tab.trend", "stats.tab.weakness",
+                           "stats.tab.errors", "stats.tab.records"};
   for (std::size_t i = 0; i < tabActs_.size(); ++i) {
     tabActs_[i]->setText(QStringLiteral("%1 · %2").arg(T("nav.stats"), T(tabKeys[i])));
   }
@@ -918,6 +939,7 @@ void MainWindow::retranslateUi() {
 void MainWindow::fitToolbarControls() {
   if (!dataBtn_) return;
   constexpr int height = tokens::kControlHeight;
+  if (deckPickerBtn_) fitDeckCapsuleWidth(deckPickerBtn_, height);
   fitComboBoxWidth(modeCombo_, height);
   fitComboBoxWidth(targetAccCombo_, height);
   fitSpinBoxWidth(lenSpin_, QString::number(lenSpin_->maximum()), height);
@@ -996,19 +1018,33 @@ void MainWindow::resizeEvent(QResizeEvent* event) {
   updateCompactToolbar();
 }
 
-// Narrow windows (down to the 900 px minimum) drop the brand word mark so the English toolbar
-// never clips or squeezes its controls.
+// 5-breakpoint responsive toolbar: >1080, 941-1080, 861-940, 720-860, <=719.
 void MainWindow::updateCompactToolbar() {
   if (!brandBtn_) return;
-  // Screens narrower than the usual 900px minimum need tighter gaps too.
-  const bool narrow = width() < 900;
-  auto* row = brandBtn_->parentWidget()->layout();
-  const int margin = narrow ? 6 : 14;
-  row->setContentsMargins(margin, 8, margin, 8);
-  row->setSpacing(narrow ? 4 : 8);
-  practiceToolbarGroup_->layout()->setSpacing(narrow ? 4 : 8);
+  const int w = width();
   const bool practice = mainStack_->currentIndex() == 0;
-  const bool shortcutsOnly = practice && width() < 1080;
+  auto* row = brandBtn_->parentWidget()->layout();
+
+  int margin = 14;
+  int spacing = 8;
+  if (w <= 719) {
+    margin = 4;
+    spacing = 3;
+  } else if (w <= 860) {
+    margin = 6;
+    spacing = 4;
+  } else if (w <= 940) {
+    margin = 8;
+    spacing = 6;
+  } else if (w <= 1080) {
+    margin = 10;
+    spacing = 6;
+  }
+  row->setContentsMargins(margin, 8, margin, 8);
+  row->setSpacing(spacing);
+  practiceToolbarGroup_->layout()->setSpacing(spacing);
+
+  const bool shortcutsOnly = practice && w < 1080;
   const QString restart = shortcutsOnly ? QStringLiteral("Esc") : L("Restart Esc", "重来 Esc");
   const QString next = shortcutsOnly ? QStringLiteral("Tab") : L("Next Tab", "换组 Tab");
   if (retryTbBtn_->text() != restart || nextTbBtn_->text() != next) {
@@ -1016,9 +1052,23 @@ void MainWindow::updateCompactToolbar() {
     nextTbBtn_->setText(next);
     fitToolbarControls();
   }
-  const bool compact = practice && width() < 960;
+
+  const bool compactBrand = practice && w <= 940;
   const QString compactText = brandBtn_->icon().isNull() ? QStringLiteral("W") : QString();
-  brandBtn_->setText(compact ? compactText : QStringLiteral(" WeakKey"));
+  brandBtn_->setText(compactBrand ? compactText : QStringLiteral(" WeakKey"));
+
+  if (targetAccCombo_) {
+    targetAccCombo_->setVisible(w > 719);
+  }
+  if (deckPickerBtn_) {
+    updateDeckCapsuleLabel();
+    if (w <= 860) {
+      const int maxCompact = (w <= 719) ? 136 : 164;
+      if (deckPickerBtn_->width() > maxCompact) {
+        deckPickerBtn_->setFixedWidth(std::max(tokens::kDeckCapsuleMinWidth, maxCompact));
+      }
+    }
+  }
 }
 
 // Initial size fits the available screen area (e.g. 1366×768 @125% laptops), then any saved
@@ -1118,6 +1168,7 @@ void MainWindow::loadFromRepository() {
     if (settings_.mode == core::Mode::Custom) settings_.mode = core::Mode::Letter;  // custom text is never persisted
     sessions_ = repo_->loadAllSessions();
     sortByStart(sessions_);
+    wordBanks_ = repo_->loadWordBanks();
   } catch (const std::exception& ex) {
     const QString err = QString::fromUtf8(ex.what());
     setStorageWarning([err] { return L("Couldn't read the local database: %1", "读取本地数据库失败：%1").arg(err); });
@@ -1255,16 +1306,17 @@ void MainWindow::updateBackupIndicator() {
 
 void MainWindow::switchToStatsTab(int tabIndex) {
   const bool wasPractice = mainStack_->currentIndex() == 0;
-  if (tabIndex >= 0 && tabIndex <= 5) {
-    settings_.statsTab = statsTabNameForIndex(tabIndex);
+  const int clamped = (tabIndex >= 0) ? std::clamp(tabIndex, 0, 4) : -1;
+  if (clamped >= 0) {
+    settings_.statsTab = statsTabNameForIndex(clamped);
   }
   mainStack_->setCurrentIndex(1);
   updatePracticeControlsVisibility();
   if (statsDirty_) {
     statsView_->refreshData(settings_, sessions_, summaries_, agg_, impact_);
     statsDirty_ = false;
-  } else if (tabIndex >= 0 && tabIndex <= 5) {
-    statsView_->setCurrentTab(tabIndex);
+  } else if (clamped >= 0) {
+    statsView_->setCurrentTab(clamped);
   }
   statsView_->setFocus(Qt::OtherFocusReason);
   if (wasPractice && practiceView_->isTimedTestRunning()) {
@@ -1393,6 +1445,312 @@ void MainWindow::openDetailDialogFor(bool isLetter, const QString& key, const QS
   DetailDialog dlg(isLetter, key, nearby, sessions_, agg_, impact_, settings_, std::move(globalFocus), this);
   connect(&dlg, &DetailDialog::toggleManualFocusRequested, this, toggleFromDetail);
   dlg.exec();
+}
+
+void MainWindow::openV3DetailDialogFor(const QString& unitKey, const DetailDialog::V3Context& ctx) {
+  auto toggleFromDetail = [this](bool letter, const QString& item) {
+    onToggleManualFocus(letter, item, false);
+  };
+  auto resetFade = [this](const QString& slotKey) {
+    practiceView_->resetShuangpinFadeSlot(slotKey);
+    showNotice([slotKey] {
+      return L("Reset Shuangpin hint for %1 to always-on (L0).", "已将双拼码位 %1 的提示重置为 L0 常显。").arg(slotKey);
+    });
+  };
+  const bool useFiltered = (mainStack_ && mainStack_->currentIndex() == 1 && statsView_);
+  if (useFiltered) {
+    const auto filtered = statsView_->activeFilteredSessions();
+    if (filtered.size() != sessions_.size()) {
+      const auto filtAgg = core::MetricsEngine::aggregate(filtered);
+      const auto filtImp = core::MetricsEngine::computeImpact(filtered);
+      DetailDialog dlg(true, unitKey, {}, filtered, filtAgg, filtImp, settings_, {}, this);
+      dlg.setV3Context(ctx);
+      connect(&dlg, &DetailDialog::toggleManualFocusRequested, this, toggleFromDetail);
+      connect(&dlg, &DetailDialog::resetShuangpinFadeRequested, this, resetFade);
+      dlg.exec();
+      return;
+    }
+  }
+  DetailDialog dlg(true, unitKey, {}, sessions_, agg_, impact_, settings_, {}, this);
+  dlg.setV3Context(ctx);
+  connect(&dlg, &DetailDialog::toggleManualFocusRequested, this, toggleFromDetail);
+  connect(&dlg, &DetailDialog::resetShuangpinFadeRequested, this, resetFade);
+  dlg.exec();
+}
+
+void MainWindow::pushWordBanksToViews() {
+  if (practiceView_) practiceView_->setWordBanks(wordBanks_);
+  if (statsView_) statsView_->setWordBanks(wordBanks_);
+}
+
+void MainWindow::resetDeckButton() {
+  deckPopover_.clear();
+  if (!deckPickerBtn_) return;
+  deckPickerBtn_->setProperty("popupOpen", false);
+  repolish(deckPickerBtn_);
+  QTimer::singleShot(0, this, [this] {
+    if (!deckPopover_) resyncWidgetHover(deckPickerBtn_);
+  });
+}
+
+void MainWindow::updateDeckCapsuleLabel() {
+  if (!deckPickerBtn_) return;
+  const v3::Track track = v3::parseTrack(settings_.track).value_or(v3::Track::En);
+  const v3::SchemeId scheme = v3::parseSchemeId(settings_.schemeId).value_or(v3::defaultSchemeForTrack(track));
+  const QString prefix = trackShortLabel(track);
+
+  QString deckName;
+  bool isCustom = false;
+  if (!settings_.activeBankId.empty()) {
+    for (const auto& b : wordBanks_) {
+      if (b.id == settings_.activeBankId) {
+        deckName = QString::fromStdString(b.name);
+        isCustom = true;
+        break;
+      }
+    }
+  }
+  if (!isCustom) {
+    if (track == v3::Track::ZhShuangpin && v3::isShuangpinScheme(scheme)) {
+      const QString sKey = QStringLiteral("scheme.%1").arg(QString::fromLatin1(v3::toString(scheme).data(), static_cast<qsizetype>(v3::toString(scheme).size())));
+      deckName = T(sKey.toUtf8().constData());
+    } else {
+      deckName = L("Built-in", "内置词库");
+    }
+  }
+
+  deckPickerBtn_->ensurePolished();
+  const QFontMetricsF fm(deckPickerBtn_->font(), deckPickerBtn_);
+  const QString sep = QStringLiteral(" · ");
+  const QString chevron = QStringLiteral(" ▾");
+  const int maxNamePx = std::max(
+      36,
+      tokens::kDeckCapsuleMaxWidth - 36 -
+          static_cast<int>(std::ceil(detail::measureTextExtent(fm, prefix + sep + chevron))));
+  const QString elidedName = fm.elidedText(deckName, Qt::ElideRight, maxNamePx);
+  deckPickerBtn_->setText(prefix + sep + elidedName + chevron);
+  fitDeckCapsuleWidth(deckPickerBtn_, tokens::kControlHeight);
+
+  QString tip = L("Track: %1", "轨道：%1").arg(prefix);
+  if (track == v3::Track::ZhShuangpin && v3::isShuangpinScheme(scheme)) {
+    const QString sKey = QStringLiteral("scheme.%1").arg(QString::fromLatin1(v3::toString(scheme).data(), static_cast<qsizetype>(v3::toString(scheme).size())));
+    tip += QStringLiteral(" · ") + T(sKey.toUtf8().constData());
+  }
+  tip += QStringLiteral("\n") + L("Deck: %1", "词库：%1").arg(deckName);
+  deckPickerBtn_->setToolTip(tip);
+}
+
+void MainWindow::openDeckPicker() {
+  if (deckPopover_ && deckPopover_->isVisible()) {
+    deckPopover_->close();
+    return;
+  }
+  auto* pop = new DeckPickerPopover(this);
+  pop->setAttribute(Qt::WA_DeleteOnClose);
+  deckPopover_ = pop;
+  connect(pop, &QObject::destroyed, deckPickerBtn_, [this]() {
+    if (!deckPopover_ && deckPickerBtn_ && deckPickerBtn_->property("popupOpen").toBool()) {
+      resetDeckButton();
+    }
+  });
+  deckPickerBtn_->setProperty("popupOpen", true);
+  repolish(deckPickerBtn_);
+
+  std::vector<DeckItem> items;
+  items.reserve(wordBanks_.size());
+  for (const auto& b : wordBanks_) {
+    DeckItem item;
+    item.bankId = QString::fromStdString(b.id);
+    item.name = QString::fromStdString(b.name);
+    item.lang = QString::fromStdString(b.lang);
+    item.wordCount = static_cast<int>(b.entries.size());
+    item.isBuiltin = false;
+    item.sandbox = b.sandbox;
+    items.push_back(std::move(item));
+  }
+
+  const v3::Track track = v3::parseTrack(settings_.track).value_or(v3::Track::En);
+  const v3::SchemeId scheme = v3::parseSchemeId(settings_.schemeId).value_or(v3::defaultSchemeForTrack(track));
+  const QString activeId = settings_.activeBankId.empty()
+                               ? (track != v3::Track::En ? QStringLiteral("builtin:zh") : QStringLiteral("builtin:en"))
+                               : QString::fromStdString(settings_.activeBankId);
+  pop->setState(track, scheme, settings_.layout, activeId, items);
+
+  connect(pop, &DeckPickerPopover::trackSelected, this, &MainWindow::selectTrack);
+  connect(pop, &DeckPickerPopover::schemeSelected, this, &MainWindow::selectScheme);
+  connect(pop, &DeckPickerPopover::deckSelected, this, &MainWindow::selectDeck);
+  connect(pop, &DeckPickerPopover::manageLexiconsRequested, this, [this]() {
+    QTimer::singleShot(0, this, &MainWindow::openLexiconManager);
+  });
+
+  pop->showBelow(deckPickerBtn_);
+}
+
+void MainWindow::selectTrack(v3::Track track) {
+  if (blockDuringTimedTest()) return;
+  settings_.track = std::string(v3::toString(track));
+  const v3::SchemeId curScheme = v3::parseSchemeId(settings_.schemeId).value_or(v3::SchemeId::None);
+  if (!v3::isValidTrackScheme(track, curScheme)) {
+    settings_.schemeId = std::string(v3::toString(v3::defaultSchemeForTrack(track)));
+  }
+  if (!settings_.activeBankId.empty()) {
+    const std::string wantLang = (track != v3::Track::En) ? "zh" : "en";
+    bool compatible = false;
+    for (const auto& b : wordBanks_) {
+      if (b.id == settings_.activeBankId && b.lang == wantLang) {
+        compatible = true;
+        break;
+      }
+    }
+    if (!compatible) settings_.activeBankId.clear();
+  }
+  saveSettingsOrWarn();
+  retranslateUi();
+  syncToolbarControls();
+  practiceView_->refreshSettings(settings_);
+  refreshStatsView();
+  practiceView_->focusTypingArea();
+}
+
+void MainWindow::selectScheme(v3::SchemeId scheme) {
+  if (blockDuringTimedTest()) return;
+  settings_.schemeId = std::string(v3::toString(scheme));
+  if (v3::isShuangpinScheme(scheme) && v3::parseTrack(settings_.track).value_or(v3::Track::En) != v3::Track::ZhShuangpin) {
+    settings_.track = std::string(v3::toString(v3::Track::ZhShuangpin));
+  }
+  saveSettingsOrWarn();
+  retranslateUi();
+  syncToolbarControls();
+  practiceView_->refreshSettings(settings_);
+  refreshStatsView();
+  practiceView_->focusTypingArea();
+}
+
+void MainWindow::selectDeck(const QString& bankId) {
+  if (blockDuringTimedTest()) return;
+  const v3::Track curTrack = v3::parseTrack(settings_.track).value_or(v3::Track::En);
+  if (bankId.isEmpty() || bankId == QStringLiteral("builtin:en")) {
+    settings_.activeBankId.clear();
+    if (bankId == QStringLiteral("builtin:en") && curTrack != v3::Track::En) {
+      settings_.track = std::string(v3::toString(v3::Track::En));
+      settings_.schemeId = std::string(v3::toString(v3::SchemeId::None));
+    }
+  } else if (bankId == QStringLiteral("builtin:zh")) {
+    settings_.activeBankId.clear();
+    if (curTrack == v3::Track::En) {
+      settings_.track = std::string(v3::toString(v3::Track::ZhQuanpin));
+      settings_.schemeId = std::string(v3::toString(v3::SchemeId::Quanpin));
+    }
+  } else {
+    settings_.activeBankId = bankId.toStdString();
+    for (const auto& b : wordBanks_) {
+      if (b.id == settings_.activeBankId) {
+        if (b.lang == "zh" && curTrack == v3::Track::En) {
+          settings_.track = std::string(v3::toString(v3::Track::ZhQuanpin));
+          settings_.schemeId = std::string(v3::toString(v3::SchemeId::Quanpin));
+        } else if (b.lang == "en" && curTrack != v3::Track::En) {
+          settings_.track = std::string(v3::toString(v3::Track::En));
+          settings_.schemeId = std::string(v3::toString(v3::SchemeId::None));
+        }
+        break;
+      }
+    }
+  }
+  saveSettingsOrWarn();
+  retranslateUi();
+  syncToolbarControls();
+  practiceView_->refreshSettings(settings_);
+  refreshStatsView();
+  practiceView_->focusTypingArea();
+}
+
+void MainWindow::openLexiconManager() {
+  LexiconManagerDialog dlg(this);
+  const v3::Track track = v3::parseTrack(settings_.track).value_or(v3::Track::En);
+  const QString activeId = settings_.activeBankId.empty()
+                               ? (track != v3::Track::En ? QStringLiteral("builtin:zh") : QStringLiteral("builtin:en"))
+                               : QString::fromStdString(settings_.activeBankId);
+  dlg.setWordBanks(wordBanks_, activeId);
+
+  connect(&dlg, &LexiconManagerDialog::activeBankChanged, this, &MainWindow::selectDeck);
+  connect(&dlg, &LexiconManagerDialog::bankUpdated, this, [this](const core::WordBankRecord& bank) {
+    try {
+      if (auto* repo = activeRepo()) repo->saveWordBank(bank);
+    } catch (const std::exception& ex) {
+      const QString err = QString::fromUtf8(ex.what());
+      setStorageWarning([err] { return L("Couldn't save lexicon: %1", "保存词库失败：%1").arg(err); });
+    }
+    bool found = false;
+    for (auto& existing : wordBanks_) {
+      if (existing.id == bank.id) {
+        existing = bank;
+        found = true;
+        break;
+      }
+    }
+    if (!found) wordBanks_.push_back(bank);
+    pushWordBanksToViews();
+    updateDeckCapsuleLabel();
+    practiceView_->refreshSettings(settings_);
+    refreshStatsView();
+  });
+  connect(&dlg, &LexiconManagerDialog::bankDeleted, this, [this](const QString& bankId) {
+    const std::string idStd = bankId.toStdString();
+    std::string hashStd;
+    for (const auto& b : wordBanks_) {
+      if (b.id == idStd) {
+        hashStd = b.hash;
+        break;
+      }
+    }
+    try {
+      if (auto* repo = activeRepo()) repo->deleteWordBank(idStd, hashStd);
+    } catch (const std::exception& ex) {
+      const QString err = QString::fromUtf8(ex.what());
+      setStorageWarning([err] { return L("Couldn't delete lexicon: %1", "删除词库失败：%1").arg(err); });
+    }
+    wordBanks_.erase(
+        std::remove_if(wordBanks_.begin(), wordBanks_.end(),
+                       [&](const core::WordBankRecord& b) { return b.id == idStd; }),
+        wordBanks_.end());
+    if (settings_.activeBankId == idStd) {
+      settings_.activeBankId.clear();
+      saveSettingsOrWarn();
+    }
+    pushWordBanksToViews();
+    updateDeckCapsuleLabel();
+    practiceView_->refreshSettings(settings_);
+    refreshStatsView();
+  });
+  connect(&dlg, &LexiconManagerDialog::bankImported, this,
+          [this](const core::WordBankRecord& bank, bool practiceNow) {
+            try {
+              if (auto* repo = activeRepo()) repo->saveWordBank(bank);
+            } catch (const std::exception& ex) {
+              const QString err = QString::fromUtf8(ex.what());
+              setStorageWarning([err] { return L("Couldn't save imported lexicon: %1", "保存导入词库失败：%1").arg(err); });
+            }
+            bool found = false;
+            for (auto& existing : wordBanks_) {
+              if (existing.id == bank.id) {
+                existing = bank;
+                found = true;
+                break;
+              }
+            }
+            if (!found) wordBanks_.push_back(bank);
+            pushWordBanksToViews();
+            if (practiceNow) {
+              selectDeck(QString::fromStdString(bank.id));
+              switchToPracticeView();
+            } else {
+              updateDeckCapsuleLabel();
+              refreshStatsView();
+            }
+          });
+
+  dlg.exec();
+  QTimer::singleShot(0, this, [this] { resyncWidgetHover(deckPickerBtn_); });
 }
 
 void MainWindow::showAboutDialog() {
@@ -1712,6 +2070,91 @@ void MainWindow::openDisplayMenu() {
                });
   addSep();
 
+  // 6b. Chinese Ruby layout & Pinyin hints (dimmed on English track)
+  {
+    const bool isZh = v3::parseTrack(settings_.track).value_or(v3::Track::En) != v3::Track::En;
+    const int curRuby = (settings_.rubyLayout == "hanzi_top") ? 1 : 0;
+    auto* rubyRow = makeRow(
+        [] { return L("Ruby layout", "Ruby 排布"); },
+        [isZh] {
+          return isZh ? L("Position of pinyin relative to hanzi", "拼音与汉字的上下排布位置")
+                      : L("Available on Chinese tracks", "切换至中文轨道后可用");
+        });
+    rubyRow->setSpacing(4);
+    auto rubyBtns = std::make_shared<std::vector<QPushButton*>>();
+    auto selectRuby = [rubyBtns](int val) {
+      for (QPushButton* item : *rubyBtns) {
+        item->setProperty("active", item->property("segVal").toInt() == val);
+        repolish(item);
+      }
+    };
+    const std::vector<std::pair<std::function<QString()>, int>> rubyOpts = {
+        {[] { return L("Pinyin top", "拼音在上"); }, 0},
+        {[] { return L("Hanzi top", "汉字在上"); }, 1},
+    };
+    for (const auto& [label, val] : rubyOpts) {
+      auto* b = new QPushButton(card);
+      b->setProperty("segBtn", true);
+      b->setProperty("segVal", val);
+      b->setProperty("active", val == curRuby);
+      b->setEnabled(isZh);
+      b->setCursor(Qt::PointingHandCursor);
+      b->setFocusPolicy(Qt::NoFocus);
+      bindText([b, label = label]() { b->setText(label()); });
+      repolish(b);
+      rubyBtns->push_back(b);
+      rubyRow->addWidget(b, 0, Qt::AlignVCenter);
+      connect(b, &QPushButton::clicked, this, [this, selectRuby, val, saveAndSync]() {
+        selectRuby(val);
+        settings_.rubyLayout = (val == 1) ? "hanzi_top" : "pinyin_top";
+        saveAndSync();
+      });
+    }
+    if (auto* rw = rubyRow->parentWidget()) rw->setEnabled(isZh);
+    addSep();
+
+    const int curHint = (settings_.hintMode == "smart_fade") ? 1 : (settings_.hintMode == "error_only" ? 2 : 0);
+    auto* hintRow = makeRow(
+        [] { return L("Pinyin hints", "注音提示"); },
+        [isZh] {
+          return isZh ? L("Show or fade pinyin hints as you master slots", "随熟练度保持常显、渐隐或仅错显")
+                      : L("Available on Chinese tracks", "切换至中文轨道后可用");
+        });
+    hintRow->setSpacing(4);
+    auto hintBtns = std::make_shared<std::vector<QPushButton*>>();
+    auto selectHint = [hintBtns](int val) {
+      for (QPushButton* item : *hintBtns) {
+        item->setProperty("active", item->property("segVal").toInt() == val);
+        repolish(item);
+      }
+    };
+    const std::vector<std::pair<std::function<QString()>, int>> hintOpts = {
+        {[] { return L("Always", "常显"); }, 0},
+        {[] { return L("Smart fade", "渐隐"); }, 1},
+        {[] { return L("On error", "仅错显"); }, 2},
+    };
+    for (const auto& [label, val] : hintOpts) {
+      auto* b = new QPushButton(card);
+      b->setProperty("segBtn", true);
+      b->setProperty("segVal", val);
+      b->setProperty("active", val == curHint);
+      b->setEnabled(isZh);
+      b->setCursor(Qt::PointingHandCursor);
+      b->setFocusPolicy(Qt::NoFocus);
+      bindText([b, label = label]() { b->setText(label()); });
+      repolish(b);
+      hintBtns->push_back(b);
+      hintRow->addWidget(b, 0, Qt::AlignVCenter);
+      connect(b, &QPushButton::clicked, this, [this, selectHint, val, saveAndSync]() {
+        selectHint(val);
+        settings_.hintMode = (val == 1) ? "smart_fade" : (val == 2 ? "error_only" : "always");
+        saveAndSync();
+      });
+    }
+    if (auto* hw = hintRow->parentWidget()) hw->setEnabled(isZh);
+    addSep();
+  }
+
   // 7. Theme
   const auto selectTheme = addSegmented(
       [] { return L("Theme", "主题"); }, [] { return L("Light, dark or follow the system", "浅色、深色或跟随系统"); },
@@ -2005,6 +2448,7 @@ void MainWindow::enterDemoMode() {
   if (demoMode_) return;
   if (blockDuringTimedTest()) return;
   realSessions_ = sessions_;
+  realWordBanks_ = wordBanks_;
   realSettings_ = settings_;
   realPendingUnsaved_ = pendingUnsaved_;
   realExportedPendingIds_ = exportedPendingIds_;
@@ -2041,6 +2485,9 @@ void MainWindow::exitDemoMode() {
   demoMode_ = false;
   sessions_ = std::move(realSessions_);
   realSessions_.clear();
+  wordBanks_ = std::move(realWordBanks_);
+  realWordBanks_.clear();
+  pushWordBanksToViews();
   settings_ = realSettings_;  // demo-time tweaks are discarded with the demo
   pendingUnsaved_ = std::move(realPendingUnsaved_);
   realPendingUnsaved_.clear();

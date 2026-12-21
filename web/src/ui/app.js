@@ -5,17 +5,28 @@ import {
   isAdaptiveSession,
 } from '../core/constants.js';
 import {
+  defaultSchemeForTrack,
+  isValidTrackScheme,
+  isShuangpinSchemeId,
+} from '../core/canonical_v3.js';
+import {
   HistoryCache,
   computeImpact,
   computeSummary,
   roundStats,
 } from '../core/metrics_engine.js';
-import { computeAutoPace, rankImpact, selectAutoFocus } from '../core/adaptive_engine.js';
+import {
+  TrainingEngineV3,
+  computeAutoPace,
+  rankImpact,
+  selectAutoFocus,
+} from '../core/adaptive_engine.js';
 import {
   generateCustomSession,
   generateDrill,
   generatePractice,
   generateStandardTest,
+  nextSessionV3,
 } from '../core/session_gen.js';
 import { TypingEngine } from '../core/typing_engine.js';
 import { IdbRepo } from '../storage/idb_repo.js';
@@ -28,6 +39,8 @@ import { StatsView } from './stats_view.js';
 import { DetailDialog } from './detail_dialog.js';
 import { DataDialog } from './data_dialog.js';
 import { CustomTextDialog } from './custom_text_dialog.js';
+import { DeckPicker } from './deck_picker.js';
+import { LexiconDialog } from './lexicon_dialog.js';
 
 export class WeakKeyApp {
   constructor() {
@@ -36,6 +49,7 @@ export class WeakKeyApp {
     this.engine = new TypingEngine();
 
     this.realSessions = [];
+    this.customDecks = [];
     this.demoMode = false;
     this.demoSessions = [];
     this.realSettingsSnapshot = null;
@@ -69,11 +83,15 @@ export class WeakKeyApp {
       getSessions: () => this.activeSessions(),
       getImpact: () => this.impactCache,
       getLayout: () => this.settings.layout,
+      getTrack: () => this.settings.track || 'en',
+      getSchemeId: () => this.settings.schemeId || defaultSchemeForTrack(this.settings.track || 'en'),
+      getV3Engine: (scopeOverride) => this._buildV3Engine(scopeOverride),
       getManualList: (mode) =>
         mode === 'letter' ? this.settings.manualLetter : this.settings.manualBigram,
       onTogglePin: (mode, key) => {
         this.toggleManualFocus(mode, key);
       },
+      onResetShuangpinMastery: (key) => this.resetShuangpinMastery(key),
     });
 
     this.dataDialog = new DataDialog(this.dom.dataDialog, {
@@ -152,6 +170,8 @@ export class WeakKeyApp {
       getSessions: () => this.activeSessions(),
       getSummaries: () => this.summaries,
       getSettings: () => this.settings,
+      getCustomDecks: () => this.customDecks,
+      getV3Engine: (scopeOverride, sessionsOverride) => this._buildV3Engine(scopeOverride, sessionsOverride),
       historyCache: this.historyCache,
       getGlobalImpact: () => this.impactCache,
       getActiveFocus: (mode) => this._getActiveFocus(mode),
@@ -172,6 +192,46 @@ export class WeakKeyApp {
       showTip: (ev, text) => this._showTip(ev, text),
       hideTip: () => this._hideTip(),
     });
+
+    this.deckPicker = this.dom.bDeck && this.dom.deckMenu
+      ? new DeckPicker({
+          btnEl: this.dom.bDeck,
+          menuEl: this.dom.deckMenu,
+          onSelectTrack: (track) => this.selectTrack(track),
+          onSelectScheme: (schemeId) => this.selectScheme(schemeId),
+          onSelectDeck: (bankId) => this.selectDeck(bankId),
+          onOpenLexicon: (mode) => this.openLexiconDialog(mode),
+        })
+      : null;
+
+    this.lexiconDialog = this.dom.lexiconDialog
+      ? new LexiconDialog(this.dom.lexiconDialog, {
+          getCustomDecks: () => this.customDecks,
+          getActiveBankId: () => this.settings.activeBankId || '',
+          getCurrentLang: () => (this.settings.track === 'en' ? 'en' : 'zh'),
+          onSaveDeck: async (rec, opts) => {
+            await this._saveCustomDeck(rec);
+            if (opts?.activate) this.selectDeck(rec.id, rec.lang);
+            else this._refreshChrome();
+          },
+          onUpdateDeck: async (id, patch) => {
+            await this._updateCustomDeck(id, patch);
+            this._refreshChrome();
+          },
+          onDeleteDeck: async (id) => {
+            await this._deleteCustomDeck(id);
+            if (this.settings.activeBankId === id) {
+              this._updateSettings({ activeBankId: '' });
+              this._applyNextSettings();
+            }
+            this._refreshChrome();
+          },
+          onSelectDeck: ({ bankId, lang }) => {
+            this.selectDeck(bankId || '', lang);
+            this.lexiconDialog.close();
+          },
+        })
+      : null;
   }
 
   _bindDom() {
@@ -182,6 +242,9 @@ export class WeakKeyApp {
       bExitDemo: $('bExitDemo'),
       toolbar: $('toolbar'),
       brandHome: $('brandHome'),
+      wrapDeck: $('wrapDeck'),
+      bDeck: $('bDeck'),
+      deckMenu: $('deckMenu'),
       selMode: $('selMode'),
       wrapLen: $('wrapLen'),
       inpLen: $('inpLen'),
@@ -213,6 +276,7 @@ export class WeakKeyApp {
       detailDialog: $('detailDialog'),
       dataDialog: $('dataDialog'),
       customDialog: $('customDialog'),
+      lexiconDialog: $('lexiconDialog'),
       tooltip: $('tooltip'),
       toast: $('toast'),
     };
@@ -232,14 +296,198 @@ export class WeakKeyApp {
     } catch {
       this.realSessions = [];
     }
+    this.customDecks = await this._loadCustomDecks();
 
     this._rebuildCaches();
     this._bindEvents();
     this.keyboard.renderLayout(this.settings.layout);
     this.keyboard.setDisplayMode(this.settings.kbMode);
+    this._syncShuangpinKeyboard();
     this._refreshChrome();
     this.startNewSession();
     this._startTickLoop();
+  }
+
+  async _loadCustomDecks() {
+    if (Array.isArray(this.repo.extras?.wordBanks) && this.repo.extras.wordBanks.length) {
+      return this.repo.extras.wordBanks.slice();
+    }
+    try {
+      const db = await this.repo.open();
+      if (!db || !db.objectStoreNames?.contains('word_banks')) return [];
+      const rows = await new Promise((resolve, reject) => {
+        const tx = db.transaction('word_banks', 'readonly');
+        const req = tx.objectStore('word_banks').getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error);
+      });
+      this.repo.extras.wordBanks = rows;
+      return rows.slice();
+    } catch {
+      return [];
+    }
+  }
+
+  async _saveCustomDeck(rec) {
+    const next = this.customDecks.filter((d) => !(d.id === rec.id && d.hash === rec.hash));
+    next.push(rec);
+    this.customDecks = next;
+    this.repo.extras.wordBanks = next.slice();
+    try {
+      const db = await this.repo.open();
+      if (db && db.objectStoreNames?.contains('word_banks')) {
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction('word_banks', 'readwrite');
+          tx.objectStore('word_banks').put(rec);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      }
+    } catch {
+      // Keep in-memory custom deck when IDB is unavailable
+    }
+  }
+
+  async _updateCustomDeck(id, patch) {
+    const target = this.customDecks.find((d) => d.id === id);
+    if (!target) return;
+    const updated = { ...target, ...patch };
+    await this._saveCustomDeck(updated);
+  }
+
+  async _deleteCustomDeck(id) {
+    const victims = this.customDecks.filter((d) => d.id === id);
+    this.customDecks = this.customDecks.filter((d) => d.id !== id);
+    this.repo.extras.wordBanks = this.customDecks.slice();
+    try {
+      const db = await this.repo.open();
+      if (db && db.objectStoreNames?.contains('word_banks')) {
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction('word_banks', 'readwrite');
+          const store = tx.objectStore('word_banks');
+          for (const v of victims) store.delete([v.id, v.hash]);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      }
+    } catch {
+      // Ignore when IDB is unavailable
+    }
+  }
+
+  _getActiveBank() {
+    const id = this.settings.activeBankId;
+    if (!id) return null;
+    return this.customDecks.find((d) => d.id === id) || null;
+  }
+
+  _buildV3Engine(scopeOverride = null, sessionsOverride = null) {
+    const activeBank = this._getActiveBank();
+    const track = scopeOverride?.track || this.settings.track || 'en';
+    const schemeId = scopeOverride?.schemeId || (isValidTrackScheme(track, this.settings.schemeId)
+      ? this.settings.schemeId
+      : defaultSchemeForTrack(track));
+    const layout = scopeOverride?.layout || this.settings.layout || 'qwerty';
+    const partitionId = scopeOverride?.partitionId !== undefined
+      ? scopeOverride.partitionId
+      : (activeBank?.sandbox ? activeBank.hash : '');
+    const eng = new TrainingEngineV3({ layout, track, schemeId, partitionId });
+    const list = sessionsOverride || this.activeSessions();
+    for (const s of list) {
+      if (!s || s.mode === 'custom') continue;
+      const st = s.track || 'en';
+      const sc = s.schemeId || defaultSchemeForTrack(st);
+      const sl = s.layout || 'qwerty';
+      const sp = s.partitionId || (s.source === 'sandbox' ? s.bankHash || '' : '');
+      if (st !== track || sc !== schemeId || sl !== layout || sp !== partitionId) continue;
+      try {
+        eng.append(s);
+      } catch {
+        // Skip malformed or out-of-scope records
+      }
+    }
+    return eng;
+  }
+
+  _syncShuangpinKeyboard() {
+    const track = this.settings.track || 'en';
+    const schemeId = this.settings.schemeId || defaultSchemeForTrack(track);
+    if (track === 'zh-shuangpin' && isShuangpinSchemeId(schemeId)) {
+      const eng = this._buildV3Engine({ track, schemeId, layout: this.settings.layout });
+      const levels = eng.metrics.impact().mastery?.levels || {};
+      const resets = this.settings.spMasteryResets || {};
+      const masteryMap = {};
+      for (const [uid, lvl] of Object.entries(levels)) {
+        const key = uid.startsWith('final:') ? uid.split(':')[1] : uid;
+        if (!key) continue;
+        const nextLvl = resets[key] ? 0 : lvl;
+        masteryMap[key] = masteryMap[key] == null ? nextLvl : Math.min(masteryMap[key], nextLvl);
+      }
+      for (const k of Object.keys(resets)) masteryMap[k] = 0;
+      const hm = this.settings.hintMode || 'smart_fade';
+      const defaultLvl = hm === 'always' ? 0 : hm === 'error_only' ? 3 : null;
+      this.keyboard.setShuangpinScheme(schemeId, masteryMap, defaultLvl);
+    } else {
+      this.keyboard.setShuangpinScheme(null);
+    }
+  }
+
+  resetShuangpinMastery(key) {
+    if (!key) return;
+    const resets = { ...(this.settings.spMasteryResets || {}), [key]: Date.now() };
+    this._updateSettings({ spMasteryResets: resets });
+    this._syncShuangpinKeyboard();
+    this._showToast(t('detail.sp_reset_done'));
+  }
+
+  selectTrack(track) {
+    if (!['en', 'zh-quanpin', 'zh-shuangpin'].includes(track)) return;
+    const schemeId = isValidTrackScheme(track, this.settings.schemeId)
+      ? this.settings.schemeId
+      : defaultSchemeForTrack(track);
+    const activeBank = this._getActiveBank();
+    const expectedLang = track === 'en' ? 'en' : 'zh';
+    const nextBankId = activeBank && activeBank.lang === expectedLang ? activeBank.id : '';
+    this._updateSettings({ track, schemeId, activeBankId: nextBankId });
+    this._syncShuangpinKeyboard();
+    this._refreshChrome();
+    this._applyNextSettings();
+    if (this.view === 'stats') this.statsView.render();
+  }
+
+  selectScheme(schemeId) {
+    const track = isShuangpinSchemeId(schemeId) ? 'zh-shuangpin' : schemeId === 'quanpin' ? 'zh-quanpin' : 'en';
+    if (!isValidTrackScheme(track, schemeId)) return;
+    this._updateSettings({ track, schemeId });
+    this._syncShuangpinKeyboard();
+    this._refreshChrome();
+    this._applyNextSettings();
+    if (this.view === 'stats') this.statsView.render();
+  }
+
+  selectDeck(bankId, langHint = null) {
+    const deck = bankId ? this.customDecks.find((d) => d.id === bankId) : null;
+    const lang = deck?.lang || langHint;
+    const patch = { activeBankId: deck ? deck.id : '' };
+    if (lang === 'zh' && (this.settings.track || 'en') === 'en') {
+      patch.track = 'zh-quanpin';
+      patch.schemeId = 'quanpin';
+    } else if (lang === 'en' && (this.settings.track || 'en') !== 'en') {
+      patch.track = 'en';
+      patch.schemeId = 'none';
+    }
+    this._updateSettings(patch);
+    this._syncShuangpinKeyboard();
+    this._refreshChrome();
+    this._applyNextSettings();
+    if (this.view === 'stats') this.statsView.render();
+  }
+
+  openLexiconDialog(mode = 'manage') {
+    if (!this.lexiconDialog) return;
+    const lang = (this.settings.track || 'en') === 'en' ? 'en' : 'zh';
+    if (mode === 'import') this.lexiconDialog.openImportWizard({ lang });
+    else this.lexiconDialog.open({ initialMode: 'manage', lang });
   }
 
   _updateSettings(patch) {
@@ -327,6 +575,28 @@ export class WeakKeyApp {
 
     this.dom.wrapLen.hidden = this.settings.mode === 'test' || this.settings.mode === 'custom';
     this.dom.inpLen.value = String(this.settings.len);
+    const track = this.settings.track || 'en';
+    const schemeId = this.settings.schemeId || defaultSchemeForTrack(track);
+    const activeBank = this._getActiveBank();
+    if (this.dom.wrapLen) {
+      let unitEl = this.dom.wrapLen.querySelector?.('.len-unit');
+      if (!unitEl) {
+        unitEl = document.createElement('span');
+        unitEl.className = 'sub len-unit';
+        this.dom.wrapLen.appendChild(unitEl);
+      }
+      unitEl.textContent = t(track === 'en' ? 'toolbar.unit_words' : 'toolbar.unit_chars');
+    }
+    if (this.deckPicker) {
+      this.deckPicker.updateState({
+        track,
+        schemeId,
+        activeBankId: activeBank ? activeBank.id : '',
+        layout: this.settings.layout || 'qwerty',
+        customDecks: this.customDecks,
+        sandboxActive: Boolean(activeBank?.sandbox),
+      });
+    }
     this.dom.selTarget.value = String(this.settings.targetAcc);
 
     const setKeyBtn = (btn, rawLabel, kbdTxt) => {
@@ -612,6 +882,35 @@ export class WeakKeyApp {
       'disp.wrong_char_hint_desc'
     );
 
+    // 11. Ruby layout & Hint mode (Chinese / Shuangpin)
+    addGroup(
+      'disp.ruby_layout',
+      [
+        ['pinyin_top', 'ruby.pinyin_top'],
+        ['hanzi_top', 'ruby.hanzi_top'],
+      ],
+      this.settings.rubyLayout || 'pinyin_top',
+      (v) => {
+        this._updateSettings({ rubyLayout: v });
+        this.practiceView.applyRubySettings();
+      }
+    );
+
+    addGroup(
+      'disp.hint_mode',
+      [
+        ['always', 'hint.always'],
+        ['smart_fade', 'hint.smart_fade'],
+        ['error_only', 'hint.error_only'],
+      ],
+      this.settings.hintMode || 'smart_fade',
+      (v) => {
+        this._updateSettings({ hintMode: v });
+        this.practiceView.applyRubySettings();
+        this._syncShuangpinKeyboard();
+      }
+    );
+
     // Popover footer: shortcuts & version
     const foot = document.createElement('div');
     foot.className = 'mfoot';
@@ -661,7 +960,15 @@ export class WeakKeyApp {
   _beginSession(gen, pace, layout = this.settings.layout, pending = false) {
     this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
     this.engine.startNewSession(gen, pace, layout);
+    if (this.engine.record) {
+      this.engine.record.utcOffsetMin = -new Date().getTimezoneOffset();
+      if (!this.engine.record.track) {
+        this.engine.record.track = gen.track || 'en';
+        this.engine.record.schemeId = gen.schemeId || defaultSchemeForTrack(this.engine.record.track);
+      }
+    }
     if (this.keyboard.layoutId !== layout) this.keyboard.renderLayout(layout);
+    this._syncShuangpinKeyboard();
     this._setTypingFocusMode(false);
     this.practiceView.setPendingChanges(pending);
     this.practiceView.renderSession();
@@ -676,8 +983,34 @@ export class WeakKeyApp {
     }
 
     const sessions = this.activeSessions();
+    const track = this.settings.track || 'en';
+    const schemeId = isValidTrackScheme(track, this.settings.schemeId)
+      ? this.settings.schemeId
+      : defaultSchemeForTrack(track);
+    const activeBank = this._getActiveBank();
+    const useV3 = track !== 'en' || Boolean(activeBank);
+
     let gen;
-    if (mode === 'test') {
+    if (useV3) {
+      const v3Eng = this._buildV3Engine({
+        track,
+        schemeId,
+        layout: this.settings.layout || 'qwerty',
+        partitionId: activeBank?.sandbox ? activeBank.hash : '',
+      });
+      const manual = mode === 'letter' ? this.settings.manualLetter : mode === 'bigram' ? this.settings.manualBigram : [];
+      const seed = ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0) || 1;
+      gen = nextSessionV3(v3Eng, {
+        mode: mode === 'test' ? 'letter' : mode,
+        count: mode === 'test' ? 120 : this.settings.len,
+        bank: activeBank || undefined,
+        seed,
+        focus: manual && manual.length ? manual : undefined,
+      });
+      if (mode === 'test') gen.mode = 'test';
+      const adaptiveN = sessions.filter((s) => isAdaptiveSession(s) && !s.drill && (s.track || 'en') === track).length;
+      gen.cold = adaptiveN < COLD_SESSIONS;
+    } else if (mode === 'test') {
       gen = generateStandardTest();
     } else {
       gen = generatePractice(mode, {
@@ -748,6 +1081,11 @@ export class WeakKeyApp {
     if (this.engine.state !== 'done') return;
     const rec = this.engine.finalizeRecord();
     if (!rec) return;
+    rec.utcOffsetMin = -new Date().getTimezoneOffset();
+    if (!rec.track) {
+      rec.track = this.settings.track || 'en';
+      rec.schemeId = this.settings.schemeId || defaultSchemeForTrack(rec.track);
+    }
     this.practiceView.renderResult(rec, computeSummary(rec));
     if (rec.mode === 'custom') return;
 
@@ -1028,7 +1366,8 @@ export class WeakKeyApp {
     return (
       this.dom.detailDialog.open ||
       this.dom.dataDialog.open ||
-      this.dom.customDialog.open
+      this.dom.customDialog.open ||
+      Boolean(this.dom.lexiconDialog?.open)
     );
   }
 
@@ -1155,6 +1494,10 @@ export class WeakKeyApp {
       }
 
       if (ev.key === 'Escape') {
+        if (this.deckPicker && this.deckPicker.isOpen()) {
+          this.deckPicker.close();
+          return;
+        }
         if (!this.dom.dispMenu.hidden) {
           this.dom.dispMenu.hidden = true;
           this.dom.bDisp.setAttribute('aria-expanded', 'false');

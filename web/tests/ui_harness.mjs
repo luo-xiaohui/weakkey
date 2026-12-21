@@ -18,9 +18,33 @@ function element(tag = 'div') {
     },
     removeAttribute(key) { delete this[key]; },
     setAttribute(key, value) { this[key] = value; },
+    getAttribute(key) { return this[key] ?? null; },
     replaceChildren(...children) { this.children = children; },
-    appendChild(child) { this.children.push(child); return child; },
+    appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+    append(...nodes) { for (const n of nodes) this.appendChild(n); },
+    remove() {
+      if (this.parentNode) {
+        const i = this.parentNode.children.indexOf(this);
+        if (i >= 0) this.parentNode.children.splice(i, 1);
+        this.parentNode = null;
+      }
+    },
+    contains(target) { return Boolean(target && this.find((n) => n === target)); },
+    closest(sel) {
+      const cls = sel.startsWith('.') ? sel.slice(1) : null;
+      let cur = this;
+      while (cur) {
+        if (cls ? cur.classList?.contains(cls) : cur.tagName === sel.toUpperCase()) return cur;
+        cur = cur.parentNode || null;
+      }
+      return null;
+    },
     addEventListener(name, callback) { this['on' + name] = callback; },
+    removeEventListener(name) { delete this['on' + name]; },
+    querySelector(sel) {
+      const cls = sel.startsWith('.') ? sel.slice(1) : null;
+      return this.find((n) => n !== this && (cls ? n.classList?.contains(cls) : n.tagName === sel.toUpperCase())) || null;
+    },
     querySelectorAll() { return []; },
     find(fn) {
       if (fn(this)) return this;
@@ -60,6 +84,7 @@ export async function withApp(run) {
   try {
     const app = new WeakKeyApp();
     app.dom.dispMenu.hidden = true;
+    app.dom.deckMenu.hidden = true;
     app.keyboard.renderLayout();
     app._bindEvents();
     app._startTickLoop();

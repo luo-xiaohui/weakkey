@@ -36,6 +36,8 @@ class PracticeView : public QWidget {
   explicit PracticeView(QWidget* parent = nullptr);
 
   void refreshSettings(const core::AppSettings& settings);
+  void setWordBanks(const std::vector<core::WordBankRecord>& banks);
+  void resetShuangpinFadeSlot(const QString& slotKey);
   void refreshHistoryContext(const std::vector<core::SessionRecord>& sessions,
                              const std::unordered_map<std::string, core::SessionSummary>& summaries,
                              const core::AggregateStats& agg,
@@ -115,8 +117,13 @@ class PracticeView : public QWidget {
   void renderRevealCard(const core::SessionRecord& rec);
   int calibrationRoundsDone() const;
   QString imeSwitchHint() const;
+  const core::WordBankRecord* activeWordBank() const;
+  void syncShuangpinKeyboard();
+  void applyCanvasForSession(const core::GeneratedSession& gen);
 
   core::AppSettings settings_;
+  std::vector<core::WordBankRecord> wordBanks_;
+  std::unordered_map<std::string, int> shuangpinFadeOverrides_;
   std::vector<core::SessionRecord> sessions_;
   std::unordered_map<std::string, core::SessionSummary> summaries_;
   core::AggregateStats agg_;
