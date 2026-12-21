@@ -60,46 +60,53 @@ export class IdbRepo {
     this.unavailable = false;
     this.pendingQueue = new Map(); // id -> session
     this.onPendingChange = null;
+    this._opening = null;
     this.extras = {};
   }
 
   async open() {
     if (this.db) return this.db;
+    if (this._opening) return this._opening;
     if (typeof indexedDB === 'undefined') {
       this.unavailable = true;
       return null;
     }
-    try {
-      this.db = await new Promise((resolve, reject) => {
-        const req = indexedDB.open(DB_NAME, DB_VERSION);
-        let blocked = false;
-        req.onblocked = () => {
-          blocked = true;
-          reject(new Error('Close other WeakKey tabs before upgrading'));
-          this.onBlocked?.();
-        };
-        req.onupgradeneeded = () => {
-          if (blocked) req.transaction.abort();
-          else upgradeDatabase(req.result, req.transaction);
-        };
-        req.onsuccess = () => {
-          const db = req.result;
-          if (blocked) return db.close();
-          db.onversionchange = () => {
-            db.close();
-            if (this.db === db) this.db = null;
-            this.onVersionChange?.();
+    this._opening = (async () => {
+      try {
+        this.db = await new Promise((resolve, reject) => {
+          const req = indexedDB.open(DB_NAME, DB_VERSION);
+          let blocked = false;
+          req.onblocked = () => {
+            blocked = true;
+            reject(new Error('Close other WeakKey tabs before upgrading'));
+            this.onBlocked?.();
           };
-          resolve(db);
-        };
-        req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
-      });
-      this.unavailable = false;
-      return this.db;
-    } catch {
-      this.unavailable = true;
-      return null;
-    }
+          req.onupgradeneeded = () => {
+            if (blocked) req.transaction.abort();
+            else upgradeDatabase(req.result, req.transaction);
+          };
+          req.onsuccess = () => {
+            const db = req.result;
+            if (blocked) return db.close();
+            db.onversionchange = () => {
+              db.close();
+              if (this.db === db) this.db = null;
+              this.onVersionChange?.();
+            };
+            resolve(db);
+          };
+          req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+        });
+        this.unavailable = false;
+        return this.db;
+      } catch {
+        this.unavailable = true;
+        return null;
+      } finally {
+        this._opening = null;
+      }
+    })();
+    return this._opening;
   }
 
   _notifyPending() {
@@ -127,7 +134,11 @@ export class IdbRepo {
       if (ta !== tb) return ta - tb;
       return String(a.id || '') < String(b.id || '') ? -1 : String(a.id || '') > String(b.id || '') ? 1 : 0;
     });
-    Object.assign(this.extras, await this.loadBackupExtras());
+    try {
+      Object.assign(this.extras, await this.loadBackupExtras());
+    } catch {
+      // Keep loaded sessions even if extras store read fails or connection closes
+    }
     return attachBackupExtras(list, this.extras);
   }
 
@@ -284,6 +295,7 @@ export class IdbRepo {
   async clearAll() {
     this.pendingQueue.clear();
     this._notifyPending();
+    this.extras = { wordBanks: [], extensions: {}, clockWatermarks: {} };
     const db = await this.open();
     if (!db) return false;
     await new Promise((resolve, reject) => {

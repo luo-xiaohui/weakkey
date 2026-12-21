@@ -1,6 +1,7 @@
-import { buildItemDetail } from '../core/metrics_engine.js';
+import { buildItemDetail, EngineV3 } from '../core/metrics_engine.js';
 import { computeFocusStatus } from '../core/adaptive_engine.js';
 import { fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
+import { lookupSyllable } from '../core/pinyin_tables.js';
 import { getLang, t } from '../i18n/index.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -99,10 +100,34 @@ const PHASE_TO_STATE = {
   Relapsed: 'relapsed',
 };
 
-function zhTopErrorWords(sessions, key) {
+function matchV3Unit(key, u, text, track) {
+  if (!u) return false;
+  const seg = (text || '').slice(u.start, u.end);
+  if (key.startsWith('syl:')) return u.syllable === key.slice(4);
+  if (key.startsWith('dim:')) {
+    const dimId = Number(key.slice(4));
+    const info = u.syllable ? lookupSyllable(u.syllable) : null;
+    if (!info) return false;
+    if (dimId === 23) return !info.initial;
+    return dimId < 24 ? info.initialId === dimId : 24 + info.finalId === dimId;
+  }
+  if (key.startsWith('final:')) {
+    const parts = key.split(':');
+    const slot = parts[1] || '';
+    const fin = parts[2] || '';
+    const info = u.syllable ? lookupSyllable(u.syllable) : null;
+    return Boolean(info && info.final === fin && seg.length > 1 && seg[1] === slot);
+  }
+  if (key.startsWith('in_syllable:')) return seg.includes(key.slice(12));
+  if (key.startsWith('cross_syllable:')) {
+    const bg = key.slice(15);
+    return u.start > 0 && text[u.start - 1] !== ' ' && text.slice(u.start - 1, u.start + 1) === bg;
+  }
+  return u.syllable === key || seg.includes(key);
+}
+
+function zhTopErrorWords(sessions, key, track) {
   const counts = new Map();
-  const cleanKey = key.replace(/^(syl:|final:|in_syllable:|cross_syllable:)/, '');
-  const keySlot = key.startsWith('final:') ? key.split(':')[1] : cleanKey;
   for (const s of sessions || []) {
     if (!s || !s.displayText || !Array.isArray(s.units) || !Array.isArray(s.events)) continue;
     const words = s.displayText.split(' ');
@@ -112,9 +137,7 @@ function zhTopErrorWords(sessions, key) {
     }
     if (!errByPos.size) continue;
     for (const u of s.units) {
-      const seg = (s.text || '').slice(u.start, u.end);
-      const match = u.syllable === cleanKey || seg.includes(keySlot);
-      if (!match) continue;
+      if (!matchV3Unit(key, u, s.text || '', s.track || track)) continue;
       let errs = 0;
       for (let p = u.start; p < u.end; p++) if (errByPos.has(p)) errs++;
       if (!errs) continue;
@@ -128,6 +151,79 @@ function zhTopErrorWords(sessions, key) {
     .slice(0, 5);
 }
 
+function buildV3ItemDetail(sessions, key, track) {
+  const history = [];
+  const confMap = new Map();
+  const wordStats = new Map();
+
+  for (const s of sessions || []) {
+    if (!s || !Array.isArray(s.events) || !s.events.length) continue;
+    const sTrack = s.track || 'en';
+    if (track && track !== 'en' && sTrack !== track) continue;
+    const eng = new EngineV3({
+      track: sTrack,
+      schemeId: s.schemeId || (sTrack === 'zh-quanpin' ? 'quanpin' : sTrack === 'zh-shuangpin' ? 'xiaohe' : 'none'),
+      layout: s.layout || 'qwerty',
+      partitionId: s.partitionId || (s.source === 'sandbox' ? s.bankHash || '' : ''),
+    });
+    eng.append(s);
+    const uStat = eng.impact().units?.[key];
+    if (uStat && uStat.attempts > 0) {
+      history.push({
+        startedAt: s.startedAt || 0,
+        n: uStat.attempts,
+        meanLat: Number.isFinite(uStat.predicted) ? uStat.predicted : null,
+        errRate: uStat.attempts > 0 ? uStat.errors / uStat.attempts : 0,
+      });
+    }
+
+    if (Array.isArray(s.units) && s.units.length) {
+      const words = (s.displayText || s.text || '').split(' ');
+      const evByPos = new Map();
+      for (const ev of s.events) {
+        if (!ev || !ev.ft) continue;
+        evByPos.set(ev.p, ev);
+      }
+      for (const u of s.units) {
+        if (!matchV3Unit(key, u, s.text || '', sTrack)) continue;
+        const w = words[u.word] || (s.text || '').slice(u.start, u.end);
+        let latSum = 0;
+        let latN = 0;
+        let errs = 0;
+        for (let p = u.start; p < u.end; p++) {
+          const ev = evByPos.get(p);
+          if (!ev) continue;
+          if (!ev.ok) {
+            errs++;
+            const ck = `${ev.t || ''}->${ev.k || ''}`;
+            const cur = confMap.get(ck) || { target: ev.t || '', typed: ev.k || '', count: 0, kind: 'substitution' };
+            cur.count++;
+            confMap.set(ck, cur);
+          } else if (ev.lat > 0) {
+            latSum += ev.lat;
+            latN++;
+          }
+        }
+        if (w && (latN > 0 || errs > 0)) {
+          const ws = wordStats.get(w) || { word: w, latSum: 0, latN: 0, err: 0 };
+          ws.latSum += latSum;
+          ws.latN += latN;
+          ws.err += errs;
+          wordStats.set(w, ws);
+        }
+      }
+    }
+  }
+
+  const confusions = [...confMap.values()].sort((a, b) => b.count - a.count).slice(0, 6);
+  const topSlowWords = [...wordStats.values()]
+    .map((w) => ({ word: w.word, meanLat: w.latN > 0 ? w.latSum / w.latN : 0, err: w.err }))
+    .sort((a, b) => b.err - a.err || b.meanLat - a.meanLat)
+    .slice(0, 6);
+
+  return { history, confusions, topSlowBigrams: [], topSlowWords };
+}
+
 export class DetailDialog {
   constructor(
     dialogEl,
@@ -139,6 +235,7 @@ export class DetailDialog {
       getTrack,
       getSchemeId,
       getV3Engine,
+      getShuangpinMasteryLevel,
       getManualList,
       onTogglePin,
       onResetShuangpinMastery,
@@ -152,6 +249,7 @@ export class DetailDialog {
     this.getTrack = getTrack || (() => 'en');
     this.getSchemeId = getSchemeId || (() => 'none');
     this.getV3Engine = getV3Engine || null;
+    this.getShuangpinMasteryLevel = getShuangpinMasteryLevel || null;
     this.getManualList = getManualList;
     this.onTogglePin = onTogglePin;
     this.onResetShuangpinMastery = onResetShuangpinMastery || null;
@@ -197,7 +295,12 @@ export class DetailDialog {
     const { isLetter, key } = current;
     const sessions = (this.snapshot && this.snapshot.sessions) || this.getSessions();
     const impact = (this.snapshot && this.snapshot.impact) || this.getImpact();
-    const detail = buildItemDetail(sessions, isLetter, key, impact);
+    const track = (this.snapshot && this.snapshot.track) || this.getTrack();
+    const isZhTrack = Boolean(track && track !== 'en');
+    const isV3Prefixed = /^(syl:|dim:|final:|in_syllable:|cross_syllable:)/.test(key);
+    const detail = (isV3Prefixed || isZhTrack)
+      ? buildV3ItemDetail(sessions, key, track)
+      : buildItemDetail(sessions, isLetter, key, impact);
     const impItem = isLetter ? impact.letters[key] : impact.bigrams[key];
     const manualList = this.getManualList(isLetter ? 'letter' : 'bigram');
     const isPinned = manualList.includes(key);
@@ -246,8 +349,6 @@ export class DetailDialog {
     }
     const allSessions = this.getSessions();
     const allImpact = this.getImpact();
-    const track = (this.snapshot && this.snapshot.track) || this.getTrack();
-    const isZhTrack = track && track !== 'en';
     const v3Eng = this.snapshot?.v3Engine || (isZhTrack && this.getV3Engine ? this.getV3Engine({ track }) : null);
     const v3State = this.snapshot?.v3State || (v3Eng && v3Eng.states && v3Eng.states[key]) || null;
     const v3Impact = v3Eng ? v3Eng.metrics.impact() : null;
@@ -256,7 +357,7 @@ export class DetailDialog {
     let badgeStatus = null;
     if (v3State) {
       badgeStatus = v3State.flags?.resting ? 'rest' : PHASE_TO_STATE[v3State.phase] || 'active';
-    } else {
+    } else if (!isZhTrack && !isV3Prefixed) {
       const focusMap = computeFocusStatus(isLetter ? 'letter' : 'bigram', allSessions, allImpact, this.historyCache);
       const focusSt = focusMap && focusMap[key];
       if (focusSt && focusSt.status) badgeStatus = focusSt.status;
@@ -277,17 +378,23 @@ export class DetailDialog {
     // Shuangpin L0-L3 mastery level badge & reset button
     const spKey = key.startsWith('final:') ? key.split(':')[1] : (key.length === 1 ? key : '');
     let spLevel = null;
-    if (track === 'zh-shuangpin' && spKey && v3Impact?.mastery?.levels) {
-      for (const [uid, lvl] of Object.entries(v3Impact.mastery.levels)) {
-        if (uid === key || uid.startsWith(`final:${spKey}:`)) {
-          spLevel = spLevel == null ? lvl : Math.min(spLevel, lvl);
+    if (track === 'zh-shuangpin' && spKey) {
+      if (this.getShuangpinMasteryLevel) {
+        spLevel = this.getShuangpinMasteryLevel(key, spKey, v3Impact);
+      } else if (v3Impact?.mastery?.levels) {
+        for (const [uid, lvl] of Object.entries(v3Impact.mastery.levels)) {
+          if (uid === key || uid.startsWith(`final:${spKey}:`)) {
+            spLevel = spLevel == null ? lvl : Math.min(spLevel, lvl);
+          }
         }
       }
-      if (spLevel == null) spLevel = 0;
-      const lvlBadge = document.createElement('span');
-      lvlBadge.className = 'detail-badge';
-      lvlBadge.textContent = t('detail.sp_mastery', { lvl: spLevel });
-      badges.appendChild(lvlBadge);
+      if (spLevel != null) {
+        const lvlBadge = document.createElement('span');
+        lvlBadge.className = 'detail-badge';
+        lvlBadge.dataset.spMasteryLevel = String(spLevel);
+        lvlBadge.textContent = t('detail.sp_mastery', { lvl: spLevel });
+        badges.appendChild(lvlBadge);
+      }
     }
     if (badges.children.length) left.appendChild(badges);
 
@@ -299,7 +406,9 @@ export class DetailDialog {
       resetSpBtn.className = 'btn btn-sm';
       resetSpBtn.dataset.spReset = spKey;
       resetSpBtn.textContent = t('detail.sp_reset');
+      resetSpBtn.disabled = spLevel === 0;
       resetSpBtn.addEventListener('click', () => {
+        if (resetSpBtn.disabled) return;
         this.onResetShuangpinMastery(spKey);
         this._render();
       });
@@ -392,7 +501,7 @@ export class DetailDialog {
     const latVals = detail.history
       .map((h) => h.meanLat)
       .filter((v) => v != null && Number.isFinite(v));
-    const latBaseline = impItem && impItem.exp != null && Number.isFinite(impItem.exp) ? impItem.exp : null;
+    const latBaseline = baseVal != null && Number.isFinite(baseVal) ? baseVal : null;
     const latCard = document.createElement('div');
     latCard.className = 'detail-spark-card';
     const latHead = document.createElement('div');
@@ -496,7 +605,7 @@ export class DetailDialog {
 
     // Chinese Top 5 Error Words
     if (isZhTrack) {
-      const zhWords = zhTopErrorWords(sessions, key);
+      const zhWords = zhTopErrorWords(sessions, key, track);
       if (zhWords.length) {
         const hZh = document.createElement('h4');
         hZh.textContent = t('detail.zh_top_words');

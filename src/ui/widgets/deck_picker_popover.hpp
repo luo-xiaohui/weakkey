@@ -52,6 +52,7 @@ class DeckPickerPopover : public QFrame {
   void setupUi();
   void retranslateUi();
   void refreshTheme();
+  void applyThemeStyles();
   void rebuildDynamicSections();
   void updateTrackSelection();
   void updateSchemeSelection();

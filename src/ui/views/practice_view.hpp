@@ -123,7 +123,10 @@ class PracticeView : public QWidget {
 
   core::AppSettings settings_;
   std::vector<core::WordBankRecord> wordBanks_;
-  std::unordered_map<std::string, int> shuangpinFadeOverrides_;
+  int regularShuangpinCount() const;
+  void loadShuangpinFadeOverrides();
+  void saveShuangpinFadeOverrides() const;
+  std::unordered_map<std::string, int> shuangpinFadeResetSeq_;
   std::vector<core::SessionRecord> sessions_;
   std::unordered_map<std::string, core::SessionSummary> summaries_;
   core::AggregateStats agg_;

@@ -1,7 +1,7 @@
 {
   "name": "WeakKey",
   "short_name": "WeakKey",
-  "description": "Local-first adaptive English touch-typing trainer focused on weak letters and bigrams.",
+  "description": "Local-first adaptive touch-typing trainer for English, Chinese Quanpin & Shuangpin, and custom word decks.",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#f2f2f0",

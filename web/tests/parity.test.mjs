@@ -1079,7 +1079,7 @@ await uiTest('10b. Single-row 50px toolbar stepped CSS & Display popover scroll/
   const foot = app.dom.dispMenu.find(el => el.className === 'mfoot');
   assert.ok(foot, 'Display popover should render .mfoot footer');
   assert.ok(foot.find(el => el.textContent === EN['disp.shortcuts_hint']));
-  assert.ok(foot.find(el => el.textContent?.includes('v2.')));
+  assert.ok(foot.find(el => el.textContent?.includes('v3.')));
 
   // Opening Display popover sets dynamic maxHeight from actual top
   app.dom.bDisp.getBoundingClientRect = () => ({ left: 200, top: 10, bottom: 40, width: 80 });
@@ -2340,6 +2340,249 @@ await uiTest('S6.1. DataDialog & App backup v3 export/import preserves custom wo
   assert.equal(capturedExtras.wordBanks.length, 1);
   assert.equal(app.customDecks.length, 1);
   assert.equal(app.customDecks[0].id, deck.id);
+});
+
+await uiTest('S6.2. Demo mode isolates customDecks, track/scheme/bank, disables import dropzone & restores on exit', async ({ app }) => {
+  window.__WEAKKEY_DEMO_FIXTURE__ = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/ui_demo.json')));
+  const realDeck = parseBankV3('中国\\n学习\\n北京\\n上海\\n', { name: 'ZH Real Deck', lang: 'zh' }).wordBankRecord;
+  app.customDecks = [realDeck];
+  app.repo.extras = { wordBanks: [realDeck], extensions: {}, clockWatermarks: {} };
+  app.settings.track = 'zh-shuangpin';
+  app.settings.schemeId = 'xiaohe';
+  app.settings.activeBankId = realDeck.id;
+
+  let idbWriteCalled = false;
+  const origOpen = app.repo.open.bind(app.repo);
+  app.repo.open = async () => { idbWriteCalled = true; return origOpen(); };
+
+  app.enterDemoMode();
+  assert.equal(app.demoMode, true);
+  assert.equal(app.settings.track, 'en');
+  assert.equal(app.settings.schemeId, 'none');
+  assert.equal(app.settings.activeBankId, '');
+  assert.equal(app.customDecks.length, 0);
+
+  // Saving a deck in demo mode stays in memory only (no IDB write)
+  const tempDeck = parseBankV3('alpha\\nbeta\\ngamma\\n', { name: 'Demo Temp', lang: 'en' }).wordBankRecord;
+  await app._saveCustomDeck(tempDeck);
+  assert.equal(idbWriteCalled, false, 'Demo mode _saveCustomDeck must not touch IndexedDB');
+  assert.equal(app.customDecks.length, 1);
+
+  // DataDialog disables import dropzone in demo mode
+  app.dataDialog.open();
+  const drop = app.dom.dataDialog.find(el => el.classList?.contains('dropzone'));
+  assert.ok(drop && drop.dataset?.demoDisabled === 'true', 'Demo mode DataDialog dropzone must be disabled');
+  assert.equal(drop.textContent, EN['data.demo_import_disabled']);
+
+  // Exit demo mode restores real decks and track/scheme/activeBankId
+  app.exitDemoMode();
+  assert.equal(app.demoMode, false);
+  assert.equal(app.settings.track, 'zh-shuangpin');
+  assert.equal(app.settings.schemeId, 'xiaohe');
+  assert.equal(app.settings.activeBankId, realDeck.id);
+  assert.equal(app.customDecks.length, 1);
+  assert.equal(app.customDecks[0].id, realDeck.id);
+  assert.equal(app.repo.extras.wordBanks.length, 1);
+});
+
+await uiTest('S6.3. Chinese track Drill misses uses v3 generator with Ruby units and preserves track/drill', ({ app, view }) => {
+  const srcRecord = {
+    id: 'zh-src-1',
+    startedAt: Date.now() - 5000,
+    mode: 'letter',
+    layout: 'qwerty',
+    track: 'zh-quanpin',
+    schemeId: 'quanpin',
+    text: 'zhongguo beijing',
+    displayText: '中国 北京',
+    units: [
+      { start: 0, end: 5, length: 5, word: 0, syllable: 'zhong' },
+      { start: 5, end: 8, length: 3, word: 0, syllable: 'guo' },
+      { start: 9, end: 12, length: 3, word: 1, syllable: 'bei' },
+      { start: 12, end: 16, length: 4, word: 1, syllable: 'jing' },
+    ],
+    events: [
+      { p: 0, t: 'z', k: 'x', ok: 0, ft: 1, lat: 200, ts: 200 },
+      { p: 0, t: 'z', k: 'z', ok: 1, ft: 0, lat: 120, ts: 320 },
+    ],
+  };
+  const srcSummary = computeSummary(srcRecord);
+  app.startDrillSession(srcRecord, srcSummary);
+  const gen = app.engine.generated;
+  assert.ok(gen, 'Drill session must be generated');
+  assert.equal(gen.drill, true);
+  assert.equal(gen.track, 'zh-quanpin');
+  assert.equal(gen.schemeId, 'quanpin');
+  assert.ok(Array.isArray(gen.units) && gen.units.length > 0, 'Chinese drill must preserve Ruby units');
+  assert.ok(view.dom.textCanvas.classList.contains('ruby'), 'Chinese drill must render Ruby canvas');
+});
+
+await uiTest('S6.4. StatsView applies scope filter BEFORE session-count window (10 EN + 5 newer ZH)', ({ app }) => {
+  const now = Date.now();
+  const list = [];
+  for (let i = 0; i < 10; i++) {
+    list.push({
+      id: `en-${i}`,
+      startedAt: now - (20 - i) * 60000,
+      mode: 'letter',
+      layout: 'qwerty',
+      track: 'en',
+      text: 'the and for you',
+      events: [{ p: 0, t: 't', k: 't', ok: 1, ft: 1, lat: 150, ts: 150 }],
+    });
+  }
+  for (let i = 0; i < 5; i++) {
+    list.push({
+      id: `zh-${i}`,
+      startedAt: now - (10 - i) * 60000,
+      mode: 'letter',
+      layout: 'qwerty',
+      track: 'zh-quanpin',
+      schemeId: 'quanpin',
+      text: 'nihao',
+      displayText: '你好',
+      hanziCount: 2,
+      cpm: 40 + i,
+      units: [
+        { start: 0, end: 2, length: 2, word: 0, syllable: 'ni' },
+        { start: 2, end: 5, length: 3, word: 0, syllable: 'hao' },
+      ],
+      events: [{ p: 0, t: 'n', k: 'n', ok: 1, ft: 1, lat: 160, ts: 160 }],
+    });
+  }
+  app.realSessions = list;
+  app.settings.statsRange = 'last_10_sessions';
+  app.settings.statsTab = 'records';
+  app.statsView.scopeTrack = 'zh-quanpin';
+  app.statsView.scopeDeck = 'standard';
+  app.setView('stats');
+  const rows = findAll(app.dom.statsView, el => el.classList?.contains('rec-vrow'));
+  assert.equal(rows.length, 5, 'Filtering zh-quanpin before last_10_sessions must keep all 5 zh sessions');
+  const headerCpm = findAll(app.dom.statsView, el => el.tagName === 'TH').map(el => el.textContent);
+  assert.ok(headerCpm.includes(EN['metric.cpm']), 'ZH-only Records table must display CPM column');
+});
+
+await uiTest('S6.5. V3 DetailDialog renders real unit history & Shuangpin L0 reset expires after 3 rounds', ({ app }) => {
+  const now = Date.now();
+  const makeSpSession = (id, startedAt) => ({
+    id,
+    startedAt,
+    mode: 'letter',
+    layout: 'qwerty',
+    track: 'zh-shuangpin',
+    schemeId: 'xiaohe',
+    text: 'vhg;',
+    displayText: '中国',
+    units: [
+      { start: 0, end: 2, length: 2, word: 0, syllable: 'zhong' },
+      { start: 2, end: 4, length: 2, word: 0, syllable: 'guo' },
+    ],
+    events: [
+      { p: 0, t: 'v', k: 'v', ok: 1, ft: 1, lat: 150, ts: 150 },
+      { p: 1, t: 'h', k: 'x', ok: 0, ft: 1, lat: 210, ts: 360 },
+      { p: 1, t: 'h', k: 'h', ok: 1, ft: 0, lat: 140, ts: 500 },
+      { p: 2, t: 'g', k: 'g', ok: 1, ft: 1, lat: 160, ts: 660 },
+      { p: 3, t: ';', k: ';', ok: 1, ft: 1, lat: 170, ts: 830 },
+    ],
+  });
+  app.realSessions = [
+    makeSpSession('sp1', now - 4000),
+    makeSpSession('sp2', now - 3000),
+  ];
+  app.settings.track = 'zh-shuangpin';
+  app.settings.schemeId = 'xiaohe';
+  const v3Eng = app._buildV3Engine({ track: 'zh-shuangpin', schemeId: 'xiaohe', layout: 'qwerty' });
+  const v3Impact = v3Eng.metrics.impact();
+  const v3Key = 'final:h:ong';
+
+  app.detailDialog.open(true, v3Key, {
+    sessions: app.realSessions,
+    impact: { letters: {}, bigrams: {} },
+    track: 'zh-shuangpin',
+    v3Engine: v3Eng,
+    v3Unit: v3Impact.units?.[v3Key],
+  });
+  const dlg = app.dom.detailDialog;
+  const histRows = findAll(dlg, el => el.tagName === 'TR');
+  assert.ok(histRows.length >= 2, 'V3 DetailDialog must render per-session history rows for colon-prefixed v3 units');
+
+  // Click Reset Hint (L0) -> immediately updates badge to L0 and disables button
+  app.resetShuangpinMastery('h');
+  assert.equal(app._isShuangpinResetActive('h'), true);
+  app.detailDialog._render();
+  const resetBtn = dlg.find(el => el.dataset?.spReset === 'h');
+  assert.ok(resetBtn && resetBtn.disabled === true, 'Reset Hint (L0) button must be disabled when already at L0');
+
+  // After 3 more regular Shuangpin sessions, L0 reset expires automatically
+  app.realSessions.push(
+    makeSpSession('sp3', now - 2000),
+    makeSpSession('sp4', now - 1000),
+    makeSpSession('sp5', now)
+  );
+  assert.equal(app._isShuangpinResetActive('h'), false, 'Shuangpin L0 reset must expire after 3 regular rounds');
+});
+
+await uiTest('S6.6. Empty-DB import of golden_v3_backup.json applies preferences & clears incompatible activeBankId', async ({ app }) => {
+  const raw = fs.readFileSync(path.join(ROOT, 'tests/fixtures/golden_v3_backup.json'), 'utf8');
+  const parsed = parseBackupJson(raw);
+  assert.equal(parsed.ok, true);
+
+  app.realSessions = [];
+  app.customDecks = [];
+  app.repo.extras = { wordBanks: [], extensions: {}, clockWatermarks: {} };
+  app.repo.importSessionsAtomic = async (records, existingIds, impExtras) => {
+    app.repo.extras.wordBanks = (impExtras?.wordBanks || []).slice();
+    return { inserted: records.slice(), skippedDuplicate: 0 };
+  };
+
+  const enDeck = parseBankV3('alpha\\nbeta\\ngamma\\n', { name: 'EN Deck', lang: 'en' }).wordBankRecord;
+  const prefs = {
+    ...(parsed.preferences || {}),
+    track: 'zh-quanpin',
+    schemeId: 'quanpin',
+    sessionLen: 45,
+    manual: { letter: ['a', 's'], bigram: ['th'] },
+    activeBankId: enDeck.id, // Incompatible with zh-quanpin!
+  };
+  await app.dataDialog.onImportAtomic(parsed.sessions, prefs, {
+    wordBanks: [enDeck, ...(parsed.wordBanks || [])],
+    extensions: parsed.extensions || {},
+    clockWatermarks: parsed.clockWatermarks || {},
+  });
+
+  assert.equal(app.settings.track, 'zh-quanpin');
+  assert.equal(app.settings.len, 45, 'Empty-DB import must map sessionLen -> len');
+  assert.deepEqual(app.settings.manualLetter, ['a', 's']);
+  assert.deepEqual(app.settings.manualBigram, ['th']);
+  assert.equal(app.settings.activeBankId, '', 'Incompatible cross-track activeBankId must be cleared on import');
+});
+
+await uiTest('S6.7. DataDialog enables export with 0 sessions + custom decks and reports deck-only import', async ({ app }) => {
+  const deck = parseBankV3('apple\\nbanana\\ncherry\\n', { name: 'Deck Only', lang: 'en' }).wordBankRecord;
+  app.realSessions = [];
+  app.customDecks = [deck];
+  app.repo.extras = { wordBanks: [deck], extensions: {}, clockWatermarks: {} };
+  app.dataDialog.open();
+
+  const exportBtn = findAll(app.dom.dataDialog, el => el.tagName === 'BUTTON' && el.textContent === EN['data.export_backup'])[0];
+  assert.ok(exportBtn, 'Export v3 backup button must exist');
+  assert.equal(exportBtn.disabled, false, '0 sessions + custom decks must keep backup export enabled');
+
+  // Deck-only import reports imported decks instead of import_none
+  app.customDecks = [];
+  app.repo.extras = { wordBanks: [], extensions: {}, clockWatermarks: {} };
+  app.repo.importSessionsAtomic = async (records, existingIds, impExtras) => {
+    app.repo.extras.wordBanks = (impExtras?.wordBanks || []).slice();
+    return { inserted: [], skippedDuplicate: 0 };
+  };
+  const backupJson = exportBackupJson([], app.settings, '3.0.0', { wordBanks: [deck] });
+  await app.dataDialog._handleFile({ text: async () => backupJson });
+  assert.equal(app.dataDialog.reportError, false);
+  assert.ok(
+    app.dataDialog.reportText.includes('1'),
+    `Deck-only import feedback must report imported deck count, got: ${app.dataDialog.reportText}`
+  );
+  assert.notEqual(app.dataDialog.reportText, EN['data.import_none'].replace('{dup}', '0'));
 });
 
 console.log('Including S5+S6: '+passed+' passed, '+failed+' failed.');

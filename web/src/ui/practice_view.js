@@ -1,6 +1,7 @@
 import { COLD_SESSIONS, isAccOk } from '../core/constants.js';
 import { visibleChar } from '../core/keyboard_layout.js';
 import { computeSummary, extractDrillWords, roundStats } from '../core/metrics_engine.js';
+import { lookupSyllable } from '../core/pinyin_tables.js';
 import { TypingMotion } from './typing_motion.js';
 import { getLang, t } from '../i18n/index.js';
 
@@ -512,12 +513,33 @@ export class PracticeView {
           const rcMeta = { el: rbChar, start: u.start, end: u.end, syllable: u.syllable };
           this.rbChars.push(rcMeta);
 
+          const sInfo = u.syllable ? lookupSyllable(u.syllable) : null;
+          const track = rec.track || 'zh-quanpin';
+          const sylMatched = Boolean(u.syllable && (focusSet.has(u.syllable) || focusSet.has(`syl:${u.syllable}`)));
+
           for (let p = u.start; p < u.end; p++) {
             const span = document.createElement('span');
             span.className = 'ch';
             span.textContent = text[p] || '';
-            if (highlightFocus && rec.parts?.[p] === 't' && (focusSet.has(text[p]) || focusSet.has(u.syllable))) {
-              span.classList.add('focus');
+            if (highlightFocus && rec.parts?.[p] === 't') {
+              const i = p - u.start;
+              let hit = sylMatched || focusSet.has(text[p]);
+              if (!hit && sInfo) {
+                if (track === 'zh-quanpin') {
+                  const dimId = i < sInfo.initial.length ? sInfo.initialId : 24 + sInfo.finalId;
+                  if (focusSet.has(`dim:${dimId}`) || (!sInfo.initial && !i && focusSet.has('dim:23'))) hit = true;
+                } else if (track === 'zh-shuangpin') {
+                  if (i > 0 && focusSet.has(`final:${text[p]}:${sInfo.final}`)) hit = true;
+                  if (!hit && i > 0 && focusSet.has(`in_syllable:${text.slice(p - 1, p + 1)}`)) hit = true;
+                  if (!hit && i === 0 && p + 1 < u.end && focusSet.has(`in_syllable:${text.slice(p, p + 2)}`)) hit = true;
+                  if (!hit && i === 0 && p > 0 && text[p - 1] !== ' ' && focusSet.has(`cross_syllable:${text.slice(p - 1, p + 1)}`)) hit = true;
+                }
+              }
+              if (!hit && p > 0 && text[p - 1] !== ' ') {
+                const bg = text.slice(p - 1, p + 1);
+                if (focusSet.has(bg) || focusSet.has(`in_syllable:${bg}`) || focusSet.has(`cross_syllable:${bg}`)) hit = true;
+              }
+              if (hit) span.classList.add('focus');
             }
             this.charEls[p] = span;
             this.wordAt[p] = wordMeta;

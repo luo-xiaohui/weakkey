@@ -324,6 +324,7 @@ void LexiconImportDialog::setupUi() {
       rebuildPolyphoneStep();
       goToStep(2);
     } else if (currentStep_ == 2) {
+      syncPolyphoneCustomInputs();
       runPreflight();
       populateConfirmStep();
       goToStep(3);
@@ -450,6 +451,7 @@ void LexiconImportDialog::runPreflight() {
 }
 
 void LexiconImportDialog::rebuildPolyphoneStep() {
+  polyCustomInputs_.clear();
   while (QLayoutItem* item = polyListLayout_->takeAt(0)) {
     if (QWidget* w = item->widget()) w->deleteLater();
     delete item;
@@ -520,11 +522,16 @@ void LexiconImportDialog::rebuildPolyphoneStep() {
     auto* customInput = new QLineEdit(rowFrame);
     customInput->setFixedWidth(88);
     customInput->setPlaceholderText(L("Custom", "自定义"));
-    connect(customInput, &QLineEdit::editingFinished, this, [this, keyStd, customInput, group]() {
-      const std::string norm = core::normalizePinyinReading(customInput->text().toUtf8().toStdString());
+    const bool inCandidates =
+        std::find(item.candidates.begin(), item.candidates.end(), currentVal) != item.candidates.end();
+    if (!inCandidates && !currentVal.empty()) {
+      customInput->setText(QString::fromStdString(currentVal));
+    }
+    polyCustomInputs_.emplace_back(keyStd, customInput);
+    connect(customInput, &QLineEdit::textChanged, this, [this, keyStd, group](const QString& text) {
+      const std::string norm = core::normalizePinyinReading(text.toUtf8().toStdString());
       if (!norm.empty()) {
         polyphoneOverrides_[keyStd] = norm;
-        customInput->setText(QString::fromStdString(norm));
         group->setExclusive(false);
         for (auto* b : group->buttons()) b->setChecked(false);
         group->setExclusive(true);
@@ -536,6 +543,16 @@ void LexiconImportDialog::rebuildPolyphoneStep() {
     polyListLayout_->addWidget(rowFrame);
   }
   polyListLayout_->addStretch(1);
+}
+
+void LexiconImportDialog::syncPolyphoneCustomInputs() {
+  for (const auto& [keyStd, edit] : polyCustomInputs_) {
+    if (!edit) continue;
+    const std::string norm = core::normalizePinyinReading(edit->text().toUtf8().toStdString());
+    if (!norm.empty()) {
+      polyphoneOverrides_[keyStd] = norm;
+    }
+  }
 }
 
 void LexiconImportDialog::acceptAllRecommendedPolyphones() {
@@ -683,6 +700,7 @@ void LexiconImportDialog::retranslateUi() {
   savePracticeBtn_->setText(L("Save & practice now", "保存并立即练习"));
 
   if (currentStep_ >= 1) runPreflight();
+  if (currentStep_ == 2) rebuildPolyphoneStep();
   if (currentStep_ == 3) populateConfirmStep();
 }
 
@@ -726,6 +744,8 @@ void LexiconImportDialog::refreshTheme() {
           .arg(pal.surfaceAlt.name(), pal.text.name(), pal.border.name()));
 
   updateStepHeader();
+  if (currentStep_ == 2) rebuildPolyphoneStep();
+  update();
 }
 
 } // namespace weakkey::ui

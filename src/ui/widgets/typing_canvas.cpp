@@ -180,6 +180,16 @@ TypingCanvasWidget::TypingCanvasWidget(std::function<double()> pacePosition, QWi
         smoothCaretW_ = approach(smoothCaretW_, target.w, 0.42);
       }
       busy |= smoothCaretX_ != target.x || smoothCaretY_ != target.y || smoothCaretW_ != target.w;
+
+      if (rubyPaceKeyPos_ >= 0.0 && pacePosition_) {
+        const double nextPace = pacePosition_();
+        if (nextPace != rubyPaceKeyPos_) {
+          rubyPaceKeyPos_ = nextPace;
+          if (nextPace < static_cast<double>(rubyTotalKeys_)) {
+            busy = true;
+          }
+        }
+      }
     } else {
       // Primary caret target (English mode)
       const QPointF caret = caretPosForIndex(cells_, cursorPos_);
@@ -363,13 +373,11 @@ void TypingCanvasWidget::setRubyProgress(int activeKeyPos,
   lastKeyWrong_ = hadWrongKey;
   wrongCharHint_ = hadWrongKey ? formatWrongChar(wrongChar) : QString();
 
-  // 3-tier fade rule: Always / SmartFade / ErrorOnly
+  // 3-tier fade rule: Always / SmartFade (per-char fade) / ErrorOnly
   switch (hintMode_) {
     case HintMode::Always:
-      targetPyAlpha_ = 1.0;
-      break;
     case HintMode::SmartFade:
-      targetPyAlpha_ = (hadWrongKey || cursorPos_ == 0) ? 1.0 : 0.0;
+      targetPyAlpha_ = 1.0;
       break;
     case HintMode::ErrorOnly:
       targetPyAlpha_ = hadWrongKey ? 1.0 : 0.0;
@@ -419,10 +427,8 @@ void TypingCanvasWidget::setHintMode(HintMode hintMode) {
   if (rubyMode_) {
     switch (hintMode_) {
       case HintMode::Always:
-        targetPyAlpha_ = 1.0;
-        break;
       case HintMode::SmartFade:
-        targetPyAlpha_ = (lastKeyWrong_ || cursorPos_ == 0) ? 1.0 : 0.0;
+        targetPyAlpha_ = 1.0;
         break;
       case HintMode::ErrorOnly:
         targetPyAlpha_ = lastKeyWrong_ ? 1.0 : 0.0;
@@ -689,6 +695,8 @@ TypingCanvasWidget::CaretAnchor TypingCanvasWidget::rubyCaretAnchorForKey(
     return {kPadX, 0.0, static_cast<double>(tokens::kRubyHanziFontPx)};
   }
   const RubyCell* matched = &rubyCells_.back();
+  const RubyCell* prev = nullptr;
+  bool inWordGap = false;
   bool pastEnd = true;
   for (const auto& cell : rubyCells_) {
     if (keyPos >= cell.keyStart && keyPos < cell.keyStart + std::max(1, cell.keyCount)) {
@@ -697,10 +705,16 @@ TypingCanvasWidget::CaretAnchor TypingCanvasWidget::rubyCaretAnchorForKey(
       break;
     }
     if (keyPos < cell.keyStart) {
-      matched = &cell;
+      if (prev != nullptr) {
+        matched = prev;
+        inWordGap = true;
+      } else {
+        matched = &cell;
+      }
       pastEnd = false;
       break;
     }
+    prev = &cell;
   }
 
   const double corridor = static_cast<double>(tokens::kRubyWrongCorridor);
@@ -719,6 +733,11 @@ TypingCanvasWidget::CaretAnchor TypingCanvasWidget::rubyCaretAnchorForKey(
   } else {
     // hanzi_top: always anchored under the bottom pinyin band (14 + 29 + 4 + 19 = 66 -> bar at 67).
     caretY = lineTop + corridor + kRubyHanziBandH + innerGap + kRubyPinyinBandH + 1.0;
+  }
+
+  if (inWordGap) {
+    const double wordGap = static_cast<double>(tokens::kRubyWordGap);
+    return {matched->rect.right() + 2.0, caretY, std::max(8.0, wordGap - 4.0)};
   }
 
   if (!usePinyinAnchor && rubyLayout_ == RubyLayout::PinyinTop) {
@@ -753,11 +772,17 @@ void TypingCanvasWidget::ensureCursorVisible() {
       return;
     }
     int activeLine = rubyCells_.back().line;
+    const RubyCell* prev = nullptr;
     for (const auto& cell : rubyCells_) {
-      if (cursorPos_ < cell.keyStart + std::max(1, cell.keyCount)) {
+      if (cursorPos_ >= cell.keyStart && cursorPos_ < cell.keyStart + std::max(1, cell.keyCount)) {
         activeLine = cell.line;
         break;
       }
+      if (cursorPos_ < cell.keyStart) {
+        activeLine = prev ? prev->line : cell.line;
+        break;
+      }
+      prev = &cell;
     }
     const int totalLines = rubyCells_.back().line + 1;
     const int topLine = std::max(0, activeLine - 1);
@@ -816,15 +841,45 @@ void TypingCanvasWidget::paintRubyCanvas(QPainter& p) {
     const double pyBaselineOff = pyTopOff + (kRubyPinyinBandH + pyFm.ascent() - pyFm.descent()) / 2.0;
     const double hzBaselineOff = hzTopOff + (kRubyHanziBandH + hzFm.ascent() - hzFm.descent()) / 2.0;
 
-    // Identify active cell index for wrong-key highlight & corridor hint.
+    // Identify active cell index (or word-gap predecessor) for wrong-key highlight & corridor hint.
     int activeCellIdx = -1;
+    int gapPrevIdx = -1;
     for (int i = 0; i < static_cast<int>(rubyCells_.size()); ++i) {
       const auto& cell = rubyCells_[static_cast<size_t>(i)];
       if (cursorPos_ >= cell.keyStart && cursorPos_ < cell.keyStart + std::max(1, cell.keyCount)) {
         activeCellIdx = i;
         break;
       }
+      if (cursorPos_ < cell.keyStart) {
+        gapPrevIdx = i - 1;
+        break;
+      }
     }
+
+    auto drawCorridorHint = [&](const QRectF& slotRect) {
+      if (wrongCharHint_.isEmpty()) return;
+      const QRectF corridorRect(slotRect.left() - 6.0, slotRect.top() + 0.5, slotRect.width() + 12.0,
+                                corridor - 1.0);
+      const QFont hintFont = ThemeManager::monoFont(11, QFont::DemiBold);
+      QPainterPath glyph;
+      glyph.addText(0.0, 0.0, hintFont, wrongCharHint_);
+      const QRectF ink = glyph.boundingRect();
+      if (!ink.isEmpty() && corridorRect.height() > 2.0) {
+        const double scale = std::min(1.0, (corridorRect.height() - 1.0) / ink.height());
+        const double halfW = ink.width() * scale / 2.0;
+        const double cx = std::clamp(slotRect.center().x(), clipArea.left() + halfW, clipArea.right() - halfW);
+        p.save();
+        p.setClipRect(QRectF(clipArea.left(), corridorRect.top(), clipArea.width(), corridorRect.height()),
+                      Qt::IntersectClip);
+        p.translate(cx, corridorRect.center().y());
+        p.scale(scale, scale);
+        p.translate(-ink.center());
+        p.setPen(Qt::NoPen);
+        p.setBrush(pal.err);
+        p.drawPath(glyph);
+        p.restore();
+      }
+    };
 
     // 1) Focus highlight + error highlight + glyphs
     for (int i = 0; i < static_cast<int>(rubyCells_.size()); ++i) {
@@ -868,30 +923,7 @@ void TypingCanvasWidget::paintRubyCanvas(QPainter& p) {
         p.setPen(Qt::NoPen);
         p.setBrush(pal.errSoft);
         p.drawRoundedRect(hzRect, 3.0, 3.0);
-
-        // Wrong char hint strictly inside the 14px safe corridor at the top of the line.
-        if (!wrongCharHint_.isEmpty()) {
-          const QRectF corridorRect(r.left() - 6.0, r.top() + 0.5, r.width() + 12.0, corridor - 1.0);
-          const QFont hintFont = ThemeManager::monoFont(11, QFont::DemiBold);
-          QPainterPath glyph;
-          glyph.addText(0.0, 0.0, hintFont, wrongCharHint_);
-          const QRectF ink = glyph.boundingRect();
-          if (!ink.isEmpty() && corridorRect.height() > 2.0) {
-            const double scale = std::min(1.0, (corridorRect.height() - 1.0) / ink.height());
-            const double halfW = ink.width() * scale / 2.0;
-            const double cx = std::clamp(r.center().x(), clipArea.left() + halfW, clipArea.right() - halfW);
-            p.save();
-            p.setClipRect(QRectF(clipArea.left(), corridorRect.top(), clipArea.width(), corridorRect.height()),
-                          Qt::IntersectClip);
-            p.translate(cx, corridorRect.center().y());
-            p.scale(scale, scale);
-            p.translate(-ink.center());
-            p.setPen(Qt::NoPen);
-            p.setBrush(pal.err);
-            p.drawPath(glyph);
-            p.restore();
-          }
-        }
+        drawCorridorHint(r);
       }
 
       // Draw Hanzi (fixed Y coordinate -> 0px vertical jitter)
@@ -904,8 +936,15 @@ void TypingCanvasWidget::paintRubyCanvas(QPainter& p) {
       const double hzTextW = QFontMetricsF(p.font()).horizontalAdvance(cell.hanzi);
       p.drawText(QPointF(r.left() + (r.width() - hzTextW) / 2.0, r.top() + hzBaselineOff), cell.hanzi);
 
-      // Draw Pinyin letters (faded by pyAlpha_)
-      if (pyAlpha_ > 0.01 && !cell.pinyin.isEmpty()) {
+      // Draw Pinyin letters (SmartFade fades completed chars individually while keeping active/upcoming & errors visible)
+      const bool cellHasError = cellMissed || (isActive && lastKeyWrong_);
+      double cellPyAlpha = pyAlpha_;
+      if (hintMode_ == HintMode::SmartFade) {
+        cellPyAlpha = cellHasError ? 1.0 : (cellDone ? 0.14 : 1.0);
+      } else if (hintMode_ == HintMode::ErrorOnly) {
+        cellPyAlpha = cellHasError ? 1.0 : pyAlpha_;
+      }
+      if (cellPyAlpha > 0.01 && !cell.pinyin.isEmpty()) {
         p.setFont(pyFont);
         const int pyLen = static_cast<int>(cell.pinyin.size());
         const double xShift = (isActive && lastKeyWrong_) ? shakeOffset_ : 0.0;
@@ -922,13 +961,42 @@ void TypingCanvasWidget::paintRubyCanvas(QPainter& p) {
           } else if (kCur) {
             pyColor = lastKeyWrong_ ? pal.err : pal.text;
           }
-          pyColor.setAlphaF(static_cast<float>(pyColor.alphaF() * std::clamp(pyAlpha_, 0.0, 1.0)));
+          pyColor.setAlphaF(static_cast<float>(pyColor.alphaF() * std::clamp(cellPyAlpha, 0.0, 1.0)));
           p.setPen(pyColor);
           const double lx = cell.pyStartX + static_cast<double>(li) * cell.pyCharW + xShift;
           p.drawText(QPointF(lx, r.top() + pyBaselineOff), cell.pinyin.mid(li, 1));
         }
       }
       (void)pyRect;
+    }
+
+    // 1b) Word-gap space slot indicator & error feedback when cursor sits on inter-word space
+    if (activeCellIdx == -1 && cursorPos_ < rubyTotalKeys_ && gapPrevIdx >= 0) {
+      const auto& prevCell = rubyCells_[static_cast<size_t>(gapPrevIdx)];
+      if (prevCell.line >= firstVisibleLine && prevCell.line <= lastVisibleLine) {
+        const double wordGap = static_cast<double>(tokens::kRubyWordGap);
+        const double gapW = std::max(8.0, wordGap - 4.0);
+        QRectF gapRect(prevCell.rect.right() + 2.0, prevCell.rect.top() + yBase, gapW, lineH);
+        if (lastKeyWrong_) {
+          gapRect.translate(shakeOffset_, 0.0);
+        }
+        const QRectF gapHzRect(gapRect.left(), gapRect.top() + hzTopOff, gapRect.width(), kRubyHanziBandH);
+        if (lastKeyWrong_) {
+          p.setPen(Qt::NoPen);
+          p.setBrush(pal.errSoft);
+          p.drawRoundedRect(gapHzRect, 3.0, 3.0);
+          drawCorridorHint(gapRect);
+        }
+        QColor spaceColor = lastKeyWrong_ ? pal.err : pal.rubyPinyinMuted;
+        if (!lastKeyWrong_) {
+          spaceColor.setAlphaF(0.65f);
+        }
+        p.setFont(pyFont);
+        p.setPen(spaceColor);
+        const QString spaceGlyph = QStringLiteral("␣");
+        const double sw = pyFm.horizontalAdvance(spaceGlyph);
+        p.drawText(QPointF(gapRect.left() + (gapRect.width() - sw) / 2.0, gapRect.top() + hzBaselineOff), spaceGlyph);
+      }
     }
 
     const bool usePinyinAnchor =

@@ -1371,7 +1371,7 @@ bool MainWindow::importBackupFile(const QString& filePath, QString* messageOut) 
   if (!parsed.ok()) {
     return fail(fmt::backupError(parsed.errorCode, QString::fromStdString(parsed.errorParam)));
   }
-  if (parsed.sessions.empty()) {
+  if (parsed.sessions.empty() && parsed.wordBanks.empty()) {
     QString msg = fmt::backupError(storage::BackupErrorCode::NoValidSessions);
     if (parsed.invalidSkipped > 0) {
       msg += L(" (%1 malformed entries skipped)", "（%1 条记录格式异常已跳过）").arg(parsed.invalidSkipped);
@@ -1432,6 +1432,20 @@ bool MainWindow::importBackupFile(const QString& filePath, QString* messageOut) 
     const int64_t keepTs = settings_.backupTsMs;
     preferences->applyTo(settings_);
     settings_.backupTsMs = keepTs;
+    if (!settings_.activeBankId.empty()) {
+      const std::string wantLang = (settings_.track == "en") ? "en" : "zh";
+      bool compatible = false;
+      for (const auto& b : wordBanks_) {
+        if (b.id == settings_.activeBankId && b.lang == wantLang) {
+          compatible = true;
+          break;
+        }
+      }
+      if (!compatible) settings_.activeBankId.clear();
+    }
+    ThemeManager::instance().setThemeMode(settings_.theme);
+    retranslateUi();
+    updateDeckCapsuleLabel();
     syncToolbarControls();
     practiceView_->refreshSettings(settings_);
   }
@@ -1698,69 +1712,85 @@ void MainWindow::selectDeck(const QString& bankId) {
 
 void MainWindow::openLexiconManager() {
   LexiconManagerDialog dlg(this);
-  const v3::Track track = v3::parseTrack(settings_.track).value_or(v3::Track::En);
-  const QString activeId = settings_.activeBankId.empty()
-                               ? (track != v3::Track::En ? QStringLiteral("builtin:zh") : QStringLiteral("builtin:en"))
-                               : QString::fromStdString(settings_.activeBankId);
-  dlg.setWordBanks(wordBanks_, activeId);
+  auto resolvedActiveId = [this]() -> QString {
+    const v3::Track tr = v3::parseTrack(settings_.track).value_or(v3::Track::En);
+    return settings_.activeBankId.empty()
+               ? (tr != v3::Track::En ? QStringLiteral("builtin:zh") : QStringLiteral("builtin:en"))
+               : QString::fromStdString(settings_.activeBankId);
+  };
+  dlg.setWordBanks(wordBanks_, resolvedActiveId());
 
   connect(&dlg, &LexiconManagerDialog::activeBankChanged, this, &MainWindow::selectDeck);
-  connect(&dlg, &LexiconManagerDialog::bankUpdated, this, [this](const core::WordBankRecord& bank) {
-    try {
-      if (auto* repo = activeRepo()) repo->saveWordBank(bank);
-    } catch (const std::exception& ex) {
-      const QString err = QString::fromUtf8(ex.what());
-      setStorageWarning([err] { return L("Couldn't save lexicon: %1", "保存词库失败：%1").arg(err); });
-    }
-    bool found = false;
-    for (auto& existing : wordBanks_) {
-      if (existing.id == bank.id) {
-        existing = bank;
-        found = true;
-        break;
-      }
-    }
-    if (!found) wordBanks_.push_back(bank);
-    pushWordBanksToViews();
-    updateDeckCapsuleLabel();
-    practiceView_->refreshSettings(settings_);
-    refreshStatsView();
-  });
-  connect(&dlg, &LexiconManagerDialog::bankDeleted, this, [this](const QString& bankId) {
-    const std::string idStd = bankId.toStdString();
-    std::string hashStd;
-    for (const auto& b : wordBanks_) {
-      if (b.id == idStd) {
-        hashStd = b.hash;
-        break;
-      }
-    }
-    try {
-      if (auto* repo = activeRepo()) repo->deleteWordBank(idStd, hashStd);
-    } catch (const std::exception& ex) {
-      const QString err = QString::fromUtf8(ex.what());
-      setStorageWarning([err] { return L("Couldn't delete lexicon: %1", "删除词库失败：%1").arg(err); });
-    }
-    wordBanks_.erase(
-        std::remove_if(wordBanks_.begin(), wordBanks_.end(),
-                       [&](const core::WordBankRecord& b) { return b.id == idStd; }),
-        wordBanks_.end());
-    if (settings_.activeBankId == idStd) {
-      settings_.activeBankId.clear();
-      saveSettingsOrWarn();
-    }
-    pushWordBanksToViews();
-    updateDeckCapsuleLabel();
-    practiceView_->refreshSettings(settings_);
-    refreshStatsView();
-  });
+  connect(&dlg, &LexiconManagerDialog::bankUpdated, this,
+          [this, &dlg, resolvedActiveId](const core::WordBankRecord& bank) {
+            try {
+              if (auto* repo = activeRepo()) repo->saveWordBank(bank);
+            } catch (const std::exception& ex) {
+              const QString err = QString::fromUtf8(ex.what());
+              setStorageWarning([err] { return L("Couldn't save lexicon: %1", "保存词库失败：%1").arg(err); });
+              dlg.setWordBanks(wordBanks_, resolvedActiveId());
+              return;
+            }
+            bool found = false;
+            for (auto& existing : wordBanks_) {
+              if (existing.id == bank.id) {
+                existing = bank;
+                found = true;
+                break;
+              }
+            }
+            if (!found) wordBanks_.push_back(bank);
+            pushWordBanksToViews();
+            updateDeckCapsuleLabel();
+            practiceView_->refreshSettings(settings_);
+            refreshStatsView();
+            dlg.setWordBanks(wordBanks_, resolvedActiveId());
+          });
+  connect(&dlg, &LexiconManagerDialog::bankDeleted, this,
+          [this, &dlg, resolvedActiveId](const QString& bankId) {
+            const std::string idStd = bankId.toStdString();
+            std::vector<std::string> hashes;
+            for (const auto& b : wordBanks_) {
+              if (b.id == idStd) {
+                hashes.push_back(b.hash);
+              }
+            }
+            if (hashes.empty()) hashes.emplace_back();
+            try {
+              if (auto* repo = activeRepo()) {
+                for (const auto& h : hashes) {
+                  repo->deleteWordBank(idStd, h);
+                }
+              }
+            } catch (const std::exception& ex) {
+              const QString err = QString::fromUtf8(ex.what());
+              setStorageWarning([err] { return L("Couldn't delete lexicon: %1", "删除词库失败：%1").arg(err); });
+              dlg.setWordBanks(wordBanks_, resolvedActiveId());
+              return;
+            }
+            wordBanks_.erase(
+                std::remove_if(wordBanks_.begin(), wordBanks_.end(),
+                               [&](const core::WordBankRecord& b) { return b.id == idStd; }),
+                wordBanks_.end());
+            if (settings_.activeBankId == idStd) {
+              settings_.activeBankId.clear();
+              saveSettingsOrWarn();
+            }
+            pushWordBanksToViews();
+            updateDeckCapsuleLabel();
+            practiceView_->refreshSettings(settings_);
+            refreshStatsView();
+            dlg.setWordBanks(wordBanks_, resolvedActiveId());
+          });
   connect(&dlg, &LexiconManagerDialog::bankImported, this,
-          [this](const core::WordBankRecord& bank, bool practiceNow) {
+          [this, &dlg, resolvedActiveId](const core::WordBankRecord& bank, bool practiceNow) {
             try {
               if (auto* repo = activeRepo()) repo->saveWordBank(bank);
             } catch (const std::exception& ex) {
               const QString err = QString::fromUtf8(ex.what());
               setStorageWarning([err] { return L("Couldn't save imported lexicon: %1", "保存导入词库失败：%1").arg(err); });
+              dlg.setWordBanks(wordBanks_, resolvedActiveId());
+              return;
             }
             bool found = false;
             for (auto& existing : wordBanks_) {
@@ -1779,6 +1809,7 @@ void MainWindow::openLexiconManager() {
               updateDeckCapsuleLabel();
               refreshStatsView();
             }
+            dlg.setWordBanks(wordBanks_, resolvedActiveId());
           });
 
   dlg.exec();
@@ -2504,6 +2535,11 @@ void MainWindow::enterDemoMode() {
   exportedPendingIds_.clear();
   lastSaveError_.clear();
 
+  wordBanks_.clear();
+  settings_.track = "en";
+  settings_.schemeId = "none";
+  settings_.activeBankId.clear();
+
   auto demo = buildDemoSessions(QDateTime::currentMSecsSinceEpoch());
   sortByStart(demo);
   demoRepo_ = std::make_unique<storage::InMemorySessionRepository>();
@@ -2512,6 +2548,9 @@ void MainWindow::enterDemoMode() {
   demoMode_ = true;
   sessions_ = std::move(demo);
   historyCache_.clear();
+  pushWordBanksToViews();
+  syncToolbarControls();
+  practiceView_->refreshSettings(settings_);
   statsView_->setDemoMode(true);
   demoBanner_->show();
   updateUnsavedBanner();
@@ -2538,6 +2577,7 @@ void MainWindow::exitDemoMode() {
   lastSaveError_ = realLastSaveError_;
   realLastSaveError_.clear();
   customRequest_ = realCustomRequest_;
+  practiceView_->setCustomTextRequest(customRequest_);
   demoRepo_.reset();
   historyCache_.clear();
   statsView_->setDemoMode(false);

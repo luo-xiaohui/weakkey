@@ -83,7 +83,7 @@ export class DataDialog {
   }
 
   async _handleFile(file) {
-    if (!file) return;
+    if (!file || this.isDemoMode()) return;
     try {
       const text = await file.text();
       const parsed = parseBackupJson(text);
@@ -94,7 +94,7 @@ export class DataDialog {
         return;
       }
 
-      const { inserted, skippedDuplicate } = await this.onImportAtomic(
+      const res = await this.onImportAtomic(
         parsed.sessions,
         parsed.preferences,
         {
@@ -103,15 +103,29 @@ export class DataDialog {
           clockWatermarks: parsed.clockWatermarks || {},
         }
       );
+      const inserted = res?.inserted || [];
+      const skippedDuplicate = res?.skippedDuplicate || 0;
+      const banksAdded = res?.banksAdded || 0;
       const totalDup = skippedDuplicate + parsed.duplicatesInFile;
       this.reportError = false;
-      this.reportText = inserted.length
-        ? t('data.import_ok', {
-            added: inserted.length,
-            dup: totalDup,
-            inv: parsed.invalidSkipped,
-          })
-        : t('data.import_none', { dup: totalDup });
+      if (inserted.length && banksAdded) {
+        this.reportText = t('data.import_ok_decks', {
+          added: inserted.length,
+          banks: banksAdded,
+          dup: totalDup,
+          inv: parsed.invalidSkipped,
+        });
+      } else if (inserted.length) {
+        this.reportText = t('data.import_ok', {
+          added: inserted.length,
+          dup: totalDup,
+          inv: parsed.invalidSkipped,
+        });
+      } else if (banksAdded) {
+        this.reportText = t('data.import_decks', { banks: banksAdded });
+      } else {
+        this.reportText = t('data.import_none', { dup: totalDup });
+      }
       this._render();
     } catch (err) {
       this.reportError = true;
@@ -161,11 +175,14 @@ export class DataDialog {
     const backupRow = document.createElement('div');
     backupRow.className = 'row2';
 
+    const backupExtras = this.getBackupExtras();
+    const hasBackupData = sessions.length > 0 || Boolean(backupExtras?.wordBanks?.length);
+
     const btnBackup = document.createElement('button');
     btnBackup.type = 'button';
     btnBackup.className = `btn${needsBackup ? ' primary' : ''}`;
     btnBackup.textContent = t('data.export_backup');
-    btnBackup.disabled = !sessions.length;
+    btnBackup.disabled = !hasBackupData;
     btnBackup.addEventListener('click', () => {
       const json = exportBackupJson(sessions, settings, this.getAppVersion(), this.getBackupExtras());
       const dateStr = new Date().toISOString().slice(0, 10);
@@ -250,26 +267,31 @@ export class DataDialog {
     fileInput.type = 'file';
     fileInput.accept = '.json,application/json';
     fileInput.hidden = true;
+    fileInput.disabled = demo;
     fileInput.addEventListener('change', () => {
-      if (fileInput.files && fileInput.files[0]) this._handleFile(fileInput.files[0]);
+      if (!demo && fileInput.files && fileInput.files[0]) this._handleFile(fileInput.files[0]);
       fileInput.value = '';
     });
 
     const drop = document.createElement('div');
-    drop.className = 'dropzone';
-    drop.textContent = t('data.import_drop');
-    drop.addEventListener('click', () => fileInput.click());
-    drop.addEventListener('dragover', (ev) => {
-      ev.preventDefault();
-      drop.classList.add('dragover');
-    });
-    drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
-    drop.addEventListener('drop', (ev) => {
-      ev.preventDefault();
-      drop.classList.remove('dragover');
-      const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
-      if (file) this._handleFile(file);
-    });
+    drop.className = demo ? 'dropzone disabled' : 'dropzone';
+    drop.dataset.demoDisabled = demo ? 'true' : 'false';
+    drop.setAttribute('aria-disabled', demo ? 'true' : 'false');
+    drop.textContent = demo ? t('data.demo_import_disabled') : t('data.import_drop');
+    if (!demo) {
+      drop.addEventListener('click', () => fileInput.click());
+      drop.addEventListener('dragover', (ev) => {
+        ev.preventDefault();
+        drop.classList.add('dragover');
+      });
+      drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
+      drop.addEventListener('drop', (ev) => {
+        ev.preventDefault();
+        drop.classList.remove('dragover');
+        const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+        if (file) this._handleFile(file);
+      });
+    }
     this.el.appendChild(fileInput);
     this.el.appendChild(drop);
 

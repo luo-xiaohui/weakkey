@@ -407,6 +407,7 @@ void DetailDialog::navigateTo(NavEntry entry) {
 }
 
 void DetailDialog::showEntry(NavEntry entry) {
+  v3Ctx_.reset();
   isLetter_ = entry.isLetter;
   currentKey_ = std::move(entry.key);
   nearbyKeys_ = std::move(entry.nearby);
@@ -423,11 +424,20 @@ void DetailDialog::loadKey() {
   const auto& pal = ThemeManager::instance().palette();
 
   const auto layoutId = settings_.layout;
-  setWindowTitle((isLetter_ ? L("Letter · %1", "字母详情 · %1") : L("Bigram · %1", "组合详情 · %1")).arg(key));
+  const bool isZh = v3Ctx_ && v3Ctx_->track != v3::Track::En;
+  const bool isV3Unit = isZh || (keyStd.find(':') != std::string::npos);
+  const QString displayTitle = (v3Ctx_ && !v3Ctx_->displayLabel.isEmpty()) ? v3Ctx_->displayLabel : key;
+  setWindowTitle(isV3Unit
+                     ? L("Weakness · %1", "弱点详情 · %1").arg(displayTitle)
+                     : (isLetter_ ? L("Letter · %1", "字母详情 · %1") : L("Bigram · %1", "组合详情 · %1")).arg(key));
 
   // Metadata badge
   QString metaBadge;
-  if (isLetter_ && !keyStd.empty()) {
+  if (isV3Unit) {
+    if (keyStd.rfind("final:", 0) == 0 && keyStd.size() > 6) {
+      metaBadge = fmt::fingerForKey(static_cast<unsigned char>(keyStd[6]), layoutId);
+    }
+  } else if (isLetter_ && !keyStd.empty()) {
     metaBadge = fmt::fingerForKey(static_cast<unsigned char>(keyStd[0]), layoutId);
   } else if (!isLetter_ && keyStd.size() >= 2) {
     metaBadge = fmt::category(core::KeyboardLayout::bigramCategory(keyStd[0], keyStd[1], layoutId));
@@ -436,12 +446,12 @@ void DetailDialog::loadKey() {
   QString stBadge;
   if (v3Ctx_ && v3Ctx_->capsule) {
     stBadge = capsuleBadgeHtml(*v3Ctx_->capsule, pal);
-  } else if (auto it = globalFocus_.find(keyStd); it != globalFocus_.end()) {
-    stBadge = focusStateBadge(it->second.status, pal);
+  } else if (!isV3Unit) {
+    if (auto it = globalFocus_.find(keyStd); it != globalFocus_.end()) {
+      stBadge = focusStateBadge(it->second.status, pal);
+    }
   }
 
-  const bool isZh = v3Ctx_ && v3Ctx_->track != v3::Track::En;
-  const QString displayTitle = (v3Ctx_ && !v3Ctx_->displayLabel.isEmpty()) ? v3Ctx_->displayLabel : key;
   const bool showResetFade = v3Ctx_ && v3Ctx_->track == v3::Track::ZhShuangpin &&
                              v3Ctx_->shuangpinFadeLevel.has_value() && !v3Ctx_->shuangpinSlotKey.isEmpty();
   if (resetFadeBtn_) {
@@ -483,46 +493,48 @@ void DetailDialog::loadKey() {
   std::optional<double> impactSec;
   std::optional<double> expectedLat;
 
-  if (isLetter_ && !keyStd.empty()) {
-    if (auto it = agg_.letters.find(keyStd[0]); it != agg_.letters.end()) {
-      hasRaw = true;
-      sampleN = it->second.n;
-      meanLat = it->second.meanLat();
-      errRatePct = it->second.errRate() * 100.0;
-    }
-    if (auto it = impact_.letters.find(keyStd[0]); it != impact_.letters.end()) {
-      exLat = it->second.exLatSigned;
-      exErr = it->second.exErr;
-      impactSec = it->second.impact / 1000.0;
-      expectedLat = it->second.exp;
-    }
-  } else {
-    if (auto it = agg_.bigrams.find(keyStd); it != agg_.bigrams.end()) {
-      hasRaw = true;
-      sampleN = it->second.n;
-      meanLat = it->second.meanLat();
-      errRatePct = it->second.errRate() * 100.0;
-    }
-    if (auto it = impact_.bigrams.find(keyStd); it != impact_.bigrams.end()) {
-      if (it->second.latN > 0.0) {
-        exLat = it->second.exLatSigned;
+  if (!isV3Unit) {
+    if (isLetter_ && !keyStd.empty()) {
+      if (auto it = agg_.letters.find(keyStd[0]); it != agg_.letters.end()) {
+        hasRaw = true;
+        sampleN = it->second.n;
+        meanLat = it->second.meanLat();
+        errRatePct = it->second.errRate() * 100.0;
       }
-      exErr = it->second.exErr;
-      impactSec = it->second.impact / 1000.0;
-      expectedLat = it->second.exp;
+      if (auto it = impact_.letters.find(keyStd[0]); it != impact_.letters.end()) {
+        exLat = it->second.exLatSigned;
+        exErr = it->second.exErr;
+        impactSec = it->second.impact / 1000.0;
+        expectedLat = it->second.exp;
+      }
+    } else {
+      if (auto it = agg_.bigrams.find(keyStd); it != agg_.bigrams.end()) {
+        hasRaw = true;
+        sampleN = it->second.n;
+        meanLat = it->second.meanLat();
+        errRatePct = it->second.errRate() * 100.0;
+      }
+      if (auto it = impact_.bigrams.find(keyStd); it != impact_.bigrams.end()) {
+        if (it->second.latN > 0.0) {
+          exLat = it->second.exLatSigned;
+        }
+        exErr = it->second.exErr;
+        impactSec = it->second.impact / 1000.0;
+        expectedLat = it->second.exp;
+      }
     }
   }
 
   if (v3Ctx_ && v3Ctx_->causal) {
     const auto& c = *v3Ctx_->causal;
-    if (!hasRaw && c.attempts > 0.0) {
+    if (c.attempts > 0.0) {
       hasRaw = true;
       sampleN = static_cast<int>(std::lround(c.attempts));
       errRatePct = (c.errors / std::max(1.0, c.attempts)) * 100.0;
     }
-    if (!exLat) exLat = c.latencyDeltaMs;
-    if (exErr <= 0.0) exErr = c.errorCostMs;
-    if (!impactSec) impactSec = std::max(0.0, c.excessLowMs) / 1000.0;
+    exLat = c.latencyDeltaMs;
+    exErr = c.errorCostMs;
+    impactSec = std::max(0.0, c.excessLowMs) / 1000.0;
   }
 
   const QString latStr = meanLat ? QStringLiteral("%1 ms").arg(std::round(*meanLat), 0, 'f', 0)
@@ -558,23 +570,6 @@ void DetailDialog::loadKey() {
           .arg(L("vs similar (smoothed)", "比同类耗时（平滑）"), L("Error rate", "出错率"),
                isZh ? L("Saved / 1k chars", "每千字可省") : L("Saved / 1k words", "每千词可省")));
 
-  // Build item detail report & sparklines
-  const auto report = core::MetricsEngine::buildItemDetail(sessions_, isLetter_, keyStd);
-
-  std::vector<std::optional<double>> latSeries;
-  std::vector<std::optional<double>> errSeries;
-  latSeries.reserve(report.history.size());
-  errSeries.reserve(report.history.size());
-  for (const auto& pt : report.history) {
-    latSeries.push_back(pt.meanLatMs);
-    errSeries.push_back(pt.errRate * 100.0);
-  }
-
-  latSpark_->setSeries(L("In-word time per round", "历次词内耗时变化"), latSeries, QStringLiteral("ms"),
-                       pal.accent, expectedLat);
-  errSpark_->setSeries(L("Error rate per round", "历次出错率变化"), errSeries, QStringLiteral("%"),
-                       pal.err, std::nullopt);
-
   // Build rich HTML breakdown
   QString html;
   html += QStringLiteral(
@@ -590,6 +585,63 @@ void DetailDialog::loadKey() {
               "</style>")
               .arg(pal.text.name(), pal.textMuted.name(), pal.border.name(), pal.accentText.name(),
                    ThemeManager::monoCss());
+
+  if (latSpark_) latSpark_->setVisible(!isV3Unit);
+  if (errSpark_) errSpark_->setVisible(!isV3Unit);
+
+  if (isV3Unit) {
+    // v3 Causal reason & Chinese top-5 error example words only (never mix English agg_/impact_).
+    bool anySection = false;
+    if (v3Ctx_ && v3Ctx_->causal) {
+      anySection = true;
+      const auto& c = *v3Ctx_->causal;
+      html += QStringLiteral("<h4>%1</h4>").arg(L("Weakness attribution", "弱点归因与状态"));
+      QStringList parts;
+      parts << L("Latency excess %1", "耗时超出 %1").arg(formatSignedMs(c.latencyDeltaMs));
+      if (c.errorCostMs >= 1.0) {
+        parts << L("Error penalty +%1 ms", "错误折合 +%1 ms").arg(std::round(c.errorCostMs), 0, 'f', 0);
+      }
+      parts << fmt::secondsPerThousand(std::max(0.0, c.excessLowMs) / 1000.0, isZh);
+      if (v3Ctx_->capsule) {
+        parts << L("State: %1", "当前状态：%1").arg(fmt::capsuleState(*v3Ctx_->capsule));
+      }
+      html += QStringLiteral("<div class='muted'>%1</div>").arg(htmlEsc(parts.join(QStringLiteral(" · "))));
+    }
+    if (v3Ctx_ && !v3Ctx_->zhErrorExamples.empty()) {
+      anySection = true;
+      html += QStringLiteral("<h4>%1</h4>").arg(L("Top 5 error-prone Chinese words", "最易错中文例词 Top 5"));
+      html += QStringLiteral("<table class='list'>");
+      const std::size_t limit = std::min<std::size_t>(5, v3Ctx_->zhErrorExamples.size());
+      for (std::size_t i = 0; i < limit; ++i) {
+        const auto& [word, cnt] = v3Ctx_->zhErrorExamples[i];
+        html += QStringLiteral("<tr><td class='mono'>%1</td><td class='right'>%2</td></tr>")
+                    .arg(htmlEsc(word), timesText(cnt));
+      }
+      html += QStringLiteral("</table>");
+    }
+    if (!anySection) {
+      html += QStringLiteral("<div class='muted'>%1</div>").arg(L("Not enough samples", "样本不足"));
+    }
+    detailsBrowser_->setHtml(html);
+    return;
+  }
+
+  // Build item detail report & sparklines (English letter/bigram path)
+  const auto report = core::MetricsEngine::buildItemDetail(sessions_, isLetter_, keyStd);
+
+  std::vector<std::optional<double>> latSeries;
+  std::vector<std::optional<double>> errSeries;
+  latSeries.reserve(report.history.size());
+  errSeries.reserve(report.history.size());
+  for (const auto& pt : report.history) {
+    latSeries.push_back(pt.meanLatMs);
+    errSeries.push_back(pt.errRate * 100.0);
+  }
+
+  latSpark_->setSeries(L("In-word time per round", "历次词内耗时变化"), latSeries, QStringLiteral("ms"),
+                       pal.accent, expectedLat);
+  errSpark_->setSeries(L("Error rate per round", "历次出错率变化"), errSeries, QStringLiteral("%"),
+                       pal.err, std::nullopt);
 
   if (isLetter_) {
     html += L("<h4>Bigrams leading into “%1” that cost the most</h4>", "<h4>最拖慢「%1」的前接组合</h4>").arg(htmlEsc(key));

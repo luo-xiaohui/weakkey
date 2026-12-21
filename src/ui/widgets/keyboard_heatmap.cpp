@@ -348,6 +348,13 @@ void KeyboardHeatmapWidget::setShuangpinFadeLevel(ShuangpinFadeLevel level) {
   update();
 }
 
+void KeyboardHeatmapWidget::setPerKeyFadeOverrides(
+    const std::unordered_map<char, ShuangpinFadeLevel>& overrides) {
+  if (perKeyFadeOverrides_ == overrides) return;
+  perKeyFadeOverrides_ = overrides;
+  update();
+}
+
 void KeyboardHeatmapWidget::notifyShuangpinKeyActivity() {
   if (!v3::isShuangpinScheme(shuangpinScheme_)) return;
   restartFadeDelayTimer();
@@ -572,9 +579,13 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
     if (isShuangpinGridKey) {
       const auto ovIt = shuangpinOverlays_.find(code);
       const bool hasOverlay = ovIt != shuangpinOverlays_.end();
+      ShuangpinFadeLevel effLevel = fadeLevel_;
+      if (auto fit = perKeyFadeOverrides_.find(code); fit != perKeyFadeOverrides_.end()) {
+        effLevel = fit->second;
+      }
       const bool showOverlay =
-          hovered || altHeld || fadeLevel_ == ShuangpinFadeLevel::L0_Always ||
-          (fadeRevealed_ && fadeLevel_ != ShuangpinFadeLevel::L3_Hidden);
+          hovered || altHeld || effLevel == ShuangpinFadeLevel::L0_Always ||
+          (fadeRevealed_ && effLevel != ShuangpinFadeLevel::L3_Hidden);
 
       // Zone A: top-left 11px Bold physical key (for ';', show ';' only and hide ':').
       const QString physLabel =

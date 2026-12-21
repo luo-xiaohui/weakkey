@@ -55,6 +55,7 @@ class KeyboardHeatmapWidget : public QWidget {
   weakkey::v3::SchemeId shuangpinScheme() const { return shuangpinScheme_; }
   void setShuangpinFadeLevel(ShuangpinFadeLevel level);
   ShuangpinFadeLevel shuangpinFadeLevel() const { return fadeLevel_; }
+  void setPerKeyFadeOverrides(const std::unordered_map<char, ShuangpinFadeLevel>& overrides);
   void notifyShuangpinKeyActivity();
   void setAltRevealActive(bool active);
 
@@ -94,6 +95,7 @@ class KeyboardHeatmapWidget : public QWidget {
   weakkey::v3::SchemeId shuangpinScheme_ = weakkey::v3::SchemeId::None;
   std::unordered_map<char, ShuangpinKeyOverlay> shuangpinOverlays_;
   ShuangpinFadeLevel fadeLevel_ = ShuangpinFadeLevel::L0_Always;
+  std::unordered_map<char, ShuangpinFadeLevel> perKeyFadeOverrides_;
   bool fadeRevealed_ = true;
   bool altReveal_ = false;
   QTimer* fadeDelayTimer_ = nullptr;

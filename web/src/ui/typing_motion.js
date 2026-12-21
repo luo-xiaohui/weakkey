@@ -187,6 +187,7 @@ export class TypingMotion {
       };
     });
 
+    if (!this.cells.length) return false;
     const visibleLines = isRuby ? Math.min(this.visibleLines || 3, 3) : 4;
     this.lineHeight = lineHeight;
     this.maxTop = Math.max(0, this.cells.at(-1).line + 1 - visibleLines);

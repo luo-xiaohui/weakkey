@@ -463,12 +463,13 @@ void LexiconManagerDialog::onDeleteCustomBank() {
   if (reply != QMessageBox::Yes) return;
 
   const QString deletedId = QString::fromStdString(bank->id);
+  const bool wasZh = (bank->lang == "zh");
   customBanks_.erase(
       std::remove_if(customBanks_.begin(), customBanks_.end(),
                      [&](const core::WordBankRecord& b) { return b.id == deletedId.toStdString(); }),
       customBanks_.end());
   if (activeBankId_ == deletedId) {
-    activeBankId_ = QStringLiteral("builtin:en");
+    activeBankId_ = wasZh ? QStringLiteral("builtin:zh") : QStringLiteral("builtin:en");
   }
   selectedBankId_ = activeBankId_;
   emit bankDeleted(deletedId);
@@ -532,7 +533,17 @@ void LexiconManagerDialog::onOpenImportWizard() {
   if (wizard.exec() == QDialog::Accepted) {
     const auto imported = wizard.importedBank();
     if (!imported.id.empty()) {
-      customBanks_.push_back(imported);
+      bool replaced = false;
+      for (auto& existing : customBanks_) {
+        if (existing.id == imported.id) {
+          existing = imported;
+          replaced = true;
+          break;
+        }
+      }
+      if (!replaced) {
+        customBanks_.push_back(imported);
+      }
       selectedBankId_ = QString::fromStdString(imported.id);
       if (wizard.practiceImmediately()) {
         activeBankId_ = selectedBankId_;
@@ -546,6 +557,7 @@ void LexiconManagerDialog::onOpenImportWizard() {
 }
 
 void LexiconManagerDialog::showStatusMessage(bool ok, const QString& text) {
+  lastStatusOk_ = ok;
   const auto& pal = ThemeManager::instance().palette();
   const QColor bg = ThemeManager::blendOver(ok ? pal.okSoft : pal.errSoft, pal.bg);
   statusLabel_->setStyleSheet(
@@ -587,6 +599,13 @@ void LexiconManagerDialog::refreshTheme() {
           .arg(pal.surfaceAlt.name(), pal.text2.name(), pal.border.name(),
                ThemeManager::cssColor(pal.accentSoft), pal.accentText.name(), pal.accent.name());
   for (auto* b : freqBtns_) b->setStyleSheet(freqStyle);
+  if (statusLabel_ && statusLabel_->isVisible()) {
+    const QColor bg = ThemeManager::blendOver(lastStatusOk_ ? pal.okSoft : pal.errSoft, pal.bg);
+    statusLabel_->setStyleSheet(
+        QStringLiteral("QLabel { background: %1; color: %2; border-radius: 8px; padding: 6px 10px; font-size: 12px; }")
+            .arg(bg.name(), (lastStatusOk_ ? pal.ok : pal.err).name()));
+  }
+  update();
 }
 
 } // namespace weakkey::ui

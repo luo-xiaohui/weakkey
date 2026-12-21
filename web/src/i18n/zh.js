@@ -250,8 +250,8 @@ export const ZH = {
 
   // Data Dialog
   'data.title': '数据与备份',
-  'data.desc': '所有练习记录仅保存在本地浏览器（IndexedDB）。可导出 v2 备份与 macOS / Windows 桌面端双向互通。',
-  'data.export_backup': '导出完整备份 (v2 JSON)',
+  'data.desc': '所有练习记录仅保存在本地浏览器（IndexedDB）。可导出 v3 备份与 macOS / Windows 桌面端双向互通。',
+  'data.export_backup': '导出完整备份 (v3 JSON)',
   'data.export_csv': '导出逐键明细 (CSV)',
   'data.export_summary': '导出分析摘要 (summary.json)',
   'data.import_drop': '拖拽 WeakKey 备份 JSON 到此处，或点击选择文件',
@@ -574,4 +574,18 @@ export const ZH = {
   'detail.sp_reset': '重置提示 (L0)',
   'detail.sp_reset_done': '已重置为 L0 始终显示',
   'detail.cause': '归因',
+
+  // v3.0 S6 Wave 2
+  'data.demo_import_disabled': '演示模式不可导入',
+  'data.import_decks': '已导入 {banks} 个自定义词库。',
+  'data.import_ok_decks': '成功导入 {added} 组新记录与 {banks} 个自定义词库（跳过重复 {dup} 组，无效 {inv} 组）。',
+  'storage.unavailable': '本地存储（IndexedDB）不可用——当前记录与词库仅留在内存中，刷新后可能丢失。',
+  'storage.blocked': '数据库升级被其他 WeakKey 标签页阻塞，请关闭其他标签页后刷新。',
+  'storage.version_change': '数据库已在其他标签页更新，请刷新当前标签页以保持同步。',
+  'storage.deck_save_failed': '自定义词库写入本地存储失败，目前仅保存在内存中。',
+  'trend.cross_track_hint': '当前包含多个训练轨道。英文 WPM 与中文 CPM 单位不混算，请在上方选择单一轨道查看速度趋势。',
+  'trend.tip.cpm': '每分钟中文汉字数',
+  'trend.card_cpm_acc': '速度 {cpm} 字/分 · 准确率 {acc}%',
+  'stats.weakness_scheme_note': '当前诊断方案：{scheme}（布局：{layout}）',
+  'badge.sandbox': '沙盒',
 };

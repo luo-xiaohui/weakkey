@@ -103,6 +103,8 @@ class StatsView : public QWidget {
   void updateWeaknessSubTabs();
   v3::Track effectiveStatsTrack() const;
   v3::SchemeId effectiveStatsScheme() const;
+  core::ScopeKey effectiveV3ScopeKey(v3::Track tr, v3::SchemeId sc) const;
+  std::vector<core::SessionRecord> applyStatsModeFilter(const std::vector<core::SessionRecord>& in) const;
   // Per-tab dirty flags: only the visible page is rebuilt eagerly; the rest on first show.
   void markAllTabsDirty();
   void refreshTabIfDirty(int index);

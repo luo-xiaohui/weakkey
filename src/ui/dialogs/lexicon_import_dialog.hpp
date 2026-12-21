@@ -52,6 +52,7 @@ class LexiconImportDialog : public QDialog {
   void onChooseFile();
   void runPreflight();
   void rebuildPolyphoneStep();
+  void syncPolyphoneCustomInputs();
   void acceptAllRecommendedPolyphones();
   void populateConfirmStep();
   void finalizeImport(bool practiceNow);
@@ -93,6 +94,7 @@ class LexiconImportDialog : public QDialog {
   QPushButton* acceptAllPolyBtn_ = nullptr;
   QWidget* polyListContainer_ = nullptr;
   QVBoxLayout* polyListLayout_ = nullptr;
+  std::vector<std::pair<std::string, QLineEdit*>> polyCustomInputs_;
 
   // Step 4: Confirm & save / practice
   QLabel* confirmSummaryLabel_ = nullptr;

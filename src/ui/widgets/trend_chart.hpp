@@ -44,6 +44,7 @@ class TrendChartWidget : public QWidget {
   // by id and the viewport resets.
   void setPoints(const std::vector<TrendPoint>& points);
   void setMetric(Metric metric);
+  void setSpeedUnit(const QString& unit);
   // true = plot the probe (random common-word) part; sessions without probe data are skipped.
   void setProbeBasis(bool probe);
   bool probeBasis() const { return probeBasis_; }
@@ -83,6 +84,7 @@ class TrendChartWidget : public QWidget {
 
   std::vector<TrendPoint> points_;
   Metric metric_ = Metric::Wpm;
+  QString speedUnit_ = QStringLiteral("WPM");
   bool probeBasis_ = false;
   std::optional<double> targetLine_;
   QString targetLabel_;

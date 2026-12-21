@@ -58,6 +58,7 @@ class LexiconManagerDialog : public QDialog {
   QString activeBankId_;
   QString selectedBankId_;
   bool updatingUi_ = false;
+  bool lastStatusOk_ = true;
 
   // Left pane
   QListWidget* bankList_ = nullptr;

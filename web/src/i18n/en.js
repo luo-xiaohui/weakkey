@@ -250,8 +250,8 @@ export const EN = {
 
   // Data Dialog
   'data.title': 'Data & Backup',
-  'data.desc': 'All typing history stays locally in your browser (IndexedDB). Export v2 backups to sync with WeakKey macOS / Windows.',
-  'data.export_backup': 'Export Backup (v2 JSON)',
+  'data.desc': 'All typing history stays locally in your browser (IndexedDB). Export v3 backups to sync with WeakKey macOS / Windows.',
+  'data.export_backup': 'Export Backup (v3 JSON)',
   'data.export_csv': 'Export Keystrokes (CSV)',
   'data.export_summary': 'Export Summary (JSON)',
   'data.import_drop': 'Drop a WeakKey backup JSON here, or click to select',
@@ -574,4 +574,18 @@ export const EN = {
   'detail.sp_reset': 'Reset Hint (L0)',
   'detail.sp_reset_done': 'Hint level reset to L0',
   'detail.cause': 'Cause',
+
+  // v3.0 S6 Wave 2
+  'data.demo_import_disabled': 'Demo mode cannot import',
+  'data.import_decks': 'Imported {banks} custom deck(s).',
+  'data.import_ok_decks': 'Imported {added} new session(s) and {banks} custom deck(s) ({dup} duplicates skipped, {inv} invalid skipped).',
+  'storage.unavailable': 'Local storage (IndexedDB) is unavailable — changes stay in memory only until storage is restored.',
+  'storage.blocked': 'Database upgrade blocked by another WeakKey tab. Close other tabs and reload.',
+  'storage.version_change': 'Database updated in another tab. Reload this tab to stay in sync.',
+  'storage.deck_save_failed': 'Failed to save custom deck to local storage — kept in memory only.',
+  'trend.cross_track_hint': 'Multiple tracks selected. Pick a single track above to view speed trends (WPM vs CPM).',
+  'trend.tip.cpm': 'Chinese characters per minute',
+  'trend.card_cpm_acc': 'CPM {cpm} · Accuracy {acc}%',
+  'stats.weakness_scheme_note': 'Showing scheme: {scheme} (layout: {layout})',
+  'badge.sandbox': 'Sandbox',
 };

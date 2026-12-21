@@ -959,6 +959,7 @@ void StatsView::setupUi() {
     if (idx < 0) return;
     scopeTrack_ = trackCombo_->itemData(idx).toString().toStdString();
     weaknessSubIdx_ = 0;
+    syncSourceCombos();
     updateWeaknessSubTabs();
     resetRecordScroll_ = true;
     rebuildFilteredViews();
@@ -1371,6 +1372,7 @@ QWidget* StatsView::buildV3WeaknessPage() {
   cl->addWidget(v3WeaknessTitle_);
 
   v3WeaknessTable_ = new QTableWidget(card);
+  v3WeaknessTable_->setObjectName(QStringLiteral("v3WeaknessTable"));
   configureDataTable(v3WeaknessTable_);
   configureExpandedTable(v3WeaknessTable_);
   v3WeaknessTable_->verticalHeader()->setDefaultSectionSize(tokens::kRecordRowHeight);
@@ -1867,6 +1869,52 @@ v3::SchemeId StatsView::effectiveStatsScheme() const {
   return v3::isShuangpinScheme(cfg) ? cfg : v3::SchemeId::Xiaohe;
 }
 
+core::ScopeKey StatsView::effectiveV3ScopeKey(v3::Track tr, v3::SchemeId sc) const {
+  core::KeyboardLayoutId layout = settings_.layout;
+  if (scopeLayout_ != "all") {
+    layout = core::tryParseLayout(scopeLayout_).value_or(settings_.layout);
+  } else if (!cachedFiltered_.empty()) {
+    std::set<core::KeyboardLayoutId> layouts;
+    for (const auto& s : cachedFiltered_) layouts.insert(s.layout);
+    if (layouts.size() == 1) layout = *layouts.begin();
+  }
+
+  std::string partitionId;
+  if (scopeBank_ != "default") {
+    for (const auto& s : cachedFiltered_) {
+      if (s.source == "sandbox") {
+        if (s.bankHash && !s.bankHash->empty()) {
+          partitionId = *s.bankHash;
+          break;
+        }
+        if (s.bankId && !s.bankId->empty()) {
+          partitionId = *s.bankId;
+          break;
+        }
+      }
+    }
+    if (partitionId.empty()) {
+      for (const auto& b : wordBanks_) {
+        if (b.id == scopeBank_ && b.sandbox) {
+          partitionId = !b.hash.empty() ? b.hash : b.id;
+          break;
+        }
+      }
+    }
+  }
+  return core::ScopeKey{layout, std::string(v3::toString(tr)), std::string(v3::toString(sc)), std::move(partitionId)};
+}
+
+std::vector<core::SessionRecord> StatsView::applyStatsModeFilter(const std::vector<core::SessionRecord>& in) const {
+  if (settings_.statsMode == "all") return in;
+  std::vector<core::SessionRecord> out;
+  out.reserve(in.size());
+  for (const auto& s : in) {
+    if (core::modeToString(s.mode) == settings_.statsMode) out.push_back(s);
+  }
+  return out;
+}
+
 void StatsView::updateWeaknessSubTabs() {
   if (!weaknessSubGroup_) return;
   const v3::Track tr = effectiveStatsTrack();
@@ -1926,7 +1974,6 @@ std::vector<core::SessionRecord> StatsView::filterSessions() const {
     } else {
       if (!s.bankId || *s.bankId != scopeBank_) continue;
     }
-    if (settings_.statsMode != "all" && core::modeToString(s.mode) != settings_.statsMode) continue;
     scoped.push_back(s);
   }
   const auto lastN = [&scoped](std::size_t n) -> std::vector<core::SessionRecord> {
@@ -2345,13 +2392,16 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   if (crossTrackCard_ && crossTrackBody_) {
     std::map<std::string, TrackAgg> allByTrack;
     int64_t allDurMs = 0;
+    long long allRounds = 0;
     for (const auto& s : allSessions_) {
+      if (s.source == "sandbox") continue;
       auto it = summaries_.find(s.id);
       if (it == summaries_.end()) continue;
       const std::string tr = s.track.empty() ? "en" : s.track;
       auto& ta = allByTrack[tr];
       ta.isZh = (tr != "en");
       ta.rounds += 1;
+      allRounds += 1;
       ta.durMs += it->second.durationMs;
       allDurMs += it->second.durationMs;
       double sp = it->second.wpm;
@@ -2375,7 +2425,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
                          unit);
       }
       rows += QStringLiteral("</table><div class='muted' style='margin-top:6px;'>%1 · %2</div>")
-                  .arg(L("Total %1", "跨轨道总计 %1").arg(sessionsText(static_cast<long long>(allSessions_.size()))),
+                  .arg(L("Total %1", "跨轨道总计 %1").arg(sessionsText(allRounds)),
                        fmtDuration(allDurMs));
       crossTrackBody_->setText(
           QStringLiteral("<style>.muted{color:%1;font-size:12px;}table.mini{width:100%;border-collapse:collapse;}"
@@ -2577,20 +2627,60 @@ void StatsView::handleOverviewLink(const QString& link) {
       emit openDetailRequested(parts[0] == QStringLiteral("letter"), parts[1], {});
     }
   } else if (scheme == QStringLiteral("tab")) {
+    if (path == QStringLiteral("letters")) {
+      weaknessSubIdx_ = 0;
+      updateWeaknessSubTabs();
+      tabDirty_[2] = true;
+    } else if (path == QStringLiteral("bigrams")) {
+      weaknessSubIdx_ = 1;
+      updateWeaknessSubTabs();
+      tabDirty_[2] = true;
+    }
     selectTab(tabNameToIndex(path.toStdString()), /*silent=*/false);
   }
 }
 
 void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtered) {
+  const auto modeFiltered = applyStatsModeFilter(filtered);
+  auto computeChineseCpm = [](const core::SessionRecord& rec, const core::SessionSummary& sum) -> double {
+    int hanzi = 0;
+    if (!rec.units.empty()) {
+      hanzi = static_cast<int>(rec.units.size());
+    } else if (!rec.displayText.empty()) {
+      const QString s = QString::fromStdString(rec.displayText);
+      for (int i = 0; i < s.size(); ++i) {
+        if (s[i].isSpace()) continue;
+        if (s[i].isHighSurrogate() && i + 1 < s.size() && s[i + 1].isLowSurrogate()) ++i;
+        ++hanzi;
+      }
+    }
+    if (hanzi <= 0 || sum.durationMs <= 0) return 0.0;
+    return static_cast<double>(hanzi) / (static_cast<double>(sum.durationMs) / 60000.0);
+  };
+
+  bool zhSingleTrack = false;
+  if (!modeFiltered.empty()) {
+    zhSingleTrack = std::all_of(modeFiltered.begin(), modeFiltered.end(), [](const core::SessionRecord& s) {
+      return !s.track.empty() && s.track != "en";
+    });
+  } else {
+    zhSingleTrack = (effectiveStatsTrack() != v3::Track::En);
+  }
+  const QString speedUnit = zhSingleTrack ? QStringLiteral("CPM") : QStringLiteral("WPM");
+  if (trendMetricGroup_ && trendMetricGroup_->button(0)) {
+    trendMetricGroup_->button(0)->setText(zhSingleTrack ? L("CPM", "字/分 (CPM)") : QStringLiteral("WPM"));
+  }
+  trendChart_->setSpeedUnit(speedUnit);
+
   std::vector<TrendPoint> pts;
-  pts.reserve(filtered.size());
-  for (const auto& s : filtered) {
+  pts.reserve(modeFiltered.size());
+  for (const auto& s : modeFiltered) {
     auto it = summaries_.find(s.id);
     if (it == summaries_.end()) continue;
     TrendPoint tp;
     tp.sessionId = QString::fromStdString(s.id);
     tp.startedAtMs = s.startedAtMs;
-    tp.wpm = it->second.wpm;
+    tp.wpm = zhSingleTrack ? computeChineseCpm(s, it->second) : it->second.wpm;
     tp.accPct = it->second.acc * 100.0;
     tp.rhythmIqrPct = it->second.rhythmIqr * 100.0;
     tp.probeWpm = it->second.probeWpm;
@@ -2634,7 +2724,7 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
   const v3::SchemeId sc = effectiveStatsScheme();
 
   // Compute v3 TrainingEngineV3 capsules & scope health for current scope.
-  core::ScopeKey scope{settings_.layout, std::string(v3::toString(tr)), std::string(v3::toString(sc)), ""};
+  const core::ScopeKey scope = effectiveV3ScopeKey(tr, sc);
   core::TrainingEngineV3 eng(scope);
   for (const auto& s : cachedFiltered_) eng.append(s);
   const auto& capsules = eng.capsules();
@@ -2682,7 +2772,7 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
 void StatsView::populateV3WeaknessTab(v3::Track track, int subTab) {
   if (!v3WeaknessTable_) return;
   const v3::SchemeId sc = effectiveStatsScheme();
-  core::ScopeKey scope{settings_.layout, std::string(v3::toString(track)), std::string(v3::toString(sc)), ""};
+  const core::ScopeKey scope = effectiveV3ScopeKey(track, sc);
   core::TrainingEngineV3 eng(scope);
   for (const auto& s : cachedFiltered_) eng.append(s);
   const auto impactV3 = eng.metrics.impact();
@@ -3066,7 +3156,7 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
     }
     if (effTrack != v3::Track::En) {
       const v3::SchemeId sc = effectiveStatsScheme();
-      core::ScopeKey scope{settings_.layout, std::string(v3::toString(effTrack)), std::string(v3::toString(sc)), ""};
+      const core::ScopeKey scope = effectiveV3ScopeKey(effTrack, sc);
       core::TrainingEngineV3 eng(scope);
       for (const auto& s : cachedFiltered_) eng.append(s);
       const auto& counts = eng.metrics.impact().phonetic.counts;
@@ -3321,11 +3411,12 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
 }
 
 void StatsView::populateRecordsTab(const std::vector<core::SessionRecord>& filtered) {
+  const auto modeFiltered = applyStatsModeFilter(filtered);
   const QString selected = selectedRecordId();
   const int oldRow = recordsTable_->currentIndex().row();
   auto* scroll = recordsTable_->verticalScrollBar();
   const int position = resetRecordScroll_ ? 0 : scroll->value();
-  recordsModel_->setSessions(filtered, summaries_);
+  recordsModel_->setSessions(modeFiltered, summaries_);
   const int total = recordsModel_->rowCount();
   recordsCountLabel_->setText(I18n::instance().isChinese() ? QStringLiteral("共 %1 组").arg(total) : sessionsText(total));
   int row = recordsModel_->rowForId(selected);

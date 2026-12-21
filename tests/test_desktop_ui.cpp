@@ -2,6 +2,7 @@
 #include "ui/demo_data.hpp"
 #include "ui/display_formatter.hpp"
 #include "ui/dialogs/about_dialog.hpp"
+#include "ui/dialogs/data_dialog.hpp"
 #include "ui/dialogs/detail_dialog.hpp"
 #include "ui/i18n.hpp"
 #include "ui/main_window.hpp"
@@ -696,6 +697,202 @@ void checkV3FiveTabStatsAndDetail() {
           "re-exported v3 backup preserves word_banks");
 }
 
+void checkWave2Regressions() {
+  I18n::instance().setLanguage(Language::English, false);
+  settle();
+
+  // 1. Sandbox Chinese word bank + non-current layout (Dvorak while settings is QWERTY)
+  //    must populate non-empty V3 weakness rows.
+  {
+    auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+    auto& storage = *repo;
+    weakkey::core::WordBankRecord sb;
+    sb.id = "bank-sb-zh";
+    sb.hash = "hash-sb-zh";
+    sb.name = "Sandbox ZH";
+    sb.lang = "zh";
+    sb.kind = "list";
+    sb.revision = 1;
+    sb.createdAt = 1700000000000;
+    sb.tokenCount = 2;
+    sb.sandbox = true;
+    sb.entries = {{"{\"word\":\"中国\",\"pinyin\":\"zhong guo\",\"weight\":1}"},
+                  {"{\"word\":\"开发\",\"pinyin\":\"kai fa\",\"weight\":1}"}};
+    storage.saveWordBank(sb);
+
+    auto makeKey = [](int pos, char ch, double dt, double ts) {
+      weakkey::core::KeystrokeEvent e;
+      e.pos = pos;
+      e.target = ch;
+      e.typed = static_cast<char32_t>(ch);
+      e.ok = true;
+      e.firstTry = true;
+      e.dtMs = dt;
+      e.latMs = dt;
+      e.tsMs = ts;
+      return e;
+    };
+
+    weakkey::core::SessionRecord spRec;
+    spRec.id = "s-sp-dvorak-sb";
+    spRec.startedAtMs = 1700000010000;
+    spRec.mode = weakkey::core::Mode::Letter;
+    spRec.layout = weakkey::core::KeyboardLayoutId::Dvorak;
+    spRec.track = "zh-shuangpin";
+    spRec.schemeId = "xiaohe";
+    spRec.source = "sandbox";
+    spRec.bankId = "bank-sb-zh";
+    spRec.bankHash = "hash-sb-zh";
+    spRec.text = "vsgc kdfa";
+    spRec.displayText = "中国 开发";
+    spRec.parts = "pppp pppp";
+    spRec.units = {
+        {"{\"displayText\":\"中\",\"targetKeys\":\"vs\",\"syllable\":\"zhong\",\"word\":0,\"start\":0,\"end\":2}"},
+        {"{\"displayText\":\"国\",\"targetKeys\":\"gc\",\"syllable\":\"guo\",\"word\":0,\"start\":2,\"end\":4}"},
+        {"{\"displayText\":\"开\",\"targetKeys\":\"kd\",\"syllable\":\"kai\",\"word\":1,\"start\":5,\"end\":7}"},
+        {"{\"displayText\":\"发\",\"targetKeys\":\"fa\",\"syllable\":\"fa\",\"word\":1,\"start\":7,\"end\":9}"},
+    };
+    spRec.events = {
+        makeKey(0, 'v', 140, 140), makeKey(1, 's', 190, 330),
+        makeKey(2, 'g', 130, 460), makeKey(3, 'c', 210, 670),
+        makeKey(4, ' ', 110, 780),
+        makeKey(5, 'k', 120, 900), makeKey(6, 'd', 180, 1080),
+        makeKey(7, 'f', 125, 1205), makeKey(8, 'a', 175, 1380),
+    };
+    storage.saveSession(spRec);
+
+    MainWindow win(std::move(repo), {});
+    win.resize(1280, 820);
+    win.show();
+    win.switchToStatsTab(2);
+    settle();
+
+    auto* bankCombo = win.findChild<QComboBox*>(QStringLiteral("statsBank"));
+    require(bankCombo != nullptr, "statsBank combo exists");
+    const int sbIdx = bankCombo->findData(QStringLiteral("bank-sb-zh"));
+    require(sbIdx >= 0, "sandbox zh bank present in statsBank");
+    bankCombo->setCurrentIndex(sbIdx);
+    settle();
+
+    auto* v3Table = win.findChild<QTableWidget*>(QStringLiteral("v3WeaknessTable"));
+    require(v3Table && v3Table->isVisible() && v3Table->rowCount() > 0,
+            "v3 weakness table non-empty for sandbox zh bank on non-current layout");
+  }
+
+  // 2. 0-session bank-only v3 backup: DataDialog enables full backup export and importBackupFile succeeds.
+  {
+    weakkey::core::WordBankRecord onlyBank;
+    onlyBank.id = "bank-only-1";
+    onlyBank.hash = "hash-only-1";
+    onlyBank.name = "Only Bank";
+    onlyBank.lang = "en";
+    onlyBank.kind = "list";
+    onlyBank.revision = 1;
+    onlyBank.createdAt = 1700000000000;
+    onlyBank.tokenCount = 1;
+    onlyBank.entries = {{"{\"word\":\"alpha\",\"weight\":1}"}};
+
+    weakkey::storage::BackupExtras bankOnlyExtras;
+    bankOnlyExtras.wordBanks.push_back(onlyBank);
+
+    DataDialog dataDlg(weakkey::core::AppSettings{}, {});
+    dataDlg.refreshSessions({}, {}, {}, {}, {}, bankOnlyExtras);
+    QPushButton* exportFullBtn = nullptr;
+    for (auto* btn : dataDlg.findChildren<QPushButton*>()) {
+      if (btn->text().contains(QStringLiteral("Export full backup"))) {
+        exportFullBtn = btn;
+        break;
+      }
+    }
+    require(exportFullBtn && exportFullBtn->isEnabled(),
+            "DataDialog enables full backup export with 0 sessions and >= 1 word bank");
+
+    QTemporaryDir tmpDir;
+    require(tmpDir.isValid(), "bank-only temp dir");
+    const std::string payload = weakkey::storage::BackupCodec::exportBackupJson({}, {}, bankOnlyExtras);
+    const QString bkPath = tmpDir.filePath(QStringLiteral("bank-only.json"));
+    QFile f(bkPath);
+    require(f.open(QIODevice::WriteOnly), "write bank-only backup");
+    f.write(payload.data(), static_cast<qsizetype>(payload.size()));
+    f.close();
+
+    auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+    auto& storage = *repo;
+    MainWindow win(std::move(repo), {});
+    QString msg;
+    require(win.importBackupFile(bkPath, &msg), "0-session bank-only backup import succeeds");
+    const auto loaded = storage.loadBackupExtras();
+    require(loaded.wordBanks.size() == 1 && loaded.wordBanks[0].id == "bank-only-1",
+            "0-session bank-only backup restores word bank");
+  }
+
+  // 3. Empty DB importing golden_v3_backup.json (zh-shuangpin + English activeBankId "mine")
+  //    does not crash and clears incompatible activeBankId.
+  {
+    QString goldenPath = QStringLiteral("tests/fixtures/golden_v3_backup.json");
+    if (!QFile::exists(goldenPath)) {
+      goldenPath = QStringLiteral("../../tests/fixtures/golden_v3_backup.json");
+    }
+    require(QFile::exists(goldenPath), "golden_v3_backup.json fixture exists");
+
+    auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+    auto& storage = *repo;
+    MainWindow win(std::move(repo), {});
+    win.show();
+    settle();
+    QString msg;
+    require(win.importBackupFile(goldenPath, &msg), "golden_v3_backup.json import succeeds");
+    const auto restored = storage.loadSettings();
+    require(restored.track == "zh-shuangpin", "golden backup restores zh-shuangpin track");
+    require(restored.activeBankId.empty(),
+            "golden backup clears cross-track incompatible English activeBankId");
+  }
+
+  // 4. Demo mode isolates wordBanks_ and track/scheme/activeBankId, and exitDemoMode restores them.
+  {
+    auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+    auto& storage = *repo;
+    weakkey::core::WordBankRecord zhBank;
+    zhBank.id = "bank-demo-iso";
+    zhBank.hash = "hash-demo-iso";
+    zhBank.name = "My ZH Deck";
+    zhBank.lang = "zh";
+    zhBank.kind = "list";
+    zhBank.revision = 1;
+    zhBank.createdAt = 1700000000000;
+    zhBank.tokenCount = 2;
+    zhBank.entries = {{"{\"word\":\"中国\",\"pinyin\":\"zhong guo\",\"weight\":1}"},
+                      {"{\"word\":\"测试\",\"pinyin\":\"ce shi\",\"weight\":1}"}};
+    storage.saveWordBank(zhBank);
+    weakkey::core::AppSettings s = storage.loadSettings();
+    s.track = "zh-shuangpin";
+    s.schemeId = "xiaohe";
+    s.activeBankId = "bank-demo-iso";
+    storage.saveSettings(s);
+
+    MainWindow win(std::move(repo), {});
+    win.resize(1280, 820);
+    win.show();
+    settle();
+
+    auto* deckBtn = win.findChild<QPushButton*>(QStringLiteral("deckPickerBtn"));
+    require(deckBtn && deckBtn->text().contains(QStringLiteral("My ZH Deck")),
+            "custom zh deck active before demo mode");
+
+    win.enterDemoMode();
+    settle();
+    require(!deckBtn->text().contains(QStringLiteral("My ZH Deck")),
+            "demo mode isolates custom deck from capsule");
+    require(deckBtn->text().contains(QStringLiteral("EN")),
+            "demo mode switches track to EN");
+
+    win.exitDemoMode();
+    settle();
+    require(deckBtn->text().contains(QStringLiteral("My ZH Deck")),
+            "exitDemoMode restores custom zh deck");
+  }
+}
+
 }
 
 int main(int argc, char** argv) try {
@@ -736,6 +933,7 @@ int main(int argc, char** argv) try {
   window.exitDemoMode();
   require(!window.hasHistory(), "demo isolation");
   checkV3FiveTabStatsAndDetail();
+  checkWave2Regressions();
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

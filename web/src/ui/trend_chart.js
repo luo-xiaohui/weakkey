@@ -95,11 +95,12 @@ function formatDateShort(ms) {
 
 export function renderTrendView(
   container,
-  { sessions, summaries, basis, targetAcc = 96, state, onBasisChange, showTip, hideTip }
+  { sessions, summaries, basis, targetAcc = 96, track = 'en', state, onBasisChange, showTip, hideTip }
 ) {
   let disposed = false;
   let ro = null;
   let rafId = null;
+  const isZh = Boolean(track && track !== 'en' && track !== 'multi');
 
   const box = document.createElement('div');
   box.className = 'box';
@@ -121,7 +122,7 @@ export function renderTrendView(
   const metricBtns = document.createElement('div');
   metricBtns.className = 'btns trend-ctrl-left';
   const metrics = [
-    ['wpm', t('metric.wpm'), t('trend.tip.wpm')],
+    ['wpm', isZh ? t('metric.cpm') : t('metric.wpm'), isZh ? t('trend.tip.cpm') : t('trend.tip.wpm')],
     ['acc', t('metric.acc'), t('trend.tip.acc')],
     ['rhythm', t('metric.rhythm_iqr'), t('trend.tip.rhythm')],
     ['start', t('metric.word_initial'), t('trend.tip.start')],
@@ -211,6 +212,13 @@ export function renderTrendView(
   let gestureAnchorRatio = 0.5;
   const clipId = `trend-clip-${Math.random().toString(36).slice(2, 9)}`;
 
+  const sessionCpm = (s, sum) => {
+    if (s && Number.isFinite(s.cpm) && s.cpm > 0) return s.cpm;
+    const chars = s?.hanziCount || s?.units?.length || 0;
+    const mins = (sum?.durationMs || (s?.dur ? s.dur * 1000 : 0)) / 60000;
+    return chars > 0 && mins > 0 ? chars / mins : null;
+  };
+
   const extractSeries = () => {
     const pts = [];
     for (let i = 0; i < sessions.length; i++) {
@@ -219,7 +227,7 @@ export function renderTrendView(
       if (!sum) continue;
       let val = null;
       if (trendState.activeMetric === 'wpm') {
-        val = basis === 'probe' ? sum.probeWpm : sum.wpm;
+        val = isZh ? sessionCpm(s, sum) : (basis === 'probe' ? sum.probeWpm : sum.wpm);
       } else if (trendState.activeMetric === 'acc') {
         const a = basis === 'probe' ? sum.probeAcc : sum.acc;
         val = a != null ? a * 100 : null;
@@ -236,7 +244,7 @@ export function renderTrendView(
   };
 
   const formatMetricVal = (v) => {
-    if (trendState.activeMetric === 'wpm') return `${v.toFixed(1)} WPM`;
+    if (trendState.activeMetric === 'wpm') return `${v.toFixed(1)} ${isZh ? t('metric.cpm') : 'WPM'}`;
     if (trendState.activeMetric === 'acc') return `${v.toFixed(1)}%`;
     if (trendState.activeMetric === 'rhythm') return `${Math.round(v)}%`;
     return `${v >= 0 ? '+' : ''}${Math.round(v)} ms`;
@@ -296,10 +304,18 @@ export function renderTrendView(
 
     const subLine = document.createElement('div');
     subLine.className = 'trend-card-sub';
-    subLine.textContent = t('trend.card_wpm_acc', {
-      wpm: pt.summary.wpm.toFixed(1),
-      acc: (pt.summary.acc * 100).toFixed(1),
-    });
+    if (isZh) {
+      const cpm = sessionCpm(pt.session, pt.summary) ?? 0;
+      subLine.textContent = t('trend.card_cpm_acc', {
+        cpm: cpm.toFixed(1),
+        acc: (pt.summary.acc * 100).toFixed(1),
+      });
+    } else {
+      subLine.textContent = t('trend.card_wpm_acc', {
+        wpm: pt.summary.wpm.toFixed(1),
+        acc: (pt.summary.acc * 100).toFixed(1),
+      });
+    }
     pinCard.appendChild(subLine);
 
     if (Array.isArray(pt.session.focus) && pt.session.focus.length) {

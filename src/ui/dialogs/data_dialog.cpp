@@ -323,12 +323,15 @@ void DataDialog::refreshInfo() {
                             : L("Local database: %1", "本地数据库：%1").arg(QDir::toNativeSeparators(dbPath_));
   infoLabel_->setText(summaryText + QLatin1Char('\n') + where);
 
-  const bool canExport = !sessions_.empty();
-  for (auto* button : {exportCsvBtn_, exportSummaryBtn_, exportBackupBtn_, exportV2BackupBtn_}) {
-    button->setEnabled(canExport);
-    button->setToolTip(canExport ? QString() : L("Nothing to export yet", "暂无练习记录可导出"));
+  const bool canExportSessions = !sessions_.empty();
+  const bool canExportFull = !sessions_.empty() || !extras_.wordBanks.empty();
+  for (auto* button : {exportCsvBtn_, exportSummaryBtn_, exportV2BackupBtn_}) {
+    button->setEnabled(canExportSessions);
+    button->setToolTip(canExportSessions ? QString() : L("Nothing to export yet", "暂无练习记录可导出"));
   }
-  if (!canExport && v2ConfirmBar_->isVisible()) {
+  exportBackupBtn_->setEnabled(canExportFull);
+  exportBackupBtn_->setToolTip(canExportFull ? QString() : L("Nothing to export yet", "暂无可导出的数据"));
+  if (!canExportSessions && v2ConfirmBar_->isVisible()) {
     v2ConfirmBar_->hide();
   } else if (v2ConfirmBar_->isVisible()) {
     refreshV2CompatPreview();
@@ -336,7 +339,7 @@ void DataDialog::refreshInfo() {
   // Primary emphasis only when it really matters: rounds not written to the database, or rounds
   // left unbacked for more than 7 days (same rule as the toolbar backup dot).
   const bool stale = unbacked > 0 && QDateTime::currentMSecsSinceEpoch() - oldestUnbacked > kBackupNudgeMs;
-  const bool urgent = canExport && (!unbackedPendingIds_.empty() || stale);
+  const bool urgent = canExportSessions && (!unbackedPendingIds_.empty() || stale);
   applyVariant(exportBackupBtn_, urgent ? QStringLiteral("primary") : QString());
 }
 

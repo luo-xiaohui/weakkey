@@ -279,6 +279,7 @@ void DeckPickerPopover::retranslateUi() {
   }
   customHeaderLabel_->setText(L("My Lexicons", "我的词库"));
   manageBtn_->setText(L("+ Import / Manage Custom Lexicons…", "+ 导入 / 管理自定义词库…"));
+  updateSchemeSelection();
   rebuildDynamicSections();
 }
 
@@ -386,11 +387,15 @@ void DeckPickerPopover::rebuildDynamicSections() {
       customListLayout_->addWidget(rowWidget);
     }
   }
-  refreshTheme();
+  applyThemeStyles();
   adjustSize();
 }
 
 void DeckPickerPopover::refreshTheme() {
+  rebuildDynamicSections();
+}
+
+void DeckPickerPopover::applyThemeStyles() {
   const auto& pal = ThemeManager::instance().palette();
   if (auto* seg = card_->findChild<QFrame*>(QStringLiteral("deckTrackSeg"))) {
     seg->setStyleSheet(

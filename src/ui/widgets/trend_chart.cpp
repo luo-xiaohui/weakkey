@@ -183,6 +183,13 @@ void TrendChartWidget::setMetric(Metric metric) {
   update();
 }
 
+void TrendChartWidget::setSpeedUnit(const QString& unit) {
+  const QString next = unit.isEmpty() ? QStringLiteral("WPM") : unit;
+  if (speedUnit_ == next) return;
+  speedUnit_ = next;
+  update();
+}
+
 void TrendChartWidget::setProbeBasis(bool probe) {
   if (probeBasis_ == probe) {
     return;
@@ -382,7 +389,9 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
     QString metricName;
     switch (metric_) {
       case Metric::Wpm:
-        metricName = probeBasis_ ? L("WPM per round (probe only)", "每组 WPM（探针口径）") : L("WPM per round", "每组 WPM");
+        metricName = probeBasis_
+                         ? L("%1 per round (probe only)", "每组 %1（探针口径）").arg(speedUnit_)
+                         : L("%1 per round", "每组 %1").arg(speedUnit_);
         break;
       case Metric::Accuracy:
         metricName = probeBasis_ ? L("Accuracy per round (probe only)", "每组准确率（探针口径）")
@@ -693,11 +702,11 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
       const auto num = [](double v, int dec) {
         return std::isfinite(v) ? QString::number(v, 'f', dec) : QStringLiteral("—");
       };
-      lines << L("%1 WPM · accuracy %2% · rhythm %3%", "%1 WPM · 准确率 %2% · 波动 %3%")
-                   .arg(num(pt.wpm, 1), num(pt.accPct, 1), num(pt.rhythmIqrPct, 0));
+      lines << L("%1 %2 · accuracy %3% · rhythm %4%", "%1 %2 · 准确率 %3% · 波动 %4%")
+                   .arg(num(pt.wpm, 1), speedUnit_, num(pt.accPct, 1), num(pt.rhythmIqrPct, 0));
       if (pt.probeWpm && pt.probeAccPct) {
-        lines << L("Probe part %1 WPM · accuracy %2%", "探针部分 %1 WPM · 准确率 %2%")
-                     .arg(num(*pt.probeWpm, 1), num(*pt.probeAccPct, 1));
+        lines << L("Probe part %1 %2 · accuracy %3%", "探针部分 %1 %2 · 准确率 %3%")
+                     .arg(num(*pt.probeWpm, 1), speedUnit_, num(*pt.probeAccPct, 1));
       }
 
       if (pt.keys > 0 || pt.hesitations > 0) {

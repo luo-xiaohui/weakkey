@@ -358,6 +358,7 @@ PracticeView::PracticeView(QWidget* parent) : QWidget(parent) {
     }
     replayRealtime_ = qs.value(QString::fromLatin1(kReplayRealtimeKey), false).toBool();
   }
+  loadShuangpinFadeOverrides();
 
   setupUi();
   applyThemeStyles();
@@ -402,9 +403,34 @@ void PracticeView::setKeyboardDimmed(bool dimmed) {
 }
 
 int PracticeView::calibrationRoundsDone() const {
+  const v3::Track activeTrack = v3::parseTrack(settings_.track).value_or(v3::Track::En);
+  const core::WordBankRecord* bank = activeWordBank();
+  const bool useV3 = (activeTrack != v3::Track::En || bank != nullptr);
+  if (useV3) {
+    v3::SchemeId scheme = v3::parseSchemeId(settings_.schemeId).value_or(v3::defaultSchemeForTrack(activeTrack));
+    if (!v3::isValidTrackScheme(activeTrack, scheme)) {
+      scheme = v3::defaultSchemeForTrack(activeTrack);
+    }
+    const std::string wantTrack(v3::toString(activeTrack));
+    const std::string wantScheme(v3::toString(scheme));
+    const std::string wantPart =
+        (bank && bank->sandbox) ? (bank->hash.empty() ? bank->id : bank->hash) : std::string{};
+    int n = 0;
+    for (const auto& s : sessions_) {
+      if (s.drill || !core::trainingPolicy(s).contributesColdStart) continue;
+      if (s.layout != settings_.layout) continue;
+      const std::string sTrack = s.track.empty() ? "en" : s.track;
+      const std::string sScheme = s.schemeId.empty() ? "none" : s.schemeId;
+      const std::string sPart =
+          (s.source == "sandbox") ? ((s.bankHash && !s.bankHash->empty()) ? *s.bankHash : s.bankId.value_or(""))
+                                  : std::string{};
+      if (sTrack == wantTrack && sScheme == wantScheme && sPart == wantPart) ++n;
+    }
+    return n;
+  }
   int n = 0;
   for (const auto& s : sessions_) {
-    if (core::trainingPolicy(s).contributesColdStart) ++n;
+    if (core::isEnBaselineSession(s) && core::trainingPolicy(s).contributesColdStart) ++n;
   }
   return n;
 }
@@ -1242,9 +1268,44 @@ void PracticeView::setWordBanks(const std::vector<core::WordBankRecord>& banks) 
   wordBanks_ = banks;
 }
 
+int PracticeView::regularShuangpinCount() const {
+  int count = 0;
+  for (const auto& s : sessions_) {
+    if (s.track == "zh-shuangpin" && !s.drill && s.mode != core::Mode::Custom) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+void PracticeView::loadShuangpinFadeOverrides() {
+  shuangpinFadeResetSeq_.clear();
+  if (!I18n::instance().isPersistEnabled()) return;
+  QSettings qs;
+  const QVariantMap map = qs.value(QStringLiteral("shuangpin/fadeResetSeqs")).toMap();
+  for (auto it = map.cbegin(); it != map.cend(); ++it) {
+    bool ok = false;
+    const int seq = it.value().toInt(&ok);
+    if (ok && !it.key().isEmpty()) {
+      shuangpinFadeResetSeq_[it.key().toStdString()] = seq;
+    }
+  }
+}
+
+void PracticeView::saveShuangpinFadeOverrides() const {
+  if (!I18n::instance().isPersistEnabled()) return;
+  QSettings qs;
+  QVariantMap map;
+  for (const auto& [slot, seq] : shuangpinFadeResetSeq_) {
+    map.insert(QString::fromStdString(slot), seq);
+  }
+  qs.setValue(QStringLiteral("shuangpin/fadeResetSeqs"), map);
+}
+
 void PracticeView::resetShuangpinFadeSlot(const QString& slotKey) {
   if (!slotKey.isEmpty()) {
-    shuangpinFadeOverrides_[slotKey.toStdString()] = 0;
+    shuangpinFadeResetSeq_[slotKey.toStdString()] = regularShuangpinCount();
+    saveShuangpinFadeOverrides();
   }
   syncShuangpinKeyboard();
 }
@@ -1262,6 +1323,7 @@ void PracticeView::syncShuangpinKeyboard() {
   const v3::Track track = v3::parseTrack(settings_.track).value_or(v3::Track::En);
   if (track != v3::Track::ZhShuangpin) {
     keyboard_->setShuangpinMode(v3::SchemeId::None);
+    keyboard_->setPerKeyFadeOverrides({});
     return;
   }
   v3::SchemeId scheme = v3::parseSchemeId(settings_.schemeId).value_or(v3::SchemeId::Xiaohe);
@@ -1270,13 +1332,41 @@ void PracticeView::syncShuangpinKeyboard() {
   }
   keyboard_->setShuangpinMode(scheme);
 
+  // Expire per-key L0 resets after 3 regular Shuangpin sessions.
+  const int curSeq = regularShuangpinCount();
+  bool pruned = false;
+  for (auto it = shuangpinFadeResetSeq_.begin(); it != shuangpinFadeResetSeq_.end();) {
+    if (curSeq - it->second >= 3) {
+      it = shuangpinFadeResetSeq_.erase(it);
+      pruned = true;
+    } else {
+      ++it;
+    }
+  }
+  if (pruned) saveShuangpinFadeOverrides();
+
+  std::unordered_map<char, ShuangpinFadeLevel> perKeyOverrides;
+  for (const auto& [slot, resetSeq] : shuangpinFadeResetSeq_) {
+    (void)resetSeq;
+    char keyChar = '\0';
+    if (slot.rfind("final:", 0) == 0 && slot.size() > 6) {
+      keyChar = static_cast<char>(std::tolower(static_cast<unsigned char>(slot[6])));
+    } else if (slot.size() == 1) {
+      keyChar = static_cast<char>(std::tolower(static_cast<unsigned char>(slot[0])));
+    }
+    if ((keyChar >= 'a' && keyChar <= 'z') || keyChar == ';') {
+      perKeyOverrides[keyChar] = ShuangpinFadeLevel::L0_Always;
+    }
+  }
+  keyboard_->setPerKeyFadeOverrides(perKeyOverrides);
+
   const v3::HintMode hintMode = v3::parseHintMode(settings_.hintMode).value_or(v3::HintMode::Always);
   if (hintMode == v3::HintMode::Always) {
     keyboard_->setShuangpinFadeLevel(ShuangpinFadeLevel::L0_Always);
   } else if (hintMode == v3::HintMode::ErrorOnly) {
     keyboard_->setShuangpinFadeLevel(ShuangpinFadeLevel::L3_Hidden);
   } else {
-    // SmartFade: derive level from v3 Shuangpin mastery (clamped to L0..L3, honoring L0 resets).
+    // SmartFade: derive baseline level from v3 Shuangpin mastery (per-key L0 overrides are applied at paint time).
     core::ScopeKey scope{settings_.layout, settings_.track, std::string(v3::toString(scheme)), ""};
     core::TrainingEngineV3 eng(scope);
     for (const auto& s : sessions_) eng.append(s);
@@ -1284,11 +1374,8 @@ void PracticeView::syncShuangpinKeyboard() {
     std::vector<int> levels;
     levels.reserve(imp.mastery.levels.size());
     for (const auto& [k, lv] : imp.mastery.levels) {
-      if (auto oit = shuangpinFadeOverrides_.find(k); oit != shuangpinFadeOverrides_.end()) {
-        levels.push_back(oit->second);
-      } else {
-        levels.push_back(std::clamp(lv, 0, 3));
-      }
+      (void)k;
+      levels.push_back(std::clamp(lv, 0, 3));
     }
     int chosen = 0;
     if (!levels.empty()) {
@@ -1531,6 +1618,22 @@ void PracticeView::startFreshSession(bool sameText) {
     }
     gen.layout = genSettings.layout;
     gen.mode = genSettings.mode;
+    int scopeNonDrill = 0;
+    for (const auto& s : sessions_) {
+      if (s.drill || s.mode == core::Mode::Custom) continue;
+      if (s.layout != scope.layout) continue;
+      const std::string sTrack = s.track.empty() ? "en" : s.track;
+      const std::string sScheme = s.schemeId.empty() ? "none" : s.schemeId;
+      const std::string sPart =
+          (s.source == "sandbox") ? ((s.bankHash && !s.bankHash->empty()) ? *s.bankHash : s.bankId.value_or(""))
+                                  : std::string{};
+      if (sTrack == scope.track && sScheme == scope.schemeId && sPart == scope.partitionId) {
+        ++scopeNonDrill;
+      }
+    }
+    if (scopeNonDrill < core::kColdSessions) {
+      gen.cold = true;
+    }
   } else {
     auto generator = core::createSessionGenerator(genSettings.mode, customRequest_);
     core::GeneratorContext ctx{genSettings, sessions_, agg_, impact_, sharedRng(), historyCache_};
@@ -1596,13 +1699,14 @@ void PracticeView::startDrillForRecord(const core::SessionRecord& record,
   setProperty("capsActive", false);
   syncCapsLockFromSystem();
   canvas_->setLookaheadEnabled(settings_.lookahead);
-  canvas_->setSessionData(gen.text, gen.parts, gen.mode, gen.focus, settings_.highlightFocus);
+  applyCanvasForSession(gen);
 
   stageStack_->setCurrentIndex(0);
   if (keyboard_) {
     keyboard_->setSessionLetterStats(nullptr);
     keyboard_->setHeatmapMode(settings_.heatMode);
     keyboard_->setLayoutId(gen.layout);
+    syncShuangpinKeyboard();
     keyboard_->setAggregateStats(agg_);
     keyboard_->setFocusKeys(gen.focus, gen.mode);
   }
@@ -1640,6 +1744,7 @@ void PracticeView::exitHistoryReplay(bool startNext) {
   resetReplayUi();
   lastCompletedRecord_.reset();
   lastCompletedSummary_.reset();
+  syncShuangpinKeyboard();
   const core::SessionState state = controller_.state();
   if (startNext || state == core::SessionState::Done) {
     startFreshSession(false);
@@ -2095,7 +2200,7 @@ void PracticeView::renderStatusBanner() {
   } else if (gen.mode == core::Mode::Test) {
     statusLabel_->setText(QStringLiteral("<b>%1</b> · %2%3")
                               .arg(modeName,
-                                   genTrack == v3::Track::En ? L("200 most common words", "最常用 200 词")
+                                   genTrack == v3::Track::En ? L("360 most common words", "最常用 360 词")
                                                              : L("Standard Chinese benchmark", "中文常用词标准测试"),
                                    sandboxPill));
   } else if (gen.cold) {
@@ -2208,17 +2313,27 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   const bool accOk = core::isAccOk(sum.acc, settings_.targetAcc);
   const bool accHigh = core::accTenths(sum.acc) >= (settings_.targetAcc + 1) * 10;
 
-  // Recent-5 baseline delta (same mode, non-drill, prior to this session)
-  std::vector<core::SessionSummary> prior;
-  std::optional<double> bestTestWpm;
+  const std::string recTrack = rec.track.empty() ? "en" : rec.track;
+  const bool isZhRec = v3::parseTrack(recTrack).value_or(v3::Track::En) != v3::Track::En;
+  const double curSpeed = isZhRec ? computeChineseCpm(rec, sum) : sum.wpm;
+
+  // Recent-5 baseline delta (same track & mode, non-drill, prior to this session)
+  struct PriorEntry {
+    double speed = 0.0;
+    double acc = 0.0;
+  };
+  std::vector<PriorEntry> prior;
+  std::optional<double> bestTestSpeed;
   if (!rec.drill) {
     for (const auto& s : sessions_) {
-      if (s.drill || s.id == rec.id || s.mode != rec.mode || s.startedAtMs > rec.startedAtMs) {
+      const std::string sTrack = s.track.empty() ? "en" : s.track;
+      if (s.drill || s.id == rec.id || s.mode != rec.mode || sTrack != recTrack || s.startedAtMs > rec.startedAtMs) {
         continue;
       }
       if (auto it = summaries_.find(s.id); it != summaries_.end()) {
-        prior.push_back(it->second);
-        if (rec.mode == core::Mode::Test) bestTestWpm = std::max(bestTestWpm.value_or(0.0), it->second.wpm);
+        const double sp = isZhRec ? computeChineseCpm(s, it->second) : it->second.wpm;
+        prior.push_back({sp, it->second.acc});
+        if (rec.mode == core::Mode::Test) bestTestSpeed = std::max(bestTestSpeed.value_or(0.0), sp);
       }
     }
   }
@@ -2229,10 +2344,10 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
     double sumW = 0.0;
     double sumA = 0.0;
     for (size_t i = prior.size() - n; i < prior.size(); ++i) {
-      sumW += prior[i].wpm;
+      sumW += prior[i].speed;
       sumA += prior[i].acc;
     }
-    const double dW = sum.wpm - sumW / static_cast<double>(n);
+    const double dW = curSpeed - sumW / static_cast<double>(n);
     const double dA = (sum.acc - sumA / static_cast<double>(n)) * 100.0;
     const QColor cW = dW > 2.0 ? pal.ok : (dW < -2.0 ? pal.err : pal.textMuted);
     const QColor cA = dA > 0.5 ? pal.ok : (dA < -0.5 ? pal.err : pal.textMuted);
@@ -2241,19 +2356,19 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
     deltaAccHtml = QStringLiteral("<span style='color:%1;'>%2</span>")
                        .arg(cA.name(), L("%1 pts vs last %2", "比近 %2 组 %1 百分点").arg(signedDelta(dA)).arg(n));
   }
-  // 60 s test: personal best comparison.
+  // 60 s test: personal best comparison (isolated by track).
   if (rec.mode == core::Mode::Test && !rec.drill) {
     QString pb;
-    if (!bestTestWpm) {
+    if (!bestTestSpeed) {
       pb = QStringLiteral("<span style='color:%1;font-weight:600;'>%2</span>").arg(pal.ok.name(), L("First 60s test", "首次标准测试"));
-    } else if (sum.wpm > *bestTestWpm + 0.05) {
+    } else if (curSpeed > *bestTestSpeed + 0.05) {
       pb = QStringLiteral("<span style='color:%1;font-weight:600;'>%2</span>")
-               .arg(pal.ok.name(), L("New personal best! (was %1)", "刷新个人最佳！（原 %1）").arg(std::round(*bestTestWpm), 0, 'f', 0));
+               .arg(pal.ok.name(), L("New personal best! (was %1)", "刷新个人最佳！（原 %1）").arg(std::round(*bestTestSpeed), 0, 'f', 0));
     } else {
       pb = QStringLiteral("<span style='color:%1;'>%2</span>")
                .arg(pal.textMuted.name(), L("Personal best %1 (%2)", "个人最佳 %1（%2）")
-                                              .arg(std::round(*bestTestWpm), 0, 'f', 0)
-                                              .arg(signedDelta(sum.wpm - *bestTestWpm)));
+                                              .arg(std::round(*bestTestSpeed), 0, 'f', 0)
+                                              .arg(signedDelta(curSpeed - *bestTestSpeed)));
     }
     deltaWpmHtml = deltaWpmHtml.isEmpty() ? pb : deltaWpmHtml + QStringLiteral(" · ") + pb;
   }
@@ -2433,9 +2548,8 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   }
 
   // Metric tiles
-  const bool isZhRec = v3::parseTrack(rec.track) != v3::Track::En;
   if (isZhRec) {
-    const double cpm = computeChineseCpm(rec, sum);
+    const double cpm = curSpeed;
     const double kpc = computeKeysPerChar(rec, sum);
     wpmTile_->setValue(QString::number(std::round(cpm), 'f', 0));
     wpmTile_->setTitle(rec.mode == core::Mode::Test ? L("Net CPM (60s)", "净字/分（60s）")
@@ -2572,6 +2686,14 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   // per-letter display stats directly from the session's events without touching adaptive models.
   if (keyboard_) {
     keyboard_->setLayoutId(rec.layout);
+    const v3::Track recTr = v3::parseTrack(recTrack).value_or(v3::Track::En);
+    if (recTr == v3::Track::ZhShuangpin) {
+      v3::SchemeId sc = v3::parseSchemeId(rec.schemeId).value_or(v3::SchemeId::Xiaohe);
+      if (!v3::isShuangpinScheme(sc)) sc = v3::SchemeId::Xiaohe;
+      keyboard_->setShuangpinMode(sc);
+    } else {
+      keyboard_->setShuangpinMode(v3::SchemeId::None);
+    }
     keyboard_->setNextExpectedKey(std::nullopt);
     if (rec.mode == core::Mode::Custom) {
       std::map<char, core::RawKeyStat> customLetters;

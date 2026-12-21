@@ -244,7 +244,7 @@ QString capsuleState(const core::FocusCapsuleVM& capsule) {
     case core::Phase::PendingVerify: return L("Verifying", "待验证");
     case core::Phase::Done: return L("Graduated", "毕业");
     case core::Phase::ReviewDue: return L("Review Due", "待复查");
-    case core::Phase::Relapsed: return L("Relapsed", "复发");
+    case core::Phase::Relapsed: return L("Relapsed", "回退复训");
   }
   return L("Active", "进行中");
 }
