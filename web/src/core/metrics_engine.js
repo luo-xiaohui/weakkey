@@ -1429,7 +1429,7 @@ export class EngineV3 {
       units[id]=reason(r,[r[0]?mu/r[0]:common[0],r[4]?expected/r[4]:0],h,true,true);
     if(this.scope.track==='zh-quanpin') for(let i=0;i<58;i++) units['dim:'+i]=reason(this.read('dim:'+i),common,h);
     for(const id of ids) {
-      if(!/^(sym|cpair|shift|syl|final|in_syllable|cross_syllable):/.test(id)) continue;
+      if(id.length<=2 || !/^(sym|cpair|shift|syl|final|in_syllable|cross_syllable):/.test(id)) continue;
       let parent=common;
       const m=this.read(id);
       if(id.startsWith('syl:')) {
@@ -1440,8 +1440,9 @@ export class EngineV3 {
       const u=units[id]=reason(m,parent,h,false,false,id.startsWith('syl:')?12:LAT_SMOOTHING_K);
       if(id.startsWith('final:')) levels[id]=m[0]<4?0:u.predicted>1.5*h.medIn?1:u.predicted>1.15*h.medIn?2:3;
     }
-    for(const [id,unit] of Object.entries(units)) {
-      unit.rawAttempts=id.length===1?letters.get(id).r[8]:this.read(id)[8];
+    for(const id in units) {
+      const unit=units[id];
+      unit.rawAttempts=id.length===1?letters.get(id).r[8]:(this.raw.get(id)?.[8]||0);
       unit.hasSamples=unit.attempts>0;
       unit.savedSecPerK=this.completed?unit.excessLowMs*(this.occurrences.get(id)||0)/this.completed:0;
       Object.freeze(unit);

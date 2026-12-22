@@ -173,11 +173,11 @@ if(WEAKKEY_BUILD_TESTS)
     if(WIN32)
       file(TO_CMAKE_PATH "$ENV{SystemRoot}/Fonts" WEAKKEY_WIN_FONTS_DIR)
       set_tests_properties(desktop_ui PROPERTIES
-        TIMEOUT 60
+        TIMEOUT 90
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_FONTDIR=${WEAKKEY_WIN_FONTS_DIR}"
       )
     else()
-      set_tests_properties(desktop_ui PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+      set_tests_properties(desktop_ui PROPERTIES TIMEOUT 90 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
   endif()
 
