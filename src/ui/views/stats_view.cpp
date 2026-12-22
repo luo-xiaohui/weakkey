@@ -4055,12 +4055,21 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
     QStringList parts;
     if (!practicingUnits.isEmpty()) {
       const QString names = practicingUnits.join(L(", ", "、"));
-      parts << (practicingCount > practicingUnits.size()
-                    ? L("Practicing %1 and %2 more", "正在练 %1 等 %2 项")
-                          .arg(names)
-                          .arg(I18n::instance().isChinese() ? practicingCount
-                                                            : practicingCount - static_cast<int>(practicingUnits.size()))
-                    : L("Practicing %1", "正在练 %1").arg(names));
+      const bool sharedPool = (tr == v3::Track::ZhQuanpin && (weaknessSubIdx_ == 0 || weaknessSubIdx_ == 1)) ||
+                              (tr == v3::Track::ZhShuangpin && (weaknessSubIdx_ == 1 || weaknessSubIdx_ == 2));
+      if (practicingCount > practicingUnits.size()) {
+        const int countArg = I18n::instance().isChinese()
+                                 ? practicingCount
+                                 : practicingCount - static_cast<int>(practicingUnits.size());
+        parts << (sharedPool ? L("In progress here · %1 and %2 more", "本页练习中 · %1 等 %2 项")
+                             : L("Practicing %1 and %2 more", "正在练 %1 等 %2 项"))
+                     .arg(names)
+                     .arg(countArg);
+      } else {
+        parts << (sharedPool ? L("In progress here · %1", "本页练习中 · %1")
+                             : L("Practicing %1", "正在练 %1"))
+                     .arg(names);
+      }
     }
     if (retestCount > 0) {
       parts << L("%1 to retest", "%1 项待复测").arg(retestCount);
@@ -4231,6 +4240,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
       ScatterDatum sd;
       sd.key = QString::fromStdString(r.key);
       sd.label = r.label;
+      sd.shortLabel = fmt::v3ShortLabel(r.key, track);
       sd.xMs = r.causal.latencyDeltaMs;
       sd.yErrPct = errRate * 100.0;
       sd.impactSec = r.causal.savedSecPerK;
@@ -5311,6 +5321,28 @@ void StatsView::rebuildV3FocusBar(v3::Track track, int subTab, const core::Scope
   const auto& manual = settings_.manualFor(scope, subMode);
   constexpr int kCapacity = 4;
 
+  QString sharedPoolTag;
+  QString otherSubTabName;
+  if (track == v3::Track::ZhQuanpin && (subTab == 0 || subTab == 1)) {
+    sharedPoolTag = L(" (keys + initials/finals)", "（键位+声韵共用）");
+    otherSubTabName = (subTab == 0) ? L("Initials/Finals", "声韵") : L("Keys", "键位");
+  } else if (track == v3::Track::ZhShuangpin && (subTab == 1 || subTab == 2)) {
+    sharedPoolTag = L(" (in + cross-char)", "（字内+跨字共用）");
+    otherSubTabName = (subTab == 1) ? L("Cross-char", "跨字连接") : L("In-syllable", "字内连接");
+  }
+  const auto addOtherTabNoteIfNeeded = [&](const std::vector<std::string>& items) {
+    if (otherSubTabName.isEmpty() || items.empty()) return;
+    const bool anyHere = std::any_of(items.begin(), items.end(), [&](const std::string& id) {
+      return core::matchesWeaknessSubTab(track, subTab, id);
+    });
+    if (!anyHere) {
+      auto* note = new QLabel(L("· all on %1 tab", "· 当前均在「%1」页").arg(otherSubTabName), v3FocusChipsHost_);
+      note->setProperty("role", QStringLiteral("muted"));
+      repolishWidget(note);
+      lay->addWidget(note);
+    }
+  };
+
   if (manual.empty()) {
     if (recommended.empty()) {
       auto* hint = new QLabel(
@@ -5322,7 +5354,7 @@ void StatsView::rebuildV3FocusBar(v3::Track track, int subTab, const core::Scope
       lay->addStretch(1);
       return;
     }
-    auto* lbl = new QLabel(L("Auto focus", "自动推荐"), v3FocusChipsHost_);
+    auto* lbl = new QLabel(L("Auto focus%1", "自动推荐%1").arg(sharedPoolTag), v3FocusChipsHost_);
     lbl->setProperty("role", QStringLiteral("muted"));
     repolishWidget(lbl);
     lay->addWidget(lbl);
@@ -5341,11 +5373,14 @@ void StatsView::rebuildV3FocusBar(v3::Track track, int subTab, const core::Scope
       connect(chip, &QPushButton::clicked, this, [this, key]() { openScopedDetail(key); });
       lay->addWidget(chip);
     }
+    addOtherTabNoteIfNeeded(recommended);
     lay->addStretch(1);
     return;
   }
 
-  auto* count = new QLabel(L("Pinned %1/%2", "手动专练 %1/%2").arg(manual.size()).arg(kCapacity), v3FocusChipsHost_);
+  auto* count = new QLabel(
+      L("Pinned %1/%2%3", "手动专练 %1/%2%3").arg(manual.size()).arg(kCapacity).arg(sharedPoolTag),
+      v3FocusChipsHost_);
   count->setProperty("role", QStringLiteral("muted"));
   repolishWidget(count);
   lay->addWidget(count);
@@ -5367,6 +5402,7 @@ void StatsView::rebuildV3FocusBar(v3::Track track, int subTab, const core::Scope
             [this, isLetterSub, key, scope]() { emit toggleManualFocusRequested(isLetterSub, key, scope); });
     lay->addWidget(chip);
   }
+  addOtherTabNoteIfNeeded(manual);
 
   auto* restoreBtn = new QPushButton(L("Auto", "恢复自动"), v3FocusChipsHost_);
   restoreBtn->setObjectName(QStringLiteral("v3RestoreAutoBtn"));

@@ -44,6 +44,8 @@ QString secondsPerThousand(double seconds, bool isChineseTrack = false);
 QString capsuleState(const core::FocusCapsuleVM& capsule);
 // Human-readable display label for a v3 weakness unit key.
 QString v3UnitLabel(const std::string& unitKey,v3::Track track=v3::Track::En);
+// Compact dot label for scatter plots (e.g. "s", "zh", "ing", "∅"); tooltips still use v3UnitLabel.
+QString v3ShortLabel(const std::string& unitKey,v3::Track track=v3::Track::En);
 QString secondsPerThousand(double seconds,v3::SpeedUnit unit);
 QString detailHref(bool letter,const QString& key);
 std::optional<std::pair<bool,QString>> parseDetailPath(const QString& path);

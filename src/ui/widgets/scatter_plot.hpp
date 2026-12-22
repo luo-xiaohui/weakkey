@@ -25,7 +25,8 @@ struct ScatterDatum {
   double errPenaltyMs = 0.0;
   QString categoryLabel;
   QString detailHint;
-  QString label;       // Readable display label (falls back to key when empty)
+  QString label;       // Readable display label for tooltips/toasts (falls back to key when empty)
+  QString shortLabel;  // Compact label drawn inside/on the scatter dot (falls back to label when empty)
   QString unitSuffix;  // e.g. "秒 / 千字", "秒 / 千字符" (empty falls back to / 1k words)
   bool canPin = true;  // When false, disables pin/unpin focus toggling
 };

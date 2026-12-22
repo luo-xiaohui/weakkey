@@ -1829,13 +1829,22 @@ const activeFocusList = this.getActiveFocus(focusMode, scope) || [];
 
 const focusBar = document.createElement('div');
 focusBar.className = 'box weak-focus-bar';
+let sharedPoolSuffix = '';
+let otherSubTabLabel = '';
+if (track === 'zh-quanpin' && (subTab === 'keys' || subTab === 'initials_finals')) {
+sharedPoolSuffix = t('weakness.shared_qp');
+otherSubTabLabel = subTab === 'keys' ? t('stats.sub_initials_finals') : t('stats.sub_keys');
+} else if (track === 'zh-shuangpin' && (subTab === 'sp_pairs' || subTab === 'cross_char')) {
+sharedPoolSuffix = t('weakness.shared_sp');
+otherSubTabLabel = subTab === 'sp_pairs' ? t('stats.sub_cross_char') : t('stats.sub_sp_pairs');
+}
 const renderFocusBar = (curManual) => {
 focusBar.replaceChildren();
 const autoGrp = document.createElement('div');
 autoGrp.className = 'weak-focus-grp';
 const autoLbl = document.createElement('span');
 autoLbl.className = 'sub';
-autoLbl.textContent = `${t('weakness.auto_label')}：`;
+autoLbl.textContent = `${t('weakness.auto_label')}${sharedPoolSuffix}：`;
 autoGrp.appendChild(autoLbl);
 if (!autoFocusAll.length) {
 const none = document.createElement('span');
@@ -1855,6 +1864,12 @@ v3State: fullV3States[uid] || null,
 }));
 autoGrp.appendChild(chip);
 }
+if (!curManual.length && otherSubTabLabel && !autoFocusAll.some((uid) => matchesWeaknessSubTab(track, subIdx, uid))) {
+const note = document.createElement('span');
+note.className = 'sub';
+note.textContent = t('weakness.all_in_other_tab', { tab: otherSubTabLabel });
+autoGrp.appendChild(note);
+}
 }
 focusBar.appendChild(autoGrp);
 if (curManual.length) {
@@ -1862,7 +1877,7 @@ const manGrp = document.createElement('div');
 manGrp.className = 'weak-focus-grp';
 const manLbl = document.createElement('span');
 manLbl.className = 'sub';
-manLbl.textContent = `${t('weakness.manual_label')}：`;
+manLbl.textContent = `${t('weakness.manual_label')}${sharedPoolSuffix}：`;
 manGrp.appendChild(manLbl);
 for (const uid of curManual) {
 const chip = document.createElement('button');
@@ -1871,6 +1886,12 @@ chip.className = 'focus-chip on';
 chip.textContent = `${formatV3UnitLabel(uid, track)} \u00d7`;
 chip.addEventListener('click', () => this.onTogglePin(focusMode, uid, scope));
 manGrp.appendChild(chip);
+}
+if (otherSubTabLabel && !curManual.some((uid) => matchesWeaknessSubTab(track, subIdx, uid))) {
+const note = document.createElement('span');
+note.className = 'sub';
+note.textContent = t('weakness.all_in_other_tab', { tab: otherSubTabLabel });
+manGrp.appendChild(note);
 }
 const backBtn = document.createElement('button');
 backBtn.type = 'button';

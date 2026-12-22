@@ -349,6 +349,43 @@ QString v3UnitLabel(const std::string& unitKey,v3::Track track) {
   return QString::fromStdString(unitKey);
 }
 
+QString v3ShortLabel(const std::string& unitKey, v3::Track track) {
+  if (unitKey.empty()) return {};
+  if (unitKey.size() == 1) return QString::fromStdString(unitKey);
+  if (unitKey.rfind("dim:", 0) == 0) {
+    const int idx = std::atoi(unitKey.c_str() + 4);
+    if (idx >= 0 && static_cast<std::size_t>(idx) < v3::kInitialCount) {
+      return QString::fromLatin1(v3::kInitials23[static_cast<std::size_t>(idx)].data(),
+                                 static_cast<qsizetype>(v3::kInitials23[static_cast<std::size_t>(idx)].size()));
+    }
+    if (idx == static_cast<int>(v3::kZeroInitialId)) {
+      return QStringLiteral("∅");
+    }
+    const int fIdx = idx - static_cast<int>(v3::kInitialCount) - 1;
+    if (fIdx >= 0 && static_cast<std::size_t>(fIdx) < v3::kFinalCount) {
+      return QString::fromLatin1(v3::kFinals34[static_cast<std::size_t>(fIdx)].data(),
+                                 static_cast<qsizetype>(v3::kFinals34[static_cast<std::size_t>(fIdx)].size()));
+    }
+  }
+  if (unitKey.rfind("final:", 0) == 0) {
+    const std::string rest = unitKey.substr(6);
+    const std::size_t sep = rest.find(':');
+    if (sep != std::string::npos) {
+      const std::string name = rest.substr(sep + 1);
+      if (!name.empty()) return QString::fromStdString(name);
+      return QString::fromStdString(rest.substr(0, sep)).toUpper();
+    }
+    return QString::fromStdString(rest);
+  }
+  if (unitKey.rfind("in_syllable:", 0) == 0) {
+    return QString::fromStdString(unitKey.substr(12));
+  }
+  if (unitKey.rfind("cross_syllable:", 0) == 0) {
+    return QString::fromStdString(unitKey.substr(15));
+  }
+  return v3UnitLabel(unitKey, track);
+}
+
 QString phoneticAxis(const std::string& key) {
   if (key == "flat_retroflex") return L("Flat vs Retroflex (z/c/s ↔ zh/ch/sh)", "平翘舌 (z/c/s ↔ zh/ch/sh)");
   if (key == "front_back_nasal") return L("Front vs Back Nasal (-n ↔ -ng)", "前后鼻音 (-n ↔ -ng)");

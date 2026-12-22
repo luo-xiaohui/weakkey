@@ -106,6 +106,10 @@ const QString& displayLabel(const ScatterDatum& d) {
   return d.label.isEmpty() ? d.key : d.label;
 }
 
+const QString& dotLabel(const ScatterDatum& d) {
+  return d.shortLabel.isEmpty() ? displayLabel(d) : d.shortLabel;
+}
+
 // Halo text: stroked with the card color underneath so it never clashes with lines/dots.
 void haloText(QPainter& p, const QPointF& at, const QString& text, const QFont& font, const QColor& fill,
               const QColor& halo, Qt::Alignment align = Qt::AlignLeft) {
@@ -672,7 +676,7 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   std::vector<int> hiddenCount(nPts, 0);
   for (size_t i = 0; i < nPts; ++i) {
     const auto& pp = plotted_[i];
-    const QString& disp = displayLabel(data_[i]);
+    const QString& disp = dotLabel(data_[i]);
     const QFontMetricsF& fm = disp.size() > 3 ? fmSmallDot : fmDot;
     const double tw = fm.horizontalAdvance(disp);
     const double th = fm.ascent() + fm.descent();
@@ -879,14 +883,17 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
       p.drawEllipse(center, radius, radius);
     }
 
+    const auto pointIndex = static_cast<size_t>(idx);
+    const bool detachedCapsule =
+        capsule[pointIndex] && showLabel[pointIndex] && !labelRect[pointIndex].contains(pp.screenPos);
+    const double drawR = detachedCapsule ? (isHover ? 5.5 : 4.0) : r;
     p.setPen(QPen(pal.surface, 1.5));
     p.setBrush(fill);
-    p.drawEllipse(pp.screenPos, r, r);
-    const auto pointIndex = static_cast<size_t>(idx);
+    p.drawEllipse(pp.screenPos, drawR, drawR);
     if (d.isManual && !(capsule[pointIndex] && showLabel[pointIndex])) {
       p.setPen(manualRing);
       p.setBrush(Qt::NoBrush);
-      p.drawEllipse(pp.screenPos, r + 2.5, r + 2.5);
+      p.drawEllipse(pp.screenPos, drawR + 2.5, drawR + 2.5);
     }
 
     // Smooth circular progress ring while holding down for long-press detail view
@@ -909,7 +916,7 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     const auto ui = static_cast<size_t>(pl.idx);
     const auto& d = data_[ui];
     const auto& pp = plotted_[ui];
-    const QString& disp = displayLabel(d);
+    const QString& disp = dotLabel(d);
     const bool useSmall = disp.size() > 3;
     const QFontMetricsF& fm = useSmall ? fmSmallDot : fmDot;
     if (capsule[ui]) {
