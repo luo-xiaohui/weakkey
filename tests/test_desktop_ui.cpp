@@ -655,7 +655,7 @@ void checkV3FiveTabStatsAndDetail() {
   require(zhCard && zhCard->isVisible(), "chinese phonetic confusion card visible");
 
   // Selecting sandbox bank lights up sandboxBadge.
-  const int sbIdx = bankCombo->findData(QStringLiteral("bank-sb-1"));
+  const int sbIdx = bankCombo->findData(QString::fromStdString(weakkey::core::bankKey(spRec)));
   require(sbIdx >= 0, "sandbox bank in statsBank");
   bankCombo->setCurrentIndex(sbIdx);
   settle();
@@ -796,7 +796,7 @@ void checkWave2Regressions() {
 
     auto* bankCombo = win.findChild<QComboBox*>(QStringLiteral("statsBank"));
     require(bankCombo != nullptr, "statsBank combo exists");
-    const int sbIdx = bankCombo->findData(QStringLiteral("bank-sb-zh"));
+    const int sbIdx = bankCombo->findData(QString::fromStdString(weakkey::core::bankKey(spRec)));
     require(sbIdx >= 0, "sandbox zh bank present in statsBank");
     bankCombo->setCurrentIndex(sbIdx);
     settle();
@@ -895,6 +895,7 @@ void checkWave2Regressions() {
     s.track = "zh-shuangpin";
     s.schemeId = "xiaohe";
     s.activeBankId = "bank-demo-iso";
+    s.activeBankHash = zhBank.hash;
     storage.saveSettings(s);
 
     MainWindow win(std::move(repo), {});

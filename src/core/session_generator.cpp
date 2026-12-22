@@ -9,6 +9,9 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <map>
+#include <cstdint>
+#include "storage/mini_json.hpp"
 #include <optional>
 #include <span>
 #include <utility>
@@ -391,6 +394,7 @@ PreparedText prepareCodeText(std::string_view text,bool autoSkipIndent) {
   int line=0;
   bool leading=true;
   for(char c:text) {
+    if(p.targetKeys.size()>=kMaxCustomChars) break;
     if(c=='\r') continue;
     if(c=='\t') {
       if(autoSkipIndent && leading) {
@@ -398,7 +402,7 @@ PreparedText prepareCodeText(std::string_view text,bool autoSkipIndent) {
         p.displayText+=c;
         continue;
       }
-      for(int i=0;i<4;++i) {
+      for(int i=0;i<4 && p.targetKeys.size()<kMaxCustomChars;++i) {
         p.keyToUnit.push_back(static_cast<int>(p.units.size()));
         p.units.push_back({static_cast<int>(p.targetKeys.size()),1,line,{}});
         p.unitToWord.push_back(line);
@@ -420,6 +424,7 @@ PreparedText prepareCodeText(std::string_view text,bool autoSkipIndent) {
     if(c!=' ') leading=c=='\n';
     if(c=='\n') ++line;
   }
+  if(p.targetKeys.find_first_not_of(" \n")==std::string::npos) return {};
   return p;
 }
 PreparedText prepareText(std::span<const ZhWordEntry> words,std::string_view schemeId) {
@@ -491,6 +496,7 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   const auto caps=v3::capabilities(track);
   bool zh=caps.isChinese,code=caps.isCode;
   if(bank && (!caps.supportsWordBank || bank->record.lang!=(zh?"zh":"en"))) {
+    r.scope.partitionId.clear();
     bank=nullptr; g.warning="bank_language";
   }
   if(r.mode==Mode::Test) {
@@ -504,13 +510,14 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   g.layout=r.scope.layout;
   g.seed=r.seed;
   g.manual=!r.focus.empty();
-  g.focus=r.impact && r.focus.empty()?selectFocusV3(*r.impact,r.mode):r.focus;
-  if (r.focus.empty()) std::erase_if(g.focus,[&](auto& k){
-    auto it=r.states.find(k);
-    if (it==r.states.end()) return false;
-    auto& state=it->second;
-    return state.flags.resting || (state.phase!=Phase::Active && state.phase!=Phase::Relapsed);
-  });
+  g.focus=r.focus;
+  if(r.impact && !g.manual) {
+    auto eligible=*r.impact;
+    for(const auto& [key,state]:r.states)
+      if(state.flags.resting || (state.phase!=Phase::Active && state.phase!=Phase::Relapsed))
+        eligible.units.erase(key);
+    g.focus=selectFocusV3(eligible,r.mode);
+  }
   const auto& scheme=r.scope.schemeId;
   std::vector<ZhWordEntry> words;
   std::map<std::string,double> freq;
@@ -533,7 +540,10 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
         std::istringstream reading(w.pinyin);
         for (std::string s;reading>>s;) w.syllables.push_back(s);
       }
-      w.holdout=words.size()%5==0;
+      // FNV-1a over UTF-8 keeps membership stable across imports and clients.
+      std::uint32_t hash=2166136261u;
+      for(char c:w.word) hash=(hash^static_cast<unsigned char>(c))*16777619u;
+      w.holdout=hash%5==0;
       words.push_back(std::move(w));
     }
   } else if (code) {
@@ -550,7 +560,12 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   else for (auto& w:WordBank::instance().words()) words.push_back({w,{},{},words.size()%5==0});
   if(r.mode==Mode::Test && zh && words.size()>360) words.resize(360);
   struct Item { const ZhWordEntry* word; double weight; std::size_t length; };
-  std::vector<Item> pool,held,target,explore,drill;
+  std::vector<Item> pool,held,target,explore,drill,valid;
+  std::map<std::string,std::map<std::string,Item>> checks;
+  const bool reserve=code || bank;
+  for(const auto& [id,state]:r.states)
+    if(reserve && !state.flags.resting && (state.phase==Phase::ReviewDue || state.phase==Phase::PendingVerify))
+      checks.try_emplace(id);
   auto weightOf=[&](const auto& key){return freq.contains(key)?freq.at(key):.05;};
   for (std::size_t i=0;i<words.size();++i) {
     const auto& w=words[i];
@@ -575,23 +590,26 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
     auto hit=[&](auto& k) {return ids.contains(k);};
     if (std::any_of(r.drillWords.begin(),r.drillWords.end(),[&](auto& k){return k==keys || k==w.word;}))
       drill.push_back(item);
-    if ((code || w.holdout || words.size()==2) && std::any_of(r.states.begin(),r.states.end(),[&](auto& it){
+    valid.push_back(item);
+    for(auto& [id,materials]:checks) if(hit(id)) materials.emplace(keys,item);
+    if (!reserve && w.holdout && std::any_of(r.states.begin(),r.states.end(),[&](auto& it){
       return (it.second.phase==Phase::ReviewDue || it.second.phase==Phase::PendingVerify) && hit(it.first);
     })) held.push_back(item);
-    if (!w.holdout || words.size()<3 || r.mode==Mode::Test) {
+    if (bank && g.manual && std::any_of(g.focus.begin(),g.focus.end(),hit)) target.push_back(item);
+    if (!w.holdout || words.size()<3 || (bank && words.size()<=20) || r.mode==Mode::Test) {
       pool.push_back(item);
-      if (std::any_of(g.focus.begin(),g.focus.end(),hit)) target.push_back(item);
+      if (!(bank && g.manual) && std::any_of(g.focus.begin(),g.focus.end(),hit)) target.push_back(item);
       if (r.impact && std::any_of(r.impact->units.begin(),r.impact->units.end(),[&](auto& it){
         return it.second.tier=="needsRetest" && hit(it.first);
       })) explore.push_back(item);
     }
   }
-  if(pool.empty() && bank) for(auto& w:words) {
-    auto keys=prepareText(std::span(&w,1),scheme).targetKeys;
-    if(!keys.empty()) pool.push_back({&w,1,keys.size()});
-  }
+  if(bank && (pool.empty() || valid.size()<=20)) pool=valid;
   if(pool.empty()) {
     if(bank) {
+      r.scope.partitionId.clear();
+      r.impact=nullptr;
+      r.states.clear();
       auto fallback=generateV3(r);
       fallback.warning="empty_bank"; fallback.skippedWords=g.skippedWords;
       return fallback;
@@ -605,6 +623,42 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   std::vector<ZhWordEntry> chosen;
   int used=0;
   std::unordered_map<std::string,int> frequency;
+  bool limited=false;
+  std::vector<std::string> due;
+  for(auto& [id,rows]:checks) {
+    // Prefer held-out entries. Supplement sparse sets only to reach three distinct prompts.
+    if(bank && valid.size()>20) {
+      const auto count=std::count_if(rows.begin(),rows.end(),[](const auto& row){return row.second.word->holdout;});
+      auto needed=std::max<std::ptrdiff_t>(0,3-count);
+      for(auto it=rows.begin();it!=rows.end();) {
+        if(it->second.word->holdout) ++it;
+        else if(needed>0) {--needed;++it;}
+        else it=rows.erase(it);
+      }
+    }
+    if(rows.size()<3) limited=true;
+    if(!rows.empty()) due.push_back(id);
+  }
+  // Reserve a whole verification material before the character budget is consumed.
+  if(!g.drill && !due.empty()) {
+    const auto& id=due[r.seed%due.size()];
+    const auto& seen=r.states.at(id).words;
+    const auto& rows=checks.at(id);
+    auto visits=[&](const auto& row){auto it=seen.find(row.first);return it==seen.end()?0:it->second;};
+    auto it=std::min_element(rows.begin(),rows.end(),[&](const auto& a,const auto& b){return visits(a)<visits(b);});
+    const auto& w=*it->second.word;
+    // Do not immediately reuse verification evidence as a training example.
+    for(auto* candidates:{&pool,&target,&explore}) {
+      if(candidates->size()>1)std::erase_if(*candidates,[&](const Item& row){return row.word==&w;});
+    }
+    chosen.push_back(w);
+    ++frequency[w.word];
+    used=zh?static_cast<int>(w.syllables.size()):code?static_cast<int>(it->first.size()):1;
+    g.parts.assign(it->first.size(),'e');
+    g.probePlan.push_back({storage::json::stringify(storage::json::Value::Object{
+      {"start",0},{"end",static_cast<int>(g.parts.size())},{"part","e"},{"holdout",true},
+      {"verifyKey",id},{"availableWords",static_cast<int>(rows.size())}})});
+  }
   auto draw=[&](int limit,char part,unsigned salt) {
     v3::Lcg32 rng(r.seed^salt);
     for (int i=0;used<limit;++i) {
@@ -652,6 +706,7 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   g.prepared=prepareText(chosen,scheme);
   g.text=g.prepared->targetKeys;
   markFocus(g);
+  g.limitedCoverage|=limited;
   return g;
 }
 }
@@ -686,14 +741,15 @@ GeneratedSession generateDrillV3(const SessionRecord& s,const SessionSummary& su
     words[static_cast<std::size_t>(u.word)].syllables.push_back(u.syllable);
   std::vector<ZhWordEntry> chosen;
   std::unordered_set<int> seen;
-  for(auto& e:s.events) if(e.firstTry && !e.ok && !e.isBackspace && e.pos>=0 && static_cast<std::size_t>(e.pos)<s.text.size()) {
+  const auto threshold=MetricsEngine::computeHesitationThreshold(summary.medIn);
+  for(auto& e:s.events) if(e.firstTry && (!e.ok || (e.latMs && *e.latMs>threshold && *e.latMs<kLatencyCapMs)) && !e.isBackspace && e.pos>=0 && static_cast<std::size_t>(e.pos)<s.text.size()) {
     int index=-1;
     for(auto& u:units) if(u.start<=e.pos && e.pos<u.start+u.length) {index=u.word;break;}
     if(index<0) index=static_cast<int>(std::count(s.text.begin(),s.text.begin()+e.pos,code?'\n':' '));
     if(static_cast<std::size_t>(index)<words.size() && seen.insert(index).second) chosen.push_back(words[static_cast<std::size_t>(index)]);
   }
-  if(chosen.empty()) chosen=words;
-  if(s.track=="en" && !s.bankId && units.empty()) {
+
+  if(!chosen.empty() && s.track=="en" && !s.bankId && units.empty()) {
     auto errors=MetricsEngine::extractDrillWords(s,summary);
     if(!errors.empty()) {
       chosen.clear();
@@ -711,17 +767,7 @@ GeneratedSession generateDrillV3(const SessionRecord& s,const SessionSummary& su
     const bool skipped=!s.displayText.empty() && prepareCodeText(s.displayText).targetKeys!=s.text;
     g.prepared=prepareCodeText(lines,skipped);
   } else g.prepared=prepareText(chosen,s.schemeId);
-  if(g.prepared->targetKeys.empty()) {
-    g.warning="original_text";
-    g.prepared->displayText=s.displayText;
-    g.prepared->targetKeys=s.text;
-    g.prepared->units=units;
-    g.prepared->keyToUnit.assign(s.text.size(),-1);
-    for(std::size_t i=0;i<units.size();++i) {
-      std::fill_n(g.prepared->keyToUnit.begin()+units[i].start,units[i].length,static_cast<int>(i));
-      g.prepared->unitToWord.push_back(units[i].word);
-    }
-  }
+  if(g.prepared->targetKeys.empty()) g.drillWords.clear();
   g.text=g.prepared->targetKeys;
   g.parts.assign(g.text.size(),'t');
   markFocus(g);

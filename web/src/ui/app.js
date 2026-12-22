@@ -32,7 +32,7 @@ import {
 } from '../core/session_gen.js';
 import { TypingEngine } from '../core/typing_engine.js';
 import { IdbRepo } from '../storage/idb_repo.js';
-import { loadSettings, saveSettings,updateTrackSettings,focusScope } from '../storage/settings.js';
+import { loadSettings, saveSettings,updateTrackSettings,bankKey,clockKey,focusScope } from '../storage/settings.js';
 import { exportBackupJson, parseBackupJson } from '../storage/backup_codec.js';
 import { getLang, setLanguage, t } from '../i18n/index.js';
 import { KeyboardWidget } from './keyboard_widget.js';
@@ -96,7 +96,7 @@ export class WeakKeyApp {
       onTogglePin: (mode, key,scope) => {
         this.toggleManualFocus(mode, key,scope);
       },
-      onResetShuangpinMastery: (key) => this.resetShuangpinMastery(key),
+      onResetShuangpinMastery: (key,scope) => this.resetShuangpinMastery(key,scope),
     });
 
     this.dataDialog = new DataDialog(this.dom.dataDialog, {
@@ -132,7 +132,7 @@ export class WeakKeyApp {
         if (wasEmpty && preferences && typeof preferences === 'object') {
           const patch = {};
           const copyKeys = [
-            'mode', 'lang', 'theme', 'layout', 'track', 'schemeId', 'activeBankId',
+            'mode', 'lang', 'theme', 'layout', 'track', 'schemeId', 'activeBankId', 'activeBankHash',
             'basis', 'kbMode', 'paceOn', 'paceMode', 'paceWpm', 'targetAcc',
             'rubyLayout', 'hintMode', 'focusHighlight', 'showLive', 'soundOn',
             'manualFocusByScope','trackPrefs','statsRange', 'statsMode', 'statsTab', 'minBigramN', 'spMasteryResets',
@@ -158,12 +158,13 @@ export class WeakKeyApp {
           }
           const candBankId = patch.activeBankId !== undefined ? patch.activeBankId : this.settings.activeBankId;
           if (candBankId) {
-            const matchedBank = this.customDecks.find((d) => d.id === candBankId);
+            const matchedBank = this._findBank(candBankId,patch.activeBankHash);
             const expectedLang = capabilities(nextTrack).isChinese?'zh':nextTrack;
             patch.activeBankId = matchedBank && matchedBank.lang === expectedLang ? matchedBank.id : '';
           } else {
             patch.activeBankId = '';
           }
+          patch.activeBankHash=patch.activeBankId?this._findBank(candBankId,patch.activeBankHash).hash:'';
           this._updateSettings(patch);
           setLanguage(this.settings.lang);
           this._applyTheme();
@@ -186,6 +187,7 @@ export class WeakKeyApp {
           this._rebuildCaches();
           this._syncShuangpinKeyboard();
           this._refreshChrome();
+          if(prefsApplied||banksChanged)this._applyNextSettings();
           if (this.view === 'stats') this.statsView.render();
         }
         return { ...res, banksAdded };
@@ -196,7 +198,7 @@ export class WeakKeyApp {
       },
       onClearSessions: async () => {
         if (this.demoMode) return;
-        await this.repo.clearSessions();
+        if(!await this.repo.clearSessions())throw Error(t('storage.unavailable'));
         this.realSessions = [];
         this._updateSettings({ coldRevealShown: false });
         this._rebuildCaches();
@@ -206,11 +208,11 @@ export class WeakKeyApp {
       },
       onClearAll: async () => {
         if (this.demoMode) return;
-        await this.repo.clearAll();
+        if(!await this.repo.clearAll())throw Error(t('storage.unavailable'));
         this.realSessions = [];
         this.customDecks = [];
         this.repo.extras = { wordBanks: [], extensions: {}, clockWatermarks: {} };
-        this._updateSettings({ backupTs: 0, backupDirty: false, coldRevealShown: false, activeBankId: '' });
+        this._updateSettings({ backupTs: 0, backupDirty: false, coldRevealShown: false, activeBankId: '',activeBankHash:'',spMasteryResets:{} });
         this._rebuildCaches();
         this._refreshChrome();
         this.startNewSession();
@@ -279,40 +281,21 @@ export class WeakKeyApp {
           menuEl: this.dom.deckMenu,
           onSelectTrack: (track) => this.selectTrack(track),
           onSelectScheme: (schemeId) => this.selectScheme(schemeId),
-          onSelectDeck: (bankId) => this.selectDeck(bankId),
+          onSelectDeck: (...args) => this.selectDeck(...args),
           onOpenLexicon: (mode) => this.openLexiconDialog(mode),
         })
       : null;
 
     this.lexiconDialog = this.dom.lexiconDialog
       ? new LexiconDialog(this.dom.lexiconDialog, {
-          getCustomDecks: () => this.customDecks,
-          getActiveBankId: () => this.settings.activeBankId || '',
-          getCurrentLang: () => (capabilities(this.settings.track || 'en').isChinese ? 'zh' : 'en'),
-          onSaveDeck: async (rec, opts) => {
-            if(!await this._saveCustomDeck(rec)) return false;
-            if (opts?.activate) this.selectDeck(rec.id, rec.lang);
-            else this._refreshChrome();
-            return true;
-          },
-          onUpdateDeck: async (id, patch) => {
-            if(!await this._updateCustomDeck(id, patch)) return false;
-            this._refreshChrome();
-            return true;
-          },
-          onDeleteDeck: async (id) => {
-            if(!await this._deleteCustomDeck(id)) return false;
-            if (this.settings.activeBankId === id) {
-              this._updateSettings({ activeBankId: '' });
-              this._applyNextSettings();
-            }
-            this._refreshChrome();
-            return true;
-          },
-          onSelectDeck: ({ bankId, lang }) => {
-            this.selectDeck(bankId || '', lang);
-            this.lexiconDialog.close();
-          },
+          getState: () => ({
+            ...this.settings, customDecks:this.customDecks,demoMode:this.demoMode,
+            activeBankId:this._getActiveBank()?bankKey(this._getActiveBank()):'',
+          }),
+          onSaveDeck: rec=>this._saveCustomDeck(rec),
+          onDeleteDeck: (id,hash)=>this._deleteCustomDeck(id,hash),
+          onSelectDeck: (...args)=>this.selectDeck(...args),
+          onSetFreqMode: freqMode=>this._updateSettings({freqMode}),
         })
       : null;
   }
@@ -388,6 +371,8 @@ export class WeakKeyApp {
       this.realSessions = [];
     }
     this.customDecks = await this._loadCustomDecks();
+    const active=this._getActiveBank();
+    if(active&&!this.settings.activeBankHash)this._updateSettings({activeBankHash:active.hash});
     if (this.repo.unavailable && !this.storageAlertReason) {
       this.storageAlertReason = 'unavailable';
     }
@@ -432,25 +417,48 @@ export class WeakKeyApp {
       this._showToast(t('storage.deck_save_failed'));
       return false;
     }
+    const before=this._getActiveBank();
     const changed=[...puts,...deletes];
     this.customDecks=this.customDecks.filter(d=>!changed.some(v=>v.id===d.id&&v.hash===d.hash)).concat(puts);
     this.repo.extras.wordBanks=this.customDecks.slice();
-    this._updateSettings({ backupDirty: true });
+    const removed=before&&deletes.some(d=>bankKey(d)===bankKey(before));
+    this._updateSettings({backupDirty:true,...(removed&&{activeBankId:'',activeBankHash:''})});
+    const after=this._getActiveBank();
+    const config=d=>d&&JSON.stringify([d.id,d.hash,d.sandbox,d.freqMode]);
+    if(config(before)!==config(after))this._applyNextSettings();
+    this._refreshChrome();
+    if(this.view==='stats')this.statsView.render();
     return true;
   }
-  async _saveCustomDeck(rec) {return this._changeDeck([rec],[]);}
-  async _updateCustomDeck(id,patch) {
-    const target=this.customDecks.find(d=>d.id===id);
-    return target?this._saveCustomDeck({...target,...patch}):false;
+  _findBank(id,hash) {
+    const matches=this.customDecks.filter(d=>d.id===id&&(!hash||d.hash===hash));
+    return matches.length===1?matches[0]:null;
   }
-  async _deleteCustomDeck(id) {
-    return this._changeDeck([],this.customDecks.filter(d=>d.id===id));
+  async _saveCustomDeck(rec) {
+    const old=this._findBank(rec.id,rec.hash);
+    if(old) {
+      if(old.revision>=2147483647)return false;
+      rec={...old,name:rec.name,sandbox:rec.sandbox,freqMode:rec.freqMode,
+        revision:Math.max((old.revision??0)+1,rec.revision||0)};
+    }
+    if(!Number.isInteger(rec.revision)||rec.revision<0||rec.revision>2147483647)return false;
+    return this._changeDeck([rec],[]);
+  }
+  async _updateCustomDeck(id,patch,hash) {
+    const d=this._findBank(id,hash);
+    return d?this._saveCustomDeck({...d,...patch}):false;
+  }
+  async _deleteCustomDeck(id,hash) {
+    const d=this._findBank(id,hash);
+    return d?this._changeDeck([],[d]):false;
   }
 
   _getActiveBank() {
     const id = this.settings.activeBankId;
-    if (!id || capabilities(this.settings.track).isCode) return null;
-    return this.customDecks.find((d) => d.id === id) || null;
+    const cap=capabilities(this.settings.track);
+    if(!id||cap.isCode)return null;
+    const deck=this._findBank(id,this.settings.activeBankHash);
+    return deck?.lang===(cap.isChinese?'zh':'en')?deck:null;
   }
 
   _buildV3Engine(scopeOverride = null, sessionsOverride = null) {
@@ -478,20 +486,32 @@ export class WeakKeyApp {
         // Skip malformed or out-of-scope records
       }
     }
+    const key=clockKey(eng.metrics.scope);
+    const saved=this.repo.extras.clockWatermarks?.[key];
+    const now=Date.now(),day=Math.floor((now-new Date(now).getTimezoneOffset()*60000)/86400000);
+    const n=(x,max=8640000000000000)=>Number.isSafeInteger(x)&&x>=0&&x<=max?x:0;
+    eng.advanceClock(Math.max(now,n(saved?.maxTs??saved)),Math.max(day,n(saved?.day,100000001)));
+    const h=eng.metrics.health;
+    if(!this.demoMode&&!sessionsOverride&&this.repo.db&&
+       (saved?.day!==h.maxObservedDay||saved?.maxTs!==h.maxObservedTsMs))
+      this.repo.saveClock(key,{maxTs:h.maxObservedTsMs,day:h.maxObservedDay}).catch(()=>{
+        this.storageAlertReason='unavailable';this._renderStorageBanner(this.repo.getPendingCount());
+      });
     return eng;
   }
 
-  _regularShuangpinSessions() {
-    return this.activeSessions().filter(
-      (s) => s && (s.track || 'en') === 'zh-shuangpin' && !s.drill && s.mode !== 'custom'
-    );
+  _spScope(scope) {
+    return scope||{...this.settings,partitionId:this._getActiveBank()?.sandbox?this._getActiveBank().hash:''};
+  }
+  _regularShuangpinSessions(scope) {
+    return this._sessionsForScope(this._spScope(scope)).filter(s=>!s.drill&&s.mode!=='custom');
   }
 
-  _isShuangpinResetActive(key) {
+  _isShuangpinResetActive(key,scope) {
     if (!key) return false;
-    const entry = this.settings.spMasteryResets?.[key];
+    const entry = this.settings.spMasteryResets?.[clockKey(this._spScope(scope))+'|'+key];
     if (entry == null) return false;
-    const spSessions = this._regularShuangpinSessions();
+    const spSessions = this._regularShuangpinSessions(scope);
     if (typeof entry === 'number') {
       const roundsAfter = spSessions.filter((s) => (s.startedAt || 0) > entry).length;
       return roundsAfter < 3;
@@ -504,7 +524,7 @@ export class WeakKeyApp {
 
   _getShuangpinMasteryLevel(key, spKey, v3Impact) {
     const slot = spKey || (key && key.startsWith('final:') ? key.split(':')[1] : key);
-    if (slot && this._isShuangpinResetActive(slot)) return 0;
+    if (slot && this._isShuangpinResetActive(slot,v3Impact?.scope)) return 0;
     const levels = v3Impact?.mastery?.levels;
     if (!levels) return null;
     let best = null;
@@ -532,7 +552,8 @@ export class WeakKeyApp {
         masteryMap[key] = masteryMap[key] == null ? nextLvl : Math.min(masteryMap[key], nextLvl);
       }
       for (const k of Object.keys(resets)) {
-        if (this._isShuangpinResetActive(k)) masteryMap[k] = 0;
+        const slot=k.split('|').at(-1);
+        if(k===clockKey(eng.metrics.scope)+'|'+slot&&this._isShuangpinResetActive(slot))masteryMap[slot]=0;
       }
       const hm = this.settings.hintMode || 'smart_fade';
       const defaultLvl = hm === 'always' ? 0 : hm === 'error_only' ? 3 : null;
@@ -542,12 +563,12 @@ export class WeakKeyApp {
     }
   }
 
-  resetShuangpinMastery(key) {
+  resetShuangpinMastery(key,scope) {
     if (!key) return;
-    const seq = this._regularShuangpinSessions().length;
+    const seq = this._regularShuangpinSessions(scope).length;
     const resets = {
       ...(this.settings.spMasteryResets || {}),
-      [key]: { seq, ts: Date.now() },
+      [clockKey(this._spScope(scope))+'|'+key]: { seq, ts: Date.now() },
     };
     this._updateSettings({ spMasteryResets: resets });
     this._syncShuangpinKeyboard();
@@ -562,7 +583,7 @@ export class WeakKeyApp {
     const activeBank = this._getActiveBank();
     const expectedLang = capabilities(track).isChinese?'zh':track;
     const nextBankId = activeBank && activeBank.lang === expectedLang ? activeBank.id : '';
-    this._updateSettings({ track, schemeId, activeBankId: nextBankId });
+    this._updateSettings({ track, schemeId, activeBankHash:nextBankId?activeBank.hash:'',activeBankId: nextBankId });
     this._syncShuangpinKeyboard();
     this._refreshChrome();
     this._applyNextSettings();
@@ -579,10 +600,10 @@ export class WeakKeyApp {
     if (this.view === 'stats') this.statsView.render();
   }
 
-  selectDeck(bankId, langHint = null) {
-    const deck = bankId ? this.customDecks.find((d) => d.id === bankId) : null;
+  selectDeck(bankId, langHint = null, hash) {
+    const deck = bankId ? this._findBank(bankId,hash) : null;
     const lang = deck?.lang || langHint;
-    const patch = { activeBankId: deck ? deck.id : '' };
+    const patch = { activeBankId: deck ? deck.id : '',activeBankHash:deck?.hash||'' };
     if (lang === 'zh' && !capabilities(this.settings.track).isChinese) {
       patch.track = 'zh-quanpin';
       patch.schemeId = 'quanpin';
@@ -591,6 +612,8 @@ export class WeakKeyApp {
       patch.schemeId = 'none';
     }
     this._updateSettings(patch);
+    // Standard tests and pasted prompts cannot consume an installed deck.
+    if(deck&&['test','custom'].includes(this.settings.mode))this._updateSettings({mode:'letter'});
     this._syncShuangpinKeyboard();
     this._refreshChrome();
     this._applyNextSettings();
@@ -599,9 +622,7 @@ export class WeakKeyApp {
 
   openLexiconDialog(mode = 'manage') {
     if (!this.lexiconDialog) return;
-    const lang = capabilities((this.settings.track || 'en')).isChinese?'zh':(this.settings.track || 'en');
-    if (mode === 'import') this.lexiconDialog.openImportWizard({ lang });
-    else this.lexiconDialog.open({ initialMode: 'manage', lang });
+    if(!this.demoMode||mode!=='import')this.lexiconDialog.open(mode);
   }
 
   _updateSettings(patch) {
@@ -653,8 +674,10 @@ export class WeakKeyApp {
   _getActiveFocus(mode) {
     const manual = this._manual(mode);
     if (manual && manual.length) return manual.slice();
-    if(capabilities(this.settings.track).isCode||capabilities(this.settings.track).isChinese)
-      return selectFocusV3(this._buildV3Engine().metrics.impact(),mode);
+    if(this.settings.track!=='en'||this._getActiveBank()){
+      const eng=this._buildV3Engine();
+      return selectFocusV3(eng.metrics.impact(),mode,eng.states);
+    }
     const sessions = this.activeSessions();
     const adaptiveNormal = sessions.filter((s) => isAdaptiveSession(s) && !s.drill).length;
     if (adaptiveNormal < COLD_SESSIONS) return [];
@@ -663,7 +686,9 @@ export class WeakKeyApp {
 
   async deleteSessionById(id, nextSel) {
     if (this.demoMode || !id) return;
-    await this.repo.deleteSession(id);
+    try {
+      if(!await this.repo.deleteSession(id))throw Error(t('storage.unavailable'));
+    } catch(e){this._showToast(e.message);return false;}
     this.realSessions = this.realSessions.filter((s) => s.id !== id);
     this._rebuildCaches();
     this._refreshChrome();
@@ -709,7 +734,7 @@ export class WeakKeyApp {
       this.deckPicker.updateState({
         track,
         schemeId,
-        activeBankId: activeBank ? activeBank.id : '',
+        demoMode:this.demoMode,activeBankId:activeBank?bankKey(activeBank):'',
         layout: this.settings.layout || 'qwerty',
         customDecks: this.customDecks,
         sandboxActive: Boolean(activeBank?.sandbox),
@@ -1216,6 +1241,7 @@ export class WeakKeyApp {
         : null;
 
     this._beginSession(gen, paceWpm);
+    if(gen.warning&&activeBank)this._showToast(t(gen.bankId?'lex.skipped':'lex.fallback'));
   }
 
   startCustomSession(rawText, opts) {
@@ -1225,16 +1251,17 @@ export class WeakKeyApp {
       : defaultSchemeForTrack(track);
     let gen;
     if(track==='code') {
-      const prepared=prepareCodeText(rawText.slice(0,10000),Boolean(this.settings.codeAutoSkipIndent));
+      const prepared=prepareCodeText(rawText,Boolean(this.settings.codeAutoSkipIndent));
       gen={mode:'custom',prepared,text:prepared.targetKeys,parts:'c'.repeat(prepared.targetKeys.length),
         track:'code',layout:this.settings.layout,schemeId,source:'temporary',probePlan:[],seed:0};
     } else {
       gen=generateCustomSession(rawText,opts);
-      gen.track = track;
-      gen.schemeId = schemeId;
+      gen.track='en';
+      gen.schemeId='none';
     }
     if (gen.text.length < 10) return;
-    this.customSessions.set(`${track}|${schemeId}`, gen);
+    if(track!==gen.track)this._updateSettings({track:'en',schemeId:'none',activeBankId:'',activeBankHash:''});
+    this.customSessions.set(this._customSessionKey(), gen);
     this._updateSettings({ mode: 'custom' });
     this._refreshChrome();
     this._applyNextSettings();
@@ -1245,7 +1272,7 @@ export class WeakKeyApp {
     const srcTrack = sourceRecord?.track || 'en';
     if (srcTrack !== 'en' || Boolean(sourceRecord?.bankId)) {
       const gen=generateDrillV3(sourceRecord,sourceSummary);
-      this._beginSession(gen,null,gen.layout);
+      if(gen.text)this._beginSession(gen,null,gen.layout);
       return;
     }
     const gen = generateDrill(sourceRecord, sourceSummary, sourceRecord.mode, {
@@ -1288,6 +1315,7 @@ export class WeakKeyApp {
     const rec = this.engine.finalizeRecord();
     if (!rec) return;
     rec.utcOffsetMin = -new Date().getTimezoneOffset();
+    if(this.activeSessions().some(s=>s.id===rec.id))return;
     if (!rec.track) {
       rec.track = this.settings.track || 'en';
       rec.schemeId = this.settings.schemeId || defaultSchemeForTrack(rec.track);
@@ -1505,13 +1533,14 @@ export class WeakKeyApp {
 
   _exportQuickBackup() {
     const sessions = this.activeSessions();
-    if (!sessions.length) return;
-    const json = exportBackupJson(
+    if (!sessions.length&&!this.customDecks.length) return;
+    let json;
+    try {json = exportBackupJson(
       sessions,
       this.settings,
       window.__WEAKKEY_VERSION__ || '3.0.0',
       this._getBackupExtras()
-    );
+    );}catch(e){this._showToast(e.message);return;}
     const dateStr = new Date().toISOString().slice(0, 10);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1628,7 +1657,7 @@ export class WeakKeyApp {
   _startTickLoop() {
     if (this.tickTimer != null) clearInterval(this.tickTimer);
     this.tickTimer = setInterval(() => {
-      if (this.view !== 'practice' || this.engine.state !== 'running') return;
+      if(this.engine.state!=='running')return;
       if (this.engine.checkTestTimeout()) {
         if (this.engine.state === 'done') {
           this._onSessionFinished();
@@ -1639,7 +1668,7 @@ export class WeakKeyApp {
         }
         return;
       }
-      this.practiceView.tickMetrics();
+      if(this.view==='practice')this.practiceView.tickMetrics();
     }, 100);
   }
 

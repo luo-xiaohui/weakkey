@@ -1,3 +1,4 @@
+#include <limits>
 #include "ui/dialogs/lexicon_manager_dialog.hpp"
 
 #include "core/word_bank.hpp"
@@ -646,11 +647,15 @@ void LexiconManagerDialog::setWordBanks(const std::vector<core::WordBankRecord>&
 }
 
 void LexiconManagerDialog::selectBankById(const QString& bankId) {
+  QString key=bankId;
+  for(const auto& bank:customBanks_) if(bank.id==bankId.toStdString()) {
+    key=QString::fromStdString(core::bankKey(bank));break;
+  }
   for (int i = 0; i < bankList_->count(); ++i) {
     auto* item = bankList_->item(i);
-    if (item && item->data(kRoleBankId).toString() == bankId) {
+    if (item && item->data(kRoleBankId).toString() == key) {
       bankList_->setCurrentItem(item);
-      selectedBankId_ = bankId;
+      selectedBankId_ = key;
       refreshDetailPane();
       return;
     }
@@ -702,7 +707,7 @@ void LexiconManagerDialog::rebuildList() {
     guide->setData(kRoleSubtext, L("Click below to import", "点击下方导入"));
   } else {
     for (const auto& bank : customBanks_) {
-      const QString id = QString::fromStdString(bank.id);
+      const QString id = QString::fromStdString(core::bankKey(bank));
       addBankItem(id, QString::fromStdString(bank.name), static_cast<int>(bank.entries.size()));
     }
   }
@@ -726,7 +731,7 @@ void LexiconManagerDialog::onSelectionChanged(QListWidgetItem* current, QListWid
 core::WordBankRecord* LexiconManagerDialog::selectedCustomBank() {
   const std::string target = selectedBankId_.toStdString();
   for (auto& b : customBanks_) {
-    if (b.id == target) return &b;
+    if (core::bankKey(b) == target) return &b;
   }
   return nullptr;
 }
@@ -734,7 +739,7 @@ core::WordBankRecord* LexiconManagerDialog::selectedCustomBank() {
 const core::WordBankRecord* LexiconManagerDialog::selectedCustomBank() const {
   const std::string target = selectedBankId_.toStdString();
   for (const auto& b : customBanks_) {
-    if (b.id == target) return &b;
+    if (core::bankKey(b) == target) return &b;
   }
   return nullptr;
 }
@@ -817,7 +822,7 @@ void LexiconManagerDialog::refreshDetailPane() {
   detailsBodyLabel_->setText(detailLines.join(QStringLiteral("\n")));
   detailsBodyLabel_->setVisible(hasDetails && detailsExpanded_);
 
-  const bool alreadyActive = QString::fromStdString(bank->id) == activeBankId_;
+  const bool alreadyActive = selectedBankId_ == activeBankId_;
   setCustomActiveBtn_->setVisible(!alreadyActive);
   customActiveBadge_->setVisible(alreadyActive);
   setCustomActiveBtn_->setText(L("Set as Current Lexicon", "设为当前词库"));
@@ -867,6 +872,7 @@ void LexiconManagerDialog::onRenameCustomBank() {
 
   core::WordBankRecord updated = *bank;
   updated.name = trimmed.toStdString();
+  if(updated.revision==std::numeric_limits<int>::max()) return;
   ++updated.revision;
 
   if (saveHandler_) {
@@ -896,7 +902,7 @@ void LexiconManagerDialog::onDeleteCustomBank() {
       QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
   if (reply != QMessageBox::Yes) return;
 
-  const QString deletedId = QString::fromStdString(bank->id);
+  const QString deletedId = selectedBankId_;
   const bool wasZh = (bank->lang == "zh");
 
   if (deleteHandler_) {
@@ -911,7 +917,7 @@ void LexiconManagerDialog::onDeleteCustomBank() {
 
   customBanks_.erase(
       std::remove_if(customBanks_.begin(), customBanks_.end(),
-                     [&](const core::WordBankRecord& b) { return b.id == deletedId.toStdString(); }),
+                     [&](const core::WordBankRecord& b) { return core::bankKey(b) == deletedId.toStdString(); }),
       customBanks_.end());
   if (activeBankId_ == deletedId) {
     activeBankId_ = wasZh ? QStringLiteral("builtin:zh") : QStringLiteral("builtin:en");
@@ -929,6 +935,7 @@ void LexiconManagerDialog::onCustomFreqModeClicked(const std::string& mode) {
 
   core::WordBankRecord updated = *bank;
   updated.freqMode = mode;
+  if(updated.revision==std::numeric_limits<int>::max()) return;
   ++updated.revision;
 
   if (saveHandler_) {
@@ -953,6 +960,7 @@ void LexiconManagerDialog::onCustomSandboxToggled(bool checked) {
 
   core::WordBankRecord updated = *bank;
   updated.sandbox = checked;
+  if(updated.revision==std::numeric_limits<int>::max()) return;
   ++updated.revision;
 
   if (saveHandler_) {
@@ -1004,7 +1012,11 @@ void LexiconManagerDialog::onOpenImportWizard() {
   emit importRequested();
   LexiconImportDialog wizard(this);
   if (wizard.exec() == QDialog::Accepted) {
-    const auto imported = wizard.importedBank();
+    auto imported = wizard.importedBank();
+    for(const auto& b:customBanks_) if(core::bankKey(b)==core::bankKey(imported)) {
+      if(b.revision==std::numeric_limits<int>::max())return;
+      imported.revision=std::max(imported.revision,b.revision+1);
+    }
     if (!imported.id.empty()) {
       if (importHandler_) {
         QString err;
@@ -1017,7 +1029,7 @@ void LexiconManagerDialog::onOpenImportWizard() {
       }
       bool replaced = false;
       for (auto& existing : customBanks_) {
-        if (existing.id == imported.id) {
+        if (core::bankKey(existing)==core::bankKey(imported)) {
           existing = imported;
           replaced = true;
           break;
@@ -1026,7 +1038,7 @@ void LexiconManagerDialog::onOpenImportWizard() {
       if (!replaced) {
         customBanks_.push_back(imported);
       }
-      selectedBankId_ = QString::fromStdString(imported.id);
+      selectedBankId_ = QString::fromStdString(core::bankKey(imported));
       if (wizard.practiceImmediately()) {
         activeBankId_ = selectedBankId_;
       }

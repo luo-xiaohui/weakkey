@@ -19,7 +19,7 @@
     "schema_revision": {"const": 1},
     "app_version": {"type": "string"},
     "exported_at": {"type": "string", "format": "date-time"},
-    "sessions": {"type": "array", "items": {"$ref": "#/$defs/session"}, "maxItems": 10000},
+    "sessions": {"description": "At most 500000 events and 500000 combined units and probePlan rows across all sessions. Full UTF-8 file limit 64 MiB.", "type": "array", "items": {"$ref": "#/$defs/session"}, "maxItems": 10000},
     "word_banks": {
       "type": "array",
       "items": {"$ref": "#/$defs/wordBank"},
@@ -93,6 +93,7 @@
         "rubyLayout": {"$ref": "#/$defs/rubyLayout"},
         "hintMode": {"$ref": "#/$defs/hintMode"},
         "statsTab": {"$ref": "#/$defs/statsTab"},
+        "activeBankHash": {"type":"string"},
         "activeBankId": {"type": "string"}
       }
     },
@@ -113,13 +114,36 @@
         "bs": {"type": "integer", "enum": [0, 1]},
         "dt": {"type": ["number", "null"], "minimum": 0},
         "lat": {"type": ["number", "null"], "minimum": 0},
-        "ts": {"type": "number", "minimum": 0},
+        "ts": {"type": "number", "minimum": 0, "maximum": 2147483646.5},
         "sh": {"enum": ["L", "R", "Unknown"]},
         "up": {
           "type": "number",
           "minimum": 0,
           "description": "Must be at least ts. Checked by the decoder."
         }
+      }
+    },
+    "interval": {
+      "type": "object",
+      "required": ["start"],
+      "anyOf": [{"required":["length"]},{"required":["end"]}],
+      "description": "Ordered, disjoint half-open Unicode scalar ranges. end = start + length <= targetKeys scalar count.",
+      "properties": {
+        "start": {"type":"integer","minimum":0,"maximum":2147483647},
+        "end": {"type":"integer","minimum":1,"maximum":2147483647},
+        "length": {"type":"integer","minimum":1,"maximum":2147483647},
+        "word": {"type":"integer","minimum":0,"maximum":2147483647},
+        "syllable": {"type":"string"}
+      }
+    },
+    "probe": {
+      "allOf": [{"$ref":"#/$defs/interval"}],
+      "required": ["end"],
+      "properties": {
+        "part": {"enum":["p","t","e","c"]},
+        "availableWords": {"type":"integer","minimum":0,"maximum":2147483647},
+        "holdout": {"type":"boolean"},
+        "verifyKey": {"type":"string"}
       }
     },
     "session": {
@@ -178,8 +202,8 @@
           "pattern": "^[ptec]*$",
           "description": "One marker per Unicode scalar of targetKeys."
         },
-        "units": {"type": "array", "items": {"type": "object"}, "maxItems": 50000},
-        "probePlan": {"type": "array", "items": {"type": "object"}, "maxItems": 50000},
+        "units": {"type": "array", "items": {"$ref":"#/$defs/interval"}, "maxItems": 50000},
+        "probePlan": {"type": "array", "items": {"$ref":"#/$defs/probe"}, "maxItems": 50000},
         "focus": {"type": "array", "items": {"type": "string"}},
         "cold": {"type": "boolean"},
         "manual": {"type": "boolean"},
@@ -190,7 +214,7 @@
         "seed": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991},
         "policyVersion": {"type": "integer", "minimum": 0, "maximum": 2147483647},
         "probeVersion": {"type": "integer", "minimum": 0, "maximum": 2147483647},
-        "events": {"type": "array", "items": {"$ref": "#/$defs/event"}, "maxItems": 50000},
+        "events": {"type": "array", "items": {"$ref": "#/$defs/event"}, "maxItems": 25000},
         "legacy": {}
       }
     },

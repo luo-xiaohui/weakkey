@@ -1,3 +1,4 @@
+import { bankKey } from '../storage/settings.js';
 import { WORDS } from '../core/word_bank.js';
 import { ZH_WORDS } from '../core/zh_word_bank.js';
 import { lookupSyllable } from '../core/pinyin_tables.js';
@@ -162,7 +163,7 @@ export class LexiconDialog {
       list.appendChild(empty);
     } else {
       for (const d of decks) {
-        list.appendChild(makeNavItem(d.id, d.name, Array.isArray(d.entries) ? d.entries.length : (d.entryCount || 0)));
+        list.appendChild(makeNavItem(bankKey(d), d.name, Array.isArray(d.entries) ? d.entries.length : (d.entryCount || 0)));
       }
     }
     side.appendChild(list);
@@ -173,7 +174,7 @@ export class LexiconDialog {
     det.className = 'lex-detail';
     const isEnBuilt = this.selectedId === '__builtin_en';
     const isZhBuilt = this.selectedId === '__builtin_zh';
-    const deck = !isEnBuilt && !isZhBuilt ? decks.find((d) => d.id === this.selectedId) : null;
+    const deck = !isEnBuilt && !isZhBuilt ? decks.find((d) => bankKey(d) === this.selectedId) : null;
     const active = this._isActiveItem(this.selectedId, st);
 
     const titleRow = document.createElement('div');
@@ -195,8 +196,8 @@ export class LexiconDialog {
       useBtn.textContent = t('lex.set_active');
       useBtn.addEventListener('click', () => {
         if (isEnBuilt) this.onSelectDeck('', 'en');
-        else if (isZhBuilt) this.onSelectDeck('', 'zh-quanpin');
-        else if (deck) this.onSelectDeck(deck.id, deck.lang === 'zh' ? 'zh-quanpin' : 'en');
+        else if (isZhBuilt) this.onSelectDeck('', 'zh');
+        else if (deck) this.onSelectDeck(deck.id, deck.lang, deck.hash);
         this.render();
       });
       titleRow.appendChild(useBtn);
@@ -340,14 +341,14 @@ export class LexiconDialog {
       }
       const bDel = document.createElement('button');
       bDel.type = 'button';
-      const armed = this.armedDeleteId === deck.id;
+      const armed = this.armedDeleteId === bankKey(deck);
       bDel.className = `btn btn-sm danger${armed ? ' armed' : ''}`;
       bDel.textContent = armed ? t('lex.delete_confirm') : t('lex.delete');
       bDel.disabled = Boolean(st.demoMode);
       bDel.addEventListener('click', async () => {
-        if (!armed) { this.armedDeleteId = deck.id; this.render(); return; }
+        if (!armed) { this.armedDeleteId = bankKey(deck); this.render(); return; }
         bDel.disabled = true;
-        const ok = await this.onDeleteDeck(deck.id);
+        const ok = await this.onDeleteDeck(deck.id,deck.hash);
         if (!ok) {
           bDel.disabled = false;
           this.armedDeleteId = null;
@@ -395,12 +396,13 @@ export class LexiconDialog {
     const res = parseWordlistPreview(w.rawText, {
       filename: w.filename,
       name: w.name || undefined,
-      lang: w.langOverride === 'auto' ? undefined : w.langOverride,
-      kind: w.kindOverride === 'auto' ? undefined : w.kindOverride,
-      overrides: ov,
+      createdAtMs: Date.now(),
+      overrideLang: w.langOverride === 'auto' ? undefined : w.langOverride,
+      overrideKind: w.kindOverride === 'auto' ? undefined : w.kindOverride,
+      polyphoneOverrides: ov,
       sandbox: w.sandbox,
     });
-    if (!res.ok || !res.entries.length) { w.error = res.errorMessage || t('lex.wiz.err_no_valid'); return false; }
+    if (res.error || !res.validEntries) { w.error = res.error || t('lex.wiz.err_no_valid'); return false; }
     w.parsed = res;
     if (!w.name) w.name = res.wordBankRecord.name;
     w.error = '';
@@ -413,7 +415,7 @@ export class LexiconDialog {
     h2.textContent = t('lex.wiz.title');
     this.el.appendChild(h2);
 
-    const hasPoly = Boolean(w.parsed?.ambiguities?.length);
+    const hasPoly = Boolean(w.parsed?.ambiguousItems?.length);
     const stepsEl = document.createElement('div');
     stepsEl.className = 'lex-steps';
     const stepDefs = [
@@ -443,7 +445,8 @@ export class LexiconDialog {
         if (f.size > MAX_UPLOAD_BYTES) { w.error = t('lex.wiz.err_too_large'); this.render(); return; }
         w.filename = f.name;
         w.name = f.name.replace(/\.[^.]+$/, '');
-        w.rawText = await f.text();
+        try {w.rawText=new TextDecoder('utf-8',{fatal:true}).decode(await f.arrayBuffer());}
+        catch(e){w.error=e.message;this.render();return;}
         w.error = '';
         this.render();
       };
@@ -482,10 +485,10 @@ export class LexiconDialog {
       const grid = document.createElement('div');
       grid.className = 'lex-grid4';
       for (const [l, v] of [
-        [t('lex.wiz.stat_format'), p.format || 'text'],
-        [t('lex.wiz.stat_valid'), String(p.entries.length)],
+        [t('lex.wiz.stat_format'), p.detectedFormat || 'text'],
+        [t('lex.wiz.stat_valid'), String(p.wordBankRecord.entries.length)],
         [t('lex.wiz.stat_skipped'), String(p.skippedCount || 0)],
-        [t('lex.wiz.stat_coverage'), `${Math.round((p.coverage || 1) * 100)}%`],
+        [t('lex.wiz.stat_coverage'), `${Math.round((p.coverageRatio ?? 0) * 100)}%`],
       ]) {
         const c = document.createElement('div');
         c.className = 'lex-stat-card';
@@ -500,7 +503,7 @@ export class LexiconDialog {
       }
       this.el.appendChild(grid);
     } else if (w.step === 3 && w.parsed) {
-      const ambs = w.parsed.ambiguities || [];
+      const ambs = w.parsed.ambiguousItems || [];
       const top = document.createElement('div');
       top.className = 'row2';
       top.style.justifyContent = 'space-between';
@@ -536,7 +539,7 @@ export class LexiconDialog {
         });
         row.appendChild(wd);
 
-        const curVal = w.overrides.get(key) || amb.recommended;
+        const curVal = w.overrides.get(key) || amb.recommendedPinyin;
         const pillEls = [];
         const customInp = document.createElement('input');
         customInp.type = 'text';
@@ -567,7 +570,7 @@ export class LexiconDialog {
             w.overrides.delete(key);
             w.invalidInputs.delete(key);
             customInp.classList.remove('err');
-            for (const pe of pillEls) pe.classList.toggle('on', pe.textContent === amb.recommended);
+            for (const pe of pillEls) pe.classList.toggle('on', pe.textContent === amb.recommendedPinyin);
             return;
           }
           if (isValidSyllable(v)) {
@@ -595,7 +598,7 @@ export class LexiconDialog {
       meta.textContent = t('lex.wiz.confirm_meta', {
         name: w.name || rec.name,
         entries: rec.entries.length,
-        tokens: rec.totalTokens || rec.entries.length,
+        tokens: rec.tokenCount || rec.entries.length,
         kb: Math.max(1, Math.round(JSON.stringify(rec).length / 1024)),
       });
       this.el.appendChild(meta);
@@ -669,7 +672,7 @@ export class LexiconDialog {
           this.render();
         } else if (w.step === 2) {
           if (!this._runPreflight()) { this.render(); return; }
-          w.step = w.parsed.ambiguities?.length ? 3 : 4;
+          w.step = w.parsed.ambiguousItems?.length ? 3 : 4;
           this.render();
         } else if (w.step === 3) {
           if (w.invalidInputs.size) { w.error = t('lex.invalid_pinyin'); this.render(); return; }
@@ -691,9 +694,9 @@ export class LexiconDialog {
           this.render();
           return;
         }
-        this.selectedId = rec.id;
+        this.selectedId = bankKey(rec);
         if (activate) {
-          this.onSelectDeck(rec.id, rec.lang === 'zh' ? 'zh-quanpin' : 'en');
+          this.onSelectDeck(rec.id, rec.lang, rec.hash);
           this.onSetFreqMode(rec.freqMode);
           this.close();
         } else {

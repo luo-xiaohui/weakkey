@@ -598,6 +598,7 @@ bool tryParseWeakkeyPackJson(std::string_view text, ParsedDocument& doc) {
       row.lineNo = i + 1;
       if (const auto* v = item.find("text"); v && v->string()) row.word = *v->string();
       else if (const auto* v2 = item.find("word"); v2 && v2->string()) row.word = *v2->string();
+      else if (const auto* alias=item.find("w"); alias && alias->string()) row.word=*alias->string();
       else if (const auto* v3 = item.find("term"); v3 && v3->string()) row.word = *v3->string();
 
       if (const auto* py = item.find("pinyin")) {
@@ -1061,6 +1062,8 @@ std::optional<DecodedBankEntry> decodeWordBankEntry(const WordBankEntry& raw) {
     entry.text = *t->string();
   } else if (const auto* w = obj.find("word"); w && w->string()) {
     entry.text = *w->string();
+  } else if (const auto* alias=obj.find("w"); alias && alias->string()) {
+    entry.text=*alias->string();
   } else {
     return std::nullopt;
   }

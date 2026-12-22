@@ -95,6 +95,8 @@ class MainWindow : public QMainWindow {
   void selectTrack(v3::Track track);
   void selectScheme(v3::SchemeId scheme);
   void selectDeck(const QString& bankId);
+  void resolveBank();
+  std::vector<core::ClockWatermark> clockMarks_;
   void pushWordBanksToViews();
   void openDataDialog();
   void refreshDataDialog();

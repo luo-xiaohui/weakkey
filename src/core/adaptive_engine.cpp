@@ -204,6 +204,7 @@ int AdaptiveEngine::computeAutoPace(
     const auto it = summaries.find(session.id);
     const bool inScope=settings.track=="en" && settings.activeBankId.empty()?isEnBaselineSession(session):
       session.track==settings.track && session.schemeId==settings.schemeId && session.layout==settings.layout &&
+      (settings.activeBankHash.empty() || session.bankHash==settings.activeBankHash) &&
       (session.source=="sandbox"?session.bankId==settings.activeBankId:settings.activeBankId.empty() || session.bankId==settings.activeBankId);
     if (!inScope || !trainingPolicy(session).contributesPace || it == summaries.end()) continue;
     const Sample sample{session, it->second};
@@ -340,12 +341,16 @@ bool TrainingEngineV3::append(const SessionRecord& s) {
   std::map<std::string,std::pair<double,int>> speeds;
   const auto channels=sessionChannels(s);
   std::size_t plan=0;
+  ProbeRange probe;
+  if(!s.probePlan.empty()) probe=decodeProbe(s.probePlan.front());
   int dirty=-2;
   for (auto& ev:s.events) {
     if (ev.isBackspace || !ev.firstTry || ev.pos<0 || static_cast<std::size_t>(ev.pos)>=s.text.size()) continue;
     const auto p=static_cast<std::size_t>(ev.pos);
-    while (plan<s.probePlan.size() && probeEnd(s.probePlan[plan])<=ev.pos) ++plan;
-    const bool held=plan<s.probePlan.size() && holdoutAt(s.probePlan[plan],ev.pos);
+    while(plan<s.probePlan.size() && probe.end<=ev.pos) {
+      if(++plan<s.probePlan.size()) probe=decodeProbe(s.probePlan[plan]);
+    }
+    const bool held=plan<s.probePlan.size() && probe.held && ev.pos>=probe.start;
     for (auto& key:channels[p]) {
       auto it=states_.find(key);
       if (it==states_.end()) continue;
@@ -361,13 +366,13 @@ bool TrainingEngineV3::append(const SessionRecord& s) {
         stats.timed += timed;
         stats.sum += latency;
       }
-      if (verifying ? !held : focus == focused.end()) continue;
+      if (verifying ? (!held || (!probe.key.empty() && probe.key!=key)) : focus == focused.end()) continue;
       auto& e=samples[key];
       ++e.attempts;
       if (!ev.ok) ++e.errors;
       if (held) {
-        e.availableWords=availableWords(s.probePlan[plan]);
-        e.holdout.push_back(KeyboardLayout::wordAt(s.text,ev.pos));
+        e.availableWords=probe.available;
+        e.holdout.push_back(s.text.substr(static_cast<std::size_t>(probe.start),static_cast<std::size_t>(probe.end-probe.start)));
       }
       if (timed) {
         auto& speed=speeds[key];

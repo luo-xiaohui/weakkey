@@ -112,9 +112,9 @@ void CustomTextDialog::retranslateUi() {
   setWindowTitle(T("mode.custom"));
   titleLabel_->setText(T("mode.custom"));
   hintLabel_->setText(L("Paste an English passage — an article, code comments, your own notes. "
-                        "Line breaks and repeated spaces are folded; characters you can't type on a US keyboard are dropped.",
-                        "粘贴一段英文——文章、代码注释或自己的笔记都可以。换行和多余空格会被合并，"
-                        "美式键盘打不出的字符会被去掉。"));
+                        "For Chinese, use wordlist import to review the readings.",
+                        "普通粘贴按英文练习。中文材料请从词库菜单导入，"
+                        "并在导入向导中审校多音字。"));
   if(code_) {
     hintLabel_->setText(L("Paste ASCII code. Case, punctuation and line breaks are preserved.",
                          "粘贴 ASCII 代码，保留大小写、标点和换行。"));

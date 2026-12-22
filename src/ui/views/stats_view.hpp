@@ -6,6 +6,7 @@
 
 #include <QStringList>
 #include <QWidget>
+#include <functional>
 #include <array>
 #include <map>
 #include <string>
@@ -29,6 +30,7 @@ class QTableWidget;
 
 namespace weakkey::core {
 class HistoryCache;
+class TrainingEngineV3;
 }
 
 namespace weakkey::ui {
@@ -62,6 +64,7 @@ class StatsView : public QWidget {
   int currentTab() const;
   // Shared cache; only ever synced against the full (unfiltered) history.
   void setHistoryCache(core::HistoryCache* cache) { historyCache_ = cache; }
+  std::function<void(core::TrainingEngineV3&)> syncClock;
   void setWordBanks(const std::vector<core::WordBankRecord>& banks);
   void setDemoMode(bool demo);
   void retranslateUi();

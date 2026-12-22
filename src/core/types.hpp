@@ -427,6 +427,15 @@ struct ScopeKey {
   std::string track = "en", schemeId = "none", partitionId{};
   auto operator<=>(const ScopeKey&) const = default;
 };
+inline std::string clockKey(const ScopeKey& s) {
+  return layoutToString(s.layout)+"|"+s.track+"|"+s.schemeId+"|"+s.partitionId;
+}
+// Length framing keeps imported IDs and hashes unambiguous in UI selectors.
+inline std::string bankKey(const std::string& id,const std::string& hash) {
+  return std::to_string(id.size())+":"+id+hash;
+}
+inline std::string bankKey(const WordBankRecord& b) { return bankKey(b.id,b.hash); }
+inline std::string bankKey(const SessionRecord& s) { return bankKey(s.bankId.value_or(""),s.bankHash.value_or("")); }
 struct PreparedUnit {
   int start = 0, length = 0, word = 0;
   std::string syllable;
@@ -497,6 +506,11 @@ struct AppSettings {
   int64_t backupTsMs = 0;
   std::string track = "en", schemeId = "none", activeBankId, freqMode = "general";
   std::string rubyLayout = "pinyin_top", hintMode = "always";
+  std::string activeBankHash;
+  bool selects(const WordBankRecord& b) const {
+    return b.id==activeBankId && (activeBankHash.empty() || b.hash==activeBankHash);
+  }
+  void clearBank(){activeBankId.clear();activeBankHash.clear();}
   std::string family() const {return v3::capabilities(track).isChinese?"zh":track;}
   std::string focusScope(Mode m,const std::string& partition={}) const {
     return track+"|"+schemeId+"|"+layoutToString(layout)+"|"+partition+"|"+modeToString(m);

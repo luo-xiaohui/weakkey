@@ -3085,5 +3085,239 @@ test('C-Fix.5 (P1-12). build-web auto-skips minification for multiline template 
   assert.equal(preserved, multiLine, 'Multiline template literal module must skip compactJsLines automatically');
 });
 
+// Exercise the same buttons in ESM and in the exact classic-script release bundle.
+function deckDatabase(rows) {
+  return {objectStoreNames:{contains:()=>true},transaction(){
+    const tx={objectStore(name){return {
+      getAll:()=>({result:name==='word_banks'?[...rows.values()]:[]}),
+      get:()=>({result:undefined}),
+      put:v=>{if(name==='word_banks')rows.set(v.hash,v);},
+      delete:key=>rows.delete(key[1]),
+    };}};
+    queueMicrotask(()=>tx.oncomplete?.());
+    return tx;
+  }};
+}
+async function deckButtons(dom,rows) {
+  const dlg=dom.lexiconDialog;
+  const click=async(root,label)=>{
+    const btn=root.find(n=>n.tagName==='BUTTON'&&n.textContent===EN[label]);
+    assert.ok(btn&&!btn.disabled,label);
+    await btn.onclick({stopPropagation(){}});
+    await new Promise(done=>setImmediate(done));
+  };
+  const menu=async label=>{
+    dom.bDeck.onclick({stopPropagation(){}});
+    await click(dom.deckMenu,label);
+  };
+  await menu('deck.import');
+  const ta=dlg.querySelector('textarea');
+  ta.value='alpha beta gamma delta';ta.oninput();
+  await click(dlg,'lex.wiz.next');
+  await click(dlg,'lex.wiz.next');
+  await click(dlg,'lex.wiz.save_practice');
+  assert.equal(rows.size,1);
+  assert.ok(!dlg.open);
+  await menu('deck.manage');
+  const name=dlg.querySelector('input');
+  name.value='Revised';
+  await click(dlg,'lex.rename_save');
+  await click(dlg,'lex.freq_blend');
+  await dlg.find(n=>n.classList?.contains('switch')).onclick();
+  const [deck]=rows.values();
+  assert.equal(deck.name,'Revised');
+  assert.equal(deck.revision,4);
+  assert.equal(deck.freqMode,'auto');
+  assert.ok(deck.sandbox);
+  await click(dlg,'lex.delete');
+  await click(dlg,'lex.delete_confirm');
+  assert.equal(rows.size,0);
+}
+await uiTest('Release: real app deck CRUD, active partition and polyphone wizard',async({app})=>{
+  const rows=new Map();
+  app.repo.db=deckDatabase(rows);
+  app._refreshChrome();
+  await deckButtons(app.dom,rows);
+  assert.equal(app.settings.activeBankId,'');
+  app.openLexiconDialog('import');
+  const dlg=app.dom.lexiconDialog;
+  const ta=dlg.querySelector('textarea');
+  ta.value='长\n重';ta.oninput();
+  const next=()=>dlg.find(n=>n.textContent===EN['lex.wiz.next']).onclick();
+  next();next();
+  dlg.find(n=>n.textContent==='chang').onclick();
+  next();
+  await dlg.find(n=>n.textContent===EN['lex.wiz.save_practice']).onclick();
+  assert.equal(app._getActiveBank().entries[0].pinyin,'chang');
+  const first=app._getActiveBank();
+  assert.equal(app.engine.record.track,'zh-quanpin');
+  await app._saveCustomDeck({...first,sandbox:true});
+  assert.equal(app.engine.record.source,'sandbox');
+  app.engine.handlePrintableKey(app.engine.record.text[0]);
+  await app._saveCustomDeck({...first,sandbox:false});
+  assert.equal(app.engine.record.source,'sandbox');
+  app.startNewSession();
+  assert.equal(app.engine.record.source,'installed');
+  await app._saveCustomDeck({...first,hash:'another',name:'Another'});
+  app.selectDeck(first.id,'zh','another');
+  assert.equal(app.engine.record.bankHash,'another');
+  await app._deleteCustomDeck(first.id,first.hash);
+  assert.equal(app._getActiveBank().hash,'another');
+});
+await uiTest('Release: offline HTML boots, restores demo and completes deck CRUD',async()=>{
+  const dom={},rows=new Map(),db=deckDatabase(rows);
+  const make=document.getElementById;
+  document.getElementById=id=>dom[id]??=make();
+  document.getElementById('deckMenu').hidden=true;
+  const indexedDB={open(){
+    const req={result:db};
+    queueMicrotask(()=>req.onsuccess());
+    return req;
+  }};
+  const file=path.join(ROOT,'web/dist','WeakKey-'+VERSION+'-web-offline.html');
+  const scripts=[...fs.readFileSync(file,'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  vm.runInNewContext(scripts.slice(-2).map(m=>m[1]).join('\n'),{
+    document,window,performance,getComputedStyle,setInterval,setTimeout,Blob,indexedDB,
+    requestAnimationFrame,cancelAnimationFrame,TextEncoder,TextDecoder,
+  });
+  await new Promise(done=>setImmediate(done));
+  assert.deepEqual(JSON.parse(JSON.stringify(window.__WEAKKEY_DEMO_FIXTURE__)),
+    JSON.parse(fs.readFileSync(path.join(ROOT,'tests/fixtures/ui_demo.json'))));
+  await deckButtons(dom,rows);
+});
+test('Release: all five code packs graduate, review and trim timed records',()=>{
+  for(const schemeId of ['code_symbols','code_cpp','code_python','code_jsts','code_java']){
+    const scope={track:'code',schemeId},eng=new TrainingEngineV3(scope);
+    for(let seed=1;seed<=12;seed++){
+      const g=nextSessionV3(eng,{seed,count:seed===1?200:40,focus:seed===1?['sym:=']:undefined});
+      if(seed===2)assert.ok(g.probePlan[0].holdout);
+      let now=0;
+      const typing=new TypingEngine(()=>now);
+      typing.startNewSession(g);
+      for(const c of g.text){typing.handlePrintableKey(c);now+=150;}
+      eng.append({...typing.record,startedAt:seed*100000});
+      if(seed===1)assert.equal(eng.states['sym:='].phase,'PendingVerify');
+    }
+    assert.equal(eng.states['sym:='].phase,'Done');
+    eng.advanceClock(86400000,1);
+    assert.ok(nextSessionV3(eng,{count:10}).probePlan[0].holdout);
+  }
+  let now=0;
+  const t=new TypingEngine(()=>now);
+  const g=generateV3({scope:{track:'code',schemeId:'code_cpp'},mode:'test'});
+  t.startNewSession(g);
+  for(const c of g.text.slice(0,10)){t.handlePrintableKey(c);now+=150;}
+  now=61000;t.checkTestTimeout();
+  const rec=t.record;
+  assert.equal(rec.units.length,10);
+  assert.equal(generateDrillV3(rec,computeSummary(rec)).drillWords.length,0);
+  const batch=Array.from({length:239},(_,i)=>({...rec,id:String(i)}));
+  const parsed=parseBackupJson(exportBackupJson(batch));
+  assert.equal(parsed.sessions.length,239);
+  assert.deepEqual(parseBackupJson(exportBackupJson(parsed.sessions)).sessions,parsed.sessions);
+  rec.events[2].lat=900;
+  assert.equal(generateDrillV3(rec,computeSummary(rec)).drillWords.length,1);
+});
+test('Release: range validation, unit budgets, trainability, Shift cost and focus filtering',()=>{
+  const s=goldenV3.sessions[0];
+  for(const units of [[{start:0,end:2,length:1}],[{start:0,end:1},{start:0,end:2}],
+      [{start:-1,end:2}],[{start:1,length:2147483647}],[{nested:{start:0},end:1}]]){
+    assert.equal(parseBackupJson(JSON.stringify({...goldenV3,sessions:[{...s,units}]})).ok,false);
+    assert.throws(()=>exportBackupJson([{...s,units}]));
+  }
+  assert.throws(()=>exportBackupJson([{...s,units:Array(50001)}]),/Unit limit/);
+  assert.throws(()=>exportBackupJson(Array(10).fill({...s,units:Array(50000)})),/Unit limit/);
+  const bank=parseBankV3('alpha beta gamma delta').wordBankRecord;
+  assert.ok(generateV3({bank,focus:['l']}).text.includes('alpha'));
+  assert.ok(generateV3({bank:{...bank,entries:[{w:'alpha'}]}}).text.startsWith('alpha'));
+  assert.match(generateV3({bank:goldenV3.word_banks[0]}).text,/^[a-z ]+$/);
+  assert.equal(prepareCodeText('a'+'\t'.repeat(3000)).targetKeys.length,10000);
+  assert.equal(prepareCodeText('\t  \n').targetKeys,'');
+  assert.equal(normalizeCustomText('foo-bar',{keepPunct:false}),'foo bar');
+  const scope={track:'code',schemeId:'code_cpp'},text='ab!c'.repeat(50);
+  const m=new EngineV3(scope);
+  m.append({...scope,text,pos:text.length,events:[...text].map((k,p)=>({p,ft:1,k,ok:1,lat:k==='!'?800:100,sh:'L'}))});
+  for(const k of ['shift:L','shift:same_hand'])assert.ok(m.impact().units[k].savedSecPerK>0);
+  const units=Object.fromEntries([...'abcd'].map(k=>[k,{tier:'train',excessLowMs:10,savedSecPerK:1}]));
+  const states={a:{phase:'Done'},b:{phase:'PendingVerify'},c:{phase:'Active',flags:{resting:true}}};
+  assert.deepEqual(generateV3({impact:{units,health:{medIn:100}},states}).focus,['d']);
+});
+await uiTest('Release: background timer saves once, Chinese paste and scoped resets',async({app,tick})=>{
+  let saves=0;
+  app.repo.saveSession=async()=>{saves++;return true;};
+  for(const track of ['en','zh-quanpin','code']){
+    app.view='practice';app.selectTrack(track);app.settings.mode='test';app.startNewSession();
+    let now=0;app.engine.nowFn=()=>now;
+    for(const c of app.engine.record.text.slice(0,12)){app.engine.handlePrintableKey(c);now+=150;}
+    app.view='stats';now=61000;tick();tick();await app._onSessionFinished();
+    assert.equal(app.engine.state,'done');
+  }
+  assert.equal(saves,3);
+  app.view='practice';app.selectTrack('zh-quanpin');
+  app.startCustomSession('hello world',{});
+  assert.equal(app.engine.record.track,'en');
+  app.selectTrack('zh-shuangpin');app.resetShuangpinMastery('a');
+  app.selectScheme('microsoft');
+  assert.equal(app._isShuangpinResetActive('a'),false);
+  app.selectScheme('xiaohe');
+  assert.ok(app._isShuangpinResetActive('a'));
+  const key='qwerty|zh-shuangpin|xiaohe|';
+  app.repo.extras.clockWatermarks={[key]:{day:70000,maxTs:70000*86400000}};
+  assert.equal(app._buildV3Engine().metrics.health.maxObservedDay,70000);
+});
+await uiTest('Release: aborted destructive transactions retain pending data',async({app})=>{
+  const repo=app.repo;
+  repo.pendingQueue.set('one',{id:'one'});
+  repo.extras={extensions:{keep:true}};
+  repo.db={transaction(){
+    const tx={objectStore:()=>({delete(){},clear(){}})};
+    queueMicrotask(()=>tx.onabort());
+    return tx;
+  }};
+  await assert.rejects(repo.deleteSession('one'));
+  await assert.rejects(repo.clearSessions());
+  await assert.rejects(repo.clearAll());
+  assert.equal(repo.getPendingCount(),1);
+  assert.ok(repo.extras.extensions.keep);
+  app.realSessions=[{id:'one'}];
+  repo.clearAll=async()=>false;
+  await assert.rejects(app.dataDialog.onClearAll());
+  assert.equal(app.realSessions.length,1);
+});
+
+await uiTest('Release: persisted clock merge, import diagnostics and committed clear',async({app})=>{
+  const key='qwerty|code|code_cpp|',repo=app.repo;
+  let saved={clockWatermarks:{[key]:{day:65000,maxTs:86400000*65000}}};
+  repo.extras=structuredClone(saved);
+  repo.db={transaction(){
+    let request;
+    const tx={objectStore:()=>({
+      get(){request={result:{value:structuredClone(saved)}};return request;},
+      put(row){saved=row.value;},clear(){},
+    })};
+    queueMicrotask(()=>{request?.onsuccess();tx.oncomplete();});
+    return tx;
+  }};
+  const scope={track:'code',schemeId:'code_cpp'};
+  const engine=app._buildV3Engine(scope);
+  assert.equal(engine.metrics.health.maxObservedDay,65000);
+  await repo.saveClock(key,{day:1,maxTs:1});
+  assert.equal(saved.clockWatermarks[key].day,65000);
+  await repo.saveClock(key,{day:65001,maxTs:86400000*65001});
+  assert.equal(repo.extras.clockWatermarks[key].day,65001);
+  const dlg=app.dataDialog;
+  await dlg._handleFile({text:async()=>'{'});
+  assert.ok(dlg.reportError&&!dlg.reportText.includes('undefined'));
+  dlg.onImportAtomic=async()=>({inserted:[],skippedDuplicate:1,conflicts:0});
+  const row=goldenV3.sessions[0];
+  await dlg._handleFile({text:async()=>JSON.stringify({...goldenV3,word_banks:[],
+    sessions:[row,{...row,startedAt:1},{...row,track:'future'}]})});
+  assert.ok(!dlg.reportError&&dlg.reportText.includes('Duplicates 2 (conflicts 1), invalid 0, unknown track 1.'));
+  repo.pendingQueue.set('pending',{});
+  assert.ok(await repo.clearAll());
+  assert.equal(repo.getPendingCount(),0);
+  assert.deepEqual(repo.extras.clockWatermarks,{});
+});
+
 console.log('Including S5+S6+B2B: '+passed+' passed, '+failed+' failed.');
 if(failed) process.exit(1);

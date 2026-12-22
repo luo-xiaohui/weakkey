@@ -183,6 +183,7 @@ export function computeAutoPace(mode, settings, sessions, summaries) {
   const adaptive = sessions.filter(s => isAdaptiveSession(s) &&
     ((!settings?.track || settings.track==='en')&&!settings?.activeBankId?isEnBaselineSession(s):
       s.track===settings.track && s.schemeId===settings.schemeId && s.layout===settings.layout &&
+      (!settings.activeBankHash||s.bankHash===settings.activeBankHash)&&
       (s.source==='sandbox'?s.bankId===settings.activeBankId:!settings.activeBankId||s.bankId===settings.activeBankId)));
   const all = [];
   const same = [];
@@ -277,9 +278,10 @@ export function validFocus(track,mode,k) {
   if(track==='zh-quanpin') return k.startsWith(single?'dim:':'syl:');
   return track==='zh-shuangpin'&&(single?k.startsWith('final:'):/^(in_syllable|cross_syllable):/.test(k));
 }
-export function selectFocusV3({units,health,scope}, mode='letter') {
+export function selectFocusV3({units,health,scope}, mode='letter',states={}) {
   const len=mode==='letter'?1:2, cap=len+2;
-  const keys=Object.keys(units).filter(k=>validFocus(scope?.track??'en',mode,k) && units[k].tier==='train')
+  const keys=Object.keys(units).filter(k=>validFocus(scope?.track??'en',mode,k) && units[k].tier==='train' &&
+    (!states[k]||(!states[k].flags?.resting&&['Active','Relapsed'].includes(states[k].phase))))
     .sort((a,b)=>compareImpact(units[a],a,units[b],b));
   if(keys.length>cap) {
     const best=keys.slice(cap-1).reduce((a,b)=>units[a].latencyDeltaMs>=units[b].latencyDeltaMs?a:b);
@@ -289,7 +291,7 @@ export function selectFocusV3({units,health,scope}, mode='letter') {
 }
 
 import {EngineV3,compareImpact,sessionChannels} from './metrics_engine.js';
-import {wordAt as focusWord} from './keyboard_layout.js';
+
 
 export class TrainingEngineV3 {
   constructor(scope,source) {
@@ -338,13 +340,13 @@ export class TrainingEngineV3 {
           if (timed) stats.timed++;
           stats.sum += latency;
         }
-        if (verifying ? !held : !stats) continue;
+        if (verifying ? (!held || (entry.verifyKey && entry.verifyKey!==key)) : !stats) continue;
         const e=samples[key]??={attempts:0,errors:0,holdout:[],sum:0,n:0};
         e.attempts++;
         if(!ev.ok) e.errors++;
         if(held) {
           e.availableWords=entry.availableWords??3;
-          e.holdout.push(focusWord(s.text,p));
+          e.holdout.push(s.text.slice(entry.start,entry.end));
         }
         if(timed) {
           e.sum+=latency;

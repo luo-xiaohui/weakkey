@@ -21,6 +21,7 @@ class QTimer;
 
 namespace weakkey::core {
 class HistoryCache;
+class TrainingEngineV3;
 }
 
 namespace weakkey::ui {
@@ -36,8 +37,9 @@ class PracticeView : public QWidget {
   explicit PracticeView(QWidget* parent = nullptr);
 
   void refreshSettings(const core::AppSettings& settings);
+  std::function<void(core::TrainingEngineV3&)> syncClock;
   void setWordBanks(const std::vector<core::WordBankRecord>& banks);
-  void resetShuangpinFadeSlot(const QString& slotKey);
+  void resetShuangpinFadeSlot(const QString& slotKey,const core::ScopeKey& scope);
   void refreshHistoryContext(const std::vector<core::SessionRecord>& sessions,
                              const std::unordered_map<std::string, core::SessionSummary>& summaries,
                              const core::AggregateStats& agg,
@@ -128,7 +130,7 @@ class PracticeView : public QWidget {
 
   core::AppSettings settings_;
   std::vector<core::WordBankRecord> wordBanks_;
-  int regularShuangpinCount() const;
+  int regularShuangpinCount(const core::ScopeKey& scope) const;
   void loadShuangpinFadeOverrides();
   void saveShuangpinFadeOverrides() const;
   std::unordered_map<std::string, int> shuangpinFadeResetSeq_;

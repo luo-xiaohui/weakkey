@@ -156,6 +156,33 @@ Array writeItems(const std::vector<T>& items) {
   return out;
 }
 
+// Ranges use scalar offsets. Preserve annotations and legacy start/end-only records.
+bool validRanges(const Value* list, std::size_t size, std::string_view parts) {
+  if(!list || !list->array() || list->array()->size()>50000) return false;
+  std::size_t previous=0;
+  for(const auto& row:*list->array()) {
+    const auto start=indexField(row,"start"), end=indexField(row,"end"), length=indexField(row,"length");
+    if(!start || (row.find("end") && !end) || (row.find("length") && !length)) return false;
+    const auto lo=static_cast<std::size_t>(*start);
+    if(lo<previous || lo>=size || (!end && !length)) return false;
+    const auto hi=end?static_cast<std::size_t>(*end):lo+static_cast<std::size_t>(*length);
+    if(hi<=lo || hi>size || (length && hi-lo!=static_cast<std::size_t>(*length))) return false;
+    if(row.find("word") && !indexField(row,"word")) return false;
+    if(row.find("syllable") && !textField(row,"syllable")) return false;
+    if(!parts.empty()) {
+      if(!end || (row.find("holdout") && !row.find("holdout")->boolean()) ||
+         (row.find("availableWords") && !indexField(row,"availableWords")) ||
+         (row.find("verifyKey") && !textField(row,"verifyKey"))) return false;
+      if(row.find("part")) {
+        auto part=textField(row,"part");
+        if(!part || part->size()!=1 || parts.substr(lo,hi-lo).find_first_not_of(*part)!=std::string_view::npos) return false;
+      }
+    }
+    previous=hi;
+  }
+  return true;
+}
+
 bool readMetadata(const Value& v, SessionRecord& s) {
   const auto* track = textField(v,"track");
   const auto* scheme = textField(v,"schemeId");
@@ -308,7 +335,8 @@ std::optional<SessionRecord> readSession(const Value& value, bool legacy, bool c
       parts->find_first_not_of(v3 ? "ptec" : custom ? "c" : "pte") != std::string::npos) return std::nullopt;
   SessionRecord session;
   if (v3) {
-    if (*raw == "practice" || !readMetadata(value, session)) return std::nullopt;
+    if (*raw == "practice" || !validRanges(value.find("units"),keys.size(),{}) ||
+        !validRanges(value.find("probePlan"),keys.size(),*parts) || !readMetadata(value, session)) return std::nullopt;
   } else {
     session.displayText = *text;
     if (custom) session.source = "temporary";
@@ -392,7 +420,7 @@ std::optional<BackupPreferences> readPreferences(const Value& v) {
     extras.erase(key);
     return true;
   };
-  if (!field("track",p.track) ||
+  if ((v.find("activeBankHash") && !textField(v,"activeBankHash")) || !field("track",p.track) ||
       !field("schemeId",p.schemeId) ||
       !field("activeBankId",p.activeBankId) ||
       !field("freqMode",p.freqMode) ||
@@ -689,7 +717,7 @@ BackupPreferences BackupPreferences::fromSettings(const AppSettings& settings) {
 void BackupPreferences::applyTo(AppSettings& settings) const {
   if (track) settings.track = *track;
   if (schemeId) settings.schemeId = *schemeId;
-  if (activeBankId) settings.activeBankId = *activeBankId;
+  if (activeBankId) {settings.activeBankId = *activeBankId;settings.activeBankHash.clear();}
   if (freqMode) settings.freqMode = *freqMode;
   if (rubyLayout) settings.rubyLayout = *rubyLayout;
   if (hintMode) settings.hintMode = *hintMode;
@@ -837,8 +865,11 @@ std::string BackupCodec::exportBackupJson(const std::vector<SessionRecord>& sess
                                           const std::optional<BackupPreferences>& preferences,
                                           const BackupExtras& extras) {
   if (sessions.size() > kMaxSessions) throw std::runtime_error("Backup exceeds 10000 sessions");
-  std::size_t events = 0;
+  std::size_t events = 0, units = 0;
   for (const auto& s : sessions) {
+    if(s.units.size()>50000 || s.probePlan.size()>50000 ||
+       (units+=s.units.size()+s.probePlan.size())>kMaxEvents)
+      throw std::runtime_error("Backup exceeds diagnostic limits (50000 per array, 500000 total)");
     if (s.events.size() > kMaxEventsPerSession) throw std::runtime_error("Session exceeds 25000 events");
     if ((events += s.events.size()) > kMaxEvents) throw std::runtime_error("Backup exceeds 500000 events");
   }
@@ -861,6 +892,9 @@ std::string BackupCodec::exportBackupJson(const std::vector<SessionRecord>& sess
   if (!clocks.empty()) root["clockWatermarks"] = std::move(clocks);
   auto payload = json::stringify(root);
   if (payload.size() > kMaxFileBytes) throw std::runtime_error("Backup exceeds 64 MiB");
+  // Validate the wire representation, including extension arrays and nested budgets.
+  const auto checked=parseBackupJson(payload);
+  if(!checked.ok() || checked.unknownTracksSkipped) throw std::runtime_error("Backup failed restore validation");
   return payload;
 }
 

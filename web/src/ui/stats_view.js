@@ -1,3 +1,4 @@
+import { bankKey } from '../storage/settings.js';
 import {compareImpact} from '../core/metrics_engine.js';
 import {capabilities} from '../core/canonical_v3.js';
 import { STATS_RANGES, isAdaptiveSession, isAccOk, MAX_MANUAL_FOCUS } from '../core/constants.js';
@@ -337,15 +338,16 @@ trackSet.add(s.track || 'en');
 layoutSet.add(s.layout || 'qwerty');
 if (s.bankId) {
 const isSb = s.source === 'sandbox';
-if (!deckMap.has(s.bankId)) {
-const found = this.getCustomDecks().find((d) => d.id === s.bankId);
-deckMap.set(s.bankId, { id: s.bankId, name: found?.name || s.bankId, sandbox: isSb });
+const id=bankKey({id:s.bankId,hash:s.bankHash});
+if (!deckMap.has(id)) {
+const found = this.getCustomDecks().find((d) => bankKey(d) === id);
+deckMap.set(id, { id, name: found?.name || s.bankId, sandbox: isSb });
 }
 }
 }
 for (const d of this.getCustomDecks()) {
-if (d && d.id && !deckMap.has(d.id)) {
-deckMap.set(d.id, { id: d.id, name: d.name || d.id, sandbox: Boolean(d.sandbox) });
+if (d && d.id && !deckMap.has(bankKey(d))) {
+deckMap.set(bankKey(d), { id: bankKey(d), name: d.name || d.id, sandbox: Boolean(d.sandbox) });
 }
 }
 const presentTracks = ['en', 'zh-quanpin', 'zh-shuangpin','code'].filter((tr) => trackSet.has(tr));
@@ -370,7 +372,7 @@ if (this.scopeDeck === 'standard') {
 if (s.source === 'sandbox') return false;
 } else if (this.scopeDeck === 'builtin') {
 if (s.source === 'sandbox' || s.bankId) return false;
-} else if (s.bankId !== this.scopeDeck) {
+} else if (bankKey({id:s.bankId,hash:s.bankHash}) !== this.scopeDeck) {
 return false;
 }
 return true;
@@ -1205,7 +1207,7 @@ if (track === 'en') {
 const isLetter = this.weaknessSubTab === 'letters';
 const mode = isLetter ? 'letter' : 'bigram';
 const selDeck = this.scopeDeck !== 'standard' && this.scopeDeck !== 'builtin'
-? this.getCustomDecks().find((d) => d.id === this.scopeDeck)
+? this.getCustomDecks().find((d) => bankKey(d) === this.scopeDeck)
 : null;
 const enScope = {
 track: 'en',

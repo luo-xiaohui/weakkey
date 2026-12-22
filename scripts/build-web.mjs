@@ -384,7 +384,16 @@ function main() {
     path.join(ROOT, 'tests', 'fixtures', 'ui_demo.json'),
     'utf8'
   );
-  const fixtureJson = escapeInlineScript(JSON.stringify(JSON.parse(fixtureRaw)));
+  // Factor the repeated event field names out of the offline demo.
+  const demo = JSON.parse(fixtureRaw);
+  const fields = Object.keys(demo.sessions[0].events[0]);
+  for (const s of demo.sessions) s.events = s.events.map(e => {
+    if (Object.keys(e).join() !== fields.join()) throw Error('Unexpected demo event schema');
+    return fields.map(k => e[k]);
+  });
+  const fixtureJson = escapeInlineScript(
+    '((d,k)=>{for(const s of d.sessions)s.events=s.events.map(a=>Object.fromEntries(k.map((f,i)=>[f,a[i]])));return d})(' +
+    JSON.stringify(demo) + ',' + JSON.stringify(fields) + ')');
 
   const inlineCss = minifyCss(
     CSS_FILES.map((rel) => fs.readFileSync(path.join(WEB_DIR, rel), 'utf8')).join('\n')

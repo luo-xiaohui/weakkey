@@ -2,7 +2,8 @@
 
 #include "core/zh_error_classifier.hpp"
 #include "core/deterministic_math.hpp"
-#include <charconv>
+#include "storage/mini_json.hpp"
+#include <limits>
 #include <sstream>
 #include "core/word_bank.hpp"
 #include "core/training_policy.hpp"
@@ -70,25 +71,22 @@ struct FirstTryPositions {
 constexpr auto maxKeys = v3::KeyDomain::shuangpin27();
 auto domainOf(const SessionRecord& s) { return v3::KeyDomain::forScope(s.track,s.schemeId); }
 
-// Read only the ASCII scalar fields emitted by the prepared-text adapter.
-std::string_view field(std::string_view json, std::string_view name) {
-  auto i=json.find(name);
-  if (i==json.npos || (i=json.find(':',i+name.size()))==json.npos) return {};
-  i=json.find_first_not_of(" \t\r\n\"",i+1);
-  if (i==json.npos) return {};
-  return json.substr(i,json.find_first_of("\" ,}\t\r\n",i)-i);
-}
-int number(std::string_view s) {
-  int n=-1;
-  if (!s.empty()) std::from_chars(s.data(),s.data()+s.size(),n);
-  return n;
+using Json = storage::json::Value;
+int indexOf(const Json& obj,std::string_view name) {
+  const auto* v=obj.find(name);
+  if(!v || !v->isNumber()) return -1;
+  const double n=v->number();
+  return n>=0 && n<=std::numeric_limits<int>::max() && std::trunc(n)==n?static_cast<int>(n):-1;
 }
 PreparedUnit decodeUnit(const TextUnit& u) {
-  int start=number(field(u.json,R"("start")"));
-  int len=number(field(u.json,R"("length")"));
-  if (start>=0 && len<0) len=number(field(u.json,R"("end")"))-start;
-  return {start,len,
-          number(field(u.json,R"("word")")),std::string(field(u.json,R"("syllable")"))};
+  const auto obj=storage::json::parse(u.json,{},true);
+  const int start=indexOf(obj,"start");
+  const int end=indexOf(obj,"end");
+  if(start<0)return {-1,0,-1,{}};
+  const int len=obj.find("length")?indexOf(obj,"length"):end>=start?end-start:0;
+  if(len<=0 || len>std::numeric_limits<int>::max()-start)return {-1,0,-1,{}};
+  const auto* s=obj.find("syllable");
+  return {start,len,indexOf(obj,"word"),s && s->string()?*s->string():std::string{}};
 }
 ErrorDiagnosis diagnosis(const SessionRecord& s,const KeystrokeEvent& e,const PreparedUnit* unit=nullptr,
                           std::string_view previous={}) {
@@ -1067,10 +1065,13 @@ bool EngineV3::append(const SessionRecord& s) {
     if(s.track=="code") {
       const auto side=e.shift.value_or(ShiftSide::Unknown);
       if(side!=ShiftSide::Unknown && physical(t)!=t) {
-        add(side==ShiftSide::L?"shift:L":"shift:R",y,!e.ok);
+        const std::string id=side==ShiftSide::L?"shift:L":"shift:R";
+        add(id,y,!e.ok);
+        if(p<s.pos) ++occurrences_[id];
         if(sameHandShift(t,side,s.layout)) {
           ++codeErrors_["same_hand_shift"];
           add("shift:same_hand",y,false);
+          if(p<s.pos) ++occurrences_["shift:same_hand"];
         }
       }
       auto kind=classifyCodeError(t,e.typed);
@@ -1192,14 +1193,13 @@ ImpactV3 computeImpactV3(std::span<const SessionRecord> sessions,ScopeKey scope,
 }
 
 namespace weakkey::core {
-int availableWords(const ProbePlanEntry& entry) {
-  int n=number(field(entry.json,R"("availableWords")"));
-  return n>0?n:3;
-}
-int probeEnd(const ProbePlanEntry& entry) {return number(field(entry.json,R"("end")"));}
-bool holdoutAt(const ProbePlanEntry& entry,int pos) {
-  auto start=number(field(entry.json,R"("start")"));
-  return start>=0 && pos>=start && pos<probeEnd(entry) && field(entry.json,R"("holdout")")=="true";
+ProbeRange decodeProbe(const ProbePlanEntry& entry) {
+  const auto obj=storage::json::parse(entry.json,{},true);
+  const auto* held=obj.find("holdout");
+  const int n=indexOf(obj,"availableWords");
+  const auto* key=obj.find("verifyKey");
+  return {indexOf(obj,"start"),indexOf(obj,"end"),n>0?n:3,
+    held && held->boolean() && *held->boolean(),key && key->string()?*key->string():std::string{}};
 }
 double EngineV3::medianLatency() const {return medianBin(lat_,190);}
 void EngineV3::advanceClock(std::int64_t tsMs,int day) {

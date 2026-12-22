@@ -29,6 +29,8 @@ class ISessionRepository {
   virtual bool deleteWordBank(const std::string& id, const std::string& hash) = 0;
   virtual void saveDerivedCache(const std::string& scope, int version, const std::string& data) = 0;
   virtual std::optional<std::string> loadDerivedCache(const std::string& scope, int version) = 0;
+  virtual void clearSessions() = 0;
+  virtual void clearAllPracticeData() = 0;
   virtual void clearDerivedCache() = 0;
   virtual void saveWordBank(const core::WordBankRecord& bank) = 0;
   std::vector<core::WordBankRecord> loadWordBanks() { return loadBackupExtras().wordBanks; }
@@ -52,6 +54,8 @@ class InMemorySessionRepository final : public ISessionRepository {
   bool deleteWordBank(const std::string& id, const std::string& hash) override;
   void saveDerivedCache(const std::string& scope, int version, const std::string& data) override;
   std::optional<std::string> loadDerivedCache(const std::string& scope, int version) override;
+  void clearSessions() override;
+  void clearAllPracticeData() override;
   void clearDerivedCache() override;
   bool deleteSession(const std::string& sessionId) override;
 

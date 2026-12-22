@@ -267,7 +267,7 @@ function tryPackJson(text, doc) {
         : Array.isArray(item.pinyin) ? item.pinyin.filter((s) => typeof s === 'string' && s).join(' ') : '';
       doc.rows.push({
         lineNo: i + 1,
-        word: str(item.text) || str(item.word) || str(item.term),
+        word: str(item.text) || str(item.word) || str(item.w) || str(item.term),
         pinyin: py,
         weight: posNum(item.weight) ?? posNum(item.count) ?? posNum(item.freq),
         note: str(item.note),
@@ -456,7 +456,7 @@ function decodeEntry(raw) {
     try { o = JSON.parse(o.json); } catch { return null; }
   }
   if (!isObj(o)) return null;
-  const text = typeof o.text === 'string' ? o.text : typeof o.word === 'string' ? o.word : null;
+  const text = typeof o.text === 'string' ? o.text : typeof o.word === 'string' ? o.word : typeof o.w==='string'?o.w:null;
   if (text === null) return null;
   let pinyin = typeof o.pinyin === 'string' ? normalizePinyinReading(o.pinyin) : '';
   let syllables = Array.isArray(o.syllables) ? o.syllables.filter((s) => typeof s === 'string' && s) : [];

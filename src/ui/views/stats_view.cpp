@@ -1391,7 +1391,7 @@ void StatsView::setupUi() {
       bool hasCurrentTrack = false;
       std::string fallbackTrack;
       for (const auto& s : allSessions_) {
-        if (s.bankId == scopeBank_) {
+        if (core::bankKey(s)==scopeBank_) {
           const std::string t = s.track.empty() ? std::string("en") : s.track;
           if (t == scopeTrack_) {
             hasCurrentTrack = true;
@@ -2189,17 +2189,17 @@ void StatsView::syncScopeCombos() {
   std::set<core::KeyboardLayoutId> layouts;
   std::map<std::string, std::pair<QString, bool>> banks;  // bankId -> (name, isSandbox)
   for (const auto& b : wordBanks_) {
-    banks[b.id] = {QString::fromStdString(b.name.empty() ? b.id : b.name), b.sandbox};
+    banks[core::bankKey(b)] = {QString::fromStdString(b.name.empty() ? b.id : b.name), b.sandbox};
   }
   for (const auto& s : allSessions_) {
     tracks.insert(s.track.empty() ? "en" : s.track);
     layouts.insert(s.layout);
     if (s.bankId && !s.bankId->empty()) {
       const bool isSb = (s.source == "sandbox");
-      if (banks.find(*s.bankId) == banks.end()) {
-        banks[*s.bankId] = {QString::fromStdString(*s.bankId), isSb};
+      if (banks.find(core::bankKey(s)) == banks.end()) {
+        banks[core::bankKey(s)] = {QString::fromStdString(*s.bankId), isSb};
       } else if (isSb) {
-        banks[*s.bankId].second = true;
+        banks[core::bankKey(s)].second = true;
       }
     }
   }
@@ -2343,7 +2343,7 @@ core::ScopeKey StatsView::effectiveV3ScopeKey(v3::Track tr, v3::SchemeId sc) con
     }
     if (partitionId.empty()) {
       for (const auto& b : wordBanks_) {
-        if (b.id == scopeBank_ && b.sandbox) {
+        if (core::bankKey(b)==scopeBank_ && b.sandbox) {
           partitionId = !b.hash.empty() ? b.hash : b.id;
           break;
         }
@@ -2430,7 +2430,7 @@ std::vector<core::SessionRecord> StatsView::filterSessions() const {
     if (scopeBank_ == "default") {
       if (s.source == "sandbox") continue;
     } else {
-      if (!s.bankId || *s.bankId != scopeBank_) continue;
+      if (!s.bankId || core::bankKey(s)!=scopeBank_) continue;
     }
     scoped.push_back(s);
   }
@@ -2740,6 +2740,7 @@ void StatsView::updateRecordActions() {
     }
   }
   recordReplayBtn_->setEnabled(!id.isEmpty());
+  recordDrillBtn_->setVisible(hasDrill);
   recordDrillBtn_->setEnabled(!id.isEmpty() && hasDrill);
   recordDrillBtn_->setToolTip(!id.isEmpty() && !hasDrill ? L("No clear missed or slow words in this round", "本组无明显错慢词")
                                                          : QString());
@@ -3090,6 +3091,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     const core::ScopeKey effScope = effectiveV3ScopeKey(effTr, effSc);
     core::TrainingEngineV3 eng(effScope);
     for (const auto& s : filtered) eng.append(s);
+    if(syncClock)syncClock(eng);
     const auto v3Imp = eng.metrics.impact();
     std::vector<std::pair<std::string, core::CausalReasonVM>> v3Ranked(v3Imp.units.begin(), v3Imp.units.end());
     std::sort(v3Ranked.begin(), v3Ranked.end(), [](const auto& a, const auto& b) {
@@ -3235,10 +3237,11 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
   }
   trendChart_->setSpeedUnit(speedUnit);
 
-  auto bankDisplayName = [this](const std::optional<std::string>& bankId) -> QString {
+  auto bankDisplayName = [this](const core::SessionRecord& row) -> QString {
+    const auto& bankId=row.bankId;
     if (!bankId || bankId->empty()) return {};
     for (const auto& b : wordBanks_) {
-      if (b.id == *bankId) return QString::fromStdString(b.name);
+      if (core::bankKey(b)==core::bankKey(row)) return QString::fromStdString(b.name);
     }
     return QString::fromStdString(*bankId);
   };
@@ -3284,7 +3287,7 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
     if (tr == v3::Track::ZhShuangpin && !s.schemeId.empty()) {
       ctxParts << QString::fromStdString(s.schemeId);
     }
-    if (const QString bn = bankDisplayName(s.bankId); !bn.isEmpty()) {
+    if (const QString bn = bankDisplayName(s); !bn.isEmpty()) {
       ctxParts << bn;
     }
     tp.contextLabel = ctxParts.join(QStringLiteral(" · "));
@@ -3312,6 +3315,7 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
   const core::ScopeKey scope = effectiveV3ScopeKey(tr, sc);
   core::TrainingEngineV3 eng(scope);
   for (const auto& s : cachedFiltered_) eng.append(s);
+  if(syncClock)syncClock(eng);
   const auto& capsules = eng.capsules();
 
   auto matchesSubTab = [&](const std::string& uk) -> bool {
@@ -3403,6 +3407,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab) {
   const core::ScopeKey scope = effectiveV3ScopeKey(track, sc);
   core::TrainingEngineV3 eng(scope);
   for (const auto& s : cachedFiltered_) eng.append(s);
+  if(syncClock)syncClock(eng);
   const auto impactV3 = eng.metrics.impact();
   const auto& capsules = eng.capsules();
   const bool isZh = v3::capabilities(track).isChinese;
@@ -3817,6 +3822,7 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
       const core::ScopeKey scope = effectiveV3ScopeKey(effTrack, sc);
       core::TrainingEngineV3 eng(scope);
       for (const auto& s : cachedFiltered_) eng.append(s);
+      if(syncClock)syncClock(eng);
       const auto& counts = eng.metrics.impact().phonetic.counts;
 
       const char* kFixedAxes[] = {"flat_retroflex", "front_back_nasal", "initial_nl", "initial_fh"};

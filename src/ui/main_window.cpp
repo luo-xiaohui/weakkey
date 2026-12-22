@@ -546,6 +546,40 @@ void MainWindow::setupUi() {
   mainStack_ = new QStackedWidget(central);
   practiceView_ = new PracticeView(mainStack_);
   statsView_ = new StatsView(mainStack_);
+  auto advance=[this](core::TrainingEngineV3& eng,bool persist) {
+    if(demoMode_)return;
+    const auto key=core::clockKey(eng.metrics.scope());
+    auto it=std::find_if(clockMarks_.begin(),clockMarks_.end(),[&](const auto& mark){return mark.scopeKey==key;});
+    const auto now=QDateTime::currentDateTime();
+    const auto ts=now.toMSecsSinceEpoch();
+    const auto day=static_cast<int>((ts+now.offsetFromUtc()*1000LL)/86400000);
+    if(it!=clockMarks_.end()) {
+      const auto obj=storage::json::parse(it->json);
+      const auto* saved=obj.isNumber()?&obj:obj.find("maxTs");
+      const auto* date=obj.find("day");
+      eng.advanceClock(saved && saved->isNumber() && saved->number()>=0 && saved->number()<=8640000000000000. ?
+                       static_cast<std::int64_t>(saved->number()):0,
+                       date && date->isNumber() && date->number()>=0 && date->number()<=100000001 ?
+                       static_cast<int>(date->number()):0);
+    }
+    eng.advanceClock(ts,day);
+    if(!persist || !activeRepo())return;
+    const auto& h=eng.metrics.health();
+    core::ClockWatermark mark{key,storage::json::stringify(storage::json::Value::Object{
+       {"maxTs",h.maxObservedTsMs},{"day",h.maxObservedDay}})};
+    storage::BackupExtras patch;
+    patch.clockWatermarks.push_back(mark);
+    try {
+      activeRepo()->insertBackup({},patch);
+      if(it==clockMarks_.end())clockMarks_.push_back(mark);
+      else *it=mark;
+    } catch(const std::exception& e) {
+      const auto error=QString::fromUtf8(e.what());
+      setStorageWarning([error]{return error;});
+    }
+  };
+  practiceView_->syncClock=[advance](auto& eng){advance(eng,true);};
+  statsView_->syncClock=[advance](auto& eng){advance(eng,false);};
   mainStack_->addWidget(practiceView_);
   mainStack_->addWidget(statsView_);
   root->addWidget(mainStack_, 1);
@@ -1262,7 +1296,10 @@ void MainWindow::loadFromRepository() {
     if (settings_.mode == core::Mode::Custom) settings_.mode = core::Mode::Letter;  // custom text is never persisted
     sessions_ = repo_->loadAllSessions();
     sortByStart(sessions_);
-    wordBanks_ = repo_->loadWordBanks();
+    auto extras=repo_->loadBackupExtras();
+    clockMarks_=std::move(extras.clockWatermarks);
+    wordBanks_=std::move(extras.wordBanks);
+    resolveBank();
   } catch (const std::exception& ex) {
     const QString err = QString::fromUtf8(ex.what());
     setStorageWarning([err] { return L("Couldn't read the local database: %1", "读取本地数据库失败：%1").arg(err); });
@@ -1342,8 +1379,10 @@ void MainWindow::selectMode(core::Mode mode) {
 }
 
 void MainWindow::openCustomTextDialog(bool fromModePicker) {
+  if(blockDuringTimedTest()) {syncToolbarControls();return;}
   CustomTextDialog dlg(customRequest_, this,settings_.track=="code",settings_.trackPrefs["code"].codeAutoSkipIndent);
   if (dlg.exec() == QDialog::Accepted) {
+    if(v3::capabilities(settings_.track).isChinese) selectTrack(v3::Track::En);
     customRequest_ = dlg.request();
     practiceView_->setCustomTextRequest(customRequest_);
     const bool wasCustom = settings_.mode == core::Mode::Custom;
@@ -1477,7 +1516,9 @@ bool MainWindow::importBackupFile(const QString& filePath, QString* messageOut) 
   }
 
   try {
-    wordBanks_ = repo->loadWordBanks();
+    auto extras=repo->loadBackupExtras();
+    clockMarks_=std::move(extras.clockWatermarks);
+    wordBanks_=std::move(extras.wordBanks);
   } catch (...) {
   }
   pushWordBanksToViews();
@@ -1514,16 +1555,17 @@ bool MainWindow::importBackupFile(const QString& filePath, QString* messageOut) 
     const int64_t keepTs = settings_.backupTsMs;
     preferences->applyTo(settings_);
     settings_.backupTsMs = keepTs;
+    resolveBank();
     if (!settings_.activeBankId.empty()) {
       const std::string wantLang = v3::capabilities(settings_.track).isChinese?"zh":settings_.track;
       bool compatible = false;
       for (const auto& b : wordBanks_) {
-        if (b.id == settings_.activeBankId && b.lang == wantLang) {
+        if (settings_.selects(b) && b.lang == wantLang) {
           compatible = true;
           break;
         }
       }
-      if (!compatible) settings_.activeBankId.clear();
+      if (!compatible) settings_.clearBank();
     }
     ThemeManager::instance().setThemeMode(settings_.theme);
     retranslateUi();
@@ -1589,8 +1631,8 @@ void MainWindow::openV3DetailDialogFor(const QString& unitKey, const DetailDialo
     }
     applyManualFocus();
   };
-  auto resetFade = [this](const QString& slotKey) {
-    practiceView_->resetShuangpinFadeSlot(slotKey);
+  auto resetFade = [this,scope=ctx.scope](const QString& slotKey) {
+    practiceView_->resetShuangpinFadeSlot(slotKey,scope);
     showNotice([slotKey] {
       return L("Restored always-on Shuangpin hint for %1.", "已将双拼码位 %1 的提示恢复为常显。").arg(slotKey);
     });
@@ -1614,6 +1656,17 @@ void MainWindow::openV3DetailDialogFor(const QString& unitKey, const DetailDialo
   connect(&dlg, &DetailDialog::toggleManualFocusRequested, this, toggleFromDetail);
   connect(&dlg, &DetailDialog::resetShuangpinFadeRequested, this, resetFade);
   dlg.exec();
+}
+
+void MainWindow::resolveBank() {
+  const core::WordBankRecord* found=nullptr;
+  for(const auto& b:wordBanks_) if(settings_.selects(b)) {
+    if(found){settings_.clearBank();return;}
+    found=&b;
+  }
+  const auto cap=v3::capabilities(settings_.track);
+  if(found && cap.supportsWordBank && found->lang==(cap.isChinese?"zh":"en")) settings_.activeBankHash=found->hash;
+  else settings_.clearBank();
 }
 
 void MainWindow::pushWordBanksToViews() {
@@ -1655,7 +1708,7 @@ void MainWindow::updateDeckCapsuleLabel() {
   QString customName;
   if (!settings_.activeBankId.empty()) {
     for (const auto& b : wordBanks_) {
-      if (b.id == settings_.activeBankId) {
+      if (settings_.selects(b)) {
         customName = QString::fromStdString(b.name);
         break;
       }
@@ -1739,7 +1792,7 @@ void MainWindow::openDeckPicker() {
   items.reserve(wordBanks_.size());
   for (const auto& b : wordBanks_) {
     DeckItem item;
-    item.bankId = QString::fromStdString(b.id);
+    item.bankId = QString::fromStdString(core::bankKey(b));
     item.name = QString::fromStdString(b.name);
     item.lang = QString::fromStdString(b.lang);
     item.wordCount = static_cast<int>(b.entries.size());
@@ -1752,7 +1805,7 @@ void MainWindow::openDeckPicker() {
   const v3::SchemeId scheme = v3::parseSchemeId(settings_.schemeId).value_or(v3::defaultSchemeForTrack(track));
   const QString activeId = settings_.activeBankId.empty()
                                ? (v3::capabilities(track).isChinese ? QStringLiteral("builtin:zh") : QStringLiteral("builtin:en"))
-                               : QString::fromStdString(settings_.activeBankId);
+                               : QString::fromStdString(core::bankKey(settings_.activeBankId,settings_.activeBankHash));
   pop->setState(track, scheme, settings_.layout, activeId, items);
 
   connect(pop, &DeckPickerPopover::trackSelected, this, &MainWindow::selectTrack);
@@ -1771,7 +1824,7 @@ void MainWindow::selectTrack(v3::Track track) {
   settings_.track = std::string(v3::toString(track));
   settings_.restoreTrack();
   letterUndo_={}; bigramUndo_={};
-  if(!v3::capabilities(track).supportsWordBank) settings_.activeBankId.clear();
+  if(!v3::capabilities(track).supportsWordBank) settings_.clearBank();
   const v3::SchemeId curScheme = v3::parseSchemeId(settings_.schemeId).value_or(v3::SchemeId::None);
   if (!v3::isValidTrackScheme(track, curScheme)) {
     settings_.schemeId = std::string(v3::toString(v3::defaultSchemeForTrack(track)));
@@ -1780,12 +1833,12 @@ void MainWindow::selectTrack(v3::Track track) {
     const std::string wantLang = v3::capabilities(track).isChinese ? "zh" : "en";
     bool compatible = false;
     for (const auto& b : wordBanks_) {
-      if (b.id == settings_.activeBankId && b.lang == wantLang) {
+      if (settings_.selects(b) && b.lang == wantLang) {
         compatible = true;
         break;
       }
     }
-    if (!compatible) settings_.activeBankId.clear();
+    if (!compatible) settings_.clearBank();
   }
   saveSettingsOrWarn();
   retranslateUi();
@@ -1801,7 +1854,7 @@ void MainWindow::selectScheme(v3::SchemeId scheme) {
   const auto previous=settings_.track;
   letterUndo_={}; bigramUndo_={};
   settings_.schemeId = std::string(v3::toString(scheme));
-  if(v3::isValidTrackScheme(v3::Track::Code,scheme)) {settings_.track="code";settings_.activeBankId.clear();}
+  if(v3::isValidTrackScheme(v3::Track::Code,scheme)) {settings_.track="code";settings_.clearBank();}
   if (v3::isShuangpinScheme(scheme) && v3::parseTrack(settings_.track).value_or(v3::Track::En) != v3::Track::ZhShuangpin) {
     settings_.track = std::string(v3::toString(v3::Track::ZhShuangpin));
   }
@@ -1820,22 +1873,23 @@ void MainWindow::selectDeck(const QString& bankId) {
   const auto previous=settings_.track;
   letterUndo_={}; bigramUndo_={};
   const v3::Track curTrack = v3::parseTrack(settings_.track).value_or(v3::Track::En);
-  if (bankId.isEmpty() || bankId == QStringLiteral("builtin:en")) {
-    settings_.activeBankId.clear();
+  if (bankId.isEmpty() || bankId == QStringLiteral("builtin:code") || bankId == QStringLiteral("builtin:en")) {
+    settings_.clearBank();
     if (bankId == QStringLiteral("builtin:en") && curTrack != v3::Track::En) {
       settings_.track = std::string(v3::toString(v3::Track::En));
       settings_.schemeId = std::string(v3::toString(v3::SchemeId::None));
     }
   } else if (bankId == QStringLiteral("builtin:zh")) {
-    settings_.activeBankId.clear();
+    settings_.clearBank();
     if (!v3::capabilities(curTrack).isChinese) {
       settings_.track = std::string(v3::toString(v3::Track::ZhQuanpin));
       settings_.schemeId = std::string(v3::toString(v3::SchemeId::Quanpin));
     }
   } else {
-    settings_.activeBankId = bankId.toStdString();
     for (const auto& b : wordBanks_) {
-      if (b.id == settings_.activeBankId) {
+      if (core::bankKey(b)==bankId.toStdString()) {
+        settings_.activeBankId=b.id;
+        settings_.activeBankHash=b.hash;
         if (b.lang == "zh" && !v3::capabilities(curTrack).isChinese) {
           settings_.track = std::string(v3::toString(v3::Track::ZhQuanpin));
           settings_.schemeId = std::string(v3::toString(v3::SchemeId::Quanpin));
@@ -1848,6 +1902,8 @@ void MainWindow::selectDeck(const QString& bankId) {
     }
   }
   if(previous!=settings_.track) settings_.restoreTrack();
+  if(!settings_.activeBankId.empty() && (settings_.mode==core::Mode::Test || settings_.mode==core::Mode::Custom))
+    settings_.mode=core::Mode::Letter;
   saveSettingsOrWarn();
   retranslateUi();
   syncToolbarControls();
@@ -1862,7 +1918,7 @@ void MainWindow::openLexiconManager() {
     const v3::Track tr = v3::parseTrack(settings_.track).value_or(v3::Track::En);
     return settings_.activeBankId.empty()
                ? (v3::capabilities(tr).isChinese ? QStringLiteral("builtin:zh") : QStringLiteral("builtin:en"))
-               : QString::fromStdString(settings_.activeBankId);
+               : QString::fromStdString(core::bankKey(settings_.activeBankId,settings_.activeBankHash));
   };
   dlg.setWordBanks(wordBanks_, resolvedActiveId());
 
@@ -1880,7 +1936,7 @@ void MainWindow::openLexiconManager() {
         }
         bool found = false;
         for (auto& existing : wordBanks_) {
-          if (existing.id == bank.id) {
+          if (core::bankKey(existing)==core::bankKey(bank)) {
             existing = bank;
             found = true;
             break;
@@ -1899,31 +1955,21 @@ void MainWindow::openLexiconManager() {
       // Delete handler
       [this](const QString& bankId, QString* errorOut) -> bool {
         const std::string idStd = bankId.toStdString();
-        std::vector<std::string> hashes;
-        for (const auto& b : wordBanks_) {
-          if (b.id == idStd) {
-            hashes.push_back(b.hash);
-          }
-        }
-        if (hashes.empty()) hashes.emplace_back();
+        const auto it=std::find_if(wordBanks_.begin(),wordBanks_.end(),[&](const auto& b){return core::bankKey(b)==idStd;});
+        if(it==wordBanks_.end())return false;
+        const bool active=settings_.selects(*it);
         try {
-          if (auto* repo = activeRepo()) {
-            for (const auto& h : hashes) {
-              repo->deleteWordBank(idStd, h);
-            }
-          }
+          auto* repo=activeRepo();
+          if(!repo || !repo->deleteWordBank(it->id,it->hash))return false;
         } catch (const std::exception& ex) {
           const QString err = QString::fromUtf8(ex.what());
           if (errorOut) *errorOut = err;
           setStorageWarning([err] { return L("Couldn't delete lexicon: %1", "删除词库失败：%1").arg(err); });
           return false;
         }
-        wordBanks_.erase(
-            std::remove_if(wordBanks_.begin(), wordBanks_.end(),
-                           [&](const core::WordBankRecord& b) { return b.id == idStd; }),
-            wordBanks_.end());
-        if (settings_.activeBankId == idStd) {
-          settings_.activeBankId.clear();
+        wordBanks_.erase(it);
+        if (active) {
+          settings_.clearBank();
           saveSettingsOrWarn();
         }
         if (!demoMode_) wordBanksDirtySinceBackup_ = true;
@@ -1947,7 +1993,7 @@ void MainWindow::openLexiconManager() {
         }
         bool found = false;
         for (auto& existing : wordBanks_) {
-          if (existing.id == bank.id) {
+          if (core::bankKey(existing)==core::bankKey(bank)) {
             existing = bank;
             found = true;
             break;
@@ -1957,7 +2003,7 @@ void MainWindow::openLexiconManager() {
         if (!demoMode_) wordBanksDirtySinceBackup_ = true;
         pushWordBanksToViews();
         if (practiceNow) {
-          selectDeck(QString::fromStdString(bank.id));
+          selectDeck(QString::fromStdString(core::bankKey(bank)));
           switchToPracticeView();
         } else {
           updateDeckCapsuleLabel();
@@ -2472,13 +2518,7 @@ void MainWindow::openDataDialog() {
     const auto removedBanks = static_cast<long long>(wordBanks_.size());
     try {
       if (auto* repo = activeRepo()) {
-        for (const auto& s : sessions_) {
-          repo->deleteSession(s.id);
-        }
-        for (const auto& b : wordBanks_) {
-          repo->deleteWordBank(b.id, b.hash);
-        }
-        repo->clearDerivedCache();
+        repo->clearAllPracticeData();
       }
     } catch (const std::exception& ex) {
       if (message) {
@@ -2488,10 +2528,11 @@ void MainWindow::openDataDialog() {
     }
     sessions_.clear();
     wordBanks_.clear();
+    clockMarks_.clear();
     pendingUnsaved_.clear();
     exportedPendingIds_.clear();
     wordBanksDirtySinceBackup_ = false;
-    settings_.activeBankId.clear();
+    settings_.clearBank();
     saveSettingsOrWarn();
     pushWordBanksToViews();
     pushHistoryToViews();
@@ -2657,7 +2698,7 @@ void MainWindow::onDeleteSession(const QString& sessionId) {
 
 std::vector<std::string>& MainWindow::scopedManual(bool isLetter) {
   std::string partition;
-  for(auto& b:wordBanks_) if(b.id==settings_.activeBankId && b.sandbox) partition=b.hash;
+  for(auto& b:wordBanks_) if(settings_.selects(b) && b.sandbox) partition=b.hash;
   return settings_.manualFor(isLetter?core::Mode::Letter:core::Mode::Bigram,partition);
 }
 void MainWindow::onToggleManualFocus(bool isLetter, const QString& key, bool allowUndo,
@@ -2759,7 +2800,7 @@ void MainWindow::enterDemoMode() {
   wordBanks_.clear();
   settings_.track = "en";
   settings_.schemeId = "none";
-  settings_.activeBankId.clear();
+  settings_.clearBank();
 
   auto demo = buildDemoSessions(QDateTime::currentMSecsSinceEpoch());
   sortByStart(demo);

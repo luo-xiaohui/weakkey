@@ -56,6 +56,7 @@ void TypingController::startNewSession(const GeneratedSession& gen, std::optiona
   record_.layout = gen.layout;
   record_.text = gen.text;
   record_.displayText = gen.text;
+  if(gen.mode==Mode::Custom)record_.source="temporary";
   if (gen.prepared) {
     record_.text=gen.prepared->targetKeys;
     record_.displayText=gen.prepared->displayText;
@@ -213,7 +214,11 @@ LiveMetrics TypingController::liveMetrics() const {
   if (state_ == SessionState::Running && record_.pace) metrics.paceDeltaChars = pos_ - paceTargetPos();
   metrics.elapsedMs=hasStart_?std::max(0.,milliseconds((state_==SessionState::Done?doneAt_:nowFn_())-t0_)):0;
   if(record_.mode==Mode::Test) metrics.elapsedMs=state_==SessionState::Done?kTestDurationMs:std::min(60000.,metrics.elapsedMs);
-  metrics.completedUnits=completedUnits(record_);
+  if(generated_.prepared && record_.track!="en") {
+    const auto& units=generated_.prepared->units;
+    metrics.completedUnits=static_cast<int>(std::upper_bound(units.begin(),units.end(),pos_,
+        [](int pos,const PreparedUnit& u){return pos<u.start+u.length;})-units.begin());
+  } else metrics.completedUnits=completedUnits(record_);
   metrics.speedUnit=v3::capabilities(record_.track).speedUnit;
   metrics.speed=metrics.speedUnit==v3::SpeedUnit::Wpm?metrics.wpm:
     metrics.elapsedMs>0?metrics.completedUnits*60000./metrics.elapsedMs:0;
@@ -242,6 +247,17 @@ void TypingController::finishSession(bool forceTestComplete) {
   if (state_ != SessionState::Running) return;
   if (forceTestComplete || static_cast<std::size_t>(pos_) == record_.text.size()) {
     state_ = record_.mode == Mode::Test && pos_ < 10 ? SessionState::Ready : SessionState::Done;
+    if(record_.mode==Mode::Test && generated_.prepared && !record_.events.empty()) {
+      const int last=record_.events.back().pos;
+      const auto& units=generated_.prepared->units;
+      std::size_t n=0;
+      while(n<units.size() && units[n].start<=last) ++n;
+      // A partial Chinese word still needs every reading for a later drill.
+      if(v3::capabilities(record_.track).isChinese)
+        while(n && n<units.size() && units[n].word==units[n-1].word) ++n;
+      record_.units.resize(n);
+      std::erase_if(record_.probePlan,[last](const auto& row){return decodeProbe(row).start>last;});
+    }
     doneAt_ = nowFn_();
   }
 }

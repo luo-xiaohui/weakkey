@@ -274,6 +274,80 @@ void testV3() {
   }
 }
 
+void releaseCoverage() {
+  require(CustomTextGenerator::normalize({"foo-bar",true,false})=="foo bar","separator");
+  require(prepareCodeText("  \t\n").targetKeys.empty(),"blank code");
+  require(prepareCodeText("a"+std::string(3000,'\t')).targetKeys.size()==10000,"expanded tab cap");
+  GenerationV3 req;
+  for(const auto* pack:{"code_symbols","code_cpp","code_python","code_jsts","code_java"}) {
+    TrainingEngineV3 engine({KeyboardLayoutId::QwertyUs,"code",pack,{}});
+    for(unsigned i=1;i<=12;++i) {
+      req.seed=i;
+      req.count=i==1?200:40;
+      req.focus=i==1?std::vector<std::string>{"sym:="}:std::vector<std::string>{};
+      const auto g=nextSessionV3(engine,req);
+      if(i==2)require(decodeProbe(g.probePlan.front()).held,"reserved verification");
+      TypingController::Clock::time_point now{};
+      TypingController input([&]{return now;});
+      input.startNewSession(g,{});
+      for(const auto c:g.text) {
+        input.handlePrintableKey(static_cast<unsigned char>(c));
+        now+=std::chrono::milliseconds(150);
+      }
+      auto s=input.finalizeRecord();
+      s.startedAtMs=i*100000;
+      require(engine.append(s),"real verification record");
+      if(i==1)require(engine.capsules().at("sym:=").phase==Phase::PendingVerify,"pending");
+    }
+    require(engine.capsules().at("sym:=").phase==Phase::Done,pack);
+    engine.advanceClock(86400000,1);
+    require(decodeProbe(nextSessionV3(engine,req).probePlan.front()).held,"review due");
+  }
+  req.scope={KeyboardLayoutId::QwertyUs,"code","code_cpp",{}};
+  req.mode=Mode::Test;
+  TypingController::Clock::time_point now{};
+  TypingController input([&]{return now;});
+  auto g=generateV3(req);
+  input.startNewSession(g,{});
+  for(char c:g.text.substr(0,10)){
+    input.handlePrintableKey(static_cast<unsigned char>(c));
+    now+=std::chrono::milliseconds(150);
+  }
+  now+=std::chrono::seconds(60);
+  require(input.checkTestTimeout(),"timed");
+  auto rec=input.finalizeRecord();
+  require(rec.units.size()==10 && rec.probePlan.size()==1,"trim untouched units");
+  require(generateDrillV3(rec,MetricsEngine::computeSummary(rec)).drillWords.empty(),"no full text drill");
+  std::vector<SessionRecord> batch(239,rec);
+  int id=0;
+  for(auto& s:batch)s.id=std::to_string(++id);
+  const auto payload=BackupCodec::exportBackupJson(batch);
+  InMemorySessionRepository repo;
+  require(ImportService::importJson(repo,payload).insertedIds.size()==239,"239 restore");
+  require(ImportService::importJson(repo,payload).identicalSkipped==239,"239 replay");
+  rec.events[3].latMs=900;
+  require(generateDrillV3(rec,MetricsEngine::computeSummary(rec)).drillWords.size()==1,"slow line");
+  EngineV3 shift(req.scope);
+  rec.text.clear();rec.events.clear();rec.units.clear();
+  for(int j=0;j<200;++j){
+    const char c="ab!c"[j%4];
+    rec.text+=c;
+    rec.events.push_back({j,c,static_cast<char32_t>(c),true,true,false,100.,c=='!'?800.:100.,100.*j,ShiftSide::L});
+  }
+  rec.pos=200;
+  shift.append(rec);
+  require(shift.impact().units.at("shift:L").savedSecPerK>0,"shift impact");
+  GenerationV3 small;
+  auto bank=parseWordlistPreview("alpha beta gamma delta").wordBankRecord;
+  small.focus={"l"};
+  auto practice=generateV3(small,bank);
+  require(practice.text.find("alpha")!=std::string::npos,"small deck reachable");
+  bank.entries={{R"({"w":"alpha"})"}};
+  require(generateV3(small,bank).bankId.has_value(),"short alias");
+  bank.entries={{R"({"text":"a🚀中"})"}};
+  require(!generateV3(small,bank).bankId,"invalid bank fallback");
+}
+
 void testV3Performance() {
   using Clock=std::chrono::steady_clock;
   using Ms=std::chrono::duration<double,std::milli>;
@@ -440,6 +514,7 @@ int main() {
     waveA();
     testV3();
     testV3Performance();
+    releaseCoverage();
     controls();
     isolation();
   } catch (const std::exception& e) {

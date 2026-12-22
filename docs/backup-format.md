@@ -13,7 +13,7 @@ Import merges by session ID. Existing records win. A repeat import of identical 
 
 ## Envelope
 
-Use UTF-8 JSON. The [JSON Schema](../spec/backup-v3.schema.json) describes the v3 wire types (and [backup-v2.schema.json](../spec/backup-v2.schema.json) documents legacy v2 imports and optional v2-compatible exports). The following minimal example includes one v3 session and custom deck metadata:
+Use UTF-8 JSON. The [JSON Schema](../spec/backup-v3.schema.json) describes the v3 wire types (and [backup-v2.schema.json](../spec/backup-v2.schema.json) documents legacy v2 imports and optional v2-compatible exports). The following minimal example includes one v3 session with an empty deck collection:
 
 ```json
 {
@@ -33,7 +33,7 @@ Use UTF-8 JSON. The [JSON Schema](../spec/backup-v3.schema.json) describes the v
     "bankHash": null,
     "source": "builtin",
     "startedAt": 1767225600000,
-    "text": "at",
+    "targetKeys": "at",
     "displayText": "at",
     "parts": "pp",
     "focus": [],
@@ -63,8 +63,8 @@ Use UTF-8 JSON. The [JSON Schema](../spec/backup-v3.schema.json) describes the v
 - `version` is the integer format major. v3.0 writers emit `3` (and readers accept v1, v2, and v3, rejecting newer majors). `schema_revision` starts at 1. `app_version` identifies the exporting build. `exported_at` is a UTC timestamp.
 - `sessions` is required (may be empty in v3 when `word_banks` is nonempty). v3 stores all modes (`letter`, `bigram`, `test`, `custom`) uniformly in `sessions`, keyed by `(track, schemeId, source, bankId, bankHash)`.
 - `word_banks` carries custom word decks keyed by `(id, hash)`. Content fields (`lang`, `kind`, `normalizerVersion`, `tokenizerVersion`, `entries`) are immutable under `(id, hash)`; mutable presentation fields (`name`, `freqMode`, `sandbox`) merge by highest `revision`.
-- `settings` carries v3 preferences including `track`, `schemeId`, `activeBankId`, `freqMode`, `rubyLayout`, `hintMode`, `statsTab`, `targetAcc` (90–99), `sessionLen` (10–200), `paceOn`, `layout`, `manual.{letter,bigram}`, and `statsRange`. On fresh-install restore, incompatible cross-track `activeBankId` values are cleared automatically.
-- `clockWatermarks` merges monotonically per scope key (`max`) so older backups never regress clock state.
+- `settings` carries v3 preferences including `track`, `schemeId`, `activeBankId`, `activeBankHash`, `freqMode`, `rubyLayout`, `hintMode`, `statsTab`, `targetAcc` (90–99), `sessionLen` (10–200), `paceOn`, `layout`, `manual.{letter,bigram}`, and `statsRange`. On fresh-install restore, incompatible cross-track `activeBankId` values are cleared automatically.
+- `clockWatermarks` merges monotonically per scope key (`max`) so older backups never regress clock state. Each scope uses the key `layout|track|schemeId|partitionId` and stores `{maxTs,day}` in Unix milliseconds and local epoch days. A legacy number supplies `maxTs`. A selected deck is identified by both ID and hash. Legacy IDs resolve only when unique.
 - **v2-Compatible Export**: Both clients offer an optional v2-compatible export with an inline preflight preview that exports standard English built-in sessions while counting excluded Chinese, custom, and sandbox sessions.
 
 ## Session records
@@ -73,28 +73,29 @@ Use UTF-8 JSON. The [JSON Schema](../spec/backup-v3.schema.json) describes the v
 | --- | --- |
 | `id` | Stable nonempty string, unique across both arrays. Preserve it on export. |
 | `mode` | `letter`, `bigram`, `test` or `custom`. Use the matching array. |
-| `startedAt` | Nonnegative integer milliseconds since the Unix epoch, at most 8,640,000,000,000,000. |
+| `startedAt` | Integer Unix milliseconds between −8,640,000,000,000,000 and +8,640,000,000,000,000 in v3. |
 | `layout` | `qwerty` (default), `colemak`, `colemak-dh` or `dvorak`. This snapshot determines physical error attribution. |
-| `text` | Nonempty printable ASCII prompt. Custom text supports up to 10,000 characters. |
-| `parts` | One marker per character including spaces. Use `t` for targets, `p` for probes or all `c` for custom text. A generated separator inherits the preceding word's marker. |
+| `targetKeys` | Nonempty target, indexed by Unicode scalar. Code may contain LF. New custom prompts allow 10,000 target keys after normalization and tab expansion. |
+| `units`, `probePlan` | Up to 50,000 entries per array. Each entry covers a nonempty, ordered, disjoint interval within the target. A unit may specify `start/end` or `start/length`. Probes require `start/end`. When both are given, `end = start + length`. Timed rounds keep only attempted intervals and necessary readings for the last Chinese word. |
+| `parts` | One marker per target scalar, including spaces. Use `t` for targets, `p` for probes, `e` for exploration and verification, and `c` for custom text. A probe's optional part must match the entire interval. |
 | `events` | Ordered array of keystrokes, including retries and backspaces. |
 | `pos` | Final cursor position from zero through the prompt length. When absent the native reader counts correct non-backspace events, capped at the prompt length. |
 | `focus`, `cold`, `manual`, `drill` | Focus strings and three boolean flags for cold start, manual selection and drill generation. |
 | `pace`, `paceKeep` | Nullable target WPM and nullable fraction of correct inputs on pace, from 0 through 1. |
 
-The required session fields are `id`, `mode`, `startedAt`, `text`, `parts` and `events`. Keep records chronological. For equal start times the native reader sorts by ID.
+The schema lists all required v3 session fields. Legacy v1/v2 records use `text`. Keep records chronological. For equal start times the native reader sorts by ID.
 
 ### Keystrokes
 
-Each event has a zero-based position `p` within the prompt, the one-character target `t = text[p]` and the typed Unicode scalar `k`. Encode a backspace as JSON `"\b"` with a single escape in the file. The flags `ok` (correct), `ft` (first attempt at this position) and `bs` (backspace) are numeric 0 or 1. A wrong key and its eventual correction share the same position.
+Each event has a zero-based position `p` within the prompt, the one-character target `t = targetKeys[p]` and the typed Unicode scalar `k`. Encode a backspace as JSON `"\b"` with a single escape in the file. The flags `ok` (correct), `ft` (first attempt at this position) and `bs` (backspace) are numeric 0 or 1. A wrong key and its eventual correction share the same position.
 
-All timing values are nonnegative milliseconds. `ts` measures elapsed time since the session began. `dt` measures time since the previous event and is normally null on the first input. `lat` measures time since the preceding correct input, including intervening corrections. Use null for unavailable timing. Preserve zero for measured zero-length intervals.
+All timing values are nonnegative milliseconds. The maximum allowed `ts` is 2,147,483,646.5 ms. `ts` measures elapsed time since the session began. `dt` measures time since the previous event and is normally null on the first input. `lat` measures time since the preceding correct input, including intervening corrections. Use null for unavailable timing. Preserve zero for measured zero-length intervals.
 
 ## Compatibility and limits
 
 The native reader accepts a v1 envelope or a legacy bare array of sessions. The `app` field can be absent or contain `weakkey` or `WeakKey Native 1.1`. Legacy `practice` maps to `bigram`, omitted layouts default to QWERTY and empty legacy part masks expand to probes. The native legacy reader also accepts boolean event flags and numeric session flags. Export again from a v2 client to obtain the canonical structure.
 
-For cross-client imports and exports, both clients enforce the same hard budgets: 64 MiB UTF-8 payload, 10,000 sessions, 25,000 events per session, 500,000 events overall, and 16 MiB / 100,000 entries for `word_banks`. Duplicate IDs resolve deterministically by first occurrence before sorting by `(startedAt, id)`. Invalid envelopes, invalid `(track, schemeId)` pairs, malformed bank entries, unsupported versions, and summary files fail import atomically.
+For cross-client imports and exports, both clients enforce the same hard budgets: 64 MiB UTF-8 payload, 10,000 sessions, 25,000 events per session, 500,000 events overall, 500,000 combined unit and probe-plan entries overall, and 16 MiB / 100,000 entries for `word_banks`. Duplicate IDs resolve deterministically by first occurrence before sorting by `(startedAt, id)`. Unknown v3 tracks are skipped and counted. Invalid envelopes, invalid `(track, schemeId)` pairs, malformed bank entries, unsupported versions, and summary files fail import atomically.
 
 ## Keystroke CSV
 

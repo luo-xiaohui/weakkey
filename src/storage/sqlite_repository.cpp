@@ -618,7 +618,7 @@ json::Value settingsToJson(const AppSettings& settings) {
       {"statsRange", statsRangeToString(settings.statsRange)}, {"layout", layoutToString(settings.layout)},
       {"track", settings.track},
       {"schemeId", settings.schemeId},
-      {"activeBankId", settings.activeBankId},
+      {"activeBankId", settings.activeBankId},{"activeBankHash",settings.activeBankHash},
       {"freqMode", settings.freqMode},
       {"rubyLayout", settings.rubyLayout},
       {"hintMode", settings.hintMode},
@@ -858,6 +858,28 @@ std::optional<std::string> SqliteSessionRepository::loadDerivedCache(const std::
   stmt.bind(2,version);
   if (stmt.step()) return stmt.columnText(0);
   return std::nullopt;
+}
+
+void SqliteSessionRepository::clearSessions() {
+  const auto lock=db_->lockConnection();
+  SqliteTransaction tx(*db_);
+  db_->exec("DELETE FROM sessions; DELETE FROM derived_cache");
+  tx.commit();
+}
+void SqliteSessionRepository::clearAllPracticeData() {
+  const auto lock=db_->lockConnection();
+  SqliteTransaction tx(*db_);
+  db_->exec("DELETE FROM sessions; DELETE FROM derived_cache; DELETE FROM word_banks;"
+            "DELETE FROM settings WHERE key IN ('extensions','clockWatermarks')");
+  tx.commit();
+}
+void InMemorySessionRepository::clearSessions() {
+  sessions_.clear();
+  cache_.clear();
+}
+void InMemorySessionRepository::clearAllPracticeData() {
+  clearSessions();
+  extras_={};
 }
 
 void SqliteSessionRepository::clearDerivedCache() {

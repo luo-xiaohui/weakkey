@@ -335,6 +335,14 @@ export class TypingEngine {
         this.restartSameText();
         return;
       }
+      if(this.record.mode==='test'&&this.record.units){
+        const r=this.record,last=r.events.at(-1).p;
+        let n=0;
+        while(r.units[n]?.start<=last)n++;
+        if(capabilities(r.track).isChinese)while(n&&n<r.units.length&&r.units[n].word===r.units[n-1].word)n++;
+        r.units=r.units.slice(0,n);
+        r.probePlan=(r.probePlan||[]).filter(v=>v.start<=last);
+      }
       this.state = 'done';
       this.doneAt = now;
     }

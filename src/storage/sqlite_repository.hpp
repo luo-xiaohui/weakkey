@@ -31,6 +31,8 @@ class SqliteSessionRepository final : public ISessionRepository {
   bool deleteWordBank(const std::string& id, const std::string& hash) override;
   void saveDerivedCache(const std::string& scope, int version, const std::string& data) override;
   std::optional<std::string> loadDerivedCache(const std::string& scope, int version) override;
+  void clearSessions() override;
+  void clearAllPracticeData() override;
   void clearDerivedCache() override;
   bool deleteSession(const std::string& sessionId) override;
 

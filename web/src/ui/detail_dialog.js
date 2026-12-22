@@ -403,7 +403,7 @@ export class DetailDialog {
       resetSpBtn.disabled = spLevel === 0;
       resetSpBtn.addEventListener('click', () => {
         if (resetSpBtn.disabled) return;
-        this.onResetShuangpinMastery(spKey);
+        this.onResetShuangpinMastery(spKey,scope);
         this._render();
       });
       right.appendChild(resetSpBtn);

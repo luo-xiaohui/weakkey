@@ -1,3 +1,4 @@
+import { bankKey } from '../storage/settings.js';
 import { SHUANGPIN_SCHEMES } from '../core/pinyin_tables.js';
 import { CODE_PACKS } from '../core/code_packs.js';
 import { WORDS } from '../core/word_bank.js';
@@ -137,7 +138,7 @@ export class DeckPicker {
   renderTrigger() {
     if (!this.btn) return;
     const { track, schemeId, activeBankId, customDecks } = this.getState();
-    const deck = activeBankId ? (customDecks || []).find((d) => d.id === activeBankId) : null;
+    const deck = activeBankId ? (customDecks || []).find((d) => bankKey(d) === activeBankId) : null;
     let label = t('deck.builtin_en');
     if (track === 'code') {
       label = `${t('track.code')} · ${schemeLabel(schemeId || 'code_symbols')}`;
@@ -290,12 +291,12 @@ export class DeckPicker {
         list.appendChild(makeRow({
           title: d.name,
           count: Array.isArray(d.entries) ? d.entries.length : (d.entryCount || 0),
-          active: activeBankId === d.id && this._catOf(track) === cat,
+          active: activeBankId === bankKey(d) && this._catOf(track) === cat,
           sandbox: Boolean(d.sandbox),
           onClick: () => {
             if (cat === 'en' && track !== 'en') this.onSelectTrack('en');
             else if (cat === 'zh' && !capabilities(track).isChinese) this.onSelectTrack('zh-quanpin');
-            this.onSelectDeck(d.id);
+            this.onSelectDeck(d.id,d.lang,d.hash);
           },
         }));
       }

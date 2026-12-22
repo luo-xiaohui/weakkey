@@ -16,9 +16,10 @@ inline json::Value trackSettingsJson(const core::AppSettings& s) {
       {"spKeycapHintMode",p.spKeycapHintMode},
       {"codeShiftGuide",p.codeShiftGuide},{"codeSameHandWarn",p.codeSameHandWarn},{"codeAutoSkipIndent",p.codeAutoSkipIndent}};
   }
-  return V::Object{{"trackPrefs",prefs},{"manualFocusByScope",manual}};
+  return V::Object{{"activeBankHash",s.activeBankHash},{"trackPrefs",prefs},{"manualFocusByScope",manual}};
 }
 inline void readTrackSettings(core::AppSettings& s,const json::Value& root) {
+  if(auto v=root.find("activeBankHash");v && v->string()) s.activeBankHash=*v->string();
   if(auto m=root.find("manualFocusByScope");m && m->object()) {
     s.manualFocusByScope.clear();
     for(auto& [key,arr]:*m->object()) if(arr.array() && key.size()<=512) {

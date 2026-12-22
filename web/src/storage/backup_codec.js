@@ -123,7 +123,7 @@ function readSession(raw, legacy, forceCustom = false, v3 = false) {
   const text = v3 ? raw.targetKeys : raw.text;
   if (typeof text !== 'string' || !text.length) return null;
   const keys = v3 ? Array.from(text) : text;
-  if (v3 && !validMetadata(raw)) return null;
+  if (v3 && !validMetadata(raw,keys.length)) return null;
   const parts = typeof raw.parts === 'string' ? raw.parts : null;
   const startedAt =
     typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) && Number.isInteger(raw.startedAt)
@@ -299,12 +299,26 @@ function strictParse(input) {
   return JSON.parse(text);
 }
 
-function validMetadata(s) {
+function validRanges(rows,n,parts) {
+  let prev=0;
+  return items(rows)&&rows.length<=50000&&rows.every(r=>{
+    const {start:a,length:l,end:b=a+l}=r;
+    if(!indexNumber(a)||!indexNumber(b)||a<prev||a>=b||b>n||
+      (l!==undefined&&l!==b-a)||(r.word!==undefined&&!indexNumber(r.word))||
+      (r.syllable!==undefined&&typeof r.syllable!=='string')) return false;
+    prev=b;
+    return !parts || (r.end!==undefined && (r.holdout===undefined||typeof r.holdout==='boolean') &&
+      (r.availableWords===undefined||indexNumber(r.availableWords)) &&
+      (r.verifyKey===undefined||typeof r.verifyKey==='string') &&
+      (r.part===undefined||(typeof r.part==='string'&&r.part.length===1&&parts.slice(a,b)===r.part.repeat(b-a))));
+  });
+}
+function validMetadata(s,n) {
   return s.mode !== 'practice' && V3_CHOICES.track.includes(s.track) &&
     isValidTrackScheme(s.track, s.schemeId) && indexNumber(s.schemeVersion) &&
     ['builtin','installed','sandbox','temporary','legacy'].includes(s.source) &&
     [s.bankId, s.bankHash].every(x => x === null || typeof x === 'string') &&
-    typeof s.displayText === 'string' && items(s.units) && items(s.probePlan) &&
+    typeof s.displayText === 'string' && validRanges(s.units,n) && typeof s.parts==='string' && validRanges(s.probePlan,n,s.parts) &&
     Number.isInteger(s.utcOffsetMin) && Math.abs(s.utcOffsetMin) <= 1440 &&
     Number.isSafeInteger(s.seed) && indexNumber(s.policyVersion) && indexNumber(s.probeVersion) &&
     ['layout','focus','cold','manual','drill','pos','pace','paceKeep'].every(k => Object.hasOwn(s,k));
@@ -368,6 +382,7 @@ function preferences(raw) {
   if (('layout' in out && !tryParseLayout(out.layout)) ||
       ('statsRange' in out && !STATS_RANGES.includes(out.statsRange)) ||
       ('activeBankId' in out && typeof out.activeBankId !== 'string') ||
+      ('activeBankHash' in out && typeof out.activeBankHash !== 'string') ||
       ('paceOn' in out && typeof out.paceOn !== 'boolean') ||
       ('manual' in out && (!isObject(out.manual) || ['letter','bigram'].some(k =>
         k in out.manual && (!Array.isArray(out.manual[k]) || out.manual[k].some(x => typeof x !== 'string'))))))
@@ -674,8 +689,9 @@ function envelope(version, appVersion) {
 
 export function exportBackupJson(sessions, settings = null, appVersion = '3.0.0', extras = backupExtras(sessions)) {
   if (sessions.length > MAX_SESSIONS) throw Error('Backup exceeds 10000 sessions');
-  let events = 0;
+  let events = 0, units=0;
   for (const s of sessions) {
+    for(const a of [s.units,s.probePlan]) if(a&&(a.length>50000||(units+=a.length)>MAX_EVENTS)) throw Error('Unit limit (50000 per array, 500000 total)');
     const count = s.events?.length ?? 0;
     if (count > MAX_SESSION_EVENTS) throw Error('Session exceeds 25000 events');
     if ((events += count) > MAX_EVENTS) throw Error('Backup exceeds 500000 events');
@@ -703,7 +719,10 @@ export function exportBackupJson(sessions, settings = null, appVersion = '3.0.0'
   };
   if (extras.clockWatermarks) payload.clockWatermarks = extras.clockWatermarks;
   if (extras.extensions) payload.extensions = extras.extensions;
-  return serializeBackup(payload);
+  const text=serializeBackup(payload);
+  const checked=parseBackupJson(text);
+  if(!checked.ok||checked.unknownTracksSkipped) throw Error(checked.errorMessage||'Unsupported track');
+  return text;
 }
 
 export function encodeV2CompatBackup(sessions, appVersion = '3.0.0') {

@@ -48,9 +48,10 @@ export class DataDialog {
     const { demoMode } = this.getState();
     if (!file || demoMode) return;
     try {
-      const parsed = parseBackupJson(await file.text());
+      if(file.size>64*1024*1024)throw Error('Backup exceeds 64 MiB');
+      const parsed = parseBackupJson(file.arrayBuffer?await file.arrayBuffer():await file.text());
       if (!parsed.ok) {
-        this.statusMsg = t(`data.err.${parsed.errorCode}`) || parsed.errorMessage;
+        this.statusMsg = parsed.errorMessage || t('data.invalid');
         this.statusError = true;
         this.render();
         return;
@@ -61,7 +62,8 @@ export class DataDialog {
         clockWatermarks: parsed.clockWatermarks || {},
       });
       const added = Array.isArray(res?.inserted) ? res.inserted.length : (res?.added || 0);
-      const dup = res?.skippedDuplicate || 0;
+      const dup = (res?.skippedDuplicate || 0)+parsed.duplicatesInFile;
+      const conflicts=(res?.conflicts||0)+parsed.conflictsInFile;
       const banksImported = res?.banksAdded ?? (parsed.wordBanks || []).length;
       if (added === 0 && banksImported > 0) {
         this.statusMsg = t('data.import_decks', { banks: banksImported });
@@ -76,6 +78,8 @@ export class DataDialog {
           added, dup, inv: parsed.invalidSkipped || 0,
         });
       }
+      if(dup||parsed.invalidSkipped||parsed.unknownTracksSkipped)
+        this.statusMsg+=' '+t('data.details',{dup,conflicts,invalid:parsed.invalidSkipped,unknown:parsed.unknownTracksSkipped});
       this.statusError = false;
       this.render();
     } catch (err) {
@@ -134,7 +138,9 @@ export class DataDialog {
     bBackup.textContent = t('data.export_backup');
     bBackup.disabled = sCount === 0 && dCount === 0;
     bBackup.addEventListener('click', () => {
-      const json = exportBackupJson(sessions, settings, version, extras);
+      let json;
+      try {json=exportBackupJson(sessions,settings,version,extras);}
+      catch(e){this.statusMsg=e.message;this.statusError=true;this.render();return;}
       triggerDownload(`weakkey-backup-${dateStamp()}.json`, json, 'application/json');
       this.onMarkBackedUp();
       this.statusMsg = t('data.export_started');
@@ -271,7 +277,8 @@ export class DataDialog {
       : t('data.clear_sessions');
     bClearSess.addEventListener('click', async () => {
       if (this.armedMode !== 'sessions') { this.armedMode = 'sessions'; this.render(); return; }
-      await this.onClearSessions();
+      try {if(await this.onClearSessions()===false)throw Error(t('storage.unavailable'));}
+      catch(e){this.armedMode=null;this.statusMsg=e.message;this.statusError=true;this.render();return;}
       this.armedMode = null;
       this.statusMsg = t('data.cleared');
       this.statusError = false;
@@ -287,7 +294,8 @@ export class DataDialog {
       : t('data.reset_all');
     bResetAll.addEventListener('click', async () => {
       if (this.armedMode !== 'all') { this.armedMode = 'all'; this.render(); return; }
-      await this.onClearAll();
+      try {if(await this.onClearAll()===false)throw Error(t('storage.unavailable'));}
+      catch(e){this.armedMode=null;this.statusMsg=e.message;this.statusError=true;this.render();return;}
       this.armedMode = null;
       this.statusMsg = t('data.cleared');
       this.statusError = false;

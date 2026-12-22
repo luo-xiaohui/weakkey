@@ -130,9 +130,12 @@ struct RawMoment {
   std::int64_t lastK=0, freshCount=0;
 };
 static_assert(sizeof(RawMoment)==72);
-int availableWords(const ProbePlanEntry&);
-int probeEnd(const ProbePlanEntry&);
-bool holdoutAt(const ProbePlanEntry&,int pos);
+struct ProbeRange {
+  int start=-1,end=-1,available=3;
+  bool held=false;
+  std::string key{};
+};
+ProbeRange decodeProbe(const ProbePlanEntry&);
 class EngineV3 {
  public:
   explicit EngineV3(ScopeKey scope={}, const EngineV3* source=nullptr);

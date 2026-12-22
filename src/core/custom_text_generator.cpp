@@ -7,16 +7,23 @@ namespace weakkey::core {
 std::string CustomTextGenerator::normalize(const CustomTextRequest& request) {
   std::string text;
   text.reserve(std::min(request.text.size(), kMaxCustomChars));
+  bool separator=false;
   for (char c : request.text) {
     if (c == ' ' || (c >= '\t' && c <= '\r')) {
-      if (text.empty() || (request.normalizeWhitespace && text.back() == ' ')) continue;
-      c = ' ';
-    } else if (c < ' ' || c > '~') {
+      separator=false;
+      if (text.empty() || (request.normalizeWhitespace && text.back()==' ')) continue;
+      c=' ';
+    } else if(c < ' ' || c > '~' || (!request.preservePunctuation && !isLowerLetter(c) &&
+        !(c>='A'&&c<='Z') && !(c>='0'&&c<='9'))) {
+      separator=!text.empty() && text.back()!=' ';
       continue;
-    } else if (c >= 'A' && c <= 'Z') {
+    } else if (separator) {
+      text+=' ';
+      separator=false;
+      if(text.size()==kMaxCustomChars)break;
+    }
+    if (c >= 'A' && c <= 'Z') {
       if (!request.preserveCase) c = static_cast<char>(c + ('a' - 'A'));
-    } else if (!request.preservePunctuation && !isLowerLetter(c) && !(c >= '0' && c <= '9')) {
-      continue;
     }
     text += c;
     if (text.size() == kMaxCustomChars) break;
@@ -29,7 +36,7 @@ std::string CustomTextGenerator::prepareForTrack(const CustomTextRequest& reques
                                                  std::string_view track,
                                                  bool codeAutoSkipIndent) {
   if (track == "code") {
-    return prepareCodeText(request.text.substr(0, kMaxCustomChars), codeAutoSkipIndent).targetKeys;
+    return prepareCodeText(request.text, codeAutoSkipIndent).targetKeys;
   }
   return normalize(request);
 }

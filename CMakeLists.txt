@@ -26,6 +26,7 @@ endfunction()
 # Layer 1: weakkey_core (100% Pure ISO C++20, ZERO Qt dependencies)
 # ==============================================================================
 add_library(weakkey_core STATIC
+  src/storage/mini_json.cpp
   src/core/keyboard_layout.cpp
   src/core/key_domain.cpp
   src/core/deterministic_math.cpp
@@ -49,7 +50,6 @@ weakkey_apply_warnings(weakkey_core)
 include(cmake/WeakKeySQLite.cmake)
 
 add_library(weakkey_storage STATIC
-  src/storage/mini_json.cpp
   src/storage/sqlite_repository.cpp
   src/storage/backup_codec.cpp
   src/storage/import_service.cpp

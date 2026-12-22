@@ -25,7 +25,7 @@ export class CustomTextDialog {
 
     const desc = document.createElement('p');
     desc.className = 'desc';
-    desc.textContent = t(settings.track==='code'?'custom.code_desc':'custom.desc');
+    desc.textContent = t(settings.track==='code'?'custom.code_desc':settings.track?.startsWith('zh-')?'custom.zh_desc':'custom.desc');
     this.el.appendChild(desc);
 
     const textarea = document.createElement('textarea');
@@ -90,7 +90,7 @@ export class CustomTextDialog {
     const updatePreview = () => {
       this.draftText = textarea.value;
       const normalized = settings.track==='code'?
-        prepareCodeText(this.draftText.slice(0,10000),settings.trackPrefs?.code?.codeAutoSkipIndent).targetKeys:
+        prepareCodeText(this.draftText,settings.trackPrefs?.code?.codeAutoSkipIndent).targetKeys:
         normalizeCustomText(this.draftText, {
         keepCase: cCase.inp.checked,
         keepPunct: cPunct.inp.checked,
@@ -108,7 +108,7 @@ export class CustomTextDialog {
 
     startBtn.addEventListener('click', () => {
       const normalized = settings.track==='code'?
-        prepareCodeText(this.draftText.slice(0,10000),settings.trackPrefs?.code?.codeAutoSkipIndent).targetKeys:
+        prepareCodeText(this.draftText,settings.trackPrefs?.code?.codeAutoSkipIndent).targetKeys:
         normalizeCustomText(this.draftText, {
         keepCase: cCase.inp.checked,
         keepPunct: cPunct.inp.checked,

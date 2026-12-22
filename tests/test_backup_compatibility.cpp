@@ -349,6 +349,44 @@ void mergeExtras(ISessionRepository& repo, WordBankRecord bank) {
   require(rejected && repo.loadWordBanks() == newer.wordBanks, "immutable conflict even for stale revision");
 }
 
+void releaseSafety() {
+  const auto fixture=readFile("tests/fixtures/golden_v3_backup.json");
+  const auto parsed=BackupCodec::parseBackupJson(fixture);
+  auto rec=parsed.sessions.front();
+  for(const auto* bad:{R"({"start":-1,"end":1})",R"({"start":1,"length":2147483647})",
+      R"({"start":0,"length":1,"end":2})",R"({"nested":{"start":0},"end":2})"}) {
+    rec.units={{bad}};
+    bool rejected=false;
+    try {BackupCodec::exportBackupJson({rec});}catch(const std::exception&){rejected=true;}
+    require(rejected,"invalid unit export");
+  }
+  rec.units.assign(50001,{R"({"start":0,"end":1})"});
+  bool rejected=false;
+  try {BackupCodec::exportBackupJson({rec});}catch(const std::exception&){rejected=true;}
+  require(rejected,"per-array limit");
+  rec.units.resize(50000);
+  rejected=false;
+  try {BackupCodec::exportBackupJson(std::vector<SessionRecord>(10,rec));}
+  catch(const std::runtime_error& e){rejected=std::string(e.what()).find("500000")!=std::string::npos;}
+  require(rejected,"combined unit and plan limit");
+  TestDirectory temp;
+  const auto path=(temp.path/"clear.db").string();
+  SqliteSessionRepository repo(path);
+  require(ImportService::importJson(repo,fixture).ok(),"clear seed");
+  repo.saveDerivedCache("a",1,"v");
+  SqliteDb db(path);
+  db.exec("CREATE TRIGGER prevent_clear BEFORE DELETE ON word_banks BEGIN SELECT RAISE(ABORT,'rollback'); END");
+  rejected=false;
+  try {repo.clearAllPracticeData();}catch(const std::exception&){rejected=true;}
+  require(rejected && repo.loadAllSessions()==parsed.sessions && repo.loadDerivedCache("a",1)=="v","rollback clear");
+  db.exec("DROP TRIGGER prevent_clear");
+  repo.clearSessions();
+  require(repo.loadAllSessions().empty() && !repo.loadWordBanks().empty() && !repo.loadDerivedCache("a",1),"history only");
+  repo.clearAllPracticeData();
+  auto extras=repo.loadBackupExtras();
+  require(extras.wordBanks.empty() && extras.clockWatermarks.empty() && extras.extensionsJson.empty(),"full clear");
+}
+
 void goldenV3() {
   const auto fixture = readFile("tests/fixtures/golden_v3_backup.json");
   const auto parsed = BackupCodec::parseBackupJson(fixture);
@@ -495,6 +533,7 @@ int main() {
     migration();
     migrationV2();
     goldenV3();
+    releaseSafety();
     compatibility();
     roundtrip();
   } catch (const std::exception& e) {

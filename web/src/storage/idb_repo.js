@@ -293,51 +293,45 @@ export class IdbRepo {
     return result;
   }
 
-  async deleteSession(id) {
-    this.pendingQueue.delete(id);
-    this._notifyPending();
-    const db = await this.open();
-    if (!db) return false;
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Delete failed'));
-      tx.onabort = () => reject(tx.error || new Error('Delete aborted'));
+  async saveClock(key,value) {
+    const db=this.db,extras=this.extras;
+    if(!db)return;
+    let clocks;
+    await new Promise((resolve,reject)=>{
+      const tx=db.transaction('meta','readwrite'),store=tx.objectStore('meta'),req=store.get('backup');
+      tx.oncomplete=resolve;
+      tx.onabort=()=>reject(tx.error||Error('Clock write aborted'));
+      req.onsuccess=()=>{
+        const meta=req.result?.value||{};
+        clocks=mergeClock(meta.clockWatermarks,{[key]:value});
+        store.put({key:'backup',value:{...meta,clockWatermarks:clocks}});
+      };
     });
+    extras.clockWatermarks=mergeClock(extras.clockWatermarks,clocks);
+  }
+
+  async _remove(stores,id) {
+    const pending=new Map(this.pendingQueue);
+    const db=await this.open();
+    if(!db)return false;
+    await new Promise((resolve,reject)=>{
+      const tx=db.transaction(stores,'readwrite');
+      tx.oncomplete=resolve;
+      tx.onabort=()=>reject(tx.error||Error('Delete aborted'));
+      try {
+        if(id!==undefined)tx.objectStore(STORE_NAME).delete(id);
+        else for(const name of stores)tx.objectStore(name).clear();
+      }catch(e){tx.abort();reject(e);}
+    });
+    for(const [k,v] of pending)
+      if((id===undefined||k===id)&&this.pendingQueue.get(k)===v)this.pendingQueue.delete(k);
+    if(stores.includes('meta'))this.extras={wordBanks:[],extensions:{},clockWatermarks:{}};
+    this._notifyPending();
     return true;
   }
 
-  async clearSessions() {
-    this.pendingQueue.clear();
-    this._notifyPending();
-    const db = await this.open();
-    if (!db) return false;
-    await new Promise((resolve, reject) => {
-      const stores = [STORE_NAME, 'derived_cache'];
-      const tx = db.transaction(stores, 'readwrite');
-      for (const name of stores) tx.objectStore(name).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Clear sessions failed'));
-      tx.onabort = () => reject(tx.error || new Error('Clear sessions aborted'));
-    });
-    return true;
-  }
+  deleteSession(id) {return this._remove([STORE_NAME],id);}
+  clearSessions() {return this._remove([STORE_NAME,'derived_cache']);}
+  clearAll() {return this._remove([STORE_NAME,'word_banks','derived_cache','meta']);}
 
-  async clearAll() {
-    this.pendingQueue.clear();
-    this._notifyPending();
-    this.extras = { wordBanks: [], extensions: {}, clockWatermarks: {} };
-    const db = await this.open();
-    if (!db) return false;
-    await new Promise((resolve, reject) => {
-      const stores = [STORE_NAME,'word_banks','derived_cache','meta'];
-      const tx = db.transaction(stores, 'readwrite');
-      for (const name of stores) tx.objectStore(name).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Clear failed'));
-      tx.onabort = () => reject(tx.error || new Error('Clear aborted'));
-    });
-    return true;
-  }
 }

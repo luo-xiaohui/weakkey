@@ -8,7 +8,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   track: 'en',
   manualFocusByScope: {}, trackPrefs: {},
   schemeId: 'none',
-  activeBankId: '',
+  activeBankId: '', activeBankHash: '',
   freqMode: 'general',
   rubyLayout: 'pinyin_top',
   hintMode: 'always',
@@ -98,6 +98,7 @@ export function migrateSettings(raw) {
   for (const [key, choices] of Object.entries(V3_CHOICES)) {
     if (!choices.includes(merged[key])) merged[key] = DEFAULT_SETTINGS[key];
   }
+  if(typeof merged.activeBankHash!=='string'||!merged.activeBankId)merged.activeBankHash='';
   if (typeof merged.activeBankId !== 'string') merged.activeBankId = '';
 
   // Migrate legacy manual format { letter: [...], bigram: [...] }
@@ -184,8 +185,15 @@ export function updateTrackSettings(s,patch) {
       codeShiftGuide:p.codeShiftGuide,codeSameHandWarn:p.codeSameHandWarn,
       codeAutoSkipIndent:p.codeAutoSkipIndent,spKeycapHint:p.spKeycapHint,...patch,trackPrefs:prefs};
   }
+  if(!next.activeBankId)next.activeBankHash='';
   remember(next);
   return next;
+}
+export function bankKey(d) {
+  return d.hash?JSON.stringify([d.id,d.hash]):d.id;
+}
+export function clockKey(s) {
+  return [s.layout,s.track,s.schemeId,s.partitionId||''].join('|');
 }
 export function focusScope(s,mode,partition='') {
   return [s.track,s.schemeId,s.layout,partition,mode].join('|');

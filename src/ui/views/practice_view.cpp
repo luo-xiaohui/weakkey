@@ -1,3 +1,4 @@
+#include <tuple>
 #include "ui/views/practice_view.hpp"
 
 #include "core/adaptive_engine.hpp"
@@ -1362,13 +1363,23 @@ void PracticeView::fitSummaryBrowser() {
 }
 
 void PracticeView::setWordBanks(const std::vector<core::WordBankRecord>& banks) {
+  const auto* old=activeWordBank();
+  const auto config=[](const auto* b){
+    return b?std::tuple{b->id,b->hash,b->sandbox,b->freqMode}:std::tuple<std::string,std::string,bool,std::string>{};
+  };
+  const auto before=config(old);
   wordBanks_ = banks;
+  if(historyContextReady_ && !historyReplay_ && before!=config(activeWordBank())) {
+    if(controller_.state()==core::SessionState::Ready) startFreshSession(false);
+    else if(controller_.state()==core::SessionState::Running)
+      showPendingSettingsHint([]{return L("Deck changes apply next round","词库设置从下一组生效");});
+  }
 }
 
-int PracticeView::regularShuangpinCount() const {
+int PracticeView::regularShuangpinCount(const core::ScopeKey& scope) const {
   int count = 0;
   for (const auto& s : sessions_) {
-    if (s.track == "zh-shuangpin" && !s.drill && s.mode != core::Mode::Custom) {
+    if (core::trainingScope(s)==scope && !s.drill && s.mode != core::Mode::Custom) {
       ++count;
     }
   }
@@ -1399,9 +1410,10 @@ void PracticeView::saveShuangpinFadeOverrides() const {
   qs.setValue(QStringLiteral("shuangpin/fadeResetSeqs"), map);
 }
 
-void PracticeView::resetShuangpinFadeSlot(const QString& slotKey) {
+void PracticeView::resetShuangpinFadeSlot(const QString& slotKey,const core::ScopeKey& scope) {
   if (!slotKey.isEmpty()) {
-    shuangpinFadeResetSeq_[slotKey.toStdString()] = regularShuangpinCount();
+    const auto slot=slotKey.startsWith(QStringLiteral("final:"))?slotKey.mid(6,1):slotKey;
+    shuangpinFadeResetSeq_[core::clockKey(scope)+"|"+slot.toStdString()] = regularShuangpinCount(scope);
     saveShuangpinFadeOverrides();
   }
   syncShuangpinKeyboard();
@@ -1410,7 +1422,7 @@ void PracticeView::resetShuangpinFadeSlot(const QString& slotKey) {
 const core::WordBankRecord* PracticeView::activeWordBank() const {
   if (!v3::capabilities(settings_.track).supportsWordBank || settings_.activeBankId.empty()) return nullptr;
   for (const auto& bank : wordBanks_) {
-    if (bank.id == settings_.activeBankId) return &bank;
+    if (settings_.selects(bank)) return &bank;
   }
   return nullptr;
 }
@@ -1429,61 +1441,35 @@ void PracticeView::syncShuangpinKeyboard() {
   }
   keyboard_->setShuangpinMode(scheme);
 
-  // Expire per-key L0 resets after 3 regular Shuangpin sessions.
-  const int curSeq = regularShuangpinCount();
-  bool pruned = false;
-  for (auto it = shuangpinFadeResetSeq_.begin(); it != shuangpinFadeResetSeq_.end();) {
-    if (curSeq - it->second >= 3) {
-      it = shuangpinFadeResetSeq_.erase(it);
-      pruned = true;
-    } else {
-      ++it;
-    }
-  }
-  if (pruned) saveShuangpinFadeOverrides();
-
-  std::unordered_map<char, ShuangpinFadeLevel> perKeyOverrides;
-  for (const auto& [slot, resetSeq] : shuangpinFadeResetSeq_) {
-    (void)resetSeq;
-    char keyChar = '\0';
-    if (slot.rfind("final:", 0) == 0 && slot.size() > 6) {
-      keyChar = static_cast<char>(std::tolower(static_cast<unsigned char>(slot[6])));
-    } else if (slot.size() == 1) {
-      keyChar = static_cast<char>(std::tolower(static_cast<unsigned char>(slot[0])));
-    }
-    if ((keyChar >= 'a' && keyChar <= 'z') || keyChar == ';') {
-      perKeyOverrides[keyChar] = ShuangpinFadeLevel::L0_Always;
-    }
-  }
-  keyboard_->setPerKeyFadeOverrides(perKeyOverrides);
-
-  const auto zhIt = settings_.trackPrefs.find("zh");
-  const std::string keycapModeStr =
-      (zhIt != settings_.trackPrefs.end()) ? zhIt->second.spKeycapHintMode : "always";
-  const v3::HintMode hintMode = v3::parseHintMode(keycapModeStr).value_or(v3::HintMode::Always);
-  if (hintMode == v3::HintMode::Always) {
-    keyboard_->setShuangpinFadeLevel(ShuangpinFadeLevel::L0_Always);
-  } else if (hintMode == v3::HintMode::ErrorOnly) {
-    keyboard_->setShuangpinFadeLevel(ShuangpinFadeLevel::L3_Hidden);
-  } else {
-    // SmartFade: derive baseline level from v3 Shuangpin mastery (per-key L0 overrides are applied at paint time).
-    core::ScopeKey scope{settings_.layout, settings_.track, std::string(v3::toString(scheme)), ""};
+  const auto* bank=activeWordBank();
+  const core::ScopeKey scope{settings_.layout,settings_.track,std::string(v3::toString(scheme)),
+      bank && bank->sandbox?bank->hash:std::string{}};
+  const auto prefix=core::clockKey(scope)+"|";
+  const int seq=regularShuangpinCount(scope);
+  if(std::erase_if(shuangpinFadeResetSeq_,[&](const auto& entry){
+    return entry.first.starts_with(prefix) && seq-entry.second>=3;
+  })) saveShuangpinFadeOverrides();
+  std::unordered_map<char,ShuangpinFadeLevel> levels;
+  const auto zh=settings_.trackPrefs.find("zh");
+  const auto mode=zh==settings_.trackPrefs.end()?v3::HintMode::Always:
+    v3::parseHintMode(zh->second.spKeycapHintMode).value_or(v3::HintMode::Always);
+  keyboard_->setShuangpinFadeLevel(mode==v3::HintMode::ErrorOnly?
+    ShuangpinFadeLevel::L3_Hidden:ShuangpinFadeLevel::L0_Always);
+  if(mode==v3::HintMode::SmartFade) {
     core::TrainingEngineV3 eng(scope);
-    for (const auto& s : sessions_) eng.append(s);
-    const auto imp = eng.metrics.impact();
-    std::vector<int> levels;
-    levels.reserve(imp.mastery.levels.size());
-    for (const auto& [k, lv] : imp.mastery.levels) {
-      (void)k;
-      levels.push_back(std::clamp(lv, 0, 3));
+    for(const auto& row:sessions_)eng.append(row);
+    const auto impact=eng.metrics.impact();
+    for(const auto& [key,level]:impact.mastery.levels) if(key.starts_with("final:") && key.size()>6) {
+      const auto lv=static_cast<ShuangpinFadeLevel>(std::clamp(level,0,3));
+      auto [it,added]=levels.emplace(key[6],lv);
+      if(!added) it->second=std::min(it->second,lv);
     }
-    int chosen = 0;
-    if (!levels.empty()) {
-      std::sort(levels.begin(), levels.end());
-      chosen = levels[levels.size() / 2];
-    }
-    keyboard_->setShuangpinFadeLevel(static_cast<ShuangpinFadeLevel>(std::clamp(chosen, 0, 3)));
   }
+  for(const auto& [key,start]:shuangpinFadeResetSeq_) {
+    (void)start;
+    if(key.starts_with(prefix)&&key.size()==prefix.size()+1)levels[key.back()]=ShuangpinFadeLevel::L0_Always;
+  }
+  keyboard_->setPerKeyFadeOverrides(levels);
 }
 
 void PracticeView::applyCanvasForSession(const core::GeneratedSession& gen) {
@@ -1520,7 +1506,7 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
   const bool layoutChanged = settings_.layout != settings.layout;
   const bool trackChanged = settings_.track != settings.track ||
                             settings_.schemeId != settings.schemeId ||
-                            settings_.activeBankId != settings.activeBankId;
+                            settings_.activeBankId != settings.activeBankId || settings_.activeBankHash!=settings.activeBankHash;
   const bool rubyLayoutChanged = settings_.rubyLayout != settings.rubyLayout;
   const bool hintModeChanged = settings_.hintMode != settings.hintMode;
   auto getSpKeycapHint = [](const core::AppSettings& s) -> std::string {
@@ -1774,7 +1760,7 @@ void PracticeView::startFreshSession(bool sameText) {
     gen.layout=genSettings.layout;
     gen.mode=core::Mode::Custom;
     gen.scope={gen.layout,genSettings.track,genSettings.schemeId,{}};
-    gen.prepared=core::prepareCodeText(customRequest_.text.substr(0,core::kMaxCustomChars),
+    gen.prepared=core::prepareCodeText(customRequest_.text,
                                        genSettings.trackPrefs["code"].codeAutoSkipIndent);
     gen.text=gen.prepared->targetKeys;
     gen.parts.assign(gen.text.size(),'c');
@@ -1790,6 +1776,7 @@ void PracticeView::startFreshSession(bool sameText) {
         (bank && bank->sandbox) ? (bank->hash.empty() ? bank->id : bank->hash) : std::string{}};
     core::TrainingEngineV3 eng(scope);
     for (const auto& s : sessions_) eng.append(s);
+    if(syncClock)syncClock(eng);
     core::GenerationV3 req;
     req.scope = scope;
     req.seed = static_cast<std::uint32_t>(sharedRng()());
@@ -1843,7 +1830,9 @@ void PracticeView::startFreshSession(bool sameText) {
   controller_.startNewSession(gen, paceWpm);
 
   canvas_->setCapsLockWarning(false);
-  canvas_->setImeWarning(QString());
+  canvas_->setImeWarning(bank && !gen.warning.empty() ?
+    (gen.bankId?L("Skipped untrainable entries","已跳过无法练习的词条"):
+                L("No usable entries. Using the built-in deck.","词库没有可练习的词条，已使用内置词库。")):QString());
   setProperty("capsActive", false);
   syncCapsLockFromSystem();
   canvas_->setLookaheadEnabled(settings_.lookahead);
@@ -1883,6 +1872,7 @@ void PracticeView::startDrillForRecord(const core::SessionRecord& record,
   core::GeneratorContext ctx{settings_, sessions_, agg_, impact_, sharedRng(), historyCache_};
   const auto gen = record.track=="en" && !record.bankId?drillGen.generate(ctx):core::generateDrillV3(record,summary);
 
+  if(gen.text.empty())return;
   controller_.startNewSession(gen, std::nullopt);
   canvas_->setCapsLockWarning(false);
   canvas_->setImeWarning(QString());

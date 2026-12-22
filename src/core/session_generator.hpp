@@ -119,7 +119,11 @@ inline GeneratedSession generateV3(const GenerationV3& request,const WordBankRec
     const BankDataV3 bank{record,computeEffectiveFrequencies(record),exportWordBankTsv(record)};
     return generateV3(request,&bank);
   } catch(const std::exception&) {
-    auto fallback=generateV3(request);
+    auto clean=request;
+    clean.scope.partitionId.clear();
+    clean.states.clear();
+    clean.impact=nullptr;
+    auto fallback=generateV3(clean);
     fallback.warning="invalid_bank";
     fallback.skippedWords=static_cast<int>(record.entries.size());
     return fallback;

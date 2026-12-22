@@ -1265,10 +1265,13 @@ export class EngineV3 {
       if(track==='code') {
         const count=k=>this.codeErrors[k]=(this.codeErrors[k]||0)+1;
         if(['L','R'].includes(e.sh)&&physical(t)!==t) {
+          const shift=id=>{if(p<s.pos)this.occurrences.set(id,(this.occurrences.get(id)||0)+1);};
           this.add('shift:'+e.sh,y,!e.ok);
+          shift('shift:'+e.sh);
           if(sameHandShift(t,e.sh,layout)) {
             count('same_hand_shift');
             this.add('shift:same_hand',y,false);
+            shift('shift:same_hand');
           }
         }
         const kind=classifyCodeError(t,e.k);
