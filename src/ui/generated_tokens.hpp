@@ -111,13 +111,13 @@ inline TokenColors light() {
   t.textFaint = QColor(QStringLiteral("#a8a8ae"));
   t.accent = QColor(QStringLiteral("#e8892f"));
   t.accentInk = QColor(QStringLiteral("#ffffff"));
-  t.accentText = QColor(QStringLiteral("#a44e09"));
+  t.accentText = QColor(QStringLiteral("#e8892f"));
   t.accentHover = QColor(QStringLiteral("#d9772a"));
   t.accentPressed = QColor(QStringLiteral("#ce7225"));
   t.accentSoft = QColor(232, 137, 47, 36);
-  t.focus = QColor(QStringLiteral("#d9772a"));
+  t.focus = QColor(QStringLiteral("#e8892f"));
   t.focusSoft = QColor(QStringLiteral("#fff0d9"));
-  t.series = QColor(QStringLiteral("#d9772a"));
+  t.series = QColor(QStringLiteral("#e8892f"));
   t.seriesSoft = QColor(QStringLiteral("#f3c79f"));
   t.bar = QColor(QStringLiteral("#e8892f"));
   t.barTrack = QColor(QStringLiteral("#f0f0f2"));
@@ -155,7 +155,7 @@ inline TokenColors light() {
   t.keyHeatBadgeBg = QColor(29, 29, 31, 199);
   t.rubyPinyinMuted = QColor(QStringLiteral("#6e6e73"));
   t.crossTrackBadgeBg = QColor(232, 137, 47, 36);
-  t.crossTrackBadgeText = QColor(QStringLiteral("#a44e09"));
+  t.crossTrackBadgeText = QColor(QStringLiteral("#e8892f"));
   return t;
 }
 

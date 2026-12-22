@@ -45,13 +45,13 @@
     "textFaint": "#a8a8ae",
     "accent": "#e8892f",
     "accentInk": "#ffffff",
-    "accentText": "#a44e09",
+    "accentText": "#e8892f",
     "accentHover": "#d9772a",
     "accentPressed": "#ce7225",
     "accentSoft": "rgba(232, 137, 47, 0.14)",
-    "focus": "#d9772a",
+    "focus": "#e8892f",
     "focusSoft": "#fff0d9",
-    "series": "#d9772a",
+    "series": "#e8892f",
     "seriesSoft": "#f3c79f",
     "bar": "#e8892f",
     "barTrack": "#f0f0f2",
@@ -90,7 +90,7 @@
     "keyHeatBadgeBg": "rgba(29, 29, 31, 0.78)",
     "rubyPinyinMuted": "#6e6e73",
     "crossTrackBadgeBg": "rgba(232, 137, 47, 0.14)",
-    "crossTrackBadgeText": "#a44e09"
+    "crossTrackBadgeText": "#e8892f"
   },
   "dark": {
     "bg": "#161719",

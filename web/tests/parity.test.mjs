@@ -663,8 +663,8 @@ test('8a. CSS class unification, toolbar purification, scatter plot & practice s
     assert.ok(baseCss.includes(sel), `base.css must define ${sel}`);
   }
   assert.equal(baseCss.includes('.dot-badge'), false, 'base.css must not define .dot-badge');
-  assert.ok(tokensCss.includes('--accent-ink: #ffffff'), 'tokens.css must define WCAG AA --accent-ink');
-  assert.ok(tokensCss.includes('--accent-text: #a44e09'), 'tokens.css must define WCAG AA --accent-text');
+  assert.ok(tokensCss.includes('--accent-ink: #ffffff'), 'tokens.css must define brand --accent-ink');
+  assert.ok(tokensCss.includes('--accent-text: #e8892f'), 'tokens.css must unify --accent-text with brand logo orange');
 
   // Toolbar purification
   assert.equal(htmlTpl.includes('id="bLangToggle"'), false, 'Redundant bLangToggle must be removed');

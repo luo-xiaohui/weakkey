@@ -45,13 +45,13 @@
   --done: var(--text-faint);
   --accent: #e8892f;
   --accent-ink: #ffffff;
-  --accent-text: #a44e09;
+  --accent-text: #e8892f;
   --accent-hover: #d9772a;
   --accent-pressed: #ce7225;
   --accent-soft: rgba(232, 137, 47, 0.14);
-  --focus: #d9772a;
+  --focus: #e8892f;
   --focus-soft: #fff0d9;
-  --series: #d9772a;
+  --series: #e8892f;
   --series-soft: #f3c79f;
   --bar: #e8892f;
   --bar-track: #f0f0f2;
@@ -95,7 +95,7 @@
   --key-heat-badge-bg: rgba(29, 29, 31, 0.78);
   --ruby-pinyin-muted: #6e6e73;
   --cross-track-badge-bg: rgba(232, 137, 47, 0.14);
-  --cross-track-badge-text: #a44e09;
+  --cross-track-badge-text: #e8892f;
   color-scheme: light dark;
 }
 
