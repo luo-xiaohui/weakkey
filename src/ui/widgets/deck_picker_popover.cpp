@@ -219,11 +219,7 @@ class DeckRowWidget final : public QWidget {
 
     // Right-aligned monospace count
     if (!countText_.isEmpty()) {
-      QFont monoFont = font();
-      monoFont.setFamilies({QStringLiteral("SF Mono"), QStringLiteral("Menlo"), QStringLiteral("Consolas"),
-                            QStringLiteral("JetBrains Mono"), QStringLiteral("monospace")});
-      monoFont.setPixelSize(11);
-      monoFont.setWeight(QFont::Normal);
+      const QFont monoFont = ThemeManager::monoFont(11);
       p.setFont(monoFont);
       const QFontMetricsF mfm(monoFont);
       const int cw = static_cast<int>(std::ceil(mfm.horizontalAdvance(countText_))) + 2;
@@ -669,8 +665,8 @@ void DeckPickerPopover::rebuildDynamicSections() {
   if (filtered.empty()) {
     auto* emptyLabel = new QLabel(
         isCode
-            ? L("Use Paste Code mode or import packs below.",
-                "顶部可切「粘贴代码」，或下方导入代码库")
+            ? L("For your own code, switch the mode to Paste Code.",
+                "练自己的代码：顶部模式切到「粘贴代码」")
             : L("No custom lexicons yet.", "暂无自定义词库"),
         customListContainer_);
     emptyLabel->setWordWrap(true);
@@ -736,7 +732,8 @@ void DeckPickerPopover::applyThemeStyles() {
 
   const QString chipStyle =
       QStringLiteral("QPushButton { background: %1; color: %2; border: 1px solid %3; "
-                     "border-radius: %4px; font-size: 12px; font-weight: 500; padding: 0px 6px; min-height: 0px; } "
+                     "border-radius: %4px; font-size: 12px; font-weight: 500; padding: 0px 6px; "
+                     "min-height: 24px; max-height: 24px; } "  // + 1px borders = 26px
                      "QPushButton:hover { background: %8; border-color: %9; color: %10; } "
                      "QPushButton:checked { background: %5; color: %6; border-color: %7; font-weight: 600; }")
           .arg(pal.surface.name(), pal.text2.name(), pal.border.name())

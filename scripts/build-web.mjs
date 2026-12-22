@@ -49,6 +49,7 @@ const JS_MODULES = [
   'ui/detail_dialog.js',
   'ui/data_dialog.js',
   'ui/custom_text_dialog.js',
+  'ui/popover_focus.js',
   'ui/deck_picker.js',
   'ui/lexicon_dialog.js',
   'ui/typing_motion.js',

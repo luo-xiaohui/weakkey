@@ -2790,6 +2790,110 @@ await uiTest('B2B.2. 3-mode independent DisplayPopover (EN / ZH / Code) & kbMode
   assert.equal(app.settings.kbMode, 'dim', 'Track-scoped kbMode must be preserved across track switches');
 });
 
+await uiTest('UI polish: calibration header, code-mode display menu, pacer, deck manager entry and scope reset', ({ app, view }) => {
+  // Calibration wording
+  app.startNewSession();
+  const cold = view.dom.statusLeft.find((el) => el.classList?.contains('cold-dots'));
+  assert.ok(cold, 'first round is a calibration round');
+  assert.ok(collectText(view.dom.statusLeft).includes('Calibration 1/3'));
+
+  // Display menu: mode-specific first, lookahead English-only, no pacer in code
+  const labels = () => findAll(app.dom.dispMenu, (el) => Boolean(el['aria-label'])).map((el) => el['aria-label']);
+  app.selectTrack('en');
+  assert.ok(labels().includes(EN['disp.lookahead']) && labels().includes(EN['disp.pace']));
+  app.selectTrack('zh-quanpin');
+  assert.ok(!labels().includes(EN['disp.lookahead']) && labels().includes(EN['disp.pace']));
+  app.selectTrack('code');
+  assert.equal(labels()[0], EN['disp.code_shift_guide'], 'code settings come first');
+  assert.ok(!labels().includes(EN['disp.lookahead']) && !labels().includes(EN['disp.pace']));
+  assert.ok(!labels().includes(EN['disp.pace_caret']));
+
+  // Code header never shows the pacer, even with a pace stored on the round
+  app._updateSettings({ paceOn: true });
+  app.engine.record.pace = 50;
+  app.engine.record.cold = false;
+  view.renderStatusHeader();
+  assert.ok(!collectText(view.dom.statusLeft).includes('50 WPM'));
+  app.engine.handlePrintableKey(app.engine.record.text[0]);
+  view.updateLive();
+  assert.equal(view.metricSlots.get('pacer').box.hidden, true);
+
+  // Deck panel in code mode: manager entry only; the dialog previews English and keeps the track
+  app.deckPicker.open();
+  const foot = app.dom.deckMenu.find((el) => el.classList?.contains('deck-foot'));
+  assert.deepEqual(foot.children.map((b) => b.textContent), [EN['deck.manage']]);
+  foot.children[0].onclick({ stopPropagation() {} });
+  assert.equal(app.lexiconDialog.selectedId, '__builtin_en');
+  assert.ok(app.dom.lexiconDialog.open);
+  app.lexiconDialog.close();
+  assert.equal(app.settings.track, 'code');
+
+  // Navigation exposes toggle state, not an incomplete tablist
+  app.setView('stats');
+  assert.equal(app.dom.bNavStats['aria-pressed'], 'true');
+  assert.equal(app.dom.bNavPractice['aria-pressed'], 'false');
+
+  // Empty stats: practising is the primary action, sample data the secondary one
+  const btn = (key) => app.dom.statsView.find((el) => el.tagName === 'BUTTON' && el.textContent === EN[key]);
+  assert.ok(btn('stats.start_practice').classList.contains('primary'));
+  assert.ok(!btn('demo.try_sample').classList.contains('primary'));
+  btn('stats.start_practice').onclick();
+  assert.equal(app.view, 'practice');
+});
+
+await uiTest('UI polish: default stats scope has nothing to reset', ({ app }) => {
+  window.__WEAKKEY_DEMO_FIXTURE__ = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/ui_demo.json')));
+  app.selectTrack('en');
+  app.setView('stats'); // empty history first: must not pin the scope to "all tracks"
+  app.enterDemoMode();
+  app.setView('stats');
+  const reset = () => app.dom.statsView.find((el) => el.tagName === 'BUTTON' && el.textContent === EN['stats.filter_reset']);
+  assert.equal(app.statsView.scopeTrack, 'en');
+  assert.ok(!reset(), 'no reset button in the default scope');
+  app._updateSettings({ statsRange: 'last_7_days' });
+  app.statsView.render();
+  assert.ok(reset(), 'reset appears once a filter changes');
+  reset().onclick();
+  assert.equal(app.statsView.scopeTrack, 'en', 'reset returns to the current track');
+  assert.ok(!reset());
+});
+
+await uiTest('UI polish: popovers keep keyboard focus across rebuilds and return it on Esc', ({ app, key }) => {
+  // The shared DOM adapter has no focus model; add one for the two popovers and their triggers.
+  const track = (el) => {
+    el.focus = () => { document.activeElement = el; };
+    return el;
+  };
+  for (const menu of [app.dom.dispMenu, app.dom.deckMenu]) {
+    menu.querySelectorAll = () => findAll(menu, (el) => el.tagName === 'BUTTON' && !el.disabled).map(track);
+  }
+  track(app.dom.bDisp);
+  track(app.dom.bDeck);
+  const items = (menu) => menu.querySelectorAll();
+  app._refreshChrome();
+
+  app.dom.bDisp.onclick({ stopPropagation() {} });
+  assert.equal(document.activeElement, items(app.dom.dispMenu)[0], 'opening focuses the first control');
+  const before = items(app.dom.dispMenu)[1];
+  before.focus();
+  before.onclick();
+  assert.notEqual(items(app.dom.dispMenu)[1], before, 'menu was rebuilt');
+  assert.equal(document.activeElement, items(app.dom.dispMenu)[1], 'focus stays on the same control');
+  key('Escape');
+  assert.equal(app.dom.dispMenu.hidden, true);
+  assert.equal(document.activeElement, app.dom.bDisp, 'Esc returns focus to the trigger');
+
+  app.deckPicker.open();
+  assert.equal(document.activeElement, items(app.dom.deckMenu)[0]);
+  const zh = items(app.dom.deckMenu)[1];
+  zh.focus();
+  zh.onclick({ stopPropagation() {} });
+  assert.equal(document.activeElement, items(app.dom.deckMenu)[1], 'focus survives a category switch');
+  key('Escape');
+  assert.equal(app.deckPicker.isOpen(), false);
+  assert.equal(document.activeElement, app.dom.bDeck);
+});
+
 await uiTest('B2B.3. KeyboardWidget unshift physical key mapping & Code opposite-hand Shift dual-key guide', ({ app }) => {
   app.selectTrack('code');
   app.keyboard.setCodeShiftGuide(true);

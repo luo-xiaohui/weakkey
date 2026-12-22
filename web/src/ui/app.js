@@ -43,6 +43,7 @@ import { DataDialog } from './data_dialog.js';
 import { CustomTextDialog } from './custom_text_dialog.js';
 import { DeckPicker } from './deck_picker.js';
 import { LexiconDialog } from './lexicon_dialog.js';
+import { focusFirst, rebuildKeepingFocus } from './popover_focus.js';
 
 export class WeakKeyApp {
   constructor() {
@@ -728,7 +729,7 @@ export class WeakKeyApp {
         unitEl.className = 'sub len-unit';
         this.dom.wrapLen.appendChild(unitEl);
       }
-      unitEl.textContent = t(track === 'en' ? 'toolbar.unit_words' : 'toolbar.unit_chars');
+      unitEl.textContent = t(track === 'en' ? 'toolbar.unit_words' : track === 'code' ? 'toolbar.unit_code_chars' : 'toolbar.unit_chars');
     }
     if (this.deckPicker) {
       this.deckPicker.updateState({
@@ -760,8 +761,8 @@ export class WeakKeyApp {
     this.dom.bNavStats.textContent = t('nav.stats');
     this.dom.bNavPractice.classList.toggle('on', this.view === 'practice');
     this.dom.bNavStats.classList.toggle('on', this.view === 'stats');
-    this.dom.bNavPractice.setAttribute('aria-selected', String(this.view === 'practice'));
-    this.dom.bNavStats.setAttribute('aria-selected', String(this.view === 'stats'));
+    this.dom.bNavPractice.setAttribute('aria-pressed', String(this.view === 'practice'));
+    this.dom.bNavStats.setAttribute('aria-pressed', String(this.view === 'stats'));
 
     this.dom.bData.textContent = t('nav.data');
     this.dom.bData.title = this.settings.backupTs
@@ -777,7 +778,17 @@ export class WeakKeyApp {
     this._renderDisplayMenu();
   }
 
+  _closeDisplayMenu(restoreFocus = false) {
+    this.dom.dispMenu.hidden = true;
+    this.dom.bDisp.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) this.dom.bDisp.focus({ preventScroll: true });
+  }
+
   _renderDisplayMenu() {
+    rebuildKeepingFocus(this.dom.dispMenu, () => this._buildDisplayMenu());
+  }
+
+  _buildDisplayMenu() {
     const menu = this.dom.dispMenu;
     menu.replaceChildren();
 
@@ -841,20 +852,83 @@ export class WeakKeyApp {
       menu.appendChild(grp);
     };
 
-    // 1. Highlight focus
+    // 1. Mode-specific options first (ZH / Code; none in EN)
+    const curTrack = this.settings.track || 'en';
+    const curCaps = capabilities(curTrack);
+    if (curCaps.isChinese) {
+      addGroup(
+        'disp.ruby_layout',
+        [
+          ['pinyin_top', 'ruby.pinyin_top'],
+          ['hanzi_top', 'ruby.hanzi_top'],
+        ],
+        this.settings.rubyLayout || 'pinyin_top',
+        (v) => {
+          this._updateSettings({ rubyLayout: v });
+          this.practiceView.applyRubySettings();
+        }
+      );
+
+      addGroup(
+        'disp.hint_mode',
+        [
+          ['always', 'hint.always'],
+          ['smart_fade', 'hint.smart_fade'],
+          ['error_only', 'hint.error_only'],
+        ],
+        this.settings.hintMode || 'smart_fade',
+        (v) => {
+          this._updateSettings({ hintMode: v });
+          this.practiceView.applyRubySettings();
+          this._syncShuangpinKeyboard();
+        }
+      );
+
+      if (curTrack === 'zh-shuangpin') {
+        addSwitch('disp.sp_keycap_hint', this.settings.spKeycapHint !== false, (next) => {
+          this._updateSettings({ spKeycapHint: next });
+          this._syncShuangpinKeyboard();
+        });
+      }
+    } else if (curCaps.isCode) {
+      addSwitch('disp.code_shift_guide', this.settings.codeShiftGuide !== false, (next) => {
+        this._updateSettings({ codeShiftGuide: next });
+        this._syncShuangpinKeyboard();
+        this.practiceView.updateLive();
+      });
+
+      addSwitch('disp.code_same_hand_warn', this.settings.codeSameHandWarn !== false, (next) => {
+        this._updateSettings({ codeSameHandWarn: next });
+        if (this.engine.state === 'done' && this.engine.record) {
+          this.practiceView.renderResult(this.engine.record, this.practiceView.lastSummary);
+        }
+        if (this.view === 'stats') {
+          this.statsView.render();
+        }
+      });
+
+      addSwitch('disp.code_auto_skip_indent', Boolean(this.settings.codeAutoSkipIndent), (next) => {
+        this._updateSettings({ codeAutoSkipIndent: next });
+        this._applyNextSettings();
+      });
+    }
+
+    // 2. Highlight focus
     addSwitch('disp.highlight_focus', this.settings.highlightFocus, (next) => {
       this._updateSettings({ highlightFocus: next });
       this.practiceView.refreshCanvas();
     });
 
-    // 2. Lookahead
-    addSwitch('disp.lookahead', this.settings.lookahead, (next) => {
-      this._updateSettings({ lookahead: next });
-      this.practiceView.updateLive();
-    });
+    // 3. Lookahead (English only)
+    if (!curCaps.isChinese && !curCaps.isCode) {
+      addSwitch('disp.lookahead', this.settings.lookahead, (next) => {
+        this._updateSettings({ lookahead: next });
+        this.practiceView.updateLive();
+      });
+    }
 
-    // 3. Pacer switch + speed stepper
-    addSwitch('disp.pace', this.settings.paceOn, (next) => {
+    // 4. Pacer switch + speed stepper (code rounds have no pacer)
+    if (!curCaps.isCode) addSwitch('disp.pace', this.settings.paceOn, (next) => {
       this._updateSettings({ paceOn: next });
       if (this.engine.state === 'ready') {
         this.startNewSession();
@@ -867,7 +941,7 @@ export class WeakKeyApp {
       }
     });
 
-    if (this.settings.paceOn) {
+    if (this.settings.paceOn && !curCaps.isCode) {
       const pRow = document.createElement('div');
       pRow.className = 'mrow';
       pRow.style.borderTop = '0';
@@ -934,7 +1008,7 @@ export class WeakKeyApp {
       });
     }
 
-    // 4. Screen keyboard
+    // 5. Screen keyboard
     addGroup(
       'kb.label',
       [
@@ -949,7 +1023,7 @@ export class WeakKeyApp {
       }
     );
 
-    // 5. Keyboard layout
+    // 6. Keyboard layout
     addGroup(
       'layout.label',
       LAYOUT_IDS.map((id) => [id, `layout.${id.replace('-', '_')}`]),
@@ -961,7 +1035,7 @@ export class WeakKeyApp {
       }
     );
 
-    // 6. Heatmap
+    // 7. Heatmap
     addGroup(
       'heat.label',
       [
@@ -976,7 +1050,7 @@ export class WeakKeyApp {
       }
     );
 
-    // 7. Theme
+    // 8. Theme
     addGroup(
       'theme.label',
       [
@@ -992,7 +1066,7 @@ export class WeakKeyApp {
       }
     );
 
-    // 8. Language
+    // 9. Language
     addGroup(
       'lang.label',
       [
@@ -1008,13 +1082,13 @@ export class WeakKeyApp {
       }
     );
 
-    // 9. Focus fade
+    // 10. Focus fade
     addSwitch('disp.focus_fade', this.settings.focusFade, (next) => {
       this._updateSettings({ focusFade: next });
       if (!next) this._setTypingFocusMode(false);
     });
 
-    // 10. Wrong typed char hint
+    // 11. Wrong typed char hint
     addSwitch(
       'disp.wrong_char_hint',
       this.settings.wrongCharHint !== false,
@@ -1024,67 +1098,6 @@ export class WeakKeyApp {
       },
       'disp.wrong_char_hint_desc'
     );
-
-    // 11. Mode-specific options (ZH / Code; hidden in EN)
-    const curTrack = this.settings.track || 'en';
-    const curCaps = capabilities(curTrack);
-    if (curCaps.isChinese) {
-      addGroup(
-        'disp.ruby_layout',
-        [
-          ['pinyin_top', 'ruby.pinyin_top'],
-          ['hanzi_top', 'ruby.hanzi_top'],
-        ],
-        this.settings.rubyLayout || 'pinyin_top',
-        (v) => {
-          this._updateSettings({ rubyLayout: v });
-          this.practiceView.applyRubySettings();
-        }
-      );
-
-      addGroup(
-        'disp.hint_mode',
-        [
-          ['always', 'hint.always'],
-          ['smart_fade', 'hint.smart_fade'],
-          ['error_only', 'hint.error_only'],
-        ],
-        this.settings.hintMode || 'smart_fade',
-        (v) => {
-          this._updateSettings({ hintMode: v });
-          this.practiceView.applyRubySettings();
-          this._syncShuangpinKeyboard();
-        }
-      );
-
-      if (curTrack === 'zh-shuangpin') {
-        addSwitch('disp.sp_keycap_hint', this.settings.spKeycapHint !== false, (next) => {
-          this._updateSettings({ spKeycapHint: next });
-          this._syncShuangpinKeyboard();
-        });
-      }
-    } else if (curCaps.isCode) {
-      addSwitch('disp.code_shift_guide', this.settings.codeShiftGuide !== false, (next) => {
-        this._updateSettings({ codeShiftGuide: next });
-        this._syncShuangpinKeyboard();
-        this.practiceView.updateLive();
-      });
-
-      addSwitch('disp.code_same_hand_warn', this.settings.codeSameHandWarn !== false, (next) => {
-        this._updateSettings({ codeSameHandWarn: next });
-        if (this.engine.state === 'done' && this.engine.record) {
-          this.practiceView.renderResult(this.engine.record, this.practiceView.lastSummary);
-        }
-        if (this.view === 'stats') {
-          this.statsView.render();
-        }
-      });
-
-      addSwitch('disp.code_auto_skip_indent', Boolean(this.settings.codeAutoSkipIndent), (next) => {
-        this._updateSettings({ codeAutoSkipIndent: next });
-        this._applyNextSettings();
-      });
-    }
 
     // Popover footer: shortcuts & version
     const foot = document.createElement('div');
@@ -1119,8 +1132,7 @@ export class WeakKeyApp {
     this.view = nextView;
     this.dom.practiceView.hidden = nextView !== 'practice';
     this.dom.statsView.hidden = nextView !== 'stats';
-    this.dom.dispMenu.hidden = true;
-    this.dom.bDisp.setAttribute('aria-expanded', 'false');
+    this._closeDisplayMenu();
     this._setTypingFocusMode(false);
     this._refreshChrome();
     if (prevView !== nextView) this.practiceView.setVisible(nextView === 'practice');
@@ -1746,6 +1758,7 @@ export class WeakKeyApp {
       this.dom.bDisp.setAttribute('aria-expanded', String(willOpen));
       if (willOpen) {
         positionDisplayMenu();
+        focusFirst(this.dom.dispMenu);
       }
     });
 
@@ -1762,8 +1775,7 @@ export class WeakKeyApp {
         !path.includes(this.dom.dispMenu) &&
         !path.includes(this.dom.bDisp)
       ) {
-        this.dom.dispMenu.hidden = true;
-        this.dom.bDisp.setAttribute('aria-expanded', 'false');
+        this._closeDisplayMenu();
       }
     });
 
@@ -1815,13 +1827,12 @@ export class WeakKeyApp {
       if (ev.key === 'Escape') {
         if (this.deckPicker && this.deckPicker.isOpen()) {
           ev.preventDefault();
-          this.deckPicker.close();
+          this.deckPicker.close(true);
           return;
         }
         if (!this.dom.dispMenu.hidden) {
           ev.preventDefault();
-          this.dom.dispMenu.hidden = true;
-          this.dom.bDisp.setAttribute('aria-expanded', 'false');
+          this._closeDisplayMenu(true);
           return;
         }
         if (this.view === 'stats') {

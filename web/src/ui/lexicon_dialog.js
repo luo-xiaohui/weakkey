@@ -76,7 +76,8 @@ export class LexiconDialog {
     this.armedDeleteId = null;
     this.errMsg = '';
     const st = this.getState();
-    this.selectedId = st.activeBankId || (st.track === 'en' ? '__builtin_en' : '__builtin_zh');
+    // The code track has no lexicon of its own: preview the English one, leaving the track untouched.
+    this.selectedId = st.activeBankId || (String(st.track).startsWith('zh') ? '__builtin_zh' : '__builtin_en');
     if (this.mode === 'import') this.wiz = this._emptyWiz();
     this.render();
     if (!this.el.open) this.el.showModal();

@@ -352,10 +352,11 @@ deckMap.set(bankKey(d), { id: bankKey(d), name: d.name || d.id, sandbox: Boolean
 }
 const presentTracks = ['en', 'zh-quanpin', 'zh-shuangpin','code'].filter((tr) => trackSet.has(tr));
 const presentLayouts = [...layoutSet];
-if (this.scopeTrack === null) {
-  const curTrack = settings.track || 'en';
-  this.scopeTrack = trackSet.has(curTrack) ? curTrack : 'all';
-}
+const curTrack = settings.track || 'en';
+const defaultTrack = trackSet.has(curTrack) ? curTrack : 'all';
+// Visiting the empty page must not lock the scope to "all" before the first round exists.
+if (this.scopeTrack === null || (this.scopePending && trackSet.size)) this.scopeTrack = defaultTrack;
+this.scopePending = !trackSet.size;
 if (this.scopeTrack !== 'all' && !trackSet.has(this.scopeTrack)) this.scopeTrack = 'all';
 if (this.scopeLayout !== 'all' && !layoutSet.has(this.scopeLayout)) this.scopeLayout = 'all';
 if (this.scopeDeck !== 'standard' && this.scopeDeck !== 'builtin' && !deckMap.has(this.scopeDeck)) {
@@ -531,7 +532,7 @@ countEl.className = 'sub tnum sfilter-count';
 countEl.textContent = t('stats.filter_matched', { n: localFiltered.length, total: allSessions.length });
 filterBar.appendChild(countEl);
 const isFiltered =
-this.scopeTrack !== 'all' ||
+this.scopeTrack !== defaultTrack ||
 this.scopeLayout !== 'all' ||
 this.scopeDeck !== 'standard' ||
 settings.statsRange !== 'all' ||
@@ -543,7 +544,7 @@ resetBtn.className = 'btn btn-sm';
 resetBtn.textContent = t('stats.filter_reset');
 resetBtn.addEventListener('click', () => {
 resetZoom();
-this.scopeTrack = 'all';
+this.scopeTrack = defaultTrack;
 this.scopeLayout = 'all';
 this.scopeDeck = 'standard';
 this.onUpdateSettings({ statsRange: 'all', statsMode: 'all' });
@@ -589,12 +590,20 @@ p.textContent = t('stats.empty_desc');
 empty.appendChild(h3);
 empty.appendChild(p);
 if (!this.isDemoMode() && !allSessions.length) {
+const startBtn = document.createElement('button');
+startBtn.type = 'button';
+startBtn.className = 'btn primary';
+startBtn.textContent = t('stats.start_practice');
+startBtn.addEventListener('click', () => this.onBackToPractice());
 const demoBtn = document.createElement('button');
 demoBtn.type = 'button';
-demoBtn.className = 'btn primary';
+demoBtn.className = 'btn';
 demoBtn.textContent = t('demo.try_sample');
 demoBtn.addEventListener('click', () => this.onEnterDemo());
-empty.appendChild(demoBtn);
+const emptyActs = document.createElement('div');
+emptyActs.className = 'empty-acts';
+emptyActs.append(startBtn, demoBtn);
+empty.appendChild(emptyActs);
 }
 panel.appendChild(empty);
 return;

@@ -306,6 +306,11 @@ export class PracticeView {
     this.refreshCanvas();
   }
 
+  // Code rounds show no pacer and no next-word lookahead: neither setting exists on that track.
+  _isCode() {
+    return this.engine.record?.track === 'code';
+  }
+
   renderStatusHeader() {
     const left = this.dom.statusLeft;
     left.replaceChildren();
@@ -356,6 +361,7 @@ export class PracticeView {
       const lbl = document.createElement('span');
       lbl.className = 'sub';
       lbl.textContent = `${t('focus.cold_title', { cur: count, total: COLD_SESSIONS })} · ${t('focus.cold_desc')}`;
+      lbl.title = lbl.textContent; // single line, ellipsised on narrow windows
       left.appendChild(lbl);
     } else if (gen.focus && gen.focus.length) {
       const tag = document.createElement('span');
@@ -415,7 +421,7 @@ export class PracticeView {
       left.appendChild(warn);
     }
 
-    if (!rec.cold && this.getSettings().paceOn && rec.pace != null) {
+    if (!rec.cold && !this._isCode() && this.getSettings().paceOn && rec.pace != null) {
       const paceBadge = document.createElement('span');
       paceBadge.className = 'tag';
       paceBadge.textContent = `${t('metric.pacer')} ${rec.pace} WPM`;
@@ -643,7 +649,9 @@ export class PracticeView {
     }
     const settings = this.getSettings();
     const word = this.wordAt[pos];
-    const next = live && settings.lookahead && word &&
+    const isCode = this._isCode();
+    const isChinese = capabilities(this.engine.record.track || 'en').isChinese;
+    const next = live && !isCode && !isChinese && settings.lookahead && word &&
       pos - word.start >= Math.floor((word.end - word.start) / 2)
       ? this.words[word.index + 1]?.el : null;
     if (this.nextWord !== next) {
@@ -654,7 +662,7 @@ export class PracticeView {
     if (this.isRubySession) {
       this._syncRubyVis(pos, marks, wrongChar);
     }
-    const pacer = live && settings.paceOn && settings.paceCaret &&
+    const pacer = live && !isCode && settings.paceOn && settings.paceCaret &&
       this.engine.state === 'running' && this.engine.record.pace != null ? this.engine : null;
     this.motion.target(pos, Boolean(wrongChar), pacer, shake);
     this.keyboard.highlightNext(this.engine.record.text[pos] || '');
@@ -686,7 +694,7 @@ export class PracticeView {
 
   tickMetrics() {
     const engine = this.engine;
-    if (engine.record.mode === 'test' || (this.getSettings().paceOn && engine.record.pace != null &&
+    if (engine.record.mode === 'test' || (!this._isCode() && this.getSettings().paceOn && engine.record.pace != null &&
         engine.pos - engine.paceTargetPos() !== this.lastMetricPace)) {
       this.updateMetrics();
     }
@@ -733,7 +741,7 @@ export class PracticeView {
     }
     show('acc', (m.acc * 100).toFixed(1) + '%');
     show('streak', String(m.streak));
-    const delta = this.getSettings().paceOn ? m.paceDeltaChars : null;
+    const delta = this.getSettings().paceOn && !this._isCode() ? m.paceDeltaChars : null;
     show('pacer', delta == null ? null : delta >= 0
       ? t('result.pace_ahead', { n: delta }) : t('result.pace_behind', { n: -delta }),
       delta >= 0 ? 'good' : 'bad');

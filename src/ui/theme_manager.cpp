@@ -384,7 +384,8 @@ QString ThemeManager::buildStyleSheet() const {
   const QColor primaryFill = p.accent;
   const QColor scrollHandle = withAlpha(p.textMuted, p.dark ? 0.35 : 0.30);
   const QColor scrollHandleHover = withAlpha(p.textMuted, p.dark ? 0.55 : 0.50);
-  const QColor dangerBorder = withAlpha(p.err, 0.35);
+  // Opaque: a translucent border overlaps itself at the rounded corners and leaves darker dots.
+  const QColor dangerBorder = blendOver(withAlpha(p.err, 0.35), p.surface);
   const QColor dangerHover = p.errSoft;
   const QColor shadowLine = p.dark ? QColor("#0c0d0f") : QColor("#dcdcdf");
 

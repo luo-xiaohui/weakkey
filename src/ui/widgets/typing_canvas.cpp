@@ -31,7 +31,8 @@ constexpr double kTextTop = 10.0;
 constexpr double kPadBottom = 46.0;
 constexpr double kCompactRubyPadBottom = 34.0;
 constexpr int kCompactScreenMaxH = 610;
-constexpr int kVisibleLines = 4;
+constexpr int kMinVisibleLines = 4;
+constexpr int kMaxVisibleLines = 7;
 constexpr double kLineHeight = 48.0;      // .text line-height 1.85 × 26px
 constexpr int kFontPx = 26;               // .text font-size
 constexpr double kCodeLineHeight = 38.5;  // code line-height 1.75 × 22px
@@ -151,7 +152,7 @@ TypingCanvasWidget::TypingCanvasWidget(std::function<double()> pacePosition, QWi
     : QWidget(parent), pacePosition_(std::move(pacePosition)) {
   setAttribute(Qt::WA_OpaquePaintEvent, false);
   setFocusPolicy(Qt::NoFocus);
-  setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
   lineHeight_ = kLineHeight;
   QFont mono = ThemeManager::monoFont(kFontPx);
   mono.setLetterSpacing(QFont::PercentageSpacing, 101.0);
@@ -546,7 +547,7 @@ QSize TypingCanvasWidget::sizeHint() const {
   if (rubyMode_) {
     return {780, rubyCanvasHeight()};
   }
-  const int h = static_cast<int>(std::ceil(kTextTop + kVisibleLines * kLineHeight + kPadBottom));
+  const int h = static_cast<int>(std::ceil(kTextTop + preferredLines_ * kLineHeight + kPadBottom));
   return {780, h};
 }
 
@@ -554,8 +555,21 @@ QSize TypingCanvasWidget::minimumSizeHint() const {
   if (rubyMode_) {
     return {360, rubyCanvasHeight()};
   }
-  const int h = static_cast<int>(std::ceil(kTextTop + kVisibleLines * kLineHeight + kPadBottom));
+  const int h = static_cast<int>(std::ceil(kTextTop + kMinVisibleLines * kLineHeight + kPadBottom));
   return {360, h};
+}
+
+int TypingCanvasWidget::visibleLines() const {
+  const double room = height() - kTextTop - kPadBottom;
+  return std::clamp(static_cast<int>(std::floor(room / lineHeight_ + 1e-6)), kMinVisibleLines, kMaxVisibleLines);
+}
+
+void TypingCanvasWidget::setExtraHeight(int px) {
+  const int lines = std::clamp(kMinVisibleLines + static_cast<int>(std::floor(std::max(0, px) / kLineHeight)),
+                               kMinVisibleLines, kMaxVisibleLines);
+  if (lines == preferredLines_) return;
+  preferredLines_ = lines;
+  updateGeometry();
 }
 
 void TypingCanvasWidget::resizeEvent(QResizeEvent* event) {
@@ -854,7 +868,7 @@ void TypingCanvasWidget::ensureCursorVisible() {
   const int totalLines = cells_.back().line + 1;
   // Keep the active line on the 2nd visual row (upper-middle band) once we are past the first line.
   const int topLine = std::max(0, activeLine - 1);
-  const int maxTop = std::max(0, totalLines - kVisibleLines);
+  const int maxTop = std::max(0, totalLines - visibleLines());
   targetScrollY_ = std::min(topLine, maxTop) * lineHeight_;
 }
 
@@ -1139,7 +1153,7 @@ void TypingCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
 
   const ThemePalette& pal = ThemeManager::instance().palette();
   const QRectF card = QRectF(rect());
-  const QRectF textArea(0.0, kTextTop, width(), kVisibleLines * lineHeight_);
+  const QRectF textArea(0.0, kTextTop, width(), visibleLines() * lineHeight_);
   const QFont mono = typingMonoFont(QFont::Normal, codeMode_);
   const QFontMetricsF fm(mono);
   const int activeFontPx = codeMode_ ? kCodeFontPx : kFontPx;
@@ -1334,7 +1348,7 @@ void TypingCanvasWidget::paintEvent(QPaintEvent* /*event*/) {
       s1.setAlpha(0);
       const double fadeH = 8.0;
       const int topLine = static_cast<int>(std::lround(scrollOffsetY_ / lineHeight_));
-      const bool moreBelow = cells_.back().line > topLine + kVisibleLines - 1;
+      const bool moreBelow = cells_.back().line > topLine + visibleLines() - 1;
       p.save();
       p.setClipRect(card);
       p.setPen(Qt::NoPen);

@@ -30,6 +30,19 @@ constexpr double kLegendH = 26.0;
 constexpr double kMaxBoardW = static_cast<double>(tokens::kPracticeMaxWidth);
 constexpr double kHighHeatContrastThreshold = 0.52;
 
+constexpr double kMinBumpKeyH = 28.0;  // below this the 2px bar would touch the legend
+
+// The two keys that carry a physical homing bump (same table as the Web `bumpKeys`).
+bool isBumpKey(core::KeyboardLayoutId layout, char code) {
+  switch (layout) {
+    case core::KeyboardLayoutId::QwertyUs: return code == 'f' || code == 'j';
+    case core::KeyboardLayoutId::Colemak:
+    case core::KeyboardLayoutId::ColemakDh: return code == 't' || code == 'n';
+    case core::KeyboardLayoutId::Dvorak: return code == 'u' || code == 'h';
+  }
+  return false;
+}
+
 QColor mix(const QColor& a, const QColor& b, double t) {
   t = std::clamp(t, 0.0, 1.0);
   const auto lerp = [t](float x, float y) { return x + (y - x) * static_cast<float>(t); };
@@ -643,6 +656,7 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
 
     // Homing bar geometry (14×2, 6px from bottom -> y=40..42 on 48px keycap)
     const double homingTop = r.bottom() - 6.0 * scale - 2.0;
+    const bool hasBump = keyH >= kMinBumpKeyH && isBumpKey(layout_, spec.code);
 
     // Label
     const QColor nextInk = pal.accentInk;
@@ -714,7 +728,7 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
         if (!ov.finals.empty()) {
           const double zoneCTop = r.top() + 18.0 * scale;
           const double maxBottom =
-              spec.homeRow ? (homingTop - static_cast<double>(tokens::kKeyHomingClearance))
+              hasBump ? (homingTop - static_cast<double>(tokens::kKeyHomingClearance))
                            : (r.bottom() - 3.0 * scale);
           const double zoneCBottom = std::min(r.top() + 38.0 * scale, maxBottom);
           const double zoneCH = std::max(8.0, zoneCBottom - zoneCTop);
@@ -777,8 +791,8 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
       p.drawText(textRect, Qt::AlignLeft | Qt::AlignBottom, shown);
     }
 
-    // Homing bar (14×2, 6px from the bottom, muted @ 0.6) on every home-row key
-    if (spec.homeRow) {
+    // Homing bar (14×2, 6px from the bottom, muted @ 0.6) on the two physical bump keys only
+    if (hasBump) {
       p.setPen(Qt::NoPen);
       const QColor homeColor = isNext ? nextInk : (highHeat ? pal.keyHeatContrastInk : pal.textMuted);
       p.setBrush(alpha(homeColor, isNext ? 0.8 : 0.6));

@@ -1,4 +1,6 @@
 #include "test_support.hpp"
+#include "core/adaptive_engine.hpp"
+#include "core/metrics_engine.hpp"
 #include "ui/demo_data.hpp"
 #include "ui/display_formatter.hpp"
 #include "ui/dialogs/about_dialog.hpp"
@@ -20,6 +22,7 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFontDatabase>
@@ -1182,6 +1185,160 @@ void checkWaveCFixQtRegressions() {
 
 }
 
+// v3.0 UI polish: every check runs on a cold start, without ever switching themes.
+void checkUiPolishRegressions() {
+  using weakkey::core::Mode;
+  I18n::instance().setLanguage(Language::Chinese, false);
+  auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+  auto& storage = *repo;
+  const auto sessions = buildDemoSessions(QDateTime::currentMSecsSinceEpoch());
+  for (const auto& s : sessions) storage.saveSession(s);
+  MainWindow win(std::move(repo), {});
+  win.resize(1026, 820);
+  win.show();
+  settle();
+
+  // Practice card: 4 lines at the minimum window size, more when there is room.
+  auto* canvas = win.findChild<TypingCanvasWidget*>();
+  auto* keyboard = win.findChild<KeyboardHeatmapWidget*>();
+  require(canvas && keyboard, "practice widgets");
+  require(canvas->visibleLines() >= 5, "1026x820 shows at least 5 lines");
+  require(canvas->height() == canvas->sizeHint().height(), "canvas keeps whole lines, not squeezed or stretched");
+  require(keyboard->height() >= 268, "extra text lines take at most 24px from the keyboard");
+  win.resize(900, 620);
+  settle();
+  require(canvas->visibleLines() == 4 && keyboard->isVisible(), "900x620 keeps 4 lines and the keyboard");
+  win.resize(1200, 1300);
+  settle();
+  require(canvas->visibleLines() == 7, "tall windows cap at 7 lines");
+  win.resize(1026, 820);
+  settle();
+
+  // Weakness page: styled segments and a summary that agrees with the overview's focus status.
+  win.switchToStatsTab(2);
+  settle();
+  auto* seg = win.findChild<QFrame*>(QStringLiteral("weaknessNavSeg"));
+  auto* sub0 = win.findChild<QPushButton*>(QStringLiteral("weaknessSub0"));
+  auto* summary = win.findChild<QLabel*>(QStringLiteral("weaknessSummaryLabel"));
+  require(seg && sub0 && summary, "weakness bar widgets");
+  require(!seg->styleSheet().isEmpty() && !summary->styleSheet().isEmpty(), "weakness bar styled on cold start");
+  require(sub0->height() == seg->height() - 6, "segment buttons fill the 32px frame");
+  const auto impact = weakkey::core::MetricsEngine::computeImpact(sessions);
+  for (const int sub : {0, 1}) {
+    win.findChild<QPushButton*>(QStringLiteral("weaknessSub%1").arg(sub))->click();
+    settle();
+    const auto status = weakkey::core::AdaptiveEngine::computeFocusStatus(sub == 0 ? Mode::Letter : Mode::Bigram,
+                                                                          sessions, impact);
+    QStringList active;
+    int rest = 0;
+    for (const auto& [key, info] : status) {
+      if (info.status == weakkey::core::FocusState::Active) active << QString::fromStdString(key);
+      if (info.status == weakkey::core::FocusState::Rest) ++rest;
+    }
+    require(!active.isEmpty(), "demo history has active units");
+    QString expected = QStringLiteral("正在练 ") + active.mid(0, 3).join(QStringLiteral("、"));
+    if (active.size() > 3) expected += QStringLiteral(" 等 %1 项").arg(active.size());
+    if (rest > 0) expected += QStringLiteral(" · %1 项待复测").arg(rest);
+    require(summary->text() == expected, "weakness summary matches the overview focus status");
+  }
+
+  // Default scope: nothing to reset. Changing the track offers it.
+  auto* track = win.findChild<QComboBox*>(QStringLiteral("statsTrack"));
+  QPushButton* reset = nullptr;
+  for (auto* b : win.findChildren<QPushButton*>()) {
+    if (b->text() == QStringLiteral("重置")) reset = b;
+  }
+  require(track && reset && reset->isHidden(), "reset hidden in the default scope");
+  track->setCurrentIndex(track->findData(QStringLiteral("code")));
+  settle();
+  require(!reset->isHidden(), "reset offered after switching track");
+  reset->click();
+  settle();
+  require(reset->isHidden() && track->currentData().toString() == QStringLiteral("en"), "reset restores the default track");
+
+  // Trend: the zoom reset only exists while zoomed.
+  win.switchToStatsTab(1);
+  settle();
+  auto* zoomReset = win.findChild<QPushButton*>(QStringLiteral("trendResetZoom"));
+  auto* chart = visibleChild<TrendChartWidget>(win);
+  require(zoomReset && zoomReset->isHidden() && zoomReset->text() == QStringLiteral("重置缩放"), "zoom reset hidden");
+  const QPointF center = chart->rect().center();
+  QWheelEvent wheel(center, chart->mapToGlobal(center), {}, {0, 120}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase,
+                    false);
+  QApplication::sendEvent(chart, &wheel);
+  require(chart->isZoomed() && !zoomReset->isHidden(), "zoom reset offered while zoomed");
+  zoomReset->click();
+  require(!chart->isZoomed() && zoomReset->isHidden(), "zoom reset hides again");
+
+  // Confusion matrix columns fill the viewport.
+  win.switchToStatsTab(3);
+  settle();
+  auto* matrix = win.findChild<QTableWidget*>(QStringLiteral("confusionMatrix"));
+  require(matrix && matrix->horizontalHeader()->length() == matrix->viewport()->width(), "matrix fills its width");
+
+  // All five pages end their cards at the same x.
+  int right = -1;
+  for (int tab = 0; tab < 5; ++tab) {
+    win.switchToStatsTab(tab);
+    settle();
+    int tabRight = 0;
+    for (auto* frame : win.findChildren<QFrame*>()) {
+      if (!frame->isVisible() || !frame->property("card").toBool()) continue;
+      tabRight = std::max(tabRight, frame->mapTo(&win, QPoint(frame->width(), 0)).x());
+    }
+    require(tabRight > 0 && (right < 0 || tabRight == right), "stats cards share one right edge");
+    right = tabRight;
+  }
+
+  // Code track: no pacer in the header, before or while typing.
+  win.switchToPracticeView();
+  win.selectTrackForAutomation(weakkey::v3::Track::Code);
+  settle();
+  auto* practice = visibleChild<PracticeView>(win);
+  const auto mentionsPacer = [&] {
+    for (auto* label : practice->findChildren<QLabel*>()) {
+      if (label->isVisible() && (label->text().contains(QStringLiteral("领跑")) ||
+                                 label->text().contains(QStringLiteral("领先")) ||
+                                 label->text().contains(QStringLiteral("落后")))) return true;
+    }
+    return false;
+  };
+  require(!mentionsPacer(), "code header has no pacer when ready");
+  QKeyEvent press(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+  for (int i = 0; i < 4; ++i) QApplication::sendEvent(practice, &press);
+  settle();
+  require(!mentionsPacer(), "code header has no pacer while typing");
+
+  // Deck picker chips are 26px high.
+  for (const auto tr : {weakkey::v3::Track::Code, weakkey::v3::Track::ZhQuanpin}) {
+    win.selectTrackForAutomation(tr);
+    auto* popover = win.openDeckPickerForAutomation();
+    settle();
+    int chips = 0;
+    for (auto* chip : popover->findChildren<QPushButton*>()) {
+      if (!chip->isVisible() || !chip->styleSheet().contains(QStringLiteral("max-height: 24px"))) continue;
+      require(chip->height() == 26, "deck chip height");
+      ++chips;
+    }
+    require(chips >= 5, "deck chips found");
+    popover->close();
+    settle();
+  }
+
+  // Lexicon manager: the code corpus is listed, active on the code track and read-only.
+  LexiconManagerDialog manager;
+  manager.setWordBanks({}, QStringLiteral("builtin:code"));
+  manager.show();
+  settle();
+  auto* list = manager.findChild<QListWidget*>(QStringLiteral("lexiconBankList"));
+  require(list && list->currentItem() && list->currentItem()->text() == QStringLiteral("编程语料"), "code corpus row");
+  for (auto* b : manager.findChildren<QPushButton*>()) {
+    require(!b->isVisible() || (b->text() != QStringLiteral("设为当前词库") && b->text() != QStringLiteral("导出模板")),
+            "code corpus is read-only");
+  }
+  I18n::instance().setLanguage(Language::English, false);
+}
+
 int main(int argc, char** argv) try {
   QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
   QApplication app(argc, argv);
@@ -1223,6 +1380,7 @@ int main(int argc, char** argv) try {
   checkWave2Regressions();
   checkWaveB2QtPolishRegressions();
   checkWaveCFixQtRegressions();
+  checkUiPolishRegressions();
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

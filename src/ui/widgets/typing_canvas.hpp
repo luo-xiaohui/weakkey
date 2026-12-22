@@ -70,6 +70,11 @@ class TypingCanvasWidget : public QWidget {
   QSize sizeHint() const override;
   QSize minimumSizeHint() const override;
 
+  // Text lines that fit the current height (4–7). Shared by scrolling, painting and edge fades.
+  int visibleLines() const;
+  // Height the host can spare beyond the 4-line minimum; the size hint grows by whole lines.
+  void setExtraHeight(int px);
+
  protected:
   void paintEvent(QPaintEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
@@ -143,6 +148,7 @@ class TypingCanvasWidget : public QWidget {
   double rubyPaceKeyPos_ = -1.0;
 
   std::vector<CharCell> cells_;
+  int preferredLines_ = 4;
   double lineHeight_ = 40.0;
   double scrollOffsetY_ = 0.0;
   double targetScrollY_ = 0.0;

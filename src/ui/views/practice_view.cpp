@@ -11,6 +11,7 @@
 #include "ui/display_formatter.hpp"
 #include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
+#include "ui/widgets/calibration_bar.hpp"
 #include "ui/widgets/keyboard_heatmap.hpp"
 #include "ui/widgets/metric_tile.hpp"
 #include "ui/widgets/typing_canvas.hpp"
@@ -78,6 +79,7 @@ constexpr double kReplaySpeeds[] = {0.5, 1.0, 2.0, 4.0};
 constexpr double kRealtimeMaxGapMs = 2500.0;  // longer recorded pauses are compressed
 constexpr int kKeyboardMinPx = 150;
 constexpr int kKeyboardMaxPx = 296;
+constexpr int kKeyboardGivePx = 24;  // how much the typing page may take from the keyboard for one more line
 // Result page: the per-round heatmap keyboard only appears when at least this much height is left
 // below the summary card (fixed action bar included).
 constexpr int kResultKeyboardRoomPx = 160;
@@ -135,7 +137,7 @@ QString focusStatePill(core::FocusState st, const ThemePalette& pal, const QColo
       fg = pal.textMuted;
       break;
     case core::FocusState::Active:
-      fg = pal.accentText;
+      fg = pal.text;
       break;
     case core::FocusState::Past:
       return {};
@@ -546,31 +548,6 @@ void PracticeView::setupUi() {
   statusBadgePill_->hide();
   headerRow->addWidget(statusBadgePill_);
 
-  class CalibrationBarWidget final : public QWidget {
-   public:
-    explicit CalibrationBarWidget(QWidget* parent = nullptr) : QWidget(parent) {
-      setFixedSize(48, 12);
-      setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    }
-   protected:
-    void paintEvent(QPaintEvent*) override {
-      QPainter p(this);
-      p.setRenderHint(QPainter::Antialiasing, true);
-      const auto& pal = ThemeManager::instance().palette();
-      const int total = std::max(1, property("total").toInt());
-      const int done = std::max(0, property("done").toInt());
-      const qreal gap = 3.0;
-      const qreal segW = (width() - gap * (total - 1)) / static_cast<qreal>(total);
-      const qreal segH = 4.0;
-      const qreal y = (height() - segH) * 0.5;
-      p.setPen(Qt::NoPen);
-      for (int i = 0; i < total; ++i) {
-        const qreal x = i * (segW + gap);
-        p.setBrush(i < done ? pal.accent : pal.border);
-        p.drawRoundedRect(QRectF(x, y, segW, segH), 2.0, 2.0);
-      }
-    }
-  };
   calibrationBar_ = new CalibrationBarWidget(card);
   calibrationBar_->setProperty("done", 0);
   calibrationBar_->setProperty("total", core::kColdSessions);
@@ -659,8 +636,7 @@ void PracticeView::setupUi() {
   canvas_ = new TypingCanvasWidget([this]() { return controller_.paceVisualPosition(); }, typingPage);
   canvas_->setMinimumHeight(248);
   canvas_->installEventFilter(this);
-  typingLayout->addWidget(canvas_, 0, Qt::AlignTop);
-  typingLayout->addStretch(1);
+  typingLayout->addWidget(canvas_);
 
   stageStack_->addWidget(typingPage);
 
@@ -1053,7 +1029,7 @@ void PracticeView::applyThemeStyles() {
                        "QPushButton#pendingHintClose:hover { color: %3; }")
             .arg(ThemeManager::blendOver(pal.focusSoft, pal.surface).name(),
                  ThemeManager::blendOver(pal.accentSoft, pal.surface).name(), pal.text.name(),
-                 pal.accentText.name(), pal.textMuted.name()));
+                 pal.text.name(), pal.textMuted.name()));
   }
   updateTypingHint();
   if (resultActionBar_) {
@@ -1129,14 +1105,14 @@ void PracticeView::updateTypingHint() {
     return;
   }
   const auto& pal = ThemeManager::instance().palette();
-  // First run: a faint one-line invitation under the card that disappears with the first key.
+  // First run: a quiet one-line invitation under the card that disappears with the first key.
   const bool firstRun = historyContextReady_ && calibrationRoundsDone() == 0 && !historyReplay_ &&
                         controller_.state() == core::SessionState::Ready && controller_.cursorPos() == 0 &&
                         (!stageStack_ || stageStack_->currentIndex() == 0) &&
                         controller_.generated().mode != core::Mode::Custom;
   lastHintState_ = controller_.state();
   if (firstRun) {
-    hint->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding-left: 2px;").arg(pal.textFaint.name()));
+    hint->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding-left: 2px;").arg(pal.textMuted.name()));
     hint->setText(L("Just start typing — three short rounds calibrate your weak spots. Mistakes pause the cursor until you hit the right key.",
                     "直接开始打字即可——前 3 组用于校准你的弱点。打错会停住，打对才前进。"));
     return;
@@ -1231,6 +1207,16 @@ void PracticeView::updateKeyboardFit() {
   const int reserved = m.top() + m.bottom() + card->minimumSizeHint().height() + 12 +
                        hint->sizeHint().height() + 12;
   const int room = height() - reserved;
+  // Height left beyond the keyboard goes to extra text lines (4 minimum, 7 maximum). The keyboard may
+  // give up a few pixels so that a line that almost fits is not lost.
+  {
+    const bool kbWanted = settings_.kbMode != core::KeyboardDisplayMode::Hide && room >= kKeyboardMinPx;
+    const int kbFull = std::min(kKeyboardMaxPx, keyboard_->sizeHint().height());
+    const int hintH = heatmapHintLabel_ && !heatmapHintLabel_->isHidden() ? heatmapHintLabel_->sizeHint().height() + 12 : 0;
+    canvas_->setExtraHeight(std::max(0, room - hintH - (kbWanted ? kbFull - kKeyboardGivePx : -12)));
+    const int extra = canvas_->sizeHint().height() - canvas_->minimumSizeHint().height();
+    if (kbWanted) keyboard_->setMaximumHeight(std::clamp(room - hintH - extra, kKeyboardMinPx, kKeyboardMaxPx));
+  }
   // Hysteresis avoids flicker while resizing around the threshold.
   const bool collapse = kbCollapsedForSpace_ ? room < kKeyboardMinPx + kKeyboardFitHysteresisPx : room < kKeyboardMinPx;
   if (collapse != kbCollapsedForSpace_) {
@@ -1285,6 +1271,9 @@ void PracticeView::onStageChanged(int index) {
     // height, the hidden typing canvas no longer props it up (and vice versa on the typing page).
     if (QWidget* typingPage = stageStack_->widget(0)) {
       typingPage->setSizePolicy(QSizePolicy::Preferred, result ? QSizePolicy::Ignored : QSizePolicy::Preferred);
+    }
+    if (QWidget* resultPage = stageStack_->widget(1)) {
+      resultPage->setSizePolicy(QSizePolicy::Preferred, result ? QSizePolicy::Preferred : QSizePolicy::Ignored);
     }
   }
   if (auto* scroll = dynamic_cast<ResultScrollArea*>(resultScroll_)) {
@@ -2295,9 +2284,11 @@ void PracticeView::updateLiveBar() {
   const auto& rec = controller_.currentRecord();
   const auto& gen = controller_.generated();
 
+  // Code rounds have no pacer target: its settings are hidden there, so the header stays quiet too.
+  const bool isCode = v3::parseTrack(gen.scope.track).value_or(v3::Track::En) == v3::Track::Code;
   QString paceTxt;
-  if (rec.pace) {
-    paceTxt = QStringLiteral("%1 %2%3")
+  if (rec.pace && !isCode) {
+    paceTxt = QStringLiteral("%1 %2 WPM%3")
                   .arg(T("metric.pacer"))
                   .arg(std::round(*rec.pace), 0, 'f', 0)
                   .arg(settings_.paceLock ? L(" (locked)", "（锁定）") : QString());
@@ -2307,7 +2298,7 @@ void PracticeView::updateLiveBar() {
     if (gen.mode == core::Mode::Test) {
       liveStatsLabel_->setText(QStringLiteral("60s"));
     } else if (!paceTxt.isEmpty()) {
-      liveStatsLabel_->setText(paceTxt + QStringLiteral(" WPM"));
+      liveStatsLabel_->setText(paceTxt);
     } else {
       liveStatsLabel_->clear();
     }
@@ -2357,7 +2348,7 @@ void PracticeView::updateLiveBar() {
   if (!paceTxt.isEmpty()) {
     parts.push_back(paceTxt);
   }
-  if (lm.paceDeltaChars) {
+  if (lm.paceDeltaChars && !isCode) {
     const int d = *lm.paceDeltaChars;
     const QColor col = d >= 0 ? pal.ok : pal.err;
     const QString label = d >= 0 ? L("%1 ahead", "领先 %1 字").arg(d) : L("%1 behind", "落后 %1 字").arg(-d);
@@ -2396,7 +2387,7 @@ void PracticeView::renderStatusBanner() {
       return;
     }
     const QColor bg = warmAccent ? ThemeManager::blendOver(pal.accentSoft, pal.surface) : pal.pill;
-    const QColor fg = warmAccent ? pal.accentText : pal.text2;
+    const QColor fg = warmAccent ? pal.text : pal.text2;
     const QColor bd = warmAccent ? ThemeManager::blendOver(pal.accentSoft, pal.border) : pal.hair;
     statusBadgePill_->setStyleSheet(
         QStringLiteral("QLabel#statusBadgePill { background: %1; color: %2; border: 1px solid %3; "
@@ -2459,7 +2450,7 @@ void PracticeView::renderStatusBanner() {
         QStringLiteral("<b>%1</b> · %2%3")
             .arg(modeName, L("focus", "本组重点"),
                  gen.manual ? QStringLiteral(" <span style='color:%1;font-size:11px;'>(%2)</span>")
-                                  .arg(pal.accentText.name(), T("focus.manual"))
+                                  .arg(pal.textMuted.name(), T("focus.manual"))
                             : QString()));
     if (isSandbox) setStatusPill(T("sandbox.badge"), false);
     auto* layout = qobject_cast<QHBoxLayout*>(focusChipBar_->layout());
@@ -2833,7 +2824,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       }
       rows += QStringLiteral("<tr><td><a href='detail:%1:%2' style=\"font-family:%5;font-weight:700;color:%3;text-decoration:none;\">%2</a></td>"
                              "<td align='right'>%4</td></tr>")
-                  .arg(linkType, htmlEsc(fkQ), pal.accentText.name(), val, ThemeManager::monoCss());
+                  .arg(linkType, htmlEsc(fkQ), pal.text.name(), val, ThemeManager::monoCss());
     }
     focusSection = QStringLiteral("<td valign='top' width='25%'><h4>%2</h4><table width='100%' class='mini-tbl'>%1</table></td>")
                        .arg(rows, L("Focus progress", "本组重点进度"));

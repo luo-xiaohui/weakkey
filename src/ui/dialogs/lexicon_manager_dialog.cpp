@@ -1,6 +1,7 @@
 #include <limits>
 #include "ui/dialogs/lexicon_manager_dialog.hpp"
 
+#include "core/generated_code_packs.hpp"
 #include "core/word_bank.hpp"
 #include "core/wordlist_codec.hpp"
 #include "core/zh_word_bank.hpp"
@@ -87,7 +88,29 @@ bool writeUtf8Atomic(const QString& path, const std::string& content, QString* e
 }
 
 bool isBuiltinId(const QString& id) {
-  return id == QStringLiteral("builtin:en") || id == QStringLiteral("builtin:zh");
+  return id == QStringLiteral("builtin:en") || id == QStringLiteral("builtin:zh") ||
+         id == QStringLiteral("builtin:code");
+}
+
+constexpr std::array<const char*, 5> kCodePackIds = {"code_symbols", "code_cpp", "code_python", "code_jsts",
+                                                     "code_java"};
+
+int codeCorpusLineCount() {
+  std::size_t n = 0;
+  for (const char* id : kCodePackIds) n += core::codePack(id).size();
+  return static_cast<int>(n);
+}
+
+// Two sample lines from each built-in pack.
+QString buildCodePreviewText() {
+  QStringList parts;
+  for (const char* id : kCodePackIds) {
+    const auto pack = core::codePack(id);
+    for (std::size_t i = 0; i < std::min<std::size_t>(2, pack.size()); ++i) {
+      parts.append(QString::fromUtf8(pack[i].data(), static_cast<qsizetype>(pack[i].size())));
+    }
+  }
+  return parts.join(QStringLiteral("  ·  "));
 }
 
 QString stripPinyinTones(const QString& raw) {
@@ -297,11 +320,7 @@ class LexiconListDelegate final : public QStyledItemDelegate {
 
     // Right-aligned monospace word count
     const QString countStr = groupedNumber(wordCount);
-    QFont monoF = option.font;
-    monoF.setFamilies({QStringLiteral("SF Mono"), QStringLiteral("Menlo"), QStringLiteral("Consolas"),
-                       QStringLiteral("JetBrains Mono"), QStringLiteral("monospace")});
-    monoF.setPixelSize(11);
-    monoF.setWeight(QFont::Normal);
+    const QFont monoF = ThemeManager::monoFont(11);
     painter->setFont(monoF);
     const QFontMetricsF mfm(monoF);
     const int cw = static_cast<int>(std::ceil(mfm.horizontalAdvance(countStr))) + 2;
@@ -358,6 +377,8 @@ LexiconManagerDialog::LexiconManagerDialog(QWidget* parent) : QDialog(parent) {
   retranslateUi();
   refreshTheme();
   rebuildList();
+  // The placeholder row picked above is not a user choice: setWordBanks() opens on the active bank.
+  selectedBankId_.clear();
 }
 
 void LexiconManagerDialog::setupUi() {
@@ -432,6 +453,7 @@ void LexiconManagerDialog::setupUi() {
     pvLy->setContentsMargins(12, 10, 12, 10);
     builtinPreviewLabel_ = new QLabel(builtinPreviewBox_);
     builtinPreviewLabel_->setWordWrap(true);
+    builtinPreviewLabel_->setTextFormat(Qt::PlainText);  // code samples contain < and >
     builtinPreviewLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     pvLy->addWidget(builtinPreviewLabel_);
     ly->addWidget(builtinPreviewBox_);
@@ -450,7 +472,7 @@ void LexiconManagerDialog::setupUi() {
     builtinActiveBadge_ = new QLabel(page);
     builtinActiveBadge_->setObjectName(QStringLiteral("lexiconActiveBadge"));
     builtinActiveBadge_->setAlignment(Qt::AlignCenter);
-    builtinActiveBadge_->setFixedHeight(32);
+    builtinActiveBadge_->setFixedHeight(22);
 
     exportTemplateBtn_ = new QPushButton(page);
     exportTemplateBtn_->setObjectName(QStringLiteral("lexiconExportBtn"));
@@ -465,7 +487,7 @@ void LexiconManagerDialog::setupUi() {
     exportTemplateBtn_->setMenu(exportTemplateMenu_);
 
     actRow->addWidget(setBuiltinActiveBtn_);
-    actRow->addWidget(builtinActiveBadge_);
+    actRow->addWidget(builtinActiveBadge_, 0, Qt::AlignVCenter);
     actRow->addWidget(exportTemplateBtn_);
     actRow->addStretch(1);
     ly->addLayout(actRow);
@@ -596,7 +618,7 @@ void LexiconManagerDialog::setupUi() {
     customActiveBadge_ = new QLabel(page);
     customActiveBadge_->setObjectName(QStringLiteral("lexiconActiveBadge"));
     customActiveBadge_->setAlignment(Qt::AlignCenter);
-    customActiveBadge_->setFixedHeight(32);
+    customActiveBadge_->setFixedHeight(22);
 
     exportCustomBtn_ = new QPushButton(page);
     exportCustomBtn_->setAutoDefault(false);
@@ -605,7 +627,7 @@ void LexiconManagerDialog::setupUi() {
     connect(exportCustomBtn_, &QPushButton::clicked, this, &LexiconManagerDialog::onExportCustomBank);
 
     actRow->addWidget(setCustomActiveBtn_);
-    actRow->addWidget(customActiveBadge_);
+    actRow->addWidget(customActiveBadge_, 0, Qt::AlignVCenter);
     actRow->addWidget(exportCustomBtn_);
     actRow->addStretch(1);
     ly->addLayout(actRow);
@@ -699,6 +721,9 @@ void LexiconManagerDialog::rebuildList() {
   addBankItem(QStringLiteral("builtin:en"), L("English Common Words", "英文常用词"), enCount);
   addBankItem(QStringLiteral("builtin:zh"), L("Chinese Common Words", "中文常用词"), zhCount);
 
+  // Read-only: code packs are chosen per language in the deck picker and cannot be imported here.
+  addBankItem(QStringLiteral("builtin:code"), L("Code Corpus", "编程语料"), codeCorpusLineCount());
+
   addGroupHeader(L("My Lexicons", "我的词库"), true);
   if (customBanks_.empty()) {
     auto* guide = new QListWidgetItem(L("No custom lexicons yet", "还没有自定义词库"), bankList_);
@@ -747,6 +772,24 @@ const core::WordBankRecord* LexiconManagerDialog::selectedCustomBank() const {
 void LexiconManagerDialog::refreshDetailPane() {
   if (isBuiltinId(selectedBankId_) || !selectedCustomBank()) {
     detailStack_->setCurrentIndex(0);
+    const bool alreadyActive = selectedBankId_ == activeBankId_;
+    builtinActiveBadge_->setVisible(alreadyActive);
+    builtinActiveBadge_->setText(L("✓ Active", "✓ 正在使用"));
+    if (selectedBankId_ == QStringLiteral("builtin:code")) {
+      setBuiltinActiveBtn_->hide();
+      exportTemplateBtn_->hide();
+      builtinTitleLabel_->setText(L("Code Corpus", "编程语料"));
+      builtinMetaLabel_->setText(L("Code · %1 lines · Built-in, read-only", "编程 · %1 条 · 内置，只读")
+                                     .arg(groupedNumber(codeCorpusLineCount())));
+      builtinDescLabel_->setText(
+          L("Offline snippets for high-frequency symbols, C/C++, Python, JS/TS and Java, used by the Code track. "
+            "To practice them, choose Code in the deck picker and pick a language.",
+            "离线编程片段，包含高频符号、C/C++、Python、JS/TS 和 Java 五组，供编程模式使用。"
+            "想练习时，在练习页的词库选择里切到「编程」并选择语言。"));
+      builtinPreviewLabel_->setText(buildCodePreviewText());
+      return;
+    }
+    exportTemplateBtn_->show();
     const bool isZh = selectedBankId_ == QStringLiteral("builtin:zh");
     const int count = isZh ? static_cast<int>(core::ZhWordBank::instance().entries().size())
                            : static_cast<int>(core::WordBank::instance().words().size());
@@ -762,11 +805,8 @@ void LexiconManagerDialog::refreshDetailPane() {
                  "按真实词频排序的离线英文高频词库，覆盖现代英语最常用 3,300 词。适用于字母/双字母弱点诊断、60 秒基准测速与自适应强化训练；可导出下方模板二次编辑后导入。"));
     builtinPreviewLabel_->setText(buildBuiltinPreviewText(isZh));
 
-    const bool alreadyActive = selectedBankId_ == activeBankId_;
     setBuiltinActiveBtn_->setVisible(!alreadyActive);
-    builtinActiveBadge_->setVisible(alreadyActive);
     setBuiltinActiveBtn_->setText(L("Set as Current Lexicon", "设为当前词库"));
-    builtinActiveBadge_->setText(L("✓ Active", "✓ 正在使用"));
     return;
   }
 
@@ -1121,8 +1161,8 @@ void LexiconManagerDialog::refreshTheme() {
 
   const QColor activeBg = ThemeManager::blendOver(pal.okSoft, pal.surface);
   const QString activeBadgeCss =
-      QStringLiteral("QLabel#lexiconActiveBadge { background: %1; color: %2; border-radius: 8px; "
-                     "padding: 0 12px; font-size: 12px; font-weight: 600; }")
+      QStringLiteral("QLabel#lexiconActiveBadge { background: %1; color: %2; border-radius: 11px; "
+                     "padding: 0 10px; font-size: 11px; font-weight: 600; }")
           .arg(activeBg.name(), pal.ok.name());
   builtinActiveBadge_->setStyleSheet(activeBadgeCss);
   customActiveBadge_->setStyleSheet(activeBadgeCss);

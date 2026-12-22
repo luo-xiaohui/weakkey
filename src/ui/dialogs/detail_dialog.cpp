@@ -115,7 +115,7 @@ void applyUnifiedStateBadge(QLabel* label, const BadgeSpec& spec, const ThemePal
   switch (spec.tone) {
     case UnifiedBadgeTone::Practicing:
       bg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
-      fg = pal.accentText;
+      fg = pal.text;
       break;
     case UnifiedBadgeTone::PendingVerify:
       bg = ThemeManager::blendOver(pal.focusSoft, pal.surface);
@@ -680,7 +680,7 @@ void DetailDialog::loadKey() {
               ".right { text-align: right; }"
               "a { color: %4; text-decoration: none; }"
               "</style>")
-              .arg(pal.text.name(), pal.textMuted.name(), pal.border.name(), pal.accentText.name(),
+              .arg(pal.text.name(), pal.textMuted.name(), pal.border.name(), pal.text.name(),
                    ThemeManager::monoCss());
 
   if (isV3Unit) {
@@ -729,7 +729,7 @@ void DetailDialog::loadKey() {
       if (!rankedErrs.empty()) {
         anySection = true;
         html += QStringLiteral("<h4>%1</h4>").arg(L("Most missed words", "最常打错的词"));
-        html += QStringLiteral("<table class='list'>");
+        html += QStringLiteral("<table class='list' width='100%' cellspacing='0'>");
         const std::size_t limit = std::min<std::size_t>(5, rankedErrs.size());
         for (std::size_t i = 0; i < limit; ++i) {
           const auto& [word, cnt] = rankedErrs[i];
@@ -772,7 +772,7 @@ void DetailDialog::loadKey() {
     if (report.topSlowBigrams.empty()) {
       html += QStringLiteral("<div class='muted'>%1</div>").arg(L("Not enough samples", "样本不足"));
     } else {
-      html += QStringLiteral("<table class='list'>");
+      html += QStringLiteral("<table class='list' width='100%' cellspacing='0'>");
       for (const auto& [bg, impactMs] : report.topSlowBigrams) {
         QString catStr;
         if (bg.size() >= 2) {
@@ -818,7 +818,7 @@ void DetailDialog::loadKey() {
   if (report.confusions.empty() && report.topConfusions.empty()) {
     html += QStringLiteral("<div class='muted'>%1</div>").arg(L("No misses recorded", "暂无出错记录"));
   } else if (!report.confusions.empty()) {
-    html += QStringLiteral("<table class='list'>");
+    html += QStringLiteral("<table class='list' width='100%' cellspacing='0'>");
     for (const auto& entry : report.confusions) {
       const QString leftLabel = QStringLiteral("%1 → %2").arg(fmt::visibleChar(static_cast<unsigned char>(entry.expected)),
                                                               fmt::visibleChar(entry.typed));
@@ -829,7 +829,7 @@ void DetailDialog::loadKey() {
     }
     html += QStringLiteral("</table>");
   } else {
-    html += QStringLiteral("<table class='list'>");
+    html += QStringLiteral("<table class='list' width='100%' cellspacing='0'>");
     for (const auto& [ck, count] : report.topConfusions) {
       std::optional<core::ConfusionMeta> meta;
       if (auto it = agg_.confMeta.find(ck); it != agg_.confMeta.end()) meta = it->second;
@@ -848,7 +848,7 @@ void DetailDialog::loadKey() {
   if (report.topSlowWords.empty()) {
     html += QStringLiteral("<div class='muted'>%1</div>").arg(L("No related words yet", "暂无关联词样本"));
   } else {
-    html += QStringLiteral("<table class='list'>");
+    html += QStringLiteral("<table class='list' width='100%' cellspacing='0'>");
     for (const auto& sw : report.topSlowWords) {
       html += QStringLiteral("<tr><td class='mono'>%1</td><td class='right'>%2 ms · %3</td></tr>")
                   .arg(htmlEsc(QString::fromStdString(sw.word)))

@@ -717,7 +717,7 @@ void LexiconImportDialog::rebuildPolyphoneStep() {
                          "padding: 0 8px; font-size: 12px; } "
                          "QPushButton:checked { background: %4; color: %5; border-color: %6; font-weight: 600; }")
               .arg(pal.surface.name(), pal.text2.name(), pal.border.name(),
-                   ThemeManager::cssColor(pal.accentSoft), pal.accentText.name(), pal.accent.name()));
+                   ThemeManager::cssColor(pal.accentSoft), pal.text.name(), pal.accent.name()));
       group->addButton(pill);
       connect(pill, &QPushButton::clicked, this, [this, rowIdx, keyStd, cand, customInput, errLbl]() {
         // Clicking a candidate pill sets the single authoritative reading and clears any custom text.
@@ -881,7 +881,7 @@ void LexiconImportDialog::updateStepHeader() {
 
     const QColor bg = active ? ThemeManager::blendOver(pal.accentSoft, pal.surface)
                              : (done ? ThemeManager::blendOver(pal.okSoft, pal.surface) : pal.surfaceAlt);
-    const QColor fg = active ? pal.accentText : (done ? pal.ok : pal.textMuted);
+    const QColor fg = active ? pal.text : (done ? pal.ok : pal.textMuted);
     const QColor bd = active ? pal.accent : (done ? pal.ok : pal.hair);
     stepBadges_[static_cast<std::size_t>(i)]->setStyleSheet(
         QStringLiteral("QLabel { background: %1; color: %2; border: 1px solid %3; border-radius: 13px; "
@@ -999,7 +999,7 @@ void LexiconImportDialog::refreshTheme() {
                      "QPushButton:checked { background: %4; color: %5; border-color: %6; font-weight: 600; } "
                      "QPushButton:disabled { background: %7; color: %8; border-color: %9; }")
           .arg(pal.surfaceAlt.name(), pal.text2.name(), pal.border.name(),
-               ThemeManager::cssColor(pal.accentSoft), pal.accentText.name(), pal.accent.name(),
+               ThemeManager::cssColor(pal.accentSoft), pal.text.name(), pal.accent.name(),
                pal.bg.name(), pal.textFaint.name(), pal.hair.name());
   kindListBtn_->setStyleSheet(toggleStyle);
   kindCorpusBtn_->setStyleSheet(toggleStyle);

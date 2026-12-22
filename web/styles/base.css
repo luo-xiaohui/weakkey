@@ -8,6 +8,11 @@ body {
   min-height: 100%;
 }
 
+/* Long and short pages keep the same content width. */
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   background: var(--bg);
   color: var(--text);
@@ -179,6 +184,16 @@ button.lnk {
   padding: 0 10px;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
+}
+
+/* Same chevron as the deck picker capsule instead of the platform arrow. */
+.ctl select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 26px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10' fill='none' stroke='%238a8a90' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 3.5 5 6.5 8 3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
 }
 
 .ctl input[type="number"] {
@@ -640,6 +655,9 @@ dialog.dlg p {
   .toolbar .ctl select,
   .toolbar .btn {
     padding: 0 7px;
+  }
+  .toolbar .ctl select {
+    padding-right: 26px;
   }
   .toolbar .ctl input[type="number"] {
     width: 52px;

@@ -1,10 +1,10 @@
 import { bankKey } from '../storage/settings.js';
-import { SHUANGPIN_SCHEMES } from '../core/pinyin_tables.js';
 import { CODE_PACKS } from '../core/code_packs.js';
 import { WORDS } from '../core/word_bank.js';
 import { ZH_WORDS } from '../core/zh_word_bank.js';
 import { capabilities } from '../core/canonical_v3.js';
-import { t, getLang } from '../i18n/index.js';
+import { t } from '../i18n/index.js';
+import { focusFirst, rebuildKeepingFocus } from './popover_focus.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const SCHEME_ORDER = ['xiaohe', 'ziranma', 'microsoft', 'sogou', 'abc'];
@@ -34,11 +34,10 @@ function svgIcon(w, h, d, strokeWidth = 1.6) {
 }
 
 export function schemeLabel(schemeId) {
-  if (schemeId === 'quanpin') return t('track.zh-quanpin');
+  if (schemeId === 'quanpin') return t('scheme.quanpin');
   const codePair = CODE_SCHEMES.find(([id]) => id === schemeId);
   if (codePair) return t(codePair[1]);
-  const sc = SHUANGPIN_SCHEMES[schemeId];
-  if (sc) return getLang() === 'en' ? sc.nameEn : sc.nameZh;
+  if (SCHEME_ORDER.includes(schemeId)) return t(`scheme.${schemeId}`);
   return schemeId || '';
 }
 
@@ -67,7 +66,7 @@ export class DeckPicker {
         e.preventDefault();
         e.stopPropagation();
         if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
-        this.close();
+        this.close(true);
       }
     };
     this._onResize = () => { if (this.isOpen()) this._position(); };
@@ -113,6 +112,7 @@ export class DeckPicker {
     this.menu.hidden = false;
     this.btn.setAttribute('aria-expanded', 'true');
     this._position();
+    focusFirst(this.menu);
     if (!this._outsideBound) {
       this._outsideBound = true;
       document.addEventListener('click', this._onDocClick);
@@ -121,10 +121,11 @@ export class DeckPicker {
     }
   }
 
-  close() {
+  close(restoreFocus = false) {
     if (!this.menu || !this.btn) return;
     this.menu.hidden = true;
     this.btn.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) this.btn.focus({ preventScroll: true });
     if (this._outsideBound) {
       this._outsideBound = false;
       document.removeEventListener('click', this._onDocClick);
@@ -162,6 +163,10 @@ export class DeckPicker {
 
   renderMenu() {
     if (!this.menu) return;
+    rebuildKeepingFocus(this.menu, () => this._buildMenu());
+  }
+
+  _buildMenu() {
     const { track, schemeId, activeBankId, customDecks, demoMode } = this.getState();
     const cat = this._cat || this._catOf(track || 'en');
     const frag = document.createDocumentFragment();
@@ -191,7 +196,7 @@ export class DeckPicker {
     if (cat === 'zh') {
       const grid = document.createElement('div');
       grid.className = 'deck-chips deck-chips-zh';
-      const items = [['quanpin', t('track.zh-quanpin')], ...SCHEME_ORDER.map((id) => [id, schemeLabel(id)])];
+      const items = [['quanpin', t('scheme.quanpin')], ...SCHEME_ORDER.map((id) => [id, schemeLabel(id)])];
       for (const [id, lbl] of items) {
         const active = (id === 'quanpin' && track === 'zh-quanpin') || (id !== 'quanpin' && track === 'zh-shuangpin' && schemeId === id);
         const b = document.createElement('button');
@@ -303,24 +308,25 @@ export class DeckPicker {
     }
     frag.appendChild(list);
 
-    // 4. Footer actions (only for EN/ZH)
+    // 4. Footer actions. Code packs are built in, so the code panel only links to the manager.
+    const foot = document.createElement('div');
+    foot.className = 'deck-foot';
     if (cat !== 'code') {
-      const foot = document.createElement('div');
-      foot.className = 'deck-foot';
       const bImp = document.createElement('button');
       bImp.type = 'button';
       bImp.className = 'btn btn-sm primary';
       bImp.textContent = t('deck.import');
       bImp.disabled = Boolean(demoMode);
       bImp.addEventListener('click', (e) => { e.stopPropagation(); this.close(); this.onOpenLexicon('import'); });
-      const bMgr = document.createElement('button');
-      bMgr.type = 'button';
-      bMgr.className = 'btn btn-sm';
-      bMgr.textContent = t('deck.manage');
-      bMgr.addEventListener('click', (e) => { e.stopPropagation(); this.close(); this.onOpenLexicon('manage'); });
-      foot.append(bImp, bMgr);
-      frag.appendChild(foot);
+      foot.appendChild(bImp);
     }
+    const bMgr = document.createElement('button');
+    bMgr.type = 'button';
+    bMgr.className = 'btn btn-sm';
+    bMgr.textContent = t('deck.manage');
+    bMgr.addEventListener('click', (e) => { e.stopPropagation(); this.close(); this.onOpenLexicon('manage'); });
+    foot.appendChild(bMgr);
+    frag.appendChild(foot);
 
     this.menu.replaceChildren(frag);
   }

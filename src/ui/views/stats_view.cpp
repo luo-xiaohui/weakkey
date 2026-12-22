@@ -9,6 +9,7 @@
 #include "ui/i18n.hpp"
 #include "ui/records_table_model.hpp"
 #include "ui/theme_manager.hpp"
+#include "ui/widgets/calibration_bar.hpp"
 #include "ui/widgets/metric_tile.hpp"
 #include "ui/widgets/scatter_plot.hpp"
 #include "ui/widgets/trend_chart.hpp"
@@ -187,6 +188,11 @@ QLabel* makeRichLabel(QWidget* parent) {
   return label;
 }
 
+// Every stats page (and the filter / sub-tab bars above it) ends its visible content this far from
+// the right edge, so cards line up across tabs whether or not a scroll bar is showing.
+constexpr int kPageGutter = 18;
+constexpr int kScrollBarW = 10;  // matches QScrollBar:vertical in the global style sheet
+
 // Natural vertical scroll page: one outer scroll area per tab, no nested scroll bars.
 QScrollArea* makeScrollPage(QWidget* parent, QWidget** contentOut, QVBoxLayout** layoutOut) {
   auto* scroll = new QScrollArea(parent);
@@ -195,12 +201,27 @@ QScrollArea* makeScrollPage(QWidget* parent, QWidget** contentOut, QVBoxLayout**
   scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   auto* content = new QWidget(scroll);
   auto* lay = new QVBoxLayout(content);
-  lay->setContentsMargins(0, 0, 8, 8);
+  lay->setContentsMargins(0, 0, kPageGutter, 8);
   lay->setSpacing(14);
   scroll->setWidget(content);
+  // The scroll bar takes its width out of the gutter: the content width never changes.
+  QObject::connect(scroll->verticalScrollBar(), &QScrollBar::rangeChanged, content, [lay](int, int maximum) {
+    const int right = maximum > 0 ? kPageGutter - kScrollBarW : kPageGutter;
+    if (lay->contentsMargins().right() != right) lay->setContentsMargins(0, 0, right, 8);
+  });
   if (contentOut) *contentOut = content;
   if (layoutOut) *layoutOut = lay;
   return scroll;
+}
+
+// Pages that manage their own scrolling (trend chart, records table) share the same gutter.
+QWidget* wrapInGutter(QWidget* parent, QWidget* card) {
+  auto* page = new QWidget(parent);
+  auto* lay = new QVBoxLayout(page);
+  lay->setContentsMargins(0, 0, kPageGutter, 0);
+  lay->setSpacing(0);
+  lay->addWidget(card);
+  return page;
 }
 
 void drawBar(QPainter& painter, const QRectF& track, double fraction) {
@@ -544,7 +565,7 @@ QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal) {
   switch (st) {
     case core::FocusState::Active:
       return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>%2</span>")
-          .arg(pal.accentText.name(), L("Practicing", "练习中"));
+          .arg(pal.text.name(), L("Practicing", "练习中"));
     case core::FocusState::Done:
       return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>&#10003;&nbsp;%2</span>")
           .arg(pal.ok.name(), L("Mastered", "已攻克"));
@@ -691,7 +712,6 @@ class FocusKeyChipWidget final : public QWidget {
       bg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
       border = pal.accent;
       border.setAlpha(hovered_ ? 140 : 84);
-      keyCol = pal.accentText;
     } else if (state_ == core::FocusState::Done) {
       bg = ThemeManager::blendOver(pal.okSoft, pal.surface);
       border = pal.ok;
@@ -707,11 +727,7 @@ class FocusKeyChipWidget final : public QWidget {
     p.setPen(QPen(border, 1.0));
     p.drawRoundedRect(r, 7.0, 7.0);
 
-    QFont kf = font();
-    kf.setFamilies({QStringLiteral("SF Mono"), QStringLiteral("Menlo"), QStringLiteral("Consolas"),
-                    QStringLiteral("JetBrains Mono"), QStringLiteral("monospace")});
-    kf.setPixelSize(12);
-    kf.setWeight(QFont::Bold);
+    const QFont kf = ThemeManager::monoFont(12, QFont::Bold);
     const QFontMetricsF kfm(kf);
     const qreal kw = kfm.horizontalAdvance(keyText_);
 
@@ -730,11 +746,7 @@ class FocusKeyChipWidget final : public QWidget {
 
  private:
   void recalcWidth() {
-    QFont kf = font();
-    kf.setFamilies({QStringLiteral("SF Mono"), QStringLiteral("Menlo"), QStringLiteral("Consolas"),
-                    QStringLiteral("JetBrains Mono"), QStringLiteral("monospace")});
-    kf.setPixelSize(12);
-    kf.setWeight(QFont::Bold);
+    const QFont kf = ThemeManager::monoFont(12, QFont::Bold);
     QFont df = font();
     df.setPixelSize(11);
     const int kw = static_cast<int>(std::ceil(QFontMetricsF(kf).horizontalAdvance(keyText_)));
@@ -814,7 +826,7 @@ class FocusProgressGroupWidget final : public QWidget {
         case core::FocusState::Active:
           pillText = L("Practicing", "练习中");
           pillBg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
-          pillFg = pal.accentText;
+          pillFg = pal.text;
           pillBorder = pal.accent;
           pillBorder.setAlpha(76);
           break;
@@ -838,6 +850,9 @@ class FocusProgressGroupWidget final : public QWidget {
           pillFg = pal.textMuted;
           break;
       }
+
+      // Opaque border: translucent ones overlap at the rounded corners and paint darker dots there.
+      if (pillBorder.alpha() > 0) pillBorder = ThemeManager::blendOver(pillBorder, pal.surface);
 
       auto* pillHost = new QWidget(rowWidget);
       pillHost->setFixedWidth(I18n::instance().isChinese() ? 78 : 94);
@@ -1135,7 +1150,7 @@ void StatsView::retranslateUi() {
   trendBasisGroup_->button(0)->parentWidget()->setToolTip(L("Full Session: every character of the round.\nProbe Only: just the random common words mixed "
                                  "into focused rounds — a fairer view of real progress (WPM / accuracy only).",
                                  "整组：整组所有字符\n探针：只算重点组里随机常用词部分，更能反映真实进步（仅影响 WPM / 准确率）"));
-  trendResetZoomBtn_->setText(L("Reset", "重置"));
+  trendResetZoomBtn_->setText(L("Reset zoom", "重置缩放"));
   updateTrendHint();
 
   letterMapTitle_->setText(L("Letter map", "字母分布"));
@@ -1246,7 +1261,12 @@ void StatsView::setupUi() {
     firstRunTitle_->setProperty("role", QStringLiteral("headline"));
     firstRunProgress_ = new QLabel(firstRun);
     firstRunProgress_->setAlignment(Qt::AlignCenter);
-    firstRunProgress_->setTextFormat(Qt::RichText);
+    firstRunProgress_->setTextFormat(Qt::PlainText);
+    firstRunProgress_->setProperty("role", QStringLiteral("muted"));
+    auto* firstRunBar = new CalibrationBarWidget(firstRun, 120);
+    firstRunBar->setObjectName(QStringLiteral("firstRunCalibrationBar"));
+    firstRunBar->setProperty("done", 0);
+    firstRunBar->setProperty("total", core::kColdSessions);
     firstRunBody_ = new QLabel(firstRun);
     firstRunBody_->setAlignment(Qt::AlignCenter);
     firstRunBody_->setWordWrap(true);
@@ -1263,11 +1283,13 @@ void StatsView::setupUi() {
     btnRow->addWidget(firstRunStartBtn_);
     btnRow->addWidget(firstRunDemoBtn_);
     btnRow->addStretch(1);
-    for (QWidget* w : {static_cast<QWidget*>(firstRunTitle_), static_cast<QWidget*>(firstRunBody_),
+    for (QWidget* w : {static_cast<QWidget*>(firstRunTitle_), static_cast<QWidget*>(firstRunProgress_),
+                       static_cast<QWidget*>(firstRunBody_),
                        static_cast<QWidget*>(firstRunStartBtn_), static_cast<QWidget*>(firstRunDemoBtn_)}) {
       repolishWidget(w);
     }
     fl->addWidget(firstRunTitle_);
+    fl->addWidget(firstRunBar, 0, Qt::AlignHCenter);
     fl->addWidget(firstRunProgress_);
     fl->addWidget(firstRunBody_, 0, Qt::AlignHCenter);
     fl->addSpacing(6);
@@ -1321,7 +1343,7 @@ void StatsView::setupUi() {
   auto* filterBar = new QWidget(pageHost);
   filterBar->setFixedHeight(kFilterBarH);
   auto* filterRow = new QHBoxLayout(filterBar);
-  filterRow->setContentsMargins(0, 0, 0, 0);
+  filterRow->setContentsMargins(0, 0, kPageGutter, 0);
   filterRow->setSpacing(8);
   trackCombo_ = new QComboBox(filterBar);
   trackCombo_->setObjectName(QStringLiteral("statsTrack"));
@@ -1513,7 +1535,7 @@ void StatsView::setupUi() {
               trendRangeLabel_->setToolTip(rangeLabel);
             }
             if (trendResetZoomBtn_) {
-              trendResetZoomBtn_->setEnabled(zoomed);
+              trendResetZoomBtn_->setVisible(zoomed);
             }
           });
   connect(trendResetZoomBtn_, &QPushButton::clicked, trendChart_, &TrendChartWidget::resetZoom);
@@ -1716,7 +1738,8 @@ QWidget* StatsView::buildTrendPage() {
   trendResetZoomBtn_->setProperty("variant", QStringLiteral("ghost"));
   trendResetZoomBtn_->setCursor(Qt::PointingHandCursor);
   trendResetZoomBtn_->setMaximumHeight(kFilterBarH);
-  trendResetZoomBtn_->setEnabled(false);
+  trendResetZoomBtn_->setObjectName(QStringLiteral("trendResetZoom"));
+  trendResetZoomBtn_->hide();  // only offered while zoomed
   repolishWidget(trendResetZoomBtn_);
   trTop->addWidget(trendResetZoomBtn_);
   trendSourceCombo_ = new QComboBox(trendTab);
@@ -1730,7 +1753,7 @@ QWidget* StatsView::buildTrendPage() {
   trendChart_ = new TrendChartWidget(trendTab);
   trendChart_->setMinimumHeight(260);
   trLayout->addWidget(trendChart_, 1);
-  return trendTab;
+  return wrapInGutter(pages_, trendTab);
 }
 
 // Tab 2 · Weakness: unified Letters + Bigrams + v3 diagnostics with equal-width navSeg bar.
@@ -1741,7 +1764,7 @@ QWidget* StatsView::buildWeaknessPage() {
   root->setSpacing(10);
 
   auto* subBar = new QHBoxLayout();
-  subBar->setContentsMargins(0, 0, 0, 0);
+  subBar->setContentsMargins(0, 0, kPageGutter, 0);
   subBar->setSpacing(10);
 
   weaknessSegFrame_ = new QFrame(container);
@@ -2023,6 +2046,14 @@ QWidget* StatsView::buildErrorsPage() {
   configureDataTable(confusionMatrixTable_);
   configureExpandedTable(confusionMatrixTable_);
   confusionMatrixTable_->horizontalHeader()->setStretchLastSection(false);
+  confusionMatrixTable_->horizontalHeader()->setMinimumSectionSize(24);
+  confusionMatrixTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+  confusionMatrixTable_->horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
+  // The corner caption owns the table's top-left rounding, so the first column header is square.
+  confusionMatrixTable_->horizontalHeader()->setStyleSheet(
+      QStringLiteral("QHeaderView { border-top-left-radius: 0px; } "
+                     "QHeaderView::section { padding-left: 2px; padding-right: 2px; } "
+                     "QHeaderView::section:first { border-top-left-radius: 0px; }"));
   confusionMatrixTable_->setShowGrid(true);
   confusionMatrixTable_->setItemDelegate(new MatrixCellDelegate(confusionMatrixTable_));
   auto* expectedHeader = confusionMatrixTable_->verticalHeader();
@@ -2141,7 +2172,7 @@ QWidget* StatsView::buildRecordsPage() {
   recordsCountLabel_->setProperty("role", QStringLiteral("muted"));
   actionRow->addWidget(recordsCountLabel_);
   recLayout->addLayout(actionRow);
-  return recordsTab;
+  return wrapInGutter(pages_, recordsTab);
 }
 
 void StatsView::refreshData(
@@ -2471,17 +2502,8 @@ void StatsView::repopulateViews() {
   // No history at all: one unified first-run page instead of six empty tabs.
   if (allSessions_.empty()) {
     rootStack_->setCurrentIndex(1);
-    const auto& pal = ThemeManager::instance().palette();
     firstRunTitle_->setText(L("Your stats will appear here", "这里会显示你的统计"));
-    firstRunProgress_->setText(
-        QStringLiteral("<table align='center' width='120' cellspacing='3' cellpadding='0'><tr>"
-                       "<td width='33%' height='4' bgcolor='%1'></td>"
-                       "<td width='33%' height='4' bgcolor='%1'></td>"
-                       "<td width='33%' height='4' bgcolor='%1'></td>"
-                       "</tr></table>"
-                       "<div style='margin-top:6px;color:%2;font-size:12px;'>%3</div>")
-            .arg(pal.border.name(), pal.textMuted.name(),
-                 L("0 of %1 calibration rounds", "已完成 0 / %1 组校准").arg(core::kColdSessions)));
+    firstRunProgress_->setText(L("0 of %1 calibration rounds", "已完成 0 / %1 组校准").arg(core::kColdSessions));
     firstRunBody_->setText(L("Type three short calibration rounds and WeakKey will reveal the letters, bigrams and "
                              "error types that cost you the most time.",
                              "先完成 3 组简短的校准练习，WeakKey 就会揭示最耗时间的字母、组合和错误类型。"));
@@ -2503,9 +2525,10 @@ void StatsView::repopulateViews() {
         : sessionsText(count));
   }
   if (resetFilterBtn_) {
+    const std::string defaultTrack = settings_.track.empty() ? "en" : settings_.track;
     resetFilterBtn_->setVisible(settings_.statsRange != core::StatsRange::All ||
                                 settings_.statsMode != "all" ||
-                                scopeTrack_ != "all" ||
+                                scopeTrack_ != defaultTrack ||
                                 scopeLayout_ != "all" ||
                                 scopeBank_ != "default");
   }
@@ -2543,8 +2566,9 @@ void StatsView::populateTab(int index) {
 void StatsView::restyleForTheme() {
   const auto& pal = ThemeManager::instance().palette();
   confusionMatrixTable_->verticalHeader()->setStyleSheet(
-      QStringLiteral("QHeaderView::section:hover { background: %1; color: %2; }")
-          .arg(ThemeManager::blendOver(pal.accentSoft, pal.surface).name(), pal.accentText.name()));
+      QStringLiteral("QHeaderView { border-radius: 0px; } QHeaderView::section:first { border-top-left-radius: 0px; } "
+                     "QHeaderView::section:hover { background: %1; color: %2; }")
+          .arg(ThemeManager::blendOver(pal.accentSoft, pal.surface).name(), pal.text.name()));
   if (statsNav_) {
     statsNav_->setStyleSheet(
         QStringLiteral("QListWidget#statsNav { background: transparent; border: none; padding: 0px; }"
@@ -2558,13 +2582,8 @@ void StatsView::restyleForTheme() {
   refreshNavIcons();
   updateNavHint();
   refitFilterControls();
-  if (allSessions_.empty()) {
-    repopulateViews();
-    return;
-  }
-  // Only views that bake palette colours into rich text / item brushes need a re-render; they are
-  // rebuilt from the cached filtered snapshot (no aggregation or impact recomputation), the
-  // visible one now and the others on first show.
+  // Static chrome is styled before the empty-history return: on a cold start nothing else would
+  // style it until the user switches themes.
   if (sandboxBadge_) {
     sandboxBadge_->setStyleSheet(
         QStringLiteral("background:%1; color:%2; padding:2px 8px; border-radius:9px; font-size:11px; font-weight:600;")
@@ -2574,7 +2593,7 @@ void StatsView::restyleForTheme() {
     weaknessSegFrame_->setStyleSheet(
         QStringLiteral("QFrame#weaknessNavSeg { background: %1; border-radius: 8px; } "
                        "QFrame#weaknessNavSeg QPushButton { background: transparent; border: none; "
-                       "border-radius: 6px; color: %2; font-size: 12px; font-weight: 500; padding: 0 12px; } "
+                       "border-radius: 6px; color: %2; font-size: 12px; font-weight: 500; padding: 0 12px; min-height: 0px; } "
                        "QFrame#weaknessNavSeg QPushButton:hover { color: %4; } "
                        "QFrame#weaknessNavSeg QPushButton:checked { background: %3; color: %4; font-weight: 600; }")
             .arg(pal.pill.name(), pal.text2.name(), pal.navSelected.name(), pal.text.name()));
@@ -2589,6 +2608,13 @@ void StatsView::restyleForTheme() {
         QStringLiteral("background:%1; color:%2; padding:2px 8px; border-radius:9px; font-size:11px; font-weight:600;")
             .arg(ThemeManager::blendOver(pal.focusSoft, pal.surface).name(), pal.focus.name()));
   }
+  if (allSessions_.empty()) {
+    repopulateViews();
+    return;
+  }
+  // Only views that bake palette colours into rich text / item brushes need a re-render; they are
+  // rebuilt from the cached filtered snapshot (no aggregation or impact recomputation), the
+  // visible one now and the others on first show.
   for (int idx : {0, 2, 3, 4}) tabDirty_[static_cast<size_t>(idx)] = true;
   refreshTabIfDirty(currentTab());
   positionMatrixCorner();
@@ -2891,7 +2917,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       ta.bestSpeed = std::max(ta.bestSpeed, sp);
     }
     if (allByTrack.size() >= 2) {
-      QString rows = QStringLiteral("<table class='mini'>");
+      QString rows = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
       for (const auto& [tr, ta] : allByTrack) {
         const double avgSp = ta.rounds > 0 ? ta.sumSpeed / ta.rounds : 0.0;
         const v3::Track parsedTr = v3::parseTrack(tr).value_or(v3::Track::En);
@@ -2901,7 +2927,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
         rows += QStringLiteral("<tr><td><a href='track:%1' style='color:%2;text-decoration:none;font-weight:600;'>%3</a></td>"
                                "<td>%4</td><td>%5</td><td align='right'>%6 %7</td></tr>")
                     .arg(QString::fromStdString(tr),
-                         pal.accentText.name(),
+                         pal.text.name(),
                          htmlEsc(trackLabel(parsedTr)),
                          sessionsText(ta.rounds),
                          fmtDuration(ta.durMs),
@@ -2944,7 +2970,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     if (items.empty()) {
       return QStringLiteral("<div class='muted'>%1</div>").arg(L("Not enough data yet", "数据还不够"));
     }
-    QString html = QStringLiteral("<table class='mini'>");
+    QString html = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
     const size_t n = std::min<size_t>(5, items.size());
     for (size_t i = 0; i < n; ++i) {
       const auto& it = items[i];
@@ -2956,7 +2982,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       html += QStringLiteral(
                   "<tr><td><a href='detail:%1:%2' style=\"font-family:%6;font-weight:700;color:%3;text-decoration:none;\">%2</a>%4</td>"
                   "<td align='right'>%5</td></tr>")
-                  .arg(typeStr, htmlEsc(kq), pal.accentText.name(), pill,
+                  .arg(typeStr, htmlEsc(kq), pal.text.name(), pill,
                        L("+%1 ms · %2", "综合多 %1 ms · %2").arg(std::round(it.excess), 0, 'f', 0)
                            .arg(fmt::secondsPerThousand(it.impact / 1000.0)),
                        ThemeManager::monoCss());
@@ -2974,7 +3000,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   if (kinds.empty() || totalErrs == 0) {
     errHtml = QStringLiteral("<div class='muted'>%1</div>").arg(L("No misses recorded", "没有错误记录"));
   } else {
-    errHtml = QStringLiteral("<table class='mini'>");
+    errHtml = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
     const size_t n = std::min<size_t>(5, kinds.size());
     for (size_t i = 0; i < n; ++i) {
       errHtml += QStringLiteral("<tr><td>%1</td><td align='right'>%2 · %3%</td></tr>")
@@ -3080,8 +3106,8 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
                           "</style>")
                           .arg(pal.textMuted.name(), pal.hair.name());
   const auto linkHtml = [&pal](const QString& href, const QString& text) {
-    return QStringLiteral("<a href='%1' style='color:%2;text-decoration:none;font-size:12px;'>%3</a>")
-        .arg(href, pal.accentText.name(), text);
+    return QStringLiteral("<a href='%1' style='color:%2;text-decoration:none;font-size:12px;font-weight:600;'>%3</a>")
+        .arg(href, pal.text.name(), text);
   };
   // Focus progress widgets already populated above.
 
@@ -3101,13 +3127,13 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     if (v3Ranked.empty()) {
       v3Html = QStringLiteral("<div class='muted'>%1</div>").arg(L("Not enough data yet", "数据还不够"));
     } else {
-      v3Html = QStringLiteral("<table class='mini'>");
+      v3Html = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
       const size_t n = std::min<size_t>(5, v3Ranked.size());
       for (size_t i = 0; i < n; ++i) {
         const auto& [k, vm] = v3Ranked[i];
         v3Html += QStringLiteral("<tr><td style=\"font-family:%1;font-weight:700;color:%2;\">%3</td>"
                                  "<td align='right'>%4</td></tr>")
-                      .arg(ThemeManager::monoCss(), pal.accentText.name(),
+                      .arg(ThemeManager::monoCss(), pal.text.name(),
                            htmlEsc(QString::fromStdString(k)),
                            L("+%1 ms · %2", "综合多 %1 ms · %2")
                                .arg(std::round(vm.excessLowMs), 0, 'f', 0)
@@ -3131,7 +3157,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       if (zhVec.empty()) {
         zhWordHtml = QStringLiteral("<div class='muted'>%1</div>").arg(L("No missed words yet", "暂无打错的中文词"));
       } else {
-        zhWordHtml = QStringLiteral("<table class='mini'>");
+        zhWordHtml = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
         for (size_t i = 0; i < std::min<size_t>(5, zhVec.size()); ++i) {
           zhWordHtml += QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>")
                             .arg(htmlEsc(QString::fromStdString(zhVec[i].first)), timesText(zhVec[i].second));
@@ -3156,7 +3182,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       if (ms + es + bm == 0) {
         codeErrHtml = QStringLiteral("<div class='muted'>%1</div>").arg(L("No Shift or bracket slips", "暂无 Shift 或括号错误"));
       } else {
-        codeErrHtml = QStringLiteral("<table class='mini'>");
+        codeErrHtml = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
         if (ms > 0) codeErrHtml += QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>").arg(L("Missing Shift", "漏按 Shift"), timesText(ms));
         if (es > 0) codeErrHtml += QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>").arg(L("Extra Shift", "多按 Shift"), timesText(es));
         if (bm > 0) codeErrHtml += QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>").arg(L("Bracket mismatch", "括号错配"), timesText(bm));
@@ -3349,14 +3375,29 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
 
   bool anyLimited = false;
   QStringList practicingUnits;
+  int practicingCount = 0;
   int retestCount = 0;
+  constexpr int kSummaryUnits = 3;
+  const auto addPracticing = [&](const QString& unit) {
+    if (practicingCount++ < kSummaryUnits) practicingUnits << unit;
+  };
   for (const auto& [unitKey, cap] : capsules) {
     if (!matchesSubTab(unitKey)) continue;
     if (cap.flags.limitedCoverage) anyLimited = true;
+    if (tr == v3::Track::En) continue;  // English status comes from computeFocusStatus below
     if (cap.phase == core::Phase::Active || cap.phase == core::Phase::Relapsed) {
-      if (practicingUnits.size() < 3) practicingUnits << fmt::v3UnitLabel(unitKey);
+      addPracticing(fmt::v3UnitLabel(unitKey));
     } else if (cap.phase == core::Phase::PendingVerify || cap.phase == core::Phase::ReviewDue) {
       ++retestCount;
+    }
+  }
+  if (tr == v3::Track::En) {
+    // Same source as the overview's focus-progress card, so both pages always agree.
+    const auto status = core::AdaptiveEngine::computeFocusStatus(
+        weaknessSubIdx_ == 0 ? core::Mode::Letter : core::Mode::Bigram, allSessions_, globalImpact_, historyCache_);
+    for (const auto& [key, info] : status) {
+      if (info.status == core::FocusState::Active) addPracticing(QString::fromStdString(key));
+      else if (info.status == core::FocusState::Rest) ++retestCount;
     }
   }
   if (weaknessLimitedBadge_) {
@@ -3365,7 +3406,13 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
   if (weaknessSummaryLabel_) {
     QStringList parts;
     if (!practicingUnits.isEmpty()) {
-      parts << L("Practicing %1", "正在练 %1").arg(practicingUnits.join(L(", ", "、")));
+      const QString names = practicingUnits.join(L(", ", "、"));
+      parts << (practicingCount > practicingUnits.size()
+                    ? L("Practicing %1 and %2 more", "正在练 %1 等 %2 项")
+                          .arg(names)
+                          .arg(I18n::instance().isChinese() ? practicingCount
+                                                            : practicingCount - static_cast<int>(practicingUnits.size()))
+                    : L("Practicing %1", "正在练 %1").arg(names));
     }
     if (retestCount > 0) {
       parts << L("%1 to retest", "%1 项待复测").arg(retestCount);
@@ -4089,12 +4136,11 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
   confusionMatrixTable_->setColumnCount(static_cast<int>(topCols.size()) + (hasOther ? 1 : 0));
 
   // Preserve the raw expected key separately from localized labels (e.g. Space).
-  const auto expectedItem = [&pal](char target, const QString& label) {
+  const auto expectedItem = [](char target, const QString& label) {
     auto* item = new QTableWidgetItem(label);
     if (core::isLowerLetter(target)) {
       const QString key = QString(QChar::fromLatin1(target));
       item->setData(kKeyIdRole, key);
-      item->setForeground(pal.accentText);
       item->setToolTip(L("View letter details · %1", "查看字母详情 · %1").arg(key));
     }
     return item;
@@ -4157,7 +4203,6 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
       confusionMatrixTable_->setItem(r, static_cast<int>(topCols.size()), item);
     }
   }
-  confusionMatrixTable_->resizeColumnsToContents();
   fitTableHeight(confusionMatrixTable_);
   positionMatrixCorner();
 
@@ -4322,7 +4367,10 @@ void StatsView::applyBigramRowLimit() {
 // Matrix + pairs sit side by side (6:4) when the content area is at least 860 px wide.
 void StatsView::updateErrorsLayoutDirection() {
   if (!errorsPairLayout_ || !errorsScroll_) return;
-  const bool wide = errorsScroll_->viewport()->width() >= kErrorsSideBySideMinW;
+  // Measured without the gutter so a scroll bar coming or going cannot flip the direction.
+  const QWidget* content = errorsScroll_->widget();
+  const int right = content && content->layout() ? content->layout()->contentsMargins().right() : 0;
+  const bool wide = errorsScroll_->viewport()->width() - right >= kErrorsSideBySideMinW - 8;
   const auto dir = wide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom;
   if (errorsPairLayout_->direction() != dir) {
     errorsPairLayout_->setDirection(dir);

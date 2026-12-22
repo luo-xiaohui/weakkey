@@ -1917,7 +1917,9 @@ void MainWindow::openLexiconManager() {
   auto resolvedActiveId = [this]() -> QString {
     const v3::Track tr = v3::parseTrack(settings_.track).value_or(v3::Track::En);
     return settings_.activeBankId.empty()
-               ? (v3::capabilities(tr).isChinese ? QStringLiteral("builtin:zh") : QStringLiteral("builtin:en"))
+               ? (tr == v3::Track::Code            ? QStringLiteral("builtin:code")
+                  : v3::capabilities(tr).isChinese ? QStringLiteral("builtin:zh")
+                                                   : QStringLiteral("builtin:en"))
                : QString::fromStdString(core::bankKey(settings_.activeBankId,settings_.activeBankHash));
   };
   dlg.setWordBanks(wordBanks_, resolvedActiveId());
@@ -2360,9 +2362,9 @@ void MainWindow::openDisplayMenu() {
       });
     }
 
-    auto refreshPaceUi = [this, paceMinus, paceMid, pacePlus, paceCaretSwitch, isZh]() {
+    auto refreshPaceUi = [this, paceMinus, paceMid, pacePlus, paceCaretSwitch]() {
       const int autoP = core::AdaptiveEngine::computeAutoPace(settings_.mode, settings_, sessions_, summaries_);
-      const QString unit = isZh ? L("CPM", "字/分") : QStringLiteral("WPM");
+      const QString unit = QStringLiteral("WPM");  // the pacer is keystroke-based on every track
       paceMid->setText(settings_.paceLock ? L("Locked %1 %2", "锁定 %1 %2").arg(*settings_.paceLock).arg(unit)
                                           : L("Auto %1 %2", "自动 %1 %2").arg(autoP).arg(unit));
       paceMid->setToolTip(L("Click to lock or unlock the pacer speed", "点击锁定 / 解锁领跑速度"));
