@@ -732,6 +732,69 @@ void checkV3FiveTabStatsAndDetail() {
           "re-exported v3 backup preserves word_banks");
 }
 
+// A history beyond one file's event budget exports volumes that restore together. Half a million
+// keystrokes take a while, so CTest runs this on its own (--volumes).
+void checkBackupVolumes() {
+  std::vector<weakkey::core::SessionRecord> history;
+  for (int i = 0; i < 21; ++i) {
+    weakkey::core::SessionRecord rec;
+    rec.id = "vol-" + std::to_string(i);
+    rec.startedAtMs = 1700000000000 + i * 60000;
+    rec.text = "a";
+    rec.displayText = "a";
+    rec.parts = "p";
+    rec.pos = 1;
+    for (int j = 0; j < 24990; ++j) {
+      weakkey::core::KeystrokeEvent e;
+      e.target = U'a';
+      e.typed = 'a';
+      e.ok = true;
+      e.firstTry = j == 0;
+      e.tsMs = j;
+      rec.events.push_back(e);
+    }
+    history.push_back(std::move(rec));
+  }
+  weakkey::core::AppSettings prefs;
+  prefs.highlightFocus = prefs.lookahead = prefs.wrongCharHint = false;
+  prefs.paceCaret = prefs.keyboardDimmed = true;
+  prefs.paceLock = 85;
+  prefs.theme = weakkey::core::ThemeMode::Dark;
+  DataDialog dataDlg(prefs, {});
+  dataDlg.refreshSessions(history, {}, {}, {}, {});
+  QTemporaryDir tmpDir;
+  require(tmpDir.isValid(), "volume temp dir");
+  const QDir dir(tmpDir.path());
+  require(dataDlg.exportBackupTo(dir.filePath(QStringLiteral("big.json"))), "split export succeeds");
+  require(dir.entryList({QStringLiteral("*.json")}) ==
+              QStringList({QStringLiteral("big-1of2.json"), QStringLiteral("big-2of2.json")}), "volume names");
+  require(!dataDlg.exportBackupTo(dir.filePath(QStringLiteral("big.json"))) &&
+              dir.entryList({QStringLiteral("*.json")}).size() == 2, "existing volumes are kept");
+
+  const auto themeBefore = ThemeManager::instance().themeMode();
+  auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+  auto& storage = *repo;
+  MainWindow win(std::move(repo), {});
+  const QString first = dir.filePath(QStringLiteral("big-1of2.json")), second = dir.filePath(QStringLiteral("big-2of2.json"));
+  const QString broken = dir.filePath(QStringLiteral("broken.json"));
+  QFile bad(broken);
+  require(bad.open(QIODevice::WriteOnly) && bad.write("{") == 1, "write damaged volume");
+  bad.close();
+  QString msg;
+  require(!win.importBackupFiles({first, broken}, &msg) && msg.contains(QStringLiteral("broken.json")) &&
+              storage.loadAllSessions().empty(), "a damaged volume imports nothing");
+  require(win.importBackupFiles({second, first}, &msg), "volumes import in any order");
+  require(storage.loadAllSessions().size() == 21, "every volume restored");
+  const auto restored = storage.loadSettings();
+  require(!restored.highlightFocus && !restored.lookahead && !restored.wrongCharHint && restored.paceCaret &&
+              restored.paceLock == 85 && restored.theme == weakkey::core::ThemeMode::Dark, "display preferences restored");
+  require(restored.backupTsMs == history.back().startedAtMs, "all imported volumes count as backed up");
+  require(QSettings().value(QStringLiteral("ui/keyboardDim")).toBool(), "dimmed keyboard restored");
+  QSettings().remove(QStringLiteral("ui/keyboardDim"));
+  ThemeManager::instance().setThemeMode(themeBefore);
+  ThemeManager::instance().applyToApplication(qApp);
+}
+
 void checkWave2Regressions() {
   I18n::instance().setLanguage(Language::English, false);
   settle();
@@ -859,68 +922,6 @@ void checkWave2Regressions() {
     const auto loaded = storage.loadBackupExtras();
     require(loaded.wordBanks.size() == 1 && loaded.wordBanks[0].id == "bank-only-1",
             "0-session bank-only backup restores word bank");
-  }
-
-  // 2b. A history beyond one file's event budget exports volumes that restore together.
-  {
-    std::vector<weakkey::core::SessionRecord> history;
-    for (int i = 0; i < 21; ++i) {
-      weakkey::core::SessionRecord rec;
-      rec.id = "vol-" + std::to_string(i);
-      rec.startedAtMs = 1700000000000 + i * 60000;
-      rec.text = "a";
-      rec.displayText = "a";
-      rec.parts = "p";
-      rec.pos = 1;
-      for (int j = 0; j < 24990; ++j) {
-        weakkey::core::KeystrokeEvent e;
-        e.target = U'a';
-        e.typed = 'a';
-        e.ok = true;
-        e.firstTry = j == 0;
-        e.tsMs = j;
-        rec.events.push_back(e);
-      }
-      history.push_back(std::move(rec));
-    }
-    weakkey::core::AppSettings prefs;
-    prefs.highlightFocus = prefs.lookahead = prefs.wrongCharHint = false;
-    prefs.paceCaret = prefs.keyboardDimmed = true;
-    prefs.paceLock = 85;
-    prefs.theme = weakkey::core::ThemeMode::Dark;
-    DataDialog dataDlg(prefs, {});
-    dataDlg.refreshSessions(history, {}, {}, {}, {});
-    QTemporaryDir tmpDir;
-    require(tmpDir.isValid(), "volume temp dir");
-    const QDir dir(tmpDir.path());
-    require(dataDlg.exportBackupTo(dir.filePath(QStringLiteral("big.json"))), "split export succeeds");
-    require(dir.entryList({QStringLiteral("*.json")}) ==
-                QStringList({QStringLiteral("big-1of2.json"), QStringLiteral("big-2of2.json")}), "volume names");
-    require(!dataDlg.exportBackupTo(dir.filePath(QStringLiteral("big.json"))) &&
-                dir.entryList({QStringLiteral("*.json")}).size() == 2, "existing volumes are kept");
-
-    const auto themeBefore = ThemeManager::instance().themeMode();
-    auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
-    auto& storage = *repo;
-    MainWindow win(std::move(repo), {});
-    const QString first = dir.filePath(QStringLiteral("big-1of2.json")), second = dir.filePath(QStringLiteral("big-2of2.json"));
-    const QString broken = dir.filePath(QStringLiteral("broken.json"));
-    QFile bad(broken);
-    require(bad.open(QIODevice::WriteOnly) && bad.write("{") == 1, "write damaged volume");
-    bad.close();
-    QString msg;
-    require(!win.importBackupFiles({first, broken}, &msg) && msg.contains(QStringLiteral("broken.json")) &&
-                storage.loadAllSessions().empty(), "a damaged volume imports nothing");
-    require(win.importBackupFiles({second, first}, &msg), "volumes import in any order");
-    require(storage.loadAllSessions().size() == 21, "every volume restored");
-    const auto restored = storage.loadSettings();
-    require(!restored.highlightFocus && !restored.lookahead && !restored.wrongCharHint && restored.paceCaret &&
-                restored.paceLock == 85 && restored.theme == weakkey::core::ThemeMode::Dark, "display preferences restored");
-    require(restored.backupTsMs == history.back().startedAtMs, "all imported volumes count as backed up");
-    require(QSettings().value(QStringLiteral("ui/keyboardDim")).toBool(), "dimmed keyboard restored");
-    QSettings().remove(QStringLiteral("ui/keyboardDim"));
-    ThemeManager::instance().setThemeMode(themeBefore);
-    ThemeManager::instance().applyToApplication(qApp);
   }
 
   // 2c. Word lists decode the encodings spreadsheets produce and refuse the rest.
@@ -2200,6 +2201,10 @@ int main(int argc, char** argv) try {
   I18n::instance().setLanguage(Language::English, false);
   I18n::applyPlatformFont();
   app.setWindowIcon(appIcon());
+  if (app.arguments().contains(QStringLiteral("--volumes"))) {
+    checkBackupVolumes();
+    return 0;
+  }
   for(std::size_t i=0;i<58;++i) {
     using namespace weakkey::v3;
     const auto name=fmt::v3UnitLabel("dim:"+std::to_string(i));
