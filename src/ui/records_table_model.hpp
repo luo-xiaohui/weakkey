@@ -26,6 +26,7 @@ class RecordsTableModel final : public QAbstractTableModel {
   struct Row {
     QString id;
     std::string track;
+    std::string schemeId;
     core::Mode mode;
     int64_t startedAt;
     QString focus;

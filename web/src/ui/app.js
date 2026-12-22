@@ -32,7 +32,7 @@ import {
 } from '../core/session_gen.js';
 import { TypingEngine } from '../core/typing_engine.js';
 import { IdbRepo } from '../storage/idb_repo.js';
-import { formatV3UnitLabel } from './unit_label.js';
+import { formatV3UnitLabel, modeLabelForTrack } from './unit_label.js';
 import { loadSettings, saveSettings,updateTrackSettings,bankKey,clockKey,focusScope } from '../storage/settings.js';
 import { exportBackupJson, parseBackupJson } from '../storage/backup_codec.js';
 import { getLang, setLanguage, t } from '../i18n/index.js';
@@ -231,6 +231,7 @@ export class WeakKeyApp {
       onStartCustom: (rawText, opts) => {
         this.startCustomSession(rawText, opts);
       },
+      onOpenLexicon: (mode) => this.openLexiconDialog(mode),
     });
 
     this.practiceView = new PracticeView(this.dom, {
@@ -734,7 +735,7 @@ export class WeakKeyApp {
     for (const m of ['letter', 'bigram', 'test', 'custom']) {
       const opt = document.createElement('option');
       opt.value = m;
-      opt.textContent = this.settings.track==='code'&&['letter','bigram'].includes(m)?t(m==='letter'?'stats.subtab.symbols':'stats.subtab.operators'):t(`mode.${m}`);
+      opt.textContent = modeLabelForTrack(m, this.settings.track);
       opt.selected = this.settings.mode === m;
       sel.appendChild(opt);
     }

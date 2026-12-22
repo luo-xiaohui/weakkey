@@ -17,7 +17,9 @@
 
 namespace weakkey::ui {
 
-CustomTextDialog::CustomTextDialog(const core::CustomTextRequest& initial, QWidget* parent,bool code,bool skipIndent) : QDialog(parent),code_(code),skipIndent_(skipIndent) {
+CustomTextDialog::CustomTextDialog(const core::CustomTextRequest& initial, QWidget* parent, bool code, bool skipIndent,
+                                   bool zhTrack)
+    : QDialog(parent), code_(code), skipIndent_(skipIndent), zhTrack_(zhTrack) {
   // Fit short laptop screens (e.g. 1366×768 @125% ≈ 574 px usable height) without clipping.
   QScreen* scr = parent ? parent->screen() : nullptr;
   if (scr == nullptr) scr = QGuiApplication::primaryScreen();
@@ -70,6 +72,10 @@ CustomTextDialog::CustomTextDialog(const core::CustomTextRequest& initial, QWidg
   root->addWidget(privacyLabel_);
 
   auto* buttons = new QHBoxLayout();
+  importLexiconBtn_ = new QPushButton(this);
+  importLexiconBtn_->setAutoDefault(false);
+  importLexiconBtn_->setVisible(zhTrack_);
+  buttons->addWidget(importLexiconBtn_);
   buttons->addStretch(1);
   cancelBtn_ = new QPushButton(this);
   cancelBtn_->setAutoDefault(false);
@@ -83,6 +89,10 @@ CustomTextDialog::CustomTextDialog(const core::CustomTextRequest& initial, QWidg
   connect(editor_, &QPlainTextEdit::textChanged, this, &CustomTextDialog::refreshPreview);
   connect(keepCase_, &QCheckBox::toggled, this, &CustomTextDialog::refreshPreview);
   connect(keepPunct_, &QCheckBox::toggled, this, &CustomTextDialog::refreshPreview);
+  connect(importLexiconBtn_, &QPushButton::clicked, this, [this]() {
+    importLexiconRequested_ = true;
+    reject();
+  });
   connect(cancelBtn_, &QPushButton::clicked, this, &QDialog::reject);
   connect(startBtn_, &QPushButton::clicked, this, &QDialog::accept);
   connect(&I18n::instance(), &I18n::languageChanged, this, &CustomTextDialog::retranslateUi);
@@ -127,6 +137,7 @@ void CustomTextDialog::retranslateUi() {
   privacyLabel_->setText(L("Practiced in memory only and excluded from your weak-key model. "
                            "After a round you can choose to save it to your history.",
                            "仅在内存中练习，不计入弱点模型。练完一组后，可自行选择是否保存到本地记录。"));
+  importLexiconBtn_->setText(L("Import Chinese Deck…", "导入中文词库…"));
   cancelBtn_->setText(L("Cancel", "取消"));
   startBtn_->setText(L("Start practicing", "开始练习"));
   refreshPreview();

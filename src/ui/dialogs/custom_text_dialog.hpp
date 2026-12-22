@@ -17,15 +17,20 @@ class CustomTextDialog : public QDialog {
   Q_OBJECT
 
  public:
-  explicit CustomTextDialog(const core::CustomTextRequest& initial, QWidget* parent = nullptr,bool code=false,bool skipIndent=false);
+  explicit CustomTextDialog(const core::CustomTextRequest& initial, QWidget* parent = nullptr, bool code = false,
+                            bool skipIndent = false, bool zhTrack = false);
   core::CustomTextRequest request() const;
+  bool importLexiconRequested() const { return importLexiconRequested_; }
 
  private:
   void retranslateUi();
   void refreshTheme();
   void refreshPreview();
 
-  bool code_,skipIndent_;
+  bool code_ = false;
+  bool skipIndent_ = false;
+  bool zhTrack_ = false;
+  bool importLexiconRequested_ = false;
   QLabel* titleLabel_ = nullptr;
   QLabel* hintLabel_ = nullptr;
   QPlainTextEdit* editor_ = nullptr;
@@ -35,6 +40,7 @@ class CustomTextDialog : public QDialog {
   QPlainTextEdit* preview_ = nullptr;
   QLabel* countLabel_ = nullptr;
   QLabel* privacyLabel_ = nullptr;
+  QPushButton* importLexiconBtn_ = nullptr;
   QPushButton* cancelBtn_ = nullptr;
   QPushButton* startBtn_ = nullptr;
 };

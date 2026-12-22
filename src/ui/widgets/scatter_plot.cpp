@@ -102,6 +102,10 @@ QString signedMs(double v) {
   return QStringLiteral("%1%2 ms").arg(v >= 0 ? QStringLiteral("+") : QString()).arg(v, 0, 'f', 0);
 }
 
+const QString& displayLabel(const ScatterDatum& d) {
+  return d.label.isEmpty() ? d.key : d.label;
+}
+
 // Halo text: stroked with the card color underneath so it never clashes with lines/dots.
 void haloText(QPainter& p, const QPointF& at, const QString& text, const QFont& font, const QColor& fill,
               const QColor& halo, Qt::Alignment align = Qt::AlignLeft) {
@@ -257,8 +261,11 @@ void ScatterPlotWidget::toggleFocusWithUndo(int dataIndex) {
     return;
   }
   const ScatterDatum& d = data_[static_cast<size_t>(dataIndex)];
+  if (!d.canPin) {
+    return;
+  }
   const QString key = d.key;
-  toastText_ = key;
+  toastText_ = displayLabel(d);
   toastRemoved_ = d.isManual;
   toastKey_ = key;
   toastTimer_->start(kUndoToastMs);
@@ -646,8 +653,11 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   };
   std::stable_sort(order.begin(), order.end(), [&](int l, int r) { return priority(l) < priority(r); });
 
-  const QFont dotFont = ThemeManager::monoFont(data_.size() <= 24 ? 11 : 10, QFont::DemiBold);
+  const int basePx = data_.size() <= 24 ? 11 : 10;
+  const QFont dotFont = ThemeManager::monoFont(basePx, QFont::DemiBold);
+  const QFont smallDotFont = ThemeManager::monoFont(std::max(8, basePx - 2), QFont::DemiBold);
   const QFontMetricsF fmDot(dotFont);
+  const QFontMetricsF fmSmallDot(smallDotFont);
 
   // ---- Label collision pass (dots themselves always stay at their true coordinates) ----
   // Labels are accepted in priority order (hovered → focus/manual → impact). An interior label
@@ -660,8 +670,10 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   std::vector<int> hiddenCount(nPts, 0);
   for (size_t i = 0; i < nPts; ++i) {
     const auto& pp = plotted_[i];
-    const double tw = fmDot.horizontalAdvance(data_[i].key);
-    const double th = fmDot.ascent() + fmDot.descent();
+    const QString& disp = displayLabel(data_[i]);
+    const QFontMetricsF& fm = disp.size() > 3 ? fmSmallDot : fmDot;
+    const double tw = fm.horizontalAdvance(disp);
+    const double th = fm.ascent() + fm.descent();
     capsule[i] = tw > 2.0 * pp.radius - 3.0;  // long keys get a halo capsule
     const double w = capsule[i] ? tw + 8.0 : tw + 2.0;
     const double h = capsule[i] ? th + 3.0 : th;
@@ -789,11 +801,13 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   }
 
   // Draw labels above all fills, including overlapping points.
-  p.setFont(dotFont);
   for (const auto& pl : pending) {
     const auto ui = static_cast<size_t>(pl.idx);
     const auto& d = data_[ui];
     const auto& pp = plotted_[ui];
+    const QString& disp = displayLabel(d);
+    const bool useSmall = disp.size() > 3;
+    const QFontMetricsF& fm = useSmall ? fmSmallDot : fmDot;
     if (capsule[ui]) {
       const QRectF cr = labelRect[ui];
       if (d.isManual) {
@@ -806,10 +820,11 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
       p.setBrush(pl.fill);
       p.drawRoundedRect(cr, cr.height() / 2.0, cr.height() / 2.0);
     }
+    p.setFont(useSmall ? smallDotFont : dotFont);
     p.setPen(pl.ink);
-    const double tw = fmDot.horizontalAdvance(d.key);
-    p.drawText(QPointF(pp.screenPos.x() - tw / 2.0, pp.screenPos.y() + (fmDot.ascent() - fmDot.descent()) / 2.0),
-               d.key);
+    const double tw = fm.horizontalAdvance(disp);
+    p.drawText(QPointF(pp.screenPos.x() - tw / 2.0, pp.screenPos.y() + (fm.ascent() - fm.descent()) / 2.0),
+               disp);
   }
 
   // "+N" pills for dots that absorbed hidden neighbour labels
@@ -906,8 +921,8 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     const QFontMetricsF fmT(tf);
     const QFontMetricsF fmTB(tb);
     const QString undo = L("Undo", "撤销");
-    const QString toastShown = toastRemoved_ ? L("Removed “%1” from pinned focus", "已将「%1」移出专练").arg(toastKey_)
-                                             : L("Pinned “%1” for focused practice", "已将「%1」加入专练").arg(toastKey_);
+    const QString toastShown = toastRemoved_ ? L("Removed “%1” from pinned focus", "已将「%1」移出专练").arg(toastText_)
+                                             : L("Pinned “%1” for focused practice", "已将「%1」加入专练").arg(toastText_);
     const double tw = fmT.horizontalAdvance(toastShown);
     const double uw = fmTB.horizontalAdvance(undo);
     const double h = 28.0;
@@ -933,7 +948,8 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   // The hovered key owns the metrics. List neighbours once without repeating detailHint.
   if (hoveredIdx_ >= 0 && hoveredIdx_ < static_cast<int>(data_.size())) {
     const auto& d = data_[static_cast<size_t>(hoveredIdx_)];
-    std::vector<TipLine> lines{{d.key, d.categoryLabel, true}};
+    const QString& disp = displayLabel(d);
+    std::vector<TipLine> lines{{disp, d.categoryLabel, true}};
     QString status;
     if (d.isManual) {
       status = d.isAutoRecommended ? L("Manual focus · also recommended", "手动专练 · 也是自动推荐")
@@ -949,7 +965,12 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
       lines.push_back({L("Correction penalty", "纠错折算"), signedMs(d.errPenaltyMs)});
     }
     lines.push_back({L("Samples", "样本"), groupedNumber(d.sampleN)});
-    lines.push_back({L("Time lost / 1k words", "每千词多花"), L("%1 s", "%1 秒").arg(d.impactSec, 0, 'f', 1)});
+    if (!d.unitSuffix.isEmpty()) {
+      lines.push_back({L("Time lost", "额外耗时"),
+                       QStringLiteral("%1 %2").arg(d.impactSec, 0, 'f', 1).arg(d.unitSuffix)});
+    } else {
+      lines.push_back({L("Time lost / 1k words", "每千词多花"), L("%1 s", "%1 秒").arg(d.impactSec, 0, 'f', 1)});
+    }
     if (plotted_[static_cast<size_t>(hoveredIdx_)].clamped) {
       lines.push_back({{}, L("Off the chart — pinned to the edge", "超出坐标范围，贴边显示"), true});
     }
@@ -957,13 +978,18 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     if (group.size() > 1) {
       QStringList others;
       for (size_t i = 1; i < std::min<size_t>(group.size(), 6); ++i) {
-        others << data_[static_cast<size_t>(group[i])].key;
+        others << displayLabel(data_[static_cast<size_t>(group[i])]);
       }
       if (group.size() > 6) others << QStringLiteral("+%1").arg(group.size() - 6);
       lines.push_back({L("Nearby", "附近还有"), others.join(QStringLiteral(" · ")), true});
     }
-    lines.push_back({{}, L("Click to pin/unpin · Hold or right-click for details",
-                           "单击切换专练 · 长按或右键查看详情"), true});
+    if (d.canPin) {
+      lines.push_back({{}, L("Click to pin/unpin · Hold or right-click for details",
+                             "单击切换专练 · 长按或右键查看详情"), true});
+    } else {
+      lines.push_back({{}, L("Diagnostic only · Click or right-click for details",
+                             "仅诊断展示，暂不支持单独专练 · 单击或右键查看详情"), true});
+    }
     QRectF bounds(rect());
     if (!toastUndoRect_.isEmpty()) bounds.setBottom(toastUndoRect_.top() - 4.0);
     paintTipCard(p, bounds, hoverCursor_, lines, pal);
@@ -1013,7 +1039,9 @@ void ScatterPlotWidget::mousePressEvent(QMouseEvent* event) {
       longPressFired_ = false;
       holdProgress_ = 0.0;
       holdElapsed_.restart();
-      holdTimer_->start(kHoldDelayMs);
+      if (data_[static_cast<size_t>(hit)].canPin) {
+        holdTimer_->start(kHoldDelayMs);
+      }
       event->accept();
       return;
     }
@@ -1034,8 +1062,9 @@ void ScatterPlotWidget::mouseReleaseEvent(QMouseEvent* event) {
       const bool held = holdElapsed_.elapsed() >= kLongPressMs;
       cancelHold();
       if (std::hypot(d.x(), d.y()) <= kDragCancelPx) {
-        selectedKey_ = data_[static_cast<size_t>(hit)].key;
-        if (held) {
+        const auto& item = data_[static_cast<size_t>(hit)];
+        selectedKey_ = item.key;
+        if (!item.canPin || held) {
           emitDetailFor(hit);
         } else {
           toggleFocusWithUndo(hit);
@@ -1081,9 +1110,13 @@ void ScatterPlotWidget::contextMenuEvent(QContextMenuEvent* event) {
   selectedKey_ = data_[static_cast<size_t>(hit)].key;
   update();
   const ScatterDatum d = data_[static_cast<size_t>(hit)];
+  const QString& disp = displayLabel(d);
   QMenu menu(this);
-  QAction* detailAct = menu.addAction(L("Details for “%1”", "查看「%1」详情").arg(d.key));
-  QAction* focusAct = menu.addAction(d.isManual ? L("Unpin focus", "移出手动专练") : L("Pin for focused practice", "加入手动专练"));
+  QAction* detailAct = menu.addAction(L("Details for “%1”", "查看「%1」详情").arg(disp));
+  QAction* focusAct = nullptr;
+  if (d.canPin) {
+    focusAct = menu.addAction(d.isManual ? L("Unpin focus", "移出手动专练") : L("Pin for focused practice", "加入手动专练"));
+  }
   QAction* chosen = menu.exec(event->globalPos());
   if (chosen == nullptr) {
     return;
@@ -1092,7 +1125,7 @@ void ScatterPlotWidget::contextMenuEvent(QContextMenuEvent* event) {
   const int idx = indexOfKey(d.key);
   if (chosen == detailAct) {
     emitDetailFor(idx);
-  } else if (chosen == focusAct) {
+  } else if (focusAct != nullptr && chosen == focusAct) {
     toggleFocusWithUndo(idx);
   }
 }

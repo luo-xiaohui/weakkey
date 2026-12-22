@@ -565,18 +565,18 @@ QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal) {
   switch (st) {
     case core::FocusState::Active:
       return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>%2</span>")
-          .arg(pal.text.name(), L("Practicing", "练习中"));
+          .arg(pal.accent.name(), L("Practicing", "练习中"));
     case core::FocusState::Done:
       return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>&#10003;&nbsp;%2</span>")
           .arg(pal.ok.name(), L("Mastered", "已攻克"));
     case core::FocusState::Rest:
-      return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:500;'>%2</span>")
-          .arg(pal.textMuted.name(), L("Retest", "待复测"));
+      return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>%2</span>")
+          .arg(pal.text2.name(), L("Retest", "待复测"));
     case core::FocusState::Past:
       break;
   }
   return QStringLiteral("<span style='color:%1;font-size:11px;'>%2</span>")
-      .arg(pal.textMuted.name(), fmt::focusState(st));
+      .arg(pal.textMuted.name(), L("Past", "以前练过"));
 }
 
 // Compact wrapping flow layout for clickable focus progress keycap chips.
@@ -646,23 +646,29 @@ class ChipFlowLayout final : public QLayout {
   int vSpace_ = 6;
 };
 
+struct FocusProgressEntry {
+  QString key;
+  QString label;
+  QString deltaText;
+  core::FocusState state = core::FocusState::Past;
+};
+
 class FocusKeyChipWidget final : public QWidget {
  public:
-  FocusKeyChipWidget(const QString& keyText, const QString& deltaText, core::FocusState state,
+  FocusKeyChipWidget(const QString& keyText, const QString& deltaText, core::FocusState /*state*/,
                      std::function<void()> onClick, QWidget* parent = nullptr)
       : QWidget(parent),
         keyText_(keyText),
         deltaText_(deltaText),
-        state_(state),
         onClick_(std::move(onClick)) {
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover, true);
     setMouseTracking(true);
-    setFixedHeight(25);
+    setFixedHeight(22);
     recalcWidth();
   }
 
-  QSize sizeHint() const override { return QSize(widthHint_, 25); }
+  QSize sizeHint() const override { return QSize(widthHint_, 22); }
   QSize minimumSizeHint() const override { return sizeHint(); }
 
  protected:
@@ -703,51 +709,29 @@ class FocusKeyChipWidget final : public QWidget {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    QColor bg = pal.surfaceAlt;
-    QColor border = pal.border;
-    QColor keyCol = pal.text;
-    QColor deltaCol = pal.textMuted;
-
-    if (state_ == core::FocusState::Active) {
-      bg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
-      border = pal.accent;
-      border.setAlpha(hovered_ ? 140 : 84);
-      deltaCol = pal.accent;
-    } else if (state_ == core::FocusState::Done) {
-      bg = ThemeManager::blendOver(pal.okSoft, pal.surface);
-      border = pal.ok;
-      border.setAlpha(hovered_ ? 130 : 72);
-      deltaCol = pal.ok;
-    } else if (state_ == core::FocusState::Rest) {
-      bg = ThemeManager::blendOver(pal.reviewSoft, pal.surface);
-      border = pal.reviewText;
-      border.setAlpha(hovered_ ? 130 : 72);
-      deltaCol = pal.reviewText;
-    } else if (hovered_) {
-      bg = pal.pill;
-      border = pal.borderStrong;
+    if (hovered_ || pressed_) {
+      p.setPen(Qt::NoPen);
+      p.setBrush(pressed_ ? pal.pill : pal.surfaceAlt);
+      p.drawRoundedRect(QRectF(rect()), 4.0, 4.0);
     }
-
-    const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    p.setBrush(bg);
-    p.setPen(QPen(border, 1.0));
-    p.drawRoundedRect(r, 6.0, 6.0);
 
     const QFont kf = ThemeManager::monoFont(12, QFont::Bold);
     const QFontMetricsF kfm(kf);
     const qreal kw = kfm.horizontalAdvance(keyText_);
 
     p.setFont(kf);
-    p.setPen(keyCol);
-    p.drawText(QRectF(8.0, 0.0, kw + 2.0, height()), Qt::AlignLeft | Qt::AlignVCenter, keyText_);
+    p.setPen(pal.text);
+    p.drawText(QRectF(4.0, 0.0, kw + 2.0, height()), Qt::AlignLeft | Qt::AlignVCenter, keyText_);
 
-    QFont df = font();
-    df.setPixelSize(11);
-    df.setWeight(QFont::Normal);
-    p.setFont(df);
-    p.setPen(deltaCol);
-    const qreal dx = 8.0 + kw + 5.0;
-    p.drawText(QRectF(dx, 0.0, width() - dx - 7.0, height()), Qt::AlignLeft | Qt::AlignVCenter, deltaText_);
+    if (!deltaText_.isEmpty()) {
+      QFont df = font();
+      df.setPixelSize(11);
+      df.setWeight(QFont::Normal);
+      p.setFont(df);
+      p.setPen(pal.textMuted);
+      const qreal dx = 4.0 + kw + 4.0;
+      p.drawText(QRectF(dx, 0.0, width() - dx - 4.0, height()), Qt::AlignLeft | Qt::AlignVCenter, deltaText_);
+    }
   }
 
  private:
@@ -756,16 +740,15 @@ class FocusKeyChipWidget final : public QWidget {
     QFont df = font();
     df.setPixelSize(11);
     const int kw = static_cast<int>(std::ceil(QFontMetricsF(kf).horizontalAdvance(keyText_)));
-    const int dw = static_cast<int>(std::ceil(QFontMetricsF(df).horizontalAdvance(deltaText_)));
-    widthHint_ = 8 + kw + 5 + dw + 8;
+    const int dw = deltaText_.isEmpty() ? 0 : static_cast<int>(std::ceil(QFontMetricsF(df).horizontalAdvance(deltaText_)));
+    widthHint_ = 4 + kw + (dw > 0 ? 4 + dw : 0) + 5;
     setFixedWidth(widthHint_);
   }
 
   QString keyText_;
   QString deltaText_;
-  core::FocusState state_ = core::FocusState::Past;
   std::function<void()> onClick_;
-  int widthHint_ = 64;
+  int widthHint_ = 52;
   bool hovered_ = false;
   bool pressed_ = false;
 };
@@ -777,12 +760,12 @@ class FocusProgressGroupWidget final : public QWidget {
   explicit FocusProgressGroupWidget(QWidget* parent = nullptr) : QWidget(parent) {
     root_ = new QVBoxLayout(this);
     root_->setContentsMargins(0, 0, 0, 0);
-    root_->setSpacing(8);
+    root_->setSpacing(6);
   }
 
-  void setData(const QString& title, bool isLetter,
-               const std::map<std::string, core::FocusItemStatus>& fs,
-               const std::function<void(bool, const QString&)>& onOpen) {
+  void setEntries(const QString& title,
+                  const std::vector<FocusProgressEntry>& entries,
+                  const std::function<void(const QString&)>& onOpen) {
     while (QLayoutItem* item = root_->takeAt(0)) {
       if (QWidget* w = item->widget()) {
         w->hide();
@@ -795,18 +778,19 @@ class FocusProgressGroupWidget final : public QWidget {
     const auto& pal = ThemeManager::instance().palette();
     auto* hdr = new QLabel(title, this);
     hdr->setStyleSheet(
-        QStringLiteral("QLabel { color: %1; font-size: 12.5px; font-weight: 600; padding-bottom: 2px; }")
+        QStringLiteral("QLabel { color: %1; font-size: 12.5px; font-weight: 600; padding-bottom: 2px; background: transparent; }")
             .arg(pal.text.name()));
     root_->addWidget(hdr);
 
     const core::FocusState order[] = {
         core::FocusState::Active, core::FocusState::Done, core::FocusState::Rest, core::FocusState::Past};
+    constexpr std::size_t kMaxChipsPerRow = 6;
     int addedRows = 0;
 
     for (auto st : order) {
-      std::vector<std::pair<QString, core::FocusItemStatus>> items;
-      for (const auto& [k, info] : fs) {
-        if (info.status == st) items.emplace_back(QString::fromStdString(k), info);
+      std::vector<FocusProgressEntry> items;
+      for (const auto& entry : entries) {
+        if (entry.state == st) items.push_back(entry);
       }
       if (items.empty()) continue;
 
@@ -823,79 +807,80 @@ class FocusProgressGroupWidget final : public QWidget {
       rowLay->setContentsMargins(0, 2, 0, 2);
       rowLay->setSpacing(10);
 
-      // Left crisp uniform-width rectangular status badge with symmetric semantic color
       QString pillText;
-      QColor pillBg = pal.pill;
+      QString pillBgCss = QStringLiteral("transparent");
       QColor pillFg = pal.textMuted;
-      QColor pillBorder = pal.border;
+      int pillWeight = 600;
       switch (st) {
         case core::FocusState::Active:
           pillText = L("Practicing", "练习中");
-          pillBg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
+          pillBgCss = ThemeManager::blendOver(pal.accentSoft, pal.surface).name();
           pillFg = pal.accent;
-          pillBorder = pal.accent;
-          pillBorder.setAlpha(76);
           break;
         case core::FocusState::Done:
           pillText = L("Mastered", "已攻克");
-          pillBg = ThemeManager::blendOver(pal.okSoft, pal.surface);
+          pillBgCss = ThemeManager::blendOver(pal.okSoft, pal.surface).name();
           pillFg = pal.ok;
-          pillBorder = pal.ok;
-          pillBorder.setAlpha(76);
           break;
         case core::FocusState::Rest:
           pillText = L("Retest", "待复测");
-          pillBg = ThemeManager::blendOver(pal.reviewSoft, pal.surface);
-          pillFg = pal.reviewText;
-          pillBorder = pal.reviewText;
-          pillBorder.setAlpha(68);
+          pillBgCss = pal.pill.name();
+          pillFg = pal.text2;
           break;
         case core::FocusState::Past:
-          pillText = fmt::focusState(st);
-          pillBg = pal.pill;
+          pillText = L("Past", "以前练过");
+          pillBgCss = QStringLiteral("transparent");
           pillFg = pal.textMuted;
-          pillBorder = pal.border;
+          pillWeight = 500;
           break;
       }
 
-      // Opaque border: translucent ones overlap at the rounded corners and paint darker dots there.
-      if (pillBorder.alpha() > 0 && pillBorder.alpha() < 255) {
-        pillBorder = ThemeManager::blendOver(pillBorder, pal.surface);
-      }
-
-      const int badgeW = I18n::instance().isChinese() ? 66 : 78;
+      const int badgeW = I18n::instance().isChinese() ? 60 : 72;
       auto* pillHost = new QWidget(rowWidget);
       pillHost->setFixedWidth(badgeW + 4);
       auto* pillHostLay = new QVBoxLayout(pillHost);
-      pillHostLay->setContentsMargins(0, 0, 0, 0);
+      pillHostLay->setContentsMargins(0, 1, 0, 0);
       pillHostLay->setSpacing(0);
       auto* pillLbl = new QLabel(pillText, pillHost);
-      pillLbl->setAlignment(Qt::AlignCenter);
-      pillLbl->setFixedSize(badgeW, 25);
+      pillLbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+      pillLbl->setFixedSize(badgeW, 20);
       pillLbl->setStyleSheet(
-          QStringLiteral("QLabel { background: %1; color: %2; border: 1px solid %3; border-radius: 5px; "
-                         "padding: 0px; font-size: 11px; font-weight: 600; }")
-              .arg(pillBg.name(), pillFg.name(), ThemeManager::cssColor(pillBorder)));
+          QStringLiteral("QLabel { background: %1; color: %2; border: none; border-radius: 4px; "
+                         "padding: 0px 6px; font-size: 11px; font-weight: %3; }")
+              .arg(pillBgCss, pillFg.name())
+              .arg(pillWeight));
       pillHostLay->addWidget(pillLbl, 0, Qt::AlignLeft | Qt::AlignTop);
       pillHostLay->addStretch(1);
       rowLay->addWidget(pillHost, 0, Qt::AlignTop);
 
       auto* chipsHost = new QWidget(rowWidget);
-      auto* flow = new ChipFlowLayout(chipsHost, 6, 6);
-      for (const auto& [kq, info] : items) {
-        const QString exTxt = info.startExcess
-                                  ? QStringLiteral("%1→%2 ms")
-                                        .arg(std::round(*info.startExcess), 0, 'f', 0)
-                                        .arg(std::round(info.excess), 0, 'f', 0)
-                                  : QStringLiteral("%1 ms").arg(std::round(info.excess), 0, 'f', 0);
-        const QString keyCopy = kq;
+      auto* flow = new ChipFlowLayout(chipsHost, 8, 4);
+      const std::size_t shown = std::min(kMaxChipsPerRow, items.size());
+      for (std::size_t i = 0; i < shown; ++i) {
+        const auto& item = items[i];
+        const QString keyCopy = item.key;
         auto* chip = new FocusKeyChipWidget(
-            kq, exTxt, st,
-            [onOpen, isLetter, keyCopy]() {
-              if (onOpen) onOpen(isLetter, keyCopy);
+            item.label, item.deltaText, st,
+            [onOpen, keyCopy]() {
+              if (onOpen) onOpen(keyCopy);
             },
             chipsHost);
         flow->addWidget(chip);
+      }
+      if (items.size() > kMaxChipsPerRow) {
+        auto* more = new QLabel(QStringLiteral("+%1").arg(items.size() - kMaxChipsPerRow), chipsHost);
+        more->setFixedHeight(22);
+        more->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        more->setStyleSheet(
+            QStringLiteral("QLabel { color: %1; font-size: 11px; padding: 0px 4px; background: transparent; }")
+                .arg(pal.textMuted.name()));
+        QStringList allTip;
+        allTip.reserve(static_cast<qsizetype>(items.size()));
+        for (const auto& item : items) {
+          allTip << (item.deltaText.isEmpty() ? item.label : QStringLiteral("%1 %2").arg(item.label, item.deltaText));
+        }
+        more->setToolTip(allTip.join(L(", ", "、")));
+        flow->addWidget(more);
       }
       rowLay->addWidget(chipsHost, 1);
       root_->addWidget(rowWidget);
@@ -903,8 +888,8 @@ class FocusProgressGroupWidget final : public QWidget {
     }
 
     if (addedRows == 0) {
-      auto* empty = new QLabel(L("No focus practiced in this mode yet", "还没有练过这个模式的重点"), this);
-      empty->setStyleSheet(QStringLiteral("QLabel { color: %1; font-size: 12px; padding: 2px 0; }")
+      auto* empty = new QLabel(L("No focus practiced in this scope yet", "当前维度还没有练习过重点"), this);
+      empty->setStyleSheet(QStringLiteral("QLabel { color: %1; font-size: 12px; padding: 2px 0; background: transparent; }")
                                .arg(pal.textMuted.name()));
       root_->addWidget(empty);
     }
@@ -1355,6 +1340,10 @@ void StatsView::setupUi() {
   trackCombo_->setObjectName(QStringLiteral("statsTrack"));
   trackCombo_->hide();  // shown only when >= 2 tracks have history
   filterRow->addWidget(trackCombo_);
+  schemeCombo_ = new QComboBox(filterBar);
+  schemeCombo_->setObjectName(QStringLiteral("statsScheme"));
+  schemeCombo_->hide();  // shown dynamically for zh-shuangpin / code when >= 2 schemes
+  filterRow->addWidget(schemeCombo_);
   layoutCombo_ = new QComboBox(filterBar);
   layoutCombo_->setObjectName(QStringLiteral("statsLayout"));
   filterRow->addWidget(layoutCombo_);
@@ -1400,9 +1389,17 @@ void StatsView::setupUi() {
   connect(trackCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
     if (idx < 0) return;
     scopeTrack_ = trackCombo_->itemData(idx).toString().toStdString();
+    scopeScheme_.clear();
     weaknessSubIdx_ = 0;
+    syncScopeCombos();
     syncSourceCombos();
     updateWeaknessSubTabs();
+    resetRecordScroll_ = true;
+    rebuildFilteredViews();
+  });
+  connect(schemeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+    if (idx < 0) return;
+    scopeScheme_ = schemeCombo_->itemData(idx).toString().toStdString();
     resetRecordScroll_ = true;
     rebuildFilteredViews();
   });
@@ -1462,6 +1459,7 @@ void StatsView::setupUi() {
     settings_.statsRange = core::StatsRange::All;
     settings_.statsMode = "all";
     scopeTrack_ = settings_.track.empty() ? "en" : settings_.track;
+    scopeScheme_.clear();
     scopeLayout_ = "all";
     scopeBank_ = "default";
     resetRecordScroll_ = true;
@@ -1504,7 +1502,7 @@ void StatsView::setupUi() {
   updateTrendHint();
 
   connect(emptyActionBtn_, &QPushButton::clicked, this, [this]() {
-    if (!allSessions_.empty()) {
+    if (!allSessions_.empty() && cachedScopeTotal_ > 0) {
       resetFilterBtn_->click();
     } else {
       emit startPracticeRequested();
@@ -1657,18 +1655,21 @@ QWidget* StatsView::buildOverviewPage() {
   makeBnCard(&errMixTitle_, &errMixBody_, &errMixLink_);
   lay->addLayout(bnRow);
 
-  crossTrackCard_ = makeCard(content, &cl);
-  crossTrackTitle_ = makeCardTitle(crossTrackCard_);
-  crossTrackBody_ = makeRichLabel(crossTrackCard_);
-  cl->addWidget(crossTrackTitle_);
-  cl->addWidget(crossTrackBody_);
+  crossTrackCard_ = new QFrame(content);
+  crossTrackCard_->setObjectName(QStringLiteral("crossTrackStrip"));
+  crossTrackCard_->setFrameShape(QFrame::NoFrame);
+  crossTrackLayout_ = new QHBoxLayout(crossTrackCard_);
+  crossTrackLayout_->setContentsMargins(2, 6, 2, 2);
+  crossTrackLayout_->setSpacing(4);
+  crossTrackTitle_ = nullptr;
+  crossTrackBody_ = nullptr;
   crossTrackCard_->hide();
   lay->addWidget(crossTrackCard_);
 
   lay->addStretch(1);
 
   for (QLabel* l : {progressBody_, bnLetterBody_, bnLetterLink_, bnBigramBody_,
-                    bnBigramLink_, errMixBody_, errMixLink_, crossTrackBody_}) {
+                    bnBigramLink_, errMixBody_, errMixLink_}) {
     connect(l, &QLabel::linkActivated, this, onLink);
   }
   overviewStack_->addWidget(scroll);
@@ -2035,7 +2036,8 @@ QWidget* StatsView::buildErrorsPage() {
   cl->addWidget(kindsHost);
   lay->addWidget(kindsCard);
 
-  auto* pairCard = makeCard(content, &cl);
+  errorsPairCard_ = makeCard(content, &cl);
+  auto* pairCard = errorsPairCard_;
   auto* pairHost = new QWidget(pairCard);
   errorsPairLayout_ = new QBoxLayout(QBoxLayout::LeftToRight, pairHost);
   errorsPairLayout_->setContentsMargins(0, 0, 0, 0);
@@ -2193,7 +2195,15 @@ void StatsView::refreshData(
   if (scopeTrack_.empty() || incomingTrack != lastSettingsTrack_) {
     scopeTrack_ = incomingTrack;
     lastSettingsTrack_ = incomingTrack;
+    scopeScheme_.clear();
     weaknessSubIdx_ = 0;
+  }
+  if (settings.schemeId != lastSettingsScheme_) {
+    lastSettingsScheme_ = settings.schemeId;
+    const v3::Track curTr = v3::parseTrack(scopeTrack_).value_or(v3::Track::En);
+    if (auto sc = v3::parseSchemeId(settings.schemeId); sc && v3::isValidTrackScheme(curTr, *sc)) {
+      scopeScheme_ = std::string(v3::toString(*sc));
+    }
   }
   settings_ = settings;
   allSessions_ = allSessions;
@@ -2268,24 +2278,7 @@ void StatsView::syncScopeCombos() {
     trackCombo_->setVisible(true);
   }
 
-  // Layout combo
-  {
-    const QSignalBlocker blk(layoutCombo_);
-    layoutCombo_->clear();
-    layoutCombo_->addItem(L("All layouts", "全部布局"), QStringLiteral("all"));
-    for (auto lid : layouts) {
-      layoutCombo_->addItem(fmt::layout(lid), QString::fromStdString(core::layoutToString(lid)));
-    }
-    int idx = layoutCombo_->findData(QString::fromStdString(scopeLayout_));
-    if (idx < 0) {
-      scopeLayout_ = "all";
-      idx = 0;
-    }
-    layoutCombo_->setCurrentIndex(idx);
-    layoutCombo_->setVisible(layouts.size() >= 2);
-  }
-
-  // Bank combo: excludes sandbox by default; selecting a sandbox deck lights up sandboxBadge_.
+  // Bank combo: resolve bank partition first so scheme & layout lock to this scope accurately.
   bool viewingSandbox = false;
   {
     const QSignalBlocker blk(bankCombo_);
@@ -2313,6 +2306,116 @@ void StatsView::syncScopeCombos() {
   }
   if (sandboxBadge_) {
     sandboxBadge_->setVisible(viewingSandbox);
+  }
+
+  const v3::Track curTrack = effectiveStatsTrack();
+  const auto matchesBank = [this](const core::SessionRecord& s) {
+    if (scopeBank_ == "default") return s.source != "sandbox";
+    return s.bankId && core::bankKey(s) == bankBase_ && core::trainingScope(s).partitionId == bankPartition_;
+  };
+
+  // Dynamic Scheme / Pack combo: shown only for zh-shuangpin / code when >= 2 valid schemes exist;
+  // never offers "All schemes" so every ScopeKey remains single and valid.
+  if (schemeCombo_) {
+    const QSignalBlocker blk(schemeCombo_);
+    schemeCombo_->clear();
+    if (curTrack == v3::Track::ZhShuangpin || curTrack == v3::Track::Code) {
+      std::set<v3::SchemeId> historySchemes;
+      std::optional<v3::SchemeId> latestHistoryScheme;
+      for (const auto& s : allSessions_) {
+        const std::string st = s.track.empty() ? "en" : s.track;
+        if (st != scopeTrack_ || !matchesBank(s)) continue;
+        if (auto sc = v3::parseSchemeId(s.schemeId); sc && v3::isValidTrackScheme(curTrack, *sc)) {
+          historySchemes.insert(*sc);
+          latestHistoryScheme = *sc;
+        }
+      }
+      std::set<v3::SchemeId> candidates = historySchemes;
+      const auto cfgSc = v3::parseSchemeId(settings_.schemeId);
+      const bool cfgValid = cfgSc && v3::isValidTrackScheme(curTrack, *cfgSc);
+      if (cfgValid) candidates.insert(*cfgSc);
+
+      const v3::SchemeId defaultSc =
+          (cfgValid && historySchemes.count(*cfgSc) > 0) ? *cfgSc
+          : latestHistoryScheme                          ? *latestHistoryScheme
+          : cfgValid                                     ? *cfgSc
+                                                         : v3::defaultSchemeForTrack(curTrack);
+
+      if (candidates.size() >= 2) {
+        for (v3::SchemeId sc : v3::kAllSchemeIds) {
+          if (!candidates.count(sc)) continue;
+          const std::string_view sv = v3::toString(sc);
+          schemeCombo_->addItem(schemeLabel(sc), QString::fromUtf8(sv.data(), static_cast<qsizetype>(sv.size())));
+        }
+        int idx = scopeScheme_.empty() ? -1 : schemeCombo_->findData(QString::fromStdString(scopeScheme_));
+        if (idx < 0) {
+          scopeScheme_ = std::string(v3::toString(defaultSc));
+          idx = schemeCombo_->findData(QString::fromStdString(scopeScheme_));
+        }
+        if (idx < 0) idx = 0;
+        schemeCombo_->setCurrentIndex(idx);
+        scopeScheme_ = schemeCombo_->itemData(idx).toString().toStdString();
+        schemeCombo_->setToolTip(curTrack == v3::Track::Code ? L("Code language pack", "编程练习包")
+                                                             : L("Shuangpin scheme", "双拼方案"));
+        schemeCombo_->setVisible(true);
+      } else {
+        scopeScheme_ = std::string(v3::toString(defaultSc));
+        schemeCombo_->setVisible(false);
+      }
+    } else {
+      scopeScheme_.clear();
+      schemeCombo_->setVisible(false);
+    }
+  }
+
+  // Layout combo: non-EN tracks lock to a single valid layout when >= 2 layouts exist (no "All layouts").
+  {
+    const QSignalBlocker blk(layoutCombo_);
+    layoutCombo_->clear();
+    if (curTrack != v3::Track::En) {
+      std::set<core::KeyboardLayoutId> trackLayouts;
+      std::optional<core::KeyboardLayoutId> latestTrackLayout;
+      for (const auto& s : allSessions_) {
+        const std::string st = s.track.empty() ? "en" : s.track;
+        if (st != scopeTrack_ || !matchesBank(s)) continue;
+        if (schemeCombo_ && schemeCombo_->isVisible() && !scopeScheme_.empty() && s.schemeId != scopeScheme_) continue;
+        trackLayouts.insert(s.layout);
+        latestTrackLayout = s.layout;
+      }
+      if (trackLayouts.size() >= 2) {
+        for (auto lid : trackLayouts) {
+          layoutCombo_->addItem(fmt::layout(lid), QString::fromStdString(core::layoutToString(lid)));
+        }
+        int idx = layoutCombo_->findData(QString::fromStdString(scopeLayout_));
+        if (idx < 0) {
+          const core::KeyboardLayoutId defLayout =
+              trackLayouts.count(settings_.layout) > 0 ? settings_.layout
+              : latestTrackLayout                      ? *latestTrackLayout
+                                                       : *trackLayouts.begin();
+          scopeLayout_ = core::layoutToString(defLayout);
+          idx = layoutCombo_->findData(QString::fromStdString(scopeLayout_));
+        }
+        if (idx < 0) idx = 0;
+        layoutCombo_->setCurrentIndex(idx);
+        scopeLayout_ = layoutCombo_->itemData(idx).toString().toStdString();
+        layoutCombo_->setVisible(true);
+      } else {
+        scopeLayout_ = "all";
+        layoutCombo_->setVisible(false);
+      }
+    } else {
+      layoutCombo_->addItem(L("All layouts", "全部布局"), QStringLiteral("all"));
+      for (auto lid : layouts) {
+        layoutCombo_->addItem(fmt::layout(lid), QString::fromStdString(core::layoutToString(lid)));
+      }
+      int idx = layoutCombo_->findData(QString::fromStdString(scopeLayout_));
+      if (idx < 0) {
+        scopeLayout_ = "all";
+        idx = 0;
+      }
+      layoutCombo_->setCurrentIndex(idx);
+      layoutCombo_->setVisible(layouts.size() >= 2);
+    }
   }
   refitFilterControls();
 }
@@ -2354,6 +2457,11 @@ v3::SchemeId StatsView::effectiveStatsScheme() const {
   const v3::Track tr = effectiveStatsTrack();
   if (tr == v3::Track::En) return v3::SchemeId::None;
   if (tr == v3::Track::ZhQuanpin) return v3::SchemeId::Quanpin;
+  if (!scopeScheme_.empty()) {
+    if (auto sc = v3::parseSchemeId(scopeScheme_); sc && v3::isValidTrackScheme(tr, *sc)) {
+      return *sc;
+    }
+  }
   for (auto it = cachedFiltered_.rbegin(); it != cachedFiltered_.rend(); ++it) {
     const v3::SchemeId sc = v3::parseSchemeId(it->schemeId).value_or(v3::SchemeId::None);
     if (v3::isValidTrackScheme(tr,sc)) return sc;
@@ -2446,12 +2554,14 @@ std::vector<core::SessionRecord> StatsView::activeFilteredSessions() const {
   return filterSessions();
 }
 
-std::vector<core::SessionRecord> StatsView::filterSessions() const {
+std::vector<core::SessionRecord> StatsView::filterSessionsForScope(bool applyRange) const {
+  const bool filterByScheme = schemeCombo_ && schemeCombo_->isVisible() && !scopeScheme_.empty();
   std::vector<core::SessionRecord> scoped;
   scoped.reserve(allSessions_.size());
   for (const auto& s : allSessions_) {
     const std::string sTrack = s.track.empty() ? "en" : s.track;
     if (scopeTrack_ != "all" && sTrack != scopeTrack_) continue;
+    if (filterByScheme && s.schemeId != scopeScheme_) continue;
     if (scopeLayout_ != "all" && core::layoutToString(s.layout) != scopeLayout_) continue;
     if (scopeBank_ == "default") {
       if (s.source == "sandbox") continue;
@@ -2460,6 +2570,7 @@ std::vector<core::SessionRecord> StatsView::filterSessions() const {
     }
     scoped.push_back(s);
   }
+  if (!applyRange) return scoped;
   const auto lastN = [&scoped](std::size_t n) -> std::vector<core::SessionRecord> {
     if (scoped.size() <= n) return scoped;
     return {scoped.end() - static_cast<std::ptrdiff_t>(n), scoped.end()};
@@ -2483,26 +2594,33 @@ std::vector<core::SessionRecord> StatsView::filterSessions() const {
   return scoped;
 }
 
+std::vector<core::SessionRecord> StatsView::filterSessions() const {
+  return filterSessionsForScope(true);
+}
+
 void StatsView::rebuildFilteredViews() {
-  auto filtered = filterSessions();
+  const auto scopeAll = filterSessionsForScope(false);
+  cachedScopeTotal_ = scopeAll.size();
+  auto filtered = filterSessionsForScope(true);
   const bool isUnfiltered = (filtered.size() == allSessions_.size());
   cachedAgg_ = isUnfiltered ? globalAgg_ : core::MetricsEngine::aggregate(filtered);
   cachedImp_ = isUnfiltered ? globalImpact_ : core::MetricsEngine::computeImpact(filtered);
   cachedEngine_.reset();
+  cachedFullEngine_.reset();
   cachedFiltered_ = std::move(filtered);
   bigramShowAll_ = false;
   repopulateViews();
 }
 
 void StatsView::repopulateViews() {
-  // No history at all: one unified first-run page instead of six empty tabs.
+  // No history at all: one unified first-run page instead of empty tabs.
   if (allSessions_.empty()) {
     rootStack_->setCurrentIndex(1);
     firstRunTitle_->setText(L("Your stats will appear here", "这里会显示你的统计"));
     firstRunProgress_->setText(L("0 of %1 calibration rounds", "已完成 0 / %1 组校准").arg(core::kColdSessions));
-    firstRunBody_->setText(L("Type three short calibration rounds and WeakKey will reveal the letters, bigrams and "
-                             "error types that cost you the most time.",
-                             "先完成 3 组简短的校准练习，WeakKey 就会揭示最耗时间的字母、组合和错误类型。"));
+    firstRunBody_->setText(L("Type three short calibration rounds and WeakKey will reveal the keys, combinations and "
+                             "error patterns that cost you the most time.",
+                             "先完成 3 组简短的校准练习，WeakKey 就会揭示最耗时间的键位、组合与错误模式。"));
     // Reserve the wrapped height explicitly (stylesheet fonts arrive after the cached size hint).
     firstRunBody_->ensurePolished();
     firstRunBody_->setMinimumHeight(
@@ -2515,17 +2633,24 @@ void StatsView::repopulateViews() {
   rootStack_->setCurrentIndex(0);
   if (filterCountLabel_) {
     const auto count = static_cast<long long>(cachedFiltered_.size());
-    const auto total = static_cast<long long>(allSessions_.size());
+    const auto total = static_cast<long long>(cachedScopeTotal_);
     filterCountLabel_->setText(count < total
         ? L("%1 / %2 sessions", "%1 / %2 组").arg(groupedNumber(count), groupedNumber(total))
         : sessionsText(count));
   }
   if (resetFilterBtn_) {
     const std::string defaultTrack = settings_.track.empty() ? "en" : settings_.track;
+    const bool schemeModified = schemeCombo_ && schemeCombo_->isVisible() && !settings_.schemeId.empty() &&
+                                scopeScheme_ != settings_.schemeId;
+    const bool layoutModified = layoutCombo_ && layoutCombo_->isVisible() &&
+                                ((effectiveStatsTrack() == v3::Track::En && scopeLayout_ != "all") ||
+                                 (effectiveStatsTrack() != v3::Track::En &&
+                                  scopeLayout_ != core::layoutToString(settings_.layout)));
     resetFilterBtn_->setVisible(settings_.statsRange != core::StatsRange::All ||
                                 settings_.statsMode != "all" ||
                                 scopeTrack_ != defaultTrack ||
-                                scopeLayout_ != "all" ||
+                                schemeModified ||
+                                layoutModified ||
                                 scopeBank_ != "default");
   }
   // Only the visible page is rebuilt now; the others refresh when they are first shown.
@@ -2822,10 +2947,18 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   overviewTiles_[4]->setTitle(L("In-word time", "词内均值"), L("Average time per letter inside words, and the extra pause at word starts",
                                                              "词内字母的平均耗时，以及词首额外停顿"));
   if (filtered.empty()) {
-    emptyTitle_->setText(L("No rounds in this range", "这个范围内没有记录"));
-    emptyBody_->setText(L("Nothing matches the current range and mode — widen the filters to see more.",
-                          "当前的时间范围和模式筛选下没有练习记录，可以放宽筛选再看。"));
-    emptyActionBtn_->setText(L("Reset filters", "重置筛选"));
+    if (cachedScopeTotal_ == 0) {
+      emptyTitle_->setText(L("No rounds on this track yet", "当前轨道还没有练习记录"));
+      emptyBody_->setText(L("Switch back to practice to start building stats for %1.",
+                            "前往练习页面完成第一组 %1 练习，这里就会开始生成统计。")
+                              .arg(trackLabel(effectiveStatsTrack())));
+      emptyActionBtn_->setText(L("Start practicing", "开始练习"));
+    } else {
+      emptyTitle_->setText(L("No rounds in this range", "这个范围内没有记录"));
+      emptyBody_->setText(L("Nothing matches the current time range — widen the filter to see your history.",
+                            "当前时间范围下没有练习记录，可以放宽筛选再看。"));
+      emptyActionBtn_->setText(L("Reset filters", "重置筛选"));
+    }
     overviewStack_->setCurrentIndex(1);
     return;
   }
@@ -2857,7 +2990,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     }
     sumHes += static_cast<double>(m.hesitations);
     ++count;
-    if (core::trainingPolicy(s).contributesProbe && m.hasProbe && m.probeAcc) probes.push_back(&m);
+    if (core::trainingPolicy(s).contributesProbe && m.hasProbe && m.probeSpeed > 0.0 && m.probeAcc) probes.push_back(&m);
   }
 
   const double avgWpm = count > 0 ? sumWpm / count : 0.0;
@@ -2893,70 +3026,202 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   const bool hasZh = byTrack.count("code") > 0 || byTrack.count("zh-quanpin") > 0 || byTrack.count("zh-shuangpin") > 0;
   const bool mixedUnits = (hasEn && hasZh) || (byTrack.contains("code") && byTrack.size()>1);
 
-  // Cross-track summary card (shown whenever >= 2 tracks exist in allSessions_).
-  if (crossTrackCard_ && crossTrackBody_) {
+  // Lightweight bottom cross-track strip (hidden when only 1 track has history).
+  if (crossTrackCard_ && crossTrackLayout_) {
+    while (QLayoutItem* item = crossTrackLayout_->takeAt(0)) {
+      if (QWidget* w = item->widget()) {
+        w->hide();
+        w->setParent(nullptr);
+        w->deleteLater();
+      }
+      delete item;
+    }
     std::map<std::string, TrackAgg> allByTrack;
-    int64_t allDurMs = 0;
-    long long allRounds = 0;
     for (const auto& s : allSessions_) {
       if (s.source == "sandbox") continue;
       auto it = summaries_.find(s.id);
       if (it == summaries_.end()) continue;
       const std::string tr = s.track.empty() ? "en" : s.track;
       auto& ta = allByTrack[tr];
-      ta.isZh = v3::capabilities(tr).speedUnit!=v3::SpeedUnit::Wpm;
+      ta.isZh = v3::capabilities(tr).speedUnit != v3::SpeedUnit::Wpm;
       ta.rounds += 1;
-      allRounds += 1;
       ta.durMs += it->second.durationMs;
-      allDurMs += it->second.durationMs;
-      double sp = it->second.speed;
+      const double sp = it->second.speed;
       ta.sumSpeed += sp;
       ta.bestSpeed = std::max(ta.bestSpeed, sp);
     }
-    if (allByTrack.size() >= 2) {
-      QString rows = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
-      for (const auto& [tr, ta] : allByTrack) {
+    const std::string curTrackStr = std::string(v3::toString(effectiveStatsTrack()));
+    std::vector<std::pair<std::string, TrackAgg>> otherTracks;
+    for (const auto& [tr, ta] : allByTrack) {
+      if (tr != curTrackStr) otherTracks.emplace_back(tr, ta);
+    }
+    if (allByTrack.size() >= 2 && !otherTracks.empty()) {
+      crossTrackCard_->setStyleSheet(
+          QStringLiteral("QFrame#crossTrackStrip { border: none; border-top: 1px solid %1; background: transparent; }")
+              .arg(pal.hair.name()));
+      auto* prefix = new QLabel(L("Other tracks:", "其他轨道："), crossTrackCard_);
+      prefix->setStyleSheet(
+          QStringLiteral("QLabel { color: %1; font-size: 12px; background: transparent; padding-right: 2px; }")
+              .arg(pal.textMuted.name()));
+      crossTrackLayout_->addWidget(prefix);
+
+      const QString btnStyle =
+          QStringLiteral("QPushButton { background: transparent; border: none; border-radius: 5px; "
+                         "padding: 3px 7px; color: %1; font-size: 12px; font-weight: 500; } "
+                         "QPushButton:hover { background: %2; color: %3; }")
+              .arg(pal.text2.name(), pal.pill.name(), pal.text.name());
+
+      for (std::size_t i = 0; i < otherTracks.size(); ++i) {
+        if (i > 0) {
+          auto* sep = new QLabel(QStringLiteral("·"), crossTrackCard_);
+          sep->setStyleSheet(
+              QStringLiteral("QLabel { color: %1; font-size: 12px; background: transparent; }")
+                  .arg(pal.textMuted.name()));
+          crossTrackLayout_->addWidget(sep);
+        }
+        const auto& [tr, ta] = otherTracks[i];
         const double avgSp = ta.rounds > 0 ? ta.sumSpeed / ta.rounds : 0.0;
         const v3::Track parsedTr = v3::parseTrack(tr).value_or(v3::Track::En);
         const QString unit = v3::capabilities(parsedTr).isChinese
                                  ? L("CPM", "字/分")
                                  : (parsedTr == v3::Track::Code ? L("CPM", "字符/分") : QStringLiteral("WPM"));
-        rows += QStringLiteral("<tr><td><a href='track:%1' style='color:%2;text-decoration:none;font-weight:600;'>%3</a></td>"
-                               "<td>%4</td><td>%5</td><td align='right'>%6 %7</td></tr>")
-                    .arg(QString::fromStdString(tr),
-                         pal.text.name(),
-                         htmlEsc(trackLabel(parsedTr)),
-                         sessionsText(ta.rounds),
-                         fmtDuration(ta.durMs),
-                         QString::number(avgSp, 'f', 1),
-                         unit);
+        const QString label = QStringLiteral("%1 %2 · %3 %4 →")
+                                  .arg(trackLabel(parsedTr), sessionsText(ta.rounds),
+                                       QString::number(avgSp, 'f', 1), unit);
+        auto* btn = new QPushButton(label, crossTrackCard_);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setFlat(true);
+        btn->setFocusPolicy(Qt::NoFocus);
+        btn->setStyleSheet(btnStyle);
+        btn->setToolTip(L("Switch to %1 stats", "切换到%1统计").arg(trackLabel(parsedTr)));
+        const QString trLink = QStringLiteral("track:") + QString::fromStdString(tr);
+        connect(btn, &QPushButton::clicked, this, [this, trLink]() { handleOverviewLink(trLink); });
+        crossTrackLayout_->addWidget(btn);
       }
-      rows += QStringLiteral("</table><div class='muted' style='margin-top:6px;'>%1 · %2 · %3</div>")
-                  .arg(L("Total %1", "跨轨道总计 %1").arg(sessionsText(allRounds)),
-                       fmtDuration(allDurMs),
-                       L("Click a track to filter", "点击轨道可一键切换筛选"));
-      crossTrackBody_->setText(
-          QStringLiteral("<style>.muted{color:%1;font-size:12px;}table.mini{width:100%;border-collapse:collapse;}"
-                         "table.mini td{padding:4px 2px;border-top:1px solid %2;font-size:12px;}</style>")
-              .arg(pal.textMuted.name(), pal.hair.name()) + rows);
+      crossTrackLayout_->addStretch(1);
       crossTrackCard_->show();
     } else {
       crossTrackCard_->hide();
     }
   }
 
-  focusTitle_->parentWidget()->setVisible(!hasZh && bankPartition_.empty());
-  // Focus status across all history (rendered with real rounded pills + clickable keycap chips)
-  const auto fsl = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, allSessions_, globalImpact_, historyCache_);
-  const auto fsb = core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, allSessions_, globalImpact_, historyCache_);
-  const auto openFocusDetail = [this](bool isLetter, const QString& key) {
-    emit openDetailRequested(isLetter, key, {});
-  };
-  if (focusLetterWidget_) {
-    focusLetterWidget_->setData(fmt::mode(core::Mode::Letter), true, fsl, openFocusDetail);
-  }
-  if (focusBigramWidget_) {
-    focusBigramWidget_->setData(fmt::mode(core::Mode::Bigram), false, fsb, openFocusDetail);
+  // Focus progress across the full history of the current ScopeKey (unaffected by time range filter).
+  const v3::Track effTr = effectiveStatsTrack();
+  const v3::SchemeId effSc = effectiveStatsScheme();
+  const core::ScopeKey effScope = effectiveV3ScopeKey(effTr, effSc);
+  const auto scopeAllSessions = filterSessionsForScope(false);
+  std::map<std::string, core::FocusItemStatus> fsl;
+  std::map<std::string, core::FocusItemStatus> fsb;
+
+  focusTitle_->parentWidget()->setVisible(!mixedUnits && bankPartition_.empty());
+  if (effTr == v3::Track::En) {
+    if (scopeAllSessions.size() == allSessions_.size()) {
+      fsl = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, allSessions_, globalImpact_, historyCache_);
+      fsb = core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, allSessions_, globalImpact_, historyCache_);
+    } else {
+      const auto scopeImp = core::MetricsEngine::computeImpact(scopeAllSessions);
+      fsl = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, scopeAllSessions, scopeImp, nullptr);
+      fsb = core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, scopeAllSessions, scopeImp, nullptr);
+    }
+    auto toEntries = [](const std::map<std::string, core::FocusItemStatus>& fs) {
+      std::vector<FocusProgressEntry> out;
+      out.reserve(fs.size());
+      for (const auto& [k, info] : fs) {
+        const QString kq = QString::fromStdString(k);
+        const QString delta = info.startExcess
+                                  ? QStringLiteral("%1→%2 ms")
+                                        .arg(std::round(*info.startExcess), 0, 'f', 0)
+                                        .arg(std::round(info.excess), 0, 'f', 0)
+                                  : QStringLiteral("%1 ms").arg(std::round(info.excess), 0, 'f', 0);
+        out.push_back({kq, kq, delta, info.status});
+      }
+      return out;
+    };
+    if (focusLetterWidget_) {
+      focusLetterWidget_->setEntries(fmt::mode(core::Mode::Letter), toEntries(fsl),
+                                     [this](const QString& key) { emit openDetailRequested(true, key, {}); });
+    }
+    if (focusBigramWidget_) {
+      focusBigramWidget_->setEntries(fmt::mode(core::Mode::Bigram), toEntries(fsb),
+                                     [this](const QString& key) { emit openDetailRequested(false, key, {}); });
+    }
+  } else {
+    const auto& fullEng = fullHistoryEngine(effScope);
+    const auto fullImp = fullEng.metrics.impact();
+    const auto& capsules = fullEng.capsules();
+
+    auto mapPhase = [](core::Phase ph) {
+      switch (ph) {
+        case core::Phase::Active:
+        case core::Phase::Relapsed:
+          return core::FocusState::Active;
+        case core::Phase::Done:
+          return core::FocusState::Done;
+        case core::Phase::PendingVerify:
+        case core::Phase::ReviewDue:
+          return core::FocusState::Rest;
+      }
+      return core::FocusState::Past;
+    };
+
+    std::vector<FocusProgressEntry> leftEntries;
+    std::vector<FocusProgressEntry> rightEntries;
+    std::unordered_set<std::string> seenKeys;
+
+    auto classifyAndPush = [&](const std::string& k, core::FocusState st) {
+      if (!seenKeys.insert(k).second) return;
+      double curExcess = 0.0;
+      if (auto uit = fullImp.units.find(k); uit != fullImp.units.end()) {
+        curExcess = std::max(0.0, uit->second.latencyDeltaMs) + uit->second.errorCostMs;
+      }
+      QString delta;
+      if (auto sit = fullEng.startExcess.find(k); sit != fullEng.startExcess.end()) {
+        delta = QStringLiteral("%1→%2 ms")
+                    .arg(std::round(sit->second), 0, 'f', 0)
+                    .arg(std::round(curExcess), 0, 'f', 0);
+      } else {
+        delta = QStringLiteral("%1 ms").arg(std::round(curExcess), 0, 'f', 0);
+      }
+      FocusProgressEntry entry{QString::fromStdString(k), fmt::v3UnitLabel(k, effTr), delta, st};
+      const bool isSingleKey = (k.size() == 1 && k != " ");
+      if (effTr == v3::Track::ZhQuanpin) {
+        if (isSingleKey || k.rfind("dim:", 0) == 0) leftEntries.push_back(std::move(entry));
+        else if (k.rfind("syl:", 0) == 0) rightEntries.push_back(std::move(entry));
+      } else if (effTr == v3::Track::ZhShuangpin) {
+        if (isSingleKey || k.rfind("final:", 0) == 0) leftEntries.push_back(std::move(entry));
+        else if (k.rfind("in_syllable:", 0) == 0 || k.rfind("cross_syllable:", 0) == 0) rightEntries.push_back(std::move(entry));
+      } else if (effTr == v3::Track::Code) {
+        if (k.rfind("sym:", 0) == 0) leftEntries.push_back(std::move(entry));
+        else if (k.rfind("cpair:", 0) == 0) rightEntries.push_back(std::move(entry));
+      }
+    };
+
+    for (const auto& [k, cap] : capsules) {
+      classifyAndPush(k, mapPhase(cap.phase));
+    }
+    for (const auto& s : scopeAllSessions) {
+      if (s.mode == core::Mode::Custom) continue;
+      for (const auto& fk : s.focus) {
+        if (!seenKeys.count(fk) && fullImp.units.contains(fk)) {
+          classifyAndPush(fk, core::FocusState::Past);
+        }
+      }
+    }
+
+    QString leftTitle, rightTitle;
+    if (effTr == v3::Track::ZhQuanpin) {
+      leftTitle = L("Keys & Sounds", "键位与声韵");
+      rightTitle = L("Syllables", "音节");
+    } else if (effTr == v3::Track::ZhShuangpin) {
+      leftTitle = L("Scheme keys", "方案键位");
+      rightTitle = L("In- & Cross-char", "字内与跨字");
+    } else {
+      leftTitle = L("Symbols", "符号");
+      rightTitle = L("Symbol pairs", "符号组合");
+    }
+    const auto openV3Focus = [this](const QString& key) { openScopedDetail(key); };
+    if (focusLetterWidget_) focusLetterWidget_->setEntries(leftTitle, leftEntries, openV3Focus);
+    if (focusBigramWidget_) focusBigramWidget_->setEntries(rightTitle, rightEntries, openV3Focus);
   }
 
   // Top bottlenecks
@@ -3082,25 +3347,42 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   overviewTiles_[3]->setValue(rhyCount > 0 ? QStringLiteral("%1%").arg(std::round(avgRhy * 100.0), 0, 'f', 0)
                                            : QStringLiteral("—"));
   overviewTiles_[3]->setSubtitle(L("%1 hesitations / round", "平均卡顿 %1 处/组").arg(avgHes, 0, 'f', 1));
-  const auto overviewBase=(isSingleZh || isSingleCode)?core::computeTrackBaseStats(filtered):core::TrackBaseStats{};
+  const auto overviewBase = (isSingleZh || isSingleCode) ? core::computeTrackBaseStats(filtered) : core::TrackBaseStats{};
   if (isSingleZh || isSingleCode) {
     overviewTiles_[4]->setTitle(L("Avg keystroke", "平均击键间隔"),
                                 L("Average interval between valid keystrokes", "有效击键之间的平均耗时"));
-    const auto& base=overviewBase;
-    if(base.firstTryErrors) {
-      std::vector<std::pair<core::ConfusionKey,int>> pairs(base.confusions.begin(),base.confusions.end());
-      std::stable_sort(pairs.begin(),pairs.end(),[](auto& a,auto& b){return a.second>b.second;});
-      errHtml=QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
-      for(std::size_t i=0;i<std::min<std::size_t>(5,pairs.size());++i) {
-        const auto& [k,n]=pairs[i];
-        errHtml+=QStringLiteral("<tr><td>%1 → %2</td><td align='right'>%3</td></tr>").arg(
-          htmlEsc(fmt::visibleChar(static_cast<unsigned char>(k.target))),htmlEsc(fmt::visibleChar(k.typed)),timesText(n));
+    const auto& base = overviewBase;
+    overviewTiles_[4]->setValue(base.meanKeyLatMs
+                                    ? QStringLiteral("%1 ms").arg(std::round(*base.meanKeyLatMs), 0, 'f', 0)
+                                    : QStringLiteral("—"));
+    if (isSingleCode) {
+      overviewTiles_[4]->setSubtitle(
+          base.symbolExtraMs ? L("symbols %1", "符号 %1").arg(fmtSignedMs(*base.symbolExtraMs))
+                             : L("code rhythm baseline", "编程击键基准"));
+    } else {
+      QString zhSub;
+      if (base.firstKeyExtraMs) {
+        zhSub = L("first key %1", "首键 %1").arg(fmtSignedMs(*base.firstKeyExtraMs));
+      } else {
+        int unitCount = 0;
+        int keyChars = 0;
+        for (const auto& s : filtered) {
+          if (s.mode == core::Mode::Custom) continue;
+          for (const auto& u : core::decodedUnits(s)) {
+            if (u.length > 0) {
+              ++unitCount;
+              keyChars += u.length;
+            }
+          }
+        }
+        if (unitCount > 0) {
+          zhSub = L("avg %1 keys/char", "均码长 %1").arg(static_cast<double>(keyChars) / unitCount, 0, 'f', 1);
+        } else {
+          zhSub = L("pinyin input baseline", "拼音击键基准");
+        }
       }
-      errHtml+=QStringLiteral("</table>");
+      overviewTiles_[4]->setSubtitle(zhSub);
     }
-    overviewTiles_[4]->setValue(base.meanKeyLatMs?QStringLiteral("%1 ms").arg(std::round(*base.meanKeyLatMs),0,'f',0):QStringLiteral("—"));
-    overviewTiles_[4]->setSubtitle(isSingleCode ? L("code rhythm baseline", "编程击键基准")
-                                                : L("pinyin input baseline", "拼音击键基准"));
   } else {
     overviewTiles_[4]->setValue(agg.meanLat > 0.0 ? QStringLiteral("%1 ms").arg(std::round(agg.meanLat), 0, 'f', 0)
                                                   : QStringLiteral("—"));
@@ -3122,39 +3404,54 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   // Focus progress widgets already populated above.
 
   if (isSingleZh || isSingleCode) {
-    const v3::Track effTr = effectiveStatsTrack();
-    const v3::SchemeId effSc = effectiveStatsScheme();
-    const core::ScopeKey effScope = effectiveV3ScopeKey(effTr, effSc);
-    const auto& eng=filteredEngine(effScope);
+    const auto& eng = filteredEngine(effScope);
     const auto v3Imp = eng.metrics.impact();
     std::vector<std::pair<std::string, core::CausalReasonVM>> v3Ranked(v3Imp.units.begin(), v3Imp.units.end());
     std::sort(v3Ranked.begin(), v3Ranked.end(), [](const auto& a, const auto& b) {
       return core::impactBefore(a.second, a.first, b.second, b.first);
     });
-    std::erase_if(v3Ranked,[&](const auto& row) {
-      for(int i=0;i<3;++i)if(row.second.hasSamples && core::matchesWeaknessSubTab(effTr,i,row.first))return false;
-      return true;
-    });
+    std::vector<std::pair<std::string, core::CausalReasonVM>> topWeak;
+    std::unordered_set<std::string> seenWeakLabels;
+    for (const auto& [k, vm] : v3Ranked) {
+      if (!vm.hasSamples || !(vm.savedSecPerK > 0.0)) continue;
+      bool matches = false;
+      if (isSingleCode) {
+        matches = (k.rfind("sym:", 0) == 0 || k.rfind("cpair:", 0) == 0);
+      } else {
+        for (int i = 0; i < 3; ++i) {
+          if (core::matchesWeaknessSubTab(effTr, i, k)) {
+            matches = true;
+            break;
+          }
+        }
+      }
+      if (!matches) continue;
+      const std::string lblKey = fmt::v3UnitLabel(k, effTr).toStdString();
+      if (!seenWeakLabels.insert(lblKey).second) continue;
+      topWeak.emplace_back(k, vm);
+      if (topWeak.size() >= 5) break;
+    }
+
     QString v3Html;
-    if (v3Ranked.empty()) {
+    if (topWeak.empty()) {
       v3Html = QStringLiteral("<div class='muted'>%1</div>").arg(L("Not enough data yet", "数据还不够"));
     } else {
       v3Html = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
-      const size_t n = std::min<size_t>(5, v3Ranked.size());
-      for (size_t i = 0; i < n; ++i) {
-        const auto& [k, vm] = v3Ranked[i];
-        v3Html += QStringLiteral("<tr><td style=\"font-family:%1;font-weight:700;color:%2;\"><a href='%5' style='color:%2;text-decoration:none;'>%3</a></td>"
+      for (const auto& [k, vm] : topWeak) {
+        // Put font styling inside <a> (not on <td>) so table.mini td border-top hairline stays unbroken.
+        v3Html += QStringLiteral("<tr><td><a href='%5' style=\"font-family:%1;font-weight:700;color:%2;text-decoration:none;\">%3</a></td>"
                                  "<td align='right'>%4</td></tr>")
                       .arg(ThemeManager::monoCss(), pal.text.name(),
-                           htmlEsc(fmt::v3UnitLabel(k,effTr)),
+                           htmlEsc(fmt::v3UnitLabel(k, effTr)),
                            L("+%1 ms · %2", "综合多 %1 ms · %2")
                                .arg(std::round(vm.excessLowMs), 0, 'f', 0)
-                               .arg(fmt::secondsPerThousand(vm.savedSecPerK,v3::capabilities(effTr).speedUnit)),fmt::detailHref(true,QString::fromStdString(k)));
+                               .arg(fmt::secondsPerThousand(vm.savedSecPerK, v3::capabilities(effTr).speedUnit)),
+                           fmt::detailHref(true, QString::fromStdString(k)));
       }
       v3Html += QStringLiteral("</table>");
     }
-    bnLetterTitle_->setText(isSingleCode ? L("Weakest symbols", "核心弱项（符号/运算符）")
-                                         : L("Weakest syllables", "核心弱项（声韵/音节）"));
+    bnLetterTitle_->setText(isSingleCode ? L("Core weaknesses", "核心弱项")
+                                         : L("Core weaknesses", "核心弱项"));
     bnLetterBody_->setText(css + v3Html);
     bnLetterLink_->setText(linkHtml(QStringLiteral("tab:weakness"), L("All weaknesses →", "看全部弱项 →")));
 
@@ -3178,26 +3475,86 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       }
       bnBigramBody_->setText(css + zhWordHtml);
       bnBigramLink_->setText(linkHtml(QStringLiteral("tab:errors"), L("Phonetic errors →", "看声韵混淆 →")));
+
+      // Right column: phonetic/transfer axes first, fallback to physical key confusions (never contradict missed words).
+      errMixTitle_->setText(L("Phonetic & key slips", "声韵与错误分布"));
+      std::vector<std::pair<std::string, int>> phRows;
+      for (const auto& [ax, cnt] : overviewBase.phonetic.counts) {
+        if (cnt > 0) phRows.emplace_back(ax, cnt);
+      }
+      std::sort(phRows.begin(), phRows.end(), [](const auto& a, const auto& b) {
+        return a.second != b.second ? a.second > b.second : a.first < b.first;
+      });
+      if (!phRows.empty()) {
+        errHtml = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
+        for (std::size_t i = 0; i < std::min<std::size_t>(5, phRows.size()); ++i) {
+          errHtml += QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>")
+                         .arg(htmlEsc(fmt::phoneticAxis(phRows[i].first)), timesText(phRows[i].second));
+        }
+        errHtml += QStringLiteral("</table>");
+      } else if (!overviewBase.confusions.empty()) {
+        std::vector<std::pair<core::ConfusionKey, int>> pairs(overviewBase.confusions.begin(), overviewBase.confusions.end());
+        std::stable_sort(pairs.begin(), pairs.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        errHtml = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
+        for (std::size_t i = 0; i < std::min<std::size_t>(5, pairs.size()); ++i) {
+          const auto& [k, n] = pairs[i];
+          errHtml += QStringLiteral("<tr><td><span style=\"font-family:%4;font-weight:600;\">%1 → %2</span></td><td align='right'>%3</td></tr>")
+                         .arg(htmlEsc(fmt::visibleChar(static_cast<unsigned char>(k.target))),
+                              htmlEsc(fmt::visibleChar(k.typed)), timesText(n), ThemeManager::monoCss());
+        }
+        errHtml += QStringLiteral("</table>");
+      } else if (!zhVec.empty()) {
+        errHtml = QStringLiteral("<div class='muted'>%1</div>")
+                      .arg(L("Missed words did not map to a specific phonetic axis", "错词未归类到特定声韵混淆轴"));
+      } else {
+        errHtml = QStringLiteral("<div class='muted'>%1</div>").arg(L("No misses recorded", "没有错误记录"));
+      }
     } else {
-      bnBigramTitle_->setText(L("Shift & bracket slips", "Shift 与括号错误"));
-      const auto& codeStats=overviewBase;
-      const int ms=codeStats.shiftMissed,es=codeStats.shiftExtra,bm=codeStats.bracketMismatch;
+      bnBigramTitle_->setText(L("Shift & bracket slips", "Shift 与括号痛点"));
+      const auto& codeStats = overviewBase;
+      const int ms = codeStats.shiftMissed, es = codeStats.shiftExtra, bm = codeStats.bracketMismatch;
+      const int shiftedKnown = codeStats.leftShift + codeStats.rightShift;
+      const bool hasPosture = shiftedKnown >= 3;
       QString codeErrHtml;
-      if (ms + es + bm == 0) {
-        codeErrHtml = QStringLiteral("<div class='muted'>%1</div>").arg(L("No Shift or bracket slips", "暂无 Shift 或括号错误"));
+      if (ms + es + bm == 0 && !hasPosture) {
+        codeErrHtml = QStringLiteral("<div class='muted'>%1</div>").arg(L("No Shift or bracket slips", "暂无 Shift 或括号痛点"));
       } else {
         codeErrHtml = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
         if (ms > 0) codeErrHtml += QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>").arg(L("Missing Shift", "漏按 Shift"), timesText(ms));
         if (es > 0) codeErrHtml += QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>").arg(L("Extra Shift", "多按 Shift"), timesText(es));
         if (bm > 0) codeErrHtml += QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>").arg(L("Bracket mismatch", "括号错配"), timesText(bm));
+        if (hasPosture) {
+          const double ratio = static_cast<double>(codeStats.sameHandShift) / static_cast<double>(shiftedKnown);
+          codeErrHtml += QStringLiteral("<tr><td>%1</td><td align='right'>%2 (%3/%4)</td></tr>")
+                             .arg(L("Same-hand Shift", "同手 Shift 占比"), fmtPct(ratio))
+                             .arg(codeStats.sameHandShift)
+                             .arg(shiftedKnown);
+        }
         codeErrHtml += QStringLiteral("</table>");
       }
       bnBigramBody_->setText(css + codeErrHtml);
       bnBigramLink_->setText(linkHtml(QStringLiteral("tab:errors"), L("Code error analysis →", "看编程错误分析 →")));
+
+      errMixTitle_->setText(L("Top symbol slips", "高频误击符号对"));
+      if (!overviewBase.confusions.empty()) {
+        std::vector<std::pair<core::ConfusionKey, int>> pairs(overviewBase.confusions.begin(), overviewBase.confusions.end());
+        std::stable_sort(pairs.begin(), pairs.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        errHtml = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
+        for (std::size_t i = 0; i < std::min<std::size_t>(5, pairs.size()); ++i) {
+          const auto& [k, n] = pairs[i];
+          errHtml += QStringLiteral("<tr><td><span style=\"font-family:%4;font-weight:600;\">%1 → %2</span></td><td align='right'>%3</td></tr>")
+                         .arg(htmlEsc(fmt::visibleChar(static_cast<unsigned char>(k.target))),
+                              htmlEsc(fmt::visibleChar(k.typed)), timesText(n), ThemeManager::monoCss());
+        }
+        errHtml += QStringLiteral("</table>");
+      } else {
+        errHtml = QStringLiteral("<div class='muted'>%1</div>").arg(L("No symbol slips recorded", "暂无误击符号对"));
+      }
     }
   } else {
-    bnLetterTitle_->setText(L("Top weak letters", "最拖慢你的字母"));
-    bnBigramTitle_->setText(L("Top weak bigrams", "最拖慢你的组合"));
+    bnLetterTitle_->setText(L("Letters to work on", "最该练的字母"));
+    bnBigramTitle_->setText(L("Bigrams to work on", "最该练的组合"));
+    errMixTitle_->setText(L("Error mix", "最近错误分布"));
     bnLetterBody_->setText(css + renderBottlenecks(QStringLiteral("letter"), topLetters, fsl));
     bnBigramBody_->setText(css + renderBottlenecks(QStringLiteral("bigram"), topBigrams, fsb));
     bnLetterLink_->setText(linkHtml(QStringLiteral("tab:letters"), L("All letters →", "看全部字母 →")));
@@ -3345,18 +3702,31 @@ const core::TrainingEngineV3& StatsView::filteredEngine(const core::ScopeKey& sc
   return *cachedEngine_;
 }
 
+const core::TrainingEngineV3& StatsView::fullHistoryEngine(const core::ScopeKey& scope) {
+  if (!cachedFullEngine_ || cachedFullEngine_->metrics.scope() != scope) {
+    cachedFullEngine_ = std::make_shared<core::TrainingEngineV3>(scope);
+    for (const auto& s : filterSessionsForScope(false)) cachedFullEngine_->append(s);
+    if (syncClock) syncClock(*cachedFullEngine_);
+  }
+  return *cachedFullEngine_;
+}
+
 void StatsView::openScopedDetail(const QString& key) {
   DetailDialog::V3Context ctx;
   ctx.scope=currentStatsScope();
   ctx.track=effectiveStatsTrack();
   ctx.scheme=effectiveStatsScheme();
-  const auto& eng=filteredEngine(ctx.scope);
-  auto snapshot=eng.metrics.impact();
   const auto id=key.toStdString();
-  if(!snapshot.units.contains(id))return;
+  const auto* eng = &filteredEngine(ctx.scope);
+  auto snapshot = eng->metrics.impact();
+  if (!snapshot.units.contains(id)) {
+    eng = &fullHistoryEngine(ctx.scope);
+    snapshot = eng->metrics.impact();
+  }
+  if (!snapshot.units.contains(id)) return;
   ctx.displayLabel=fmt::v3UnitLabel(id,ctx.track);
   ctx.causal=snapshot.units.at(id);
-  if(eng.capsules().contains(id))ctx.capsule=eng.capsules().at(id);
+  if(eng->capsules().contains(id))ctx.capsule=eng->capsules().at(id);
   emit openV3DetailRequested(key,ctx);
 }
 
@@ -3930,9 +4300,10 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
   } else if (isCodeErrors) {
     if (errorKindsCard_) errorKindsCard_->show();
     errorKindsTitle_->setText(L("Code error analysis", "编程错误分析"));
-    const int ms=baseErrors.shiftMissed, es=baseErrors.shiftExtra, bm=baseErrors.bracketMismatch;
-    const int otherCodeErr=baseErrors.other;
-    const int shiftedKnown=baseErrors.leftShift+baseErrors.rightShift, sameHandShift=baseErrors.sameHandShift;
+    const int ms = baseErrors.shiftMissed, es = baseErrors.shiftExtra, bm = baseErrors.bracketMismatch;
+    const int otherCodeErr = baseErrors.other;
+    const int leftShift = baseErrors.leftShift, rightShift = baseErrors.rightShift;
+    const int shiftedKnown = leftShift + rightShift, sameHandShift = baseErrors.sameHandShift;
     const int totalCodeErr = ms + es + bm + otherCodeErr;
     errorKindsNote_->setText(L("%1 first-try misses across code sessions", "编程记录中共 %1 次首次出错").arg(totalCodeErr));
     struct CodeRow { QString name; int count; QString tip; };
@@ -3943,9 +4314,13 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
                                     L("Release Shift cleanly before returning to lowercase or unshifted symbols.", "敲完大写/符号后及时松开 Shift，避免带出多余符号。")});
     if (bm > 0) codeRows.push_back({L("Bracket mismatch", "括号错配"), bm,
                                     L("Anchor right pinky reach on () [] {} to avoid adjacent bracket slips.", "稳住右手小指在 () [] {} 的落点，减少相邻括号误击。")});
-    if (otherCodeErr > 0) codeRows.push_back({L("Other symbol/key slips", "其他符号/按键误击"), otherCodeErr,
+    if (otherCodeErr > 0) codeRows.push_back({L("Other slips", "其他误击"), otherCodeErr,
                                               L("Check the confusion matrix below for specific character pairs.", "可结合下方混淆矩阵定位高频错键。")});
     int row = 0;
+    auto* errSectionLbl = new QLabel(L("First-try errors", "首次错误"), gridHost);
+    errSectionLbl->setStyleSheet(QStringLiteral("QLabel { color: %1; font-size: 11.5px; font-weight: 600; background: transparent; }")
+                                     .arg(pal.textMuted.name()));
+    errorKindsGrid_->addWidget(errSectionLbl, row++, 0, 1, 4);
     if (codeRows.empty()) {
       auto* none = new QLabel(L("No code misses in the current range.", "当前筛选范围内没有编程错误记录。"), gridHost);
       none->setProperty("role", QStringLiteral("muted"));
@@ -3973,22 +4348,37 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
     }
     const auto cpIt = settings_.trackPrefs.find("code");
     const bool sameHandWarnOn = (cpIt != settings_.trackPrefs.end()) ? cpIt->second.codeSameHandWarn : true;
-    if (shiftedKnown >= 3) {
+    if (shiftedKnown > 0) {
+      auto* sep = new QFrame(gridHost);
+      sep->setFrameShape(QFrame::HLine);
+      sep->setFixedHeight(1);
+      sep->setStyleSheet(QStringLiteral("QFrame { background: %1; border: none; margin: 4px 0px; }").arg(pal.hair.name()));
+      errorKindsGrid_->addWidget(sep, row++, 0, 1, 4);
+
+      auto* postureHdr = new QLabel(L("Shift posture observations (correct shifted keys, not counted as errors)",
+                                      "手法观察（正确按出的 Shift 组合，不计入错误）"),
+                                    gridHost);
+      postureHdr->setStyleSheet(QStringLiteral("QLabel { color: %1; font-size: 11.5px; font-weight: 600; background: transparent; }")
+                                    .arg(pal.textMuted.name()));
+      errorKindsGrid_->addWidget(postureHdr, row++, 0, 1, 4);
+
       const double ratio = static_cast<double>(sameHandShift) / static_cast<double>(shiftedKnown);
-      const QString statText = L("Same-hand Shift posture: %1 (%2/%3)",
-                                 "同手 Shift 占比：%1（%2/%3）")
-                                   .arg(fmtPct(ratio)).arg(sameHandShift).arg(shiftedKnown);
+      const QString summary = L("Left Shift: %1 · Right Shift: %2 · Same-hand Shift: %3 (%4/%5)",
+                                "左 Shift：%1 · 右 Shift：%2 · 同手 Shift 占比：%3（%4/%5）")
+                                  .arg(timesText(leftShift), timesText(rightShift), fmtPct(ratio))
+                                  .arg(sameHandShift)
+                                  .arg(shiftedKnown);
       const QString tipText =
-          sameHandWarnOn
+          (sameHandWarnOn && shiftedKnown >= 3)
               ? QStringLiteral(" — ") +
                     (ratio > 0.25 ? L("try alternating opposite-hand Shift for less wrist strain.", "建议改用异手 Shift 以降低手腕负担。")
                                   : L("solid opposite-hand Shift habit.", "异手 Shift 手法很规范。"))
               : QString();
-      auto* postureLbl = new QLabel(statText + tipText, gridHost);
+      auto* postureLbl = new QLabel(summary + tipText, gridHost);
       postureLbl->setWordWrap(true);
       postureLbl->setProperty("role", QStringLiteral("muted"));
       repolishWidget(postureLbl);
-      errorKindsGrid_->addWidget(postureLbl, row, 0, 1, 4);
+      errorKindsGrid_->addWidget(postureLbl, row++, 0, 1, 4);
     }
     errorKindsGrid_->setColumnStretch(3, 1);
   } else {
@@ -4059,6 +4449,18 @@ void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
     confList.push_back(ce);
     byTarget[ce.target] += cnt;
     maxCell = std::max(maxCell, cnt);
+  }
+
+  if (errorsPairCard_) {
+    errorsPairCard_->setVisible(!confList.empty());
+  }
+  if (confList.empty()) {
+    confusionMatrixTable_->clear();
+    confusionMatrixTable_->setRowCount(0);
+    confusionMatrixTable_->setColumnCount(0);
+    confusionPairsTable_->clear();
+    confusionPairsTable_->setRowCount(0);
+    return;
   }
 
   std::vector<std::pair<char, int>> targetVec(byTarget.begin(), byTarget.end());
@@ -4213,6 +4615,7 @@ void StatsView::populateRecordsTab(const std::vector<core::SessionRecord>& filte
 // Filter combos are sized to their longest item and re-fitted on language / theme change.
 void StatsView::refitFilterControls() {
   if (trackCombo_) fitComboBoxWidth(trackCombo_, kFilterBarH);
+  if (schemeCombo_) fitComboBoxWidth(schemeCombo_, kFilterBarH);
   if (layoutCombo_) fitComboBoxWidth(layoutCombo_, kFilterBarH);
   if (bankCombo_) fitComboBoxWidth(bankCombo_, kFilterBarH);
   fitComboBoxWidth(rangeCombo_, kFilterBarH);

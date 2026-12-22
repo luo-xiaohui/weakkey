@@ -151,6 +151,7 @@ class StatsView : public QWidget {
   void forwardWheelToOuterScroll(QTableWidget* table, QScrollArea* outer);
 
   std::vector<core::SessionRecord> filterSessions() const;
+  std::vector<core::SessionRecord> filterSessionsForScope(bool applyRange) const;
 
   core::AppSettings settings_;
   core::HistoryCache* historyCache_ = nullptr;
@@ -158,12 +159,16 @@ class StatsView : public QWidget {
   bool demoMode_ = false;
   std::string scopeTrack_;
   std::string lastSettingsTrack_;
+  std::string scopeScheme_;
+  std::string lastSettingsScheme_;
   std::string scopeLayout_ = "all";
   std::string scopeBank_ = "default";
   std::string bankBase_, bankPartition_;
   std::map<std::string,std::pair<std::string,std::string>> bankScopes_;
   std::shared_ptr<core::TrainingEngineV3> cachedEngine_;
+  std::shared_ptr<core::TrainingEngineV3> cachedFullEngine_;
   const core::TrainingEngineV3& filteredEngine(const core::ScopeKey& scope);
+  const core::TrainingEngineV3& fullHistoryEngine(const core::ScopeKey& scope);
   void openScopedDetail(const QString& key);
   int weaknessSubIdx_ = 0;
   std::vector<core::SessionRecord> allSessions_;
@@ -173,6 +178,7 @@ class StatsView : public QWidget {
 
   // Last filtered snapshot, reused for theme-only restyling (no data recomputation).
   std::vector<core::SessionRecord> cachedFiltered_;
+  std::size_t cachedScopeTotal_ = 0;
   core::AggregateStats cachedAgg_;
   core::ImpactModel cachedImp_;
   std::map<std::string, LatencyTrend> letterTrends_;
@@ -192,6 +198,7 @@ class StatsView : public QWidget {
 
   // Filter bar + left navigation
   QComboBox* trackCombo_ = nullptr;
+  QComboBox* schemeCombo_ = nullptr;
   QComboBox* layoutCombo_ = nullptr;
   QComboBox* bankCombo_ = nullptr;
   QLabel* sandboxBadge_ = nullptr;
@@ -227,6 +234,7 @@ class StatsView : public QWidget {
   QLabel* errMixBody_ = nullptr;
   QLabel* errMixLink_ = nullptr;
   QFrame* crossTrackCard_ = nullptr;
+  QHBoxLayout* crossTrackLayout_ = nullptr;
   QLabel* crossTrackTitle_ = nullptr;
   QLabel* crossTrackBody_ = nullptr;
 
@@ -282,6 +290,7 @@ class StatsView : public QWidget {
   QLabel* errorKindsTitle_ = nullptr;
   QLabel* errorKindsNote_ = nullptr;
   QGridLayout* errorKindsGrid_ = nullptr;
+  QFrame* errorsPairCard_ = nullptr;
   QBoxLayout* errorsPairLayout_ = nullptr;
   QLabel* matrixTitle_ = nullptr;
   QLabel* pairsTitle_ = nullptr;

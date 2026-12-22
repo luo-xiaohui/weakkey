@@ -25,6 +25,9 @@ struct ScatterDatum {
   double errPenaltyMs = 0.0;
   QString categoryLabel;
   QString detailHint;
+  QString label;       // Readable display label (falls back to key when empty)
+  QString unitSuffix;  // e.g. "秒 / 千字", "秒 / 千字符" (empty falls back to / 1k words)
+  bool canPin = true;  // When false, disables pin/unpin focus toggling
 };
 
 class ScatterPlotWidget : public QWidget {

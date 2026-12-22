@@ -2394,11 +2394,12 @@ await uiTest('S5.3. ZH Result Card CPM+Keys/Char, Cross-Track Summary isolation 
 
   app.settings.statsTab = 'errors';
   app.statsView.render();
-  const phoneticRows = findAll(root, el => el.classList?.contains('phonetic-row'));
-  assert.ok(phoneticRows.length >= 4, 'ZH errors tab must render 4-group phonetic confusion card');
+  const phoneticCard = root.find(el => el.classList?.contains('phonetic-card'));
+  assert.ok(phoneticCard, 'ZH errors tab must render phonetic confusion card');
+  assert.ok(collectText(phoneticCard).includes(EN['errors.no_phonetic']), 'ZH phonetic card hides 0-count rows and shows empty hint');
 });
 
-await uiTest('S5.4. DetailDialog 6-state badge, limitedCoverage, ZH Top Error Words & Shuangpin L0 reset', ({ app }) => {
+await uiTest('S5.4. DetailDialog unified 4-state badge, limitedCoverage, ZH Top Error Words & Shuangpin L0 reset', ({ app }) => {
   let resetCalled = null;
   app.detailDialog.onResetShuangpinMastery = u => { resetCalled = u; };
   app.detailDialog.open(true, 'final:ang:h', {
@@ -2409,7 +2410,8 @@ await uiTest('S5.4. DetailDialog 6-state badge, limitedCoverage, ZH Top Error Wo
     v3Unit: { excessMs: 42, errRate: 0.12 },
   });
   const dlg = app.dom.detailDialog;
-  assert.ok(dlg.find(el => el.textContent === EN['focus.pending_verify']), 'DetailDialog must render 6-state focus badge');
+  assert.ok(dlg.find(el => el.textContent === EN['focus.state_retest']), 'DetailDialog must render unified 4-state retest badge');
+  assert.ok(!dlg.find(el => el.textContent === EN['focus.pending_verify']), 'DetailDialog must not leak pending_verify label');
   assert.ok(dlg.find(el => el.textContent === EN['stats.limited_coverage']), 'DetailDialog must render limitedCoverage badge');
   const resetBtn = dlg.find(el => el.dataset?.spReset === 'ang');
   assert.ok(resetBtn, 'DetailDialog must render Shuangpin Reset Hint (L0) button');
@@ -3535,6 +3537,188 @@ await uiTest('Wave 1: special symbols, cold reveal, regular vs sandbox partition
   app.statsView.render();assert.deepEqual(seen,['abc']);
   app.statsView.scopeDeck=JSON.stringify([app.statsView.scopeDeck,'']);
   app.statsView.render();assert.deepEqual(seen,['regular']);
+});
+
+await uiTest('Wave 2B.1: 4-track Overview 3-column action cards, KPI #5, cross-track bar & zero bare IDs', ({ app }) => {
+  const now = Date.now();
+  const [en, zh, , , code] = waveHistory();
+  const qpOld = { ...zh, id: 'qp-old', mode: 'bigram', startedAt: now - 10 * 86400_000, focus: ['syl:lv'] };
+  const qpNow = { ...zh, id: 'qp-now', startedAt: now - 2000 };
+  const spNow = {
+    id: 'sp-now', v: 3, track: 'zh-shuangpin', schemeId: 'xiaohe', layout: 'qwerty', mode: 'letter',
+    startedAt: now - 1500, displayText: '中国', text: 'vsgk', parts: 'pppp', pos: 4,
+    units: [{ start: 0, length: 2, word: 0, hanzi: '中', pinyin: 'zhong' }, { start: 2, length: 2, word: 0, hanzi: '国', pinyin: 'guo' }],
+    events: [
+      { p: 0, t: 'v', k: 'v', ok: 1, ft: 1, lat: 140, dt: 140, ts: 140 },
+      { p: 1, t: 's', k: 's', ok: 1, ft: 1, lat: 210, dt: 210, ts: 350 },
+      { p: 2, t: 'g', k: 'g', ok: 1, ft: 1, lat: 150, dt: 150, ts: 500 },
+      { p: 3, t: 'k', k: 'j', ok: 0, ft: 1, lat: 320, dt: 320, ts: 820 },
+      { p: 3, t: 'k', k: 'k', ok: 1, ft: 0, lat: 120, dt: 120, ts: 940 },
+    ],
+  };
+  const codeNow = { ...code, id: 'code-now', startedAt: now - 1000 };
+  app.realSessions = [{ ...en, startedAt: now - 3000 }, qpOld, qpNow, spNow, codeNow];
+  app._rebuildCaches();
+  app.setView('stats');
+  app._updateSettings({ statsTab: 'overview', statsRange: 'all' });
+
+  const bareIdRx = /\b(syl|dim|sym|cpair|final|in_syllable|cross_syllable):/;
+  for (const tr of ['zh-quanpin', 'zh-shuangpin', 'code']) {
+    app.statsView.scopeTrack = tr;
+    app.statsView.scopeScheme = null;
+    app.statsView.render();
+    const root = app.dom.statsView;
+    const text = collectText(root);
+    assert.doesNotMatch(text, bareIdRx, `Overview for ${tr} must not leak bare unit IDs`);
+    assert.ok(text.includes(EN['overview.avg_key_lat']), `Overview for ${tr} must show Avg Keystroke Latency`);
+    const three = root.find(el => el.classList?.contains('ov-three'));
+    assert.ok(three && three.children.length === 3, `Overview for ${tr} must render 3-column action cards`);
+    const crossBar = root.find(el => el.classList?.contains('ov-cross-bar'));
+    assert.ok(crossBar, `Overview for ${tr} must show bottom cross-track switcher`);
+    const crossBtns = findAll(crossBar, el => el.classList?.contains('ov-cross-btn'));
+    assert.equal(crossBtns.length, 3, 'Cross-track bar must list the other 3 tracks');
+  }
+
+  // Switching statsRange to 'today' must still compute breakthrough status from full scope history (qpOld + qpNow)
+  app.statsView.scopeTrack = 'zh-quanpin';
+  app._updateSettings({ statsRange: 'today' });
+  app.statsView.render();
+  const focusGrid = app.dom.statsView.find(el => el.classList?.contains('focus-status-grid'));
+  assert.ok(focusGrid && focusGrid.children.length === 2, 'Breakthrough progress card must remain 2-column');
+  const chips = findAll(focusGrid, el => el.classList?.contains('focus-chip'));
+  assert.ok(chips.some(c => collectText(c).includes('lv')), 'Full-history focus chip must survive today filter');
+});
+
+await uiTest('Wave 2B.2: v3 Weakness Workbench scatter, in-place focus bar, >30 expand & Code Shift specialization', ({ app }) => {
+  const now = Date.now();
+  // Build a Chinese Quanpin session with 35 distinct syllables to test >30 collapse/expand + scatter
+  const syls = [
+    'ba','pa','ma','fa','da','ta','na','la','ga','ka','ha','ji','qi','xi','zi','ci','si',
+    'bo','po','mo','fo','de','te','ne','le','ge','ke','he','gu','ku','hu','zu','cu','su','lv',
+  ];
+  const textStr = syls.join('');
+  const units = [];
+  const events = [];
+  let pos = 0;
+  let ts = 0;
+  for (let i = 0; i < syls.length; i++) {
+    const sy = syls[i];
+    units.push({ start: pos, length: sy.length, word: i, hanzi: '字', syllable: sy });
+    for (let j = 0; j < sy.length; j++) {
+      const lat = i === 0 ? 420 : 140 + (i % 5) * 15;
+      ts += lat;
+      events.push({ p: pos, t: sy[j], k: sy[j], ok: 1, ft: 1, lat, dt: lat, ts });
+      pos++;
+    }
+  }
+  const qpDense = {
+    id: 'qp-dense', v: 3, track: 'zh-quanpin', schemeId: 'quanpin', layout: 'qwerty', mode: 'bigram',
+    startedAt: now - 5000, displayText: '字 '.repeat(syls.length).trim(), text: textStr,
+    parts: 'p'.repeat(textStr.length), pos: textStr.length, units, events,
+  };
+  const codeShift = {
+    id: 'code-shift-1', v: 3, track: 'code', schemeId: 'code_symbols', layout: 'qwerty', mode: 'letter',
+    startedAt: now - 2000, text: 'a!b@c#d$e%', parts: 'p'.repeat(10), pos: 10,
+    events: [
+      { p: 0, t: 'a', k: 'a', ok: 1, ft: 1, lat: 120, dt: 120, ts: 120 },
+      { p: 1, t: '!', k: '!', ok: 1, ft: 1, lat: 310, dt: 310, ts: 430, sh: 'L' },
+      { p: 2, t: 'b', k: 'b', ok: 1, ft: 1, lat: 130, dt: 130, ts: 560 },
+      { p: 3, t: '@', k: '@', ok: 1, ft: 1, lat: 290, dt: 290, ts: 850, sh: 'L' },
+      { p: 4, t: 'c', k: 'c', ok: 1, ft: 1, lat: 125, dt: 125, ts: 975 },
+      { p: 5, t: '#', k: '#', ok: 1, ft: 1, lat: 280, dt: 280, ts: 1255, sh: 'R' },
+      { p: 6, t: 'd', k: 'd', ok: 1, ft: 1, lat: 120, dt: 120, ts: 1375 },
+      { p: 7, t: '$', k: '$', ok: 1, ft: 1, lat: 300, dt: 300, ts: 1675, sh: 'L' },
+      { p: 8, t: 'e', k: 'e', ok: 1, ft: 1, lat: 115, dt: 115, ts: 1790 },
+      { p: 9, t: '%', k: '%', ok: 1, ft: 1, lat: 270, dt: 270, ts: 2060, sh: 'R' },
+    ],
+  };
+  app.realSessions = [qpDense, codeShift];
+  app._rebuildCaches();
+  app.setView('stats');
+  app._updateSettings({ statsTab: 'weakness', statsRange: 'all' });
+  app.statsView.scopeTrack = 'zh-quanpin';
+  app.statsView.weaknessSubTab = 'syllables';
+  app.statsView.render();
+
+  const root = app.dom.statsView;
+  assert.ok(root.find(el => el.classList?.contains('weak-focus-bar')), 'v3 weakness must render top focus control bar');
+  assert.ok(root.find(el => el.classList?.contains('scatter-legend')), 'v3 pinnable sub-tab must render scatter plot');
+  assert.doesNotMatch(collectText(root), /\bsyl:/, 'v3 weakness scatter & table must not leak syl: prefix');
+  const tbodyRows = findAll(root.find(el => el.tagName === 'TBODY'), el => el.tagName === 'TR');
+  assert.equal(tbodyRows.length, 30, 'v3 table must default-collapse to 30 rows');
+  const moreBtn = root.find(el => el.classList?.contains('table-more-bar'))?.find(el => el.tagName === 'BUTTON');
+  assert.ok(moreBtn, 'v3 table with >30 rows must render Show all button');
+  moreBtn.onclick();
+  const expandedRows = findAll(root.find(el => el.tagName === 'TBODY'), el => el.tagName === 'TR');
+  assert.equal(expandedRows.length, 35, 'Clicking Show all must expand all 35 rows without a 60-row cap');
+
+  // In-place pin toggle updates focus bar & button without tearing down the table
+  const firstPinBtn = root.find(el => el.classList?.contains('weak-pin-btn'));
+  assert.ok(firstPinBtn, 'v3 table must render Pin button');
+  firstPinBtn.onclick({ stopPropagation() {} });
+  assert.equal(firstPinBtn.classList.contains('on'), true, 'Pin button must toggle active in-place');
+  assert.ok(collectText(root.find(el => el.classList?.contains('weak-focus-bar'))).includes(EN['focus.back_to_auto']), 'Focus bar must show Back to Auto after pinning');
+
+  // Code Shift sub-tab specialization: NO scatter plot, L/R + same-hand split bars, Top 5 symbols, same_hand err '—', no pin column
+  app.statsView.scopeTrack = 'code';
+  app.statsView.weaknessSubTab = 'shift';
+  app.statsView.render();
+  assert.equal(root.find(el => el.classList?.contains('scatter-legend')), undefined, 'Code shift sub-tab must NOT render scatter plot');
+  assert.ok(root.find(el => el.classList?.contains('shift-bars-grid')), 'Code shift sub-tab must render split bars');
+  const sameHandSyms = findAll(root, el => el.dataset?.sameHandSym);
+  assert.ok(sameHandSyms.length >= 1, 'Code shift sub-tab must list same-hand Shift symbols');
+  const sameHandRow = root.find(el => el.dataset?.shiftId === 'shift:same_hand');
+  assert.ok(sameHandRow, 'Code shift table must include shift:same_hand row');
+  assert.equal(sameHandRow.children[4].textContent, '\u2014', 'shift:same_hand error rate must be —');
+  assert.equal(root.find(el => el.classList?.contains('weak-pin-btn')), undefined, 'Code shift sub-tab must NOT have pin buttons');
+  assert.ok(collectText(root).includes(EN['weakness.shift_no_pin_note']), 'Code shift sub-tab must show non-pinnable note');
+});
+
+await uiTest('Wave 2B.3: Scheme filter without All, non-EN Errors confusion matrix, Records labels & ZH custom import shortcut', ({ app }) => {
+  const now = Date.now();
+  const sp1 = {
+    id: 'sp-xh', v: 3, track: 'zh-shuangpin', schemeId: 'xiaohe', layout: 'qwerty', mode: 'letter',
+    startedAt: now - 4000, displayText: '中国', text: 'vsgk', parts: 'pppp', pos: 4,
+    units: [{ start: 0, length: 2, word: 0, hanzi: '中', pinyin: 'zhong' }, { start: 2, length: 2, word: 0, hanzi: '国', pinyin: 'guo' }],
+    events: [
+      { p: 0, t: 'v', k: 'v', ok: 1, ft: 1, lat: 140, dt: 140, ts: 140 },
+      { p: 1, t: 's', k: 'd', ok: 0, ft: 1, lat: 250, dt: 250, ts: 390 },
+      { p: 1, t: 's', k: 's', ok: 1, ft: 0, lat: 110, dt: 110, ts: 500 },
+      { p: 2, t: 'g', k: 'g', ok: 1, ft: 1, lat: 145, dt: 145, ts: 645 },
+      { p: 3, t: 'k', k: 'k', ok: 1, ft: 1, lat: 150, dt: 150, ts: 795 },
+    ],
+  };
+  const sp2 = { ...sp1, id: 'sp-ms', schemeId: 'microsoft', startedAt: now - 2000 };
+  app.realSessions = [sp1, sp2];
+  app._rebuildCaches();
+  app.setView('stats');
+  app.statsView.scopeTrack = 'zh-shuangpin';
+  app._updateSettings({ statsTab: 'errors', statsRange: 'all' });
+  app.statsView.render();
+
+  const root = app.dom.statsView;
+  const schemeSel = root.find(el => el.dataset?.scope === 'scheme');
+  assert.ok(schemeSel, 'Multi-scheme Shuangpin must render scheme selector');
+  const schemeVals = schemeSel.children.map(o => o.value);
+  assert.ok(!schemeVals.includes('all'), 'Scheme selector must NOT include an All option');
+  assert.deepEqual(schemeVals.sort(), ['microsoft', 'xiaohe']);
+
+  // Non-EN Errors tab must render confusion matrix & ZH top error words
+  assert.ok(root.find(el => el.classList?.contains('conf-matrix')), 'ZH Errors tab must render confusion matrix');
+  assert.ok(root.find(el => el.classList?.contains('zh-error-words-card')), 'ZH Errors tab must render Top Error Words card');
+
+  // Records tab shows localized mode & scheme name in Tag column
+  app._updateSettings({ statsTab: 'records' });
+  app.statsView.render();
+  const recText = collectText(root);
+  assert.ok(recText.includes(EN['mode.sp_letter']), 'Records tab must show track-specific mode label');
+  assert.ok(recText.includes(EN['scheme.microsoft']) || recText.includes(EN['scheme.xiaohe']), 'Records tab must show Shuangpin scheme in Tag column');
+
+  // CustomTextDialog shows Chinese lexicon import shortcut when on zh track
+  app.selectTrack('zh-quanpin');
+  app.customDialog.open(app.settings);
+  const importZhBtn = app.dom.customDialog.find(el => el.dataset?.importZh === '1');
+  assert.ok(importZhBtn, 'CustomTextDialog must show Chinese deck import shortcut on zh track');
 });
 
 console.log('Including S5+S6+B2B: '+passed+' passed, '+failed+' failed.');

@@ -3017,7 +3017,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
 
   if (isZhTrack) {
     col1Title = L("Slowest syllables", "本组最慢音节");
-    col2Title = L("Phonetic slips & missed words", "声韵混淆 / 易错词");
+    col2Title = L("Missed Words", "本组错词");
     col3Title = L("Code length & pauses", "码长与停顿");
 
     // Column 1: slowest syllables in this round

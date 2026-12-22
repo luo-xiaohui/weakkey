@@ -27,7 +27,7 @@ void RecordsTableModel::setSessions(const std::vector<core::SessionRecord>& sess
     else if (it->manual) tag = Tag::Manual;
     else if (it->mode == core::Mode::Custom) tag = Tag::Custom;
     rows_.push_back({QString::fromStdString(it->id), it->track.empty() ? std::string("en") : it->track,
-                     it->mode, it->startedAtMs, focus.join(QStringLiteral(" · ")),
+                     it->schemeId, it->mode, it->startedAtMs, focus.join(QStringLiteral(" · ")),
                      summary.speed, summary.acc, summary.rhythmIqr, summary.hesitations, tag});
   }
   endResetModel();
@@ -79,7 +79,22 @@ QVariant RecordsTableModel::data(const QModelIndex& index, int role) const {
   if (role != Qt::DisplayRole) return {};
   const v3::Track tr = v3::parseTrack(row.track).value_or(v3::Track::En);
   switch (index.column()) {
-    case 0: return fmt::modeForTrack(row.mode, tr);
+    case 0: {
+      QString modeText = fmt::modeForTrack(row.mode, tr);
+      if (tr == v3::Track::ZhShuangpin && !row.schemeId.empty()) {
+        if (const auto sc = v3::parseSchemeId(row.schemeId); sc && v3::isShuangpinScheme(*sc)) {
+          return QStringLiteral("%1 · %2").arg(modeText, schemeLabel(*sc));
+        }
+      } else if (tr == v3::Track::Code && !row.schemeId.empty()) {
+        if (const auto sc = v3::parseSchemeId(row.schemeId);
+            sc && (*sc == v3::SchemeId::CodeSymbols || *sc == v3::SchemeId::CodeCpp ||
+                   *sc == v3::SchemeId::CodePython || *sc == v3::SchemeId::CodeJsts ||
+                   *sc == v3::SchemeId::CodeJava)) {
+          return QStringLiteral("%1 · %2").arg(modeText, schemeLabel(*sc));
+        }
+      }
+      return modeText;
+    }
     case 1: return QDateTime::fromMSecsSinceEpoch(row.startedAt).toString(QStringLiteral("MM/dd HH:mm"));
     case 2: return row.focus.isEmpty() ? QStringLiteral("—") : row.focus;
     case 3: {

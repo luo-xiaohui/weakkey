@@ -12,6 +12,7 @@
 #include "ui/dialogs/custom_text_dialog.hpp"
 #include "ui/dialogs/data_dialog.hpp"
 #include "ui/dialogs/detail_dialog.hpp"
+#include "ui/dialogs/lexicon_import_dialog.hpp"
 #include "ui/dialogs/lexicon_manager_dialog.hpp"
 #include "ui/display_formatter.hpp"
 #include "ui/i18n.hpp"
@@ -1395,9 +1396,11 @@ void MainWindow::selectMode(core::Mode mode) {
 
 void MainWindow::openCustomTextDialog(bool fromModePicker) {
   if(blockDuringTimedTest()) {syncToolbarControls();return;}
-  CustomTextDialog dlg(customRequest_, this,settings_.track=="code",settings_.trackPrefs["code"].codeAutoSkipIndent);
+  const bool isZh = v3::capabilities(settings_.track).isChinese;
+  CustomTextDialog dlg(customRequest_, this, settings_.track == "code",
+                       settings_.trackPrefs["code"].codeAutoSkipIndent, isZh);
   if (dlg.exec() == QDialog::Accepted) {
-    if(v3::capabilities(settings_.track).isChinese) selectTrack(v3::Track::En);
+    if (isZh) selectTrack(v3::Track::En);
     customRequest_ = dlg.request();
     practiceView_->setCustomTextRequest(customRequest_);
     const bool wasCustom = settings_.mode == core::Mode::Custom;
@@ -1409,6 +1412,52 @@ void MainWindow::openCustomTextDialog(bool fromModePicker) {
       if (!practiceView_->isTimedTestRunning()) practiceView_->startFreshSession(false);
     } else {
       practiceView_->refreshSettings(settings_);
+    }
+  } else if (dlg.importLexiconRequested()) {
+    if (fromModePicker) syncToolbarControls();
+    LexiconImportDialog wizard(this);
+    if (wizard.exec() == QDialog::Accepted) {
+      auto imported = wizard.importedBank();
+      for (const auto& b : wordBanks_) {
+        if (core::bankKey(b) == core::bankKey(imported)) {
+          if (b.revision < std::numeric_limits<int>::max()) {
+            imported.revision = std::max(imported.revision, b.revision + 1);
+          }
+          break;
+        }
+      }
+      if (!imported.id.empty()) {
+        bool saved = true;
+        try {
+          if (auto* repo = activeRepo()) repo->saveWordBank(imported);
+        } catch (const std::exception& ex) {
+          saved = false;
+          const QString err = QString::fromUtf8(ex.what());
+          setStorageWarning([err] { return L("Couldn't save imported lexicon: %1", "保存导入词库失败：%1").arg(err); });
+        }
+        if (saved) {
+          bool found = false;
+          for (auto& existing : wordBanks_) {
+            if (core::bankKey(existing) == core::bankKey(imported)) {
+              existing = imported;
+              found = true;
+              break;
+            }
+          }
+          if (!found) wordBanks_.push_back(imported);
+          if (!demoMode_) wordBanksDirtySinceBackup_ = true;
+          pushWordBanksToViews();
+          if (wizard.practiceImmediately()) {
+            selectDeck(QString::fromStdString(core::bankKey(imported)));
+            switchToPracticeView();
+          } else {
+            updateDeckCapsuleLabel();
+            refreshStatsView();
+          }
+          updateBackupIndicator();
+          refreshDataDialog();
+        }
+      }
     }
   } else if (fromModePicker) {
     syncToolbarControls();  // revert the picker to the active mode

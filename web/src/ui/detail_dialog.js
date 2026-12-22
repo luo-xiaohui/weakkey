@@ -4,7 +4,7 @@ import { buildItemDetail } from '../core/metrics_engine.js';
 import { computeFocusStatus,validFocus } from '../core/adaptive_engine.js';
 import { fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
 import { getLang, t } from '../i18n/index.js';
-import { formatV3UnitLabel } from './unit_label.js';
+import { formatV3UnitLabel, normalizeFocusState } from './unit_label.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -307,18 +307,18 @@ export class DetailDialog {
     const v3Impact = v3Eng ? v3Eng.metrics.impact() : null;
     const v3Unit = this.snapshot?.v3Unit || (v3Impact && v3Impact.units && v3Impact.units[key]) || null;
 
-    let badgeStatus = null;
+    let badgeNorm = null;
     if (v3State) {
-      badgeStatus = v3State.flags?.resting ? 'rest' : PHASE_TO_STATE[v3State.phase] || 'active';
+      badgeNorm = normalizeFocusState(v3State);
     } else if (!isV3) {
       const focusMap = computeFocusStatus(isLetter ? 'letter' : 'bigram', allSessions, allImpact, this.historyCache);
       const focusSt = focusMap && focusMap[key];
-      if (focusSt && focusSt.status) badgeStatus = focusSt.status;
+      if (focusSt && focusSt.status) badgeNorm = normalizeFocusState(focusSt);
     }
-    if (badgeStatus) {
+    if (badgeNorm) {
       const stBadge = document.createElement('span');
-      stBadge.className = `detail-badge ${badgeStatus}`;
-      stBadge.textContent = t(`focus.${badgeStatus}`);
+      stBadge.className = `detail-badge ${badgeNorm.state}`;
+      stBadge.textContent = badgeNorm.label;
       badges.appendChild(stBadge);
     }
     if (v3State?.flags?.limitedCoverage) {

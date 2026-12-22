@@ -69,12 +69,17 @@ export function renderScatterSection(
   container,
   {
     title = '',
-    items, // [{ key, x (exLatSigned ms), y (errRatePct), impact, n }]
+    items, // [{ key, label?, shortLabel?, x (exLatSigned ms), y (errRatePct), impact, n }]
     maxVisible = Infinity,
     manualList = [],
     activeFocusList = [],
     maxPins = 4,
     headerExtraEl = null,
+    formatLabel = null,
+    unitSuffix = '',
+    impactIsSeconds = false,
+    canPin = null,
+    hideHeadRight = false,
     onTogglePin,
     onClearPins,
     onOpenDetail,
@@ -85,6 +90,13 @@ export function renderScatterSection(
   let disposed = false;
   let ro = null;
   const activeHoldCancels = new Set();
+  const labelMap = new Map();
+  for (const d of items || []) {
+    if (d && d.key != null && d.label) labelMap.set(d.key, d.label);
+  }
+  const labelOf = (key) => labelMap.get(key) || (formatLabel ? formatLabel(key) : key);
+  const canPinKey = (key) => (typeof canPin === 'function' ? Boolean(canPin(key)) : true);
+  const savedUnit = unitSuffix || t('metric.saved_per_1k');
 
   const cancelAllHolds = () => {
     for (const fn of activeHoldCancels) {
@@ -127,6 +139,7 @@ export function renderScatterSection(
 
   const renderHeadRight = () => {
     headRight.replaceChildren();
+    if (hideHeadRight) return;
     if (currentManual.length > 0) {
       const wrap = document.createElement('div');
       wrap.className = 'scatter-pinned-inline';
@@ -138,7 +151,7 @@ export function renderScatterSection(
         const chip = document.createElement('button');
         chip.type = 'button';
         chip.className = 'focus-chip on';
-        chip.textContent = `${key} \u00d7`;
+        chip.textContent = `${labelOf(key)} \u00d7`;
         chip.addEventListener('click', () => onTogglePin(key));
         wrap.appendChild(chip);
       }
@@ -153,7 +166,7 @@ export function renderScatterSection(
       const span = document.createElement('span');
       span.className = 'sub';
       span.textContent = currentActive.length
-        ? t('scatter.auto_focus', { items: currentActive.join(' ') })
+        ? t('scatter.auto_focus', { items: currentActive.map(labelOf).join(' ') })
         : t('scatter.auto_hint');
       headRight.appendChild(span);
     }
@@ -446,11 +459,14 @@ export function renderScatterSection(
       const fill = isFocused ? 'var(--accent)' : impactHeatFill(impRatio, ramp);
       const ink = isFocused ? 'var(--accent-ink)' : 'var(--text)';
 
+      const displayLabel = item.label || labelOf(item.key);
+      const dotLabel = item.shortLabel || displayLabel;
+
       const g = svgEl('g', {
         class: 'pt scatter-dot',
         tabindex: '0',
         role: 'button',
-        'aria-label': `${item.key}: ${item.x >= 0 ? '+' : ''}${Math.round(item.x)}ms, ${item.y.toFixed(1)}%`,
+        'aria-label': `${displayLabel}: ${item.x >= 0 ? '+' : ''}${Math.round(item.x)}ms, ${item.y.toFixed(1)}%`,
       });
 
       // Keyboard-only focus-visible neutral-grey dashed ring
@@ -530,7 +546,8 @@ export function renderScatterSection(
         'font-weight': isFocused ? '600' : '500',
         'font-family': 'SF Mono, ui-monospace, monospace',
       });
-      txt.textContent = item.key;
+      txt.textContent = dotLabel;
+      if (dotLabel.length >= 4) txt.setAttribute('font-size', '9');
       g.appendChild(txt);
 
       // Edge-clamped outlier direction indicator
@@ -681,7 +698,8 @@ export function renderScatterSection(
         cancelHold();
         releasePointer(ev.pointerId);
         if (!wasHeld && !wasDragged) {
-          onTogglePin(item.key);
+          if (canPinKey(item.key)) onTogglePin(item.key);
+          else onOpenDetail(item.key);
         }
       });
 
@@ -713,7 +731,7 @@ export function renderScatterSection(
       g.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter' || ev.key === ' ') {
           ev.preventDefault();
-          if (ev.shiftKey) {
+          if (ev.shiftKey || !canPinKey(item.key)) {
             onOpenDetail(item.key);
           } else {
             onTogglePin(item.key);
@@ -722,9 +740,12 @@ export function renderScatterSection(
       });
 
       g.addEventListener('mouseenter', (ev) => {
+        const impText = impactIsSeconds
+          ? (item.impact <= 0.005 ? '—' : item.impact < 0.1 ? `<0.1 ${savedUnit}` : `${item.impact.toFixed(1)} ${savedUnit}`)
+          : `${(item.impact / 1000).toFixed(2)} ${savedUnit}`;
         showTip(
           ev,
-          `${item.key} \u00b7 ${item.x >= 0 ? '+' : ''}${Math.round(item.x)} ms \u00b7 ${item.y.toFixed(1)}% \u00b7 ${(item.impact / 1000).toFixed(2)} ${t('metric.saved_per_1k')}`
+          `${displayLabel} \u00b7 ${item.x >= 0 ? '+' : ''}${Math.round(item.x)} ms \u00b7 ${item.y.toFixed(1)}% \u00b7 ${impText}`
         );
       });
 

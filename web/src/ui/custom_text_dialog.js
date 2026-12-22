@@ -2,11 +2,12 @@ import { normalizeCustomText,prepareCodeText } from '../core/session_gen.js';
 import { t } from '../i18n/index.js';
 
 export class CustomTextDialog {
-  constructor(dialogEl, { getSettings, onUpdateSettings, onStartCustom }) {
+  constructor(dialogEl, { getSettings, onUpdateSettings, onStartCustom, onOpenLexicon = null }) {
     this.el = dialogEl;
     this.getSettings = getSettings;
     this.onUpdateSettings = onUpdateSettings;
     this.onStartCustom = onStartCustom;
+    this.onOpenLexicon = onOpenLexicon;
     this.draftText = '';
   }
 
@@ -82,6 +83,20 @@ export class CustomTextDialog {
     startBtn.type = 'button';
     startBtn.className = 'btn primary';
     startBtn.textContent = t('custom.start');
+
+    if (settings.track?.startsWith('zh-') && this.onOpenLexicon) {
+      const importZhBtn = document.createElement('button');
+      importZhBtn.type = 'button';
+      importZhBtn.className = 'btn';
+      importZhBtn.dataset.importZh = '1';
+      importZhBtn.style.marginRight = 'auto';
+      importZhBtn.textContent = t('custom.import_zh_deck');
+      importZhBtn.addEventListener('click', () => {
+        this.el.close();
+        this.onOpenLexicon('import');
+      });
+      actions.appendChild(importZhBtn);
+    }
 
     actions.appendChild(cancelBtn);
     actions.appendChild(startBtn);

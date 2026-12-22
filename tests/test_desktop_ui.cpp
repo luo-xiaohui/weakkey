@@ -1342,6 +1342,81 @@ void checkUiPolishRegressions() {
   I18n::instance().setLanguage(Language::English, false);
 }
 
+void checkOverviewSchemeFilterAndScopeCount() {
+  using namespace weakkey::core;
+  I18n::instance().setLanguage(Language::English, false);
+  auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+  auto& storage = *repo;
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+  // Seed 4 EN sessions + 2 ZH-Quanpin sessions + 2 Shuangpin schemes (xiaohe, ziranma).
+  for (int i = 0; i < 4; ++i) {
+    SessionRecord rec;
+    rec.id = "en_" + std::to_string(i);
+    rec.startedAtMs = now - (10 - i) * 60000;
+    rec.track = "en";
+    rec.schemeId = "";
+    rec.mode = Mode::Letter;
+    rec.text = "the and";
+    rec.pos = 7;
+    storage.saveSession(rec);
+  }
+  for (int i = 0; i < 2; ++i) {
+    SessionRecord rec;
+    rec.id = "qp_" + std::to_string(i);
+    rec.startedAtMs = now - (5 - i) * 60000;
+    rec.track = "zh-quanpin";
+    rec.schemeId = "quanpin";
+    rec.mode = Mode::Letter;
+    rec.text = "zhongguo";
+    rec.displayText = "中国";
+    rec.pos = 8;
+    storage.saveSession(rec);
+  }
+  for (const auto& [id, scheme] : std::vector<std::pair<std::string, std::string>>{
+           {"sp_xh", "xiaohe"}, {"sp_zr", "ziranma"}}) {
+    SessionRecord rec;
+    rec.id = id;
+    rec.startedAtMs = now - 30000;
+    rec.track = "zh-shuangpin";
+    rec.schemeId = scheme;
+    rec.mode = Mode::Letter;
+    rec.text = "vsgo";
+    rec.displayText = "中国";
+    rec.pos = 4;
+    storage.saveSession(rec);
+  }
+
+  AppSettings st;
+  st.track = "zh-quanpin";
+  st.schemeId = "quanpin";
+  storage.saveSettings(st);
+
+  MainWindow win(std::move(repo), {});
+  win.resize(1280, 820);
+  win.show();
+  win.switchToStatsTab(0);
+  settle();
+
+  auto* filterCount = win.findChild<QLabel*>(QStringLiteral("filterCount"));
+  auto* trackCombo = win.findChild<QComboBox*>(QStringLiteral("statsTrack"));
+  auto* schemeCombo = win.findChild<QComboBox*>(QStringLiteral("statsScheme"));
+  require(filterCount && trackCombo && schemeCombo, "overview filter controls exist");
+  require(filterCount->text() == QStringLiteral("2 sessions"),
+          "overview filterCount uses current scope total instead of cross-track denominator");
+  require(schemeCombo->isHidden(), "statsScheme hidden on zh-quanpin");
+
+  // Switch to zh-shuangpin: schemeCombo appears with 2 canonical schemes, no 'All' option.
+  trackCombo->setCurrentIndex(trackCombo->findData(QStringLiteral("zh-shuangpin")));
+  settle();
+  require(!schemeCombo->isHidden() && schemeCombo->count() == 2,
+          "statsScheme shows 2 locked canonical schemes for multi-scheme shuangpin");
+  require(!schemeCombo->currentData().toString().isEmpty(),
+          "statsScheme has no empty 'All schemes' option");
+  require(filterCount->text() == QStringLiteral("1 session"),
+          "statsScheme filters sessions to single locked scheme");
+}
+
 int main(int argc, char** argv) try {
   QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
   QApplication app(argc, argv);
@@ -1421,6 +1496,7 @@ int main(int argc, char** argv) try {
   checkWaveB2QtPolishRegressions();
   checkWaveCFixQtRegressions();
   checkUiPolishRegressions();
+  checkOverviewSchemeFilterAndScopeCount();
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

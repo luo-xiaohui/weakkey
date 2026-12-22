@@ -1,4 +1,4 @@
-import {formatV3UnitLabel} from './unit_label.js';
+import { formatV3UnitLabel, modeLabelForTrack } from './unit_label.js';
 import {capabilities} from '../core/canonical_v3.js';
 import { t } from '../i18n/index.js';
 
@@ -280,8 +280,7 @@ export function renderTrendView(
   const sessionModeLabel = (session) => {
     if (!session) return '';
     if (session.drill) return t('trend.legend_drill');
-    const modeKey = session.mode ? `mode.${session.mode}` : 'mode.letter';
-    return t(modeKey);
+    return modeLabelForTrack(session.mode || 'letter', session.track || track || 'en');
   };
 
   const renderInfoCard = (pt, coord, isPinned) => {
