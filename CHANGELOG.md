@@ -2,6 +2,31 @@
 
 The release workflow publishes the section that matches `VERSION`.
 
+## 3.1.0
+
+This release brings the Web edition up to the desktop app: track-specific results, a readable weakness map and the same wording. Existing history, settings and backups carry over. 本版让网页版的结果页、弱点图和用词与桌面版看齐，原有记录、设置和备份都可继续使用。
+
+### Added
+
+- **Web results fit the track you practise.** Chinese rounds list the slowest syllables, missed words and common slips. Code rounds list the slowest symbols, Shift and brackets, and common slips. 网页版结果页按练习类型显示：中文看最慢音节、本组错词和常错键，编程看最慢符号、Shift 与括号和常错键。
+- Progress shows the values before and after, such as `64 → 74 WPM`. 进步对比显示前后数值。
+- Touch devices without a keyboard are told that practice needs one. 触屏设备会提示练习需要实体键盘。
+
+### Changed
+
+- **The Web weakness map is readable.** Close points merge into one with a count, axes use round numbers, and error rates stop at 100%. 网页版弱点图把挨得太近的点合并计数，坐标用整数刻度，出错率不超过 100%。
+- **Chinese and code rounds start faster on the Web.** With 600 past rounds, the next one is ready in about 10 ms instead of 120 ms. 网页版历史较多时，中文和编程换组更快。
+- Web and desktop now use the same names for the same numbers. 两端对同一项数据使用相同名称。
+- Shuangpin finals read `Final ang (H)` instead of two bare names. 双拼韵母改为“韵母 ang (H)”的写法。
+- On the Web, drill buttons on code rounds count lines, not words. 网页版编程的错误短训按“行”计数。
+
+### Fixed
+
+- The first-weak-keys card shows once for each track, with the round that found them. 首次弱点卡片每个轨道只在揭晓的那一组显示。
+- The Enter key is named in error tables instead of blank. 错误表格会写明回车键，不再是空白。
+- The phone layout shows the whole on-screen keyboard, and the records table scrolls instead of cutting off dates. 手机上能看到完整键盘；记录表过窄时可横向滚动。
+- Shared links show a preview image, and the installed Web app uses the real icon. 分享链接有预览图，安装到桌面后显示正式图标。
+
 ## 3.0.1
 
 This release fixes misleading statistics, backups that could not be written, and repetitive practice text. Existing history, settings and backups carry over. 本版修复统计显示错误、大量记录无法备份、练习内容重复等问题，原有记录、设置和备份都可继续使用。

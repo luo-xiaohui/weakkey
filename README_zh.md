@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/luo-xiaohui/weakkey/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/luo-xiaohui/weakkey/ci.yml?branch=main&label=CI" alt="CI" /></a>
-  <a href="https://github.com/luo-xiaohui/weakkey/releases/latest"><img src="https://img.shields.io/badge/Release-v3.0.1-e8892f" alt="Release v3.0.1" /></a>
+  <a href="https://github.com/luo-xiaohui/weakkey/releases/latest"><img src="https://img.shields.io/badge/Release-v3.1.0-e8892f" alt="Release v3.1.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f9e5b" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Web-1d1d1f" alt="Platforms" />
 </p>
@@ -79,19 +79,19 @@ WeakKey 精确记录每次击键的毫秒延迟与首试正误，将每个双字
 ## 安装与使用
 
 ### macOS（Apple Silicon，macOS 13.3+）
-1. 前往 [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) 下载 `WeakKey-3.0.1-macos-arm64.dmg`。
+1. 前往 [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) 下载 `WeakKey-3.1.0-macos-arm64.dmg`。
 2. 打开镜像将 `WeakKey.app` 拖入「应用程序（`/Applications`）」。
 3. **首次打开说明**：开源发布包采用本地 ad-hoc 签名（未经过 Apple 付费公证）。如遇 Gatekeeper 拦截，右键 `WeakKey.app` 选择**打开**，或在「系统设置 → 隐私与安全性」中点击**仍要打开**。
 4. 本地数据库路径：`~/Library/Application Support/WeakKey/WeakKey/weakkey.sqlite3`（首次启动自动从 v1/v2 或旧版 `WeakKeyNative` 原子迁移至 v3，零数据丢失）。
 
 ### Windows 10 / 11（x64 便携版）
-1. 前往 [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) 下载 `WeakKey-3.0.1-windows-x64.zip`。
+1. 前往 [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) 下载 `WeakKey-3.1.0-windows-x64.zip`。
 2. **完整解压**到任意目录（完整支持中文与空格路径），双击 `WeakKey.exe` 即可运行。
 3. **首次打开说明**：未签名二进制可能触发 Windows SmartScreen 提示（点击「更多信息 → 仍要运行」），可用 `SHA256SUMS.txt` 核验完整性。
 4. 本地数据库路径：`%LOCALAPPDATA%\WeakKey\WeakKey\weakkey.sqlite3`（首次启动自动从 v1/v2 或旧版 `WeakKeyNative` 迁移至 v3）。
 
 ### HTML 网页版（在线即玩或单文件离线）
-- 直接访问 [GitHub Pages 在线版](https://luo-xiaohui.github.io/weakkey/)，或在 [Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) 下载单文件 `WeakKey-3.0.1-web-offline.html` 双击离线打开——零服务器、零 CDN、零外部请求。
+- 直接访问 [GitHub Pages 在线版](https://luo-xiaohui.github.io/weakkey/)，或在 [Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) 下载单文件 `WeakKey-3.1.0-web-offline.html` 双击离线打开——零服务器、零 CDN、零外部请求。
 
 ---
 
