@@ -1,0 +1,19 @@
+<!-- Source of og-cover.png (1200×630). After an edit, open it in a browser and export the PNG again. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" font-family="system-ui,-apple-system,sans-serif">
+  <rect width="1200" height="630" fill="#1a1918"/>
+  <image href="../../resources/AppIcon.png" x="80" y="84" width="112" height="112"/>
+  <text x="216" y="164" font-size="68" font-weight="700" fill="#f5f5f7">WeakKey</text>
+  <text x="80" y="306" font-size="44" font-weight="600" fill="#f5f5f7">Finds the keys that slow you down,</text>
+  <text x="80" y="364" font-size="44" font-weight="600" fill="#f5f5f7">then builds practice around them.</text>
+  <text x="80" y="424" font-size="26" fill="#a1a1aa">Free and open source. Your history stays on your device.</text>
+  <g font-size="26" font-weight="600" text-anchor="middle">
+    <rect x="80" y="484" width="150" height="60" rx="14" fill="#33271a" stroke="#e8892f" stroke-width="2"/>
+    <text x="155" y="523" fill="#f0953a">English</text>
+    <rect x="250" y="484" width="190" height="60" rx="14" fill="#33271a" stroke="#e8892f" stroke-width="2"/>
+    <text x="345" y="523" fill="#f0953a">全拼 Pinyin</text>
+    <rect x="460" y="484" width="220" height="60" rx="14" fill="#33271a" stroke="#e8892f" stroke-width="2"/>
+    <text x="570" y="523" fill="#f0953a">双拼 Shuangpin</text>
+    <rect x="700" y="484" width="230" height="60" rx="14" fill="#33271a" stroke="#e8892f" stroke-width="2"/>
+    <text x="815" y="523" fill="#f0953a">Code &amp; symbols</text>
+  </g>
+</svg>

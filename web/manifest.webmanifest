@@ -1,16 +1,16 @@
 {
   "name": "WeakKey",
   "short_name": "WeakKey",
-  "description": "Local-first adaptive touch-typing trainer for English, Chinese Quanpin & Shuangpin, and custom word decks.",
+  "description": "Local-first adaptive touch-typing trainer for English, Chinese Quanpin & Shuangpin, Code & Symbols, and custom word decks.",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#f2f2f0",
   "theme_color": "#e8892f",
   "icons": [
     {
-      "src": "./assets/og-cover.svg",
-      "sizes": "any",
-      "type": "image/svg+xml"
+      "src": "./assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
     }
   ]
 }

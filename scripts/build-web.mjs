@@ -332,40 +332,6 @@ function buildBundleJs() {
   return bundled;
 }
 
-function buildOgCoverSvg(version) {
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#141416"/>
-      <stop offset="100%" stop-color="#1e1c19"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#e8892f"/>
-      <stop offset="100%" stop-color="#f0953a"/>
-    </linearGradient>
-  </defs>
-  <rect width="1200" height="630" fill="url(#bg)"/>
-  <rect x="80" y="90" width="96" height="96" rx="22" fill="url(#accent)"/>
-  <text x="128" y="156" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="54" font-weight="800" fill="#141416">W</text>
-  <text x="204" y="154" font-family="system-ui,-apple-system,sans-serif" font-size="60" font-weight="700" fill="#f5f5f7">WeakKey</text>
-  <text x="206" y="196" font-family="ui-monospace,SFMono-Regular,monospace" font-size="22" fill="#e8892f">v${version} · Adaptive Touch-Typing Trainer</text>
-  <text x="80" y="310" font-family="system-ui,-apple-system,sans-serif" font-size="34" fill="#d1d1d6">Find your real weak keys and bigrams.</text>
-  <text x="80" y="362" font-family="system-ui,-apple-system,sans-serif" font-size="34" fill="#d1d1d6">100% local, offline, zero dependencies.</text>
-  <g transform="translate(80,435)" font-family="ui-monospace,SFMono-Regular,monospace" font-size="22">
-    <rect x="0" y="0" width="160" height="52" rx="12" fill="#2c241c" stroke="#e8892f" stroke-width="2"/>
-    <text x="80" y="33" text-anchor="middle" fill="#f0953a">QWERTY</text>
-    <rect x="180" y="0" width="175" height="52" rx="12" fill="#242428" stroke="#3a3a40"/>
-    <text x="267" y="33" text-anchor="middle" fill="#a1a1aa">Colemak-DH</text>
-    <rect x="375" y="0" width="145" height="52" rx="12" fill="#242428" stroke="#3a3a40"/>
-    <text x="447" y="33" text-anchor="middle" fill="#a1a1aa">Dvorak</text>
-    <rect x="540" y="0" width="230" height="52" rx="12" fill="#242428" stroke="#3a3a40"/>
-    <text x="655" y="33" text-anchor="middle" fill="#a1a1aa">Backup v3 · EN/ZH</text>
-  </g>
-</svg>
-`;
-}
-
 function escapeInlineScript(str) {
   return str.replace(/<\/script>/gi, '<\\/script>');
 }
@@ -426,12 +392,14 @@ function main() {
   const indexPath = path.join(DIST_DIR, 'index.html');
   const offlinePath = path.join(DIST_DIR, `WeakKey-${version}-web-offline.html`);
   const manifestOut = path.join(DIST_DIR, 'manifest.webmanifest');
-  const ogOut = path.join(DIST_DIR, 'assets', 'og-cover.svg');
+  const ogOut = path.join(DIST_DIR, 'assets', 'og-cover.png');
+  const iconOut = path.join(DIST_DIR, 'assets', 'icon-512.png');
 
   fs.writeFileSync(indexPath, html, 'utf8');
   fs.writeFileSync(offlinePath, html, 'utf8');
   fs.copyFileSync(path.join(WEB_DIR, 'manifest.webmanifest'), manifestOut);
-  fs.writeFileSync(ogOut, buildOgCoverSvg(version), 'utf8');
+  fs.copyFileSync(path.join(WEB_DIR, 'assets', 'og-cover.png'), ogOut);
+  fs.copyFileSync(path.join(ROOT, 'resources', 'AppIcon.png'), iconOut);
 
   const stat = fs.statSync(indexPath);
   const MAX_WEB_BUNDLE_BYTES = 1_300_000;
