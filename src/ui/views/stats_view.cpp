@@ -558,6 +558,344 @@ QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal) {
       .arg(pal.textMuted.name(), fmt::focusState(st));
 }
 
+// Compact wrapping flow layout for clickable focus progress keycap chips.
+class ChipFlowLayout final : public QLayout {
+ public:
+  explicit ChipFlowLayout(QWidget* parent = nullptr, int hSpace = 6, int vSpace = 6)
+      : QLayout(parent), hSpace_(hSpace), vSpace_(vSpace) {
+    setContentsMargins(0, 0, 0, 0);
+  }
+  ~ChipFlowLayout() override {
+    while (QLayoutItem* item = takeAt(0)) delete item;
+  }
+
+  void addItem(QLayoutItem* item) override { items_.push_back(item); }
+  int count() const override { return static_cast<int>(items_.size()); }
+  QLayoutItem* itemAt(int index) const override {
+    return (index >= 0 && index < count()) ? items_[static_cast<std::size_t>(index)] : nullptr;
+  }
+  QLayoutItem* takeAt(int index) override {
+    if (index < 0 || index >= count()) return nullptr;
+    auto it = items_.begin() + index;
+    QLayoutItem* item = *it;
+    items_.erase(it);
+    return item;
+  }
+  Qt::Orientations expandingDirections() const override { return {}; }
+  bool hasHeightForWidth() const override { return true; }
+  int heightForWidth(int width) const override { return doLayout(QRect(0, 0, width, 0), true); }
+  void setGeometry(const QRect& rect) override {
+    QLayout::setGeometry(rect);
+    doLayout(rect, false);
+  }
+  QSize sizeHint() const override { return minimumSize(); }
+  QSize minimumSize() const override {
+    QSize sz;
+    for (QLayoutItem* item : items_) sz = sz.expandedTo(item->minimumSize());
+    const QMargins m = contentsMargins();
+    sz += QSize(m.left() + m.right(), m.top() + m.bottom());
+    return sz;
+  }
+
+ private:
+  int doLayout(const QRect& rect, bool testOnly) const {
+    const QMargins m = contentsMargins();
+    const QRect eff = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom());
+    int x = eff.x();
+    int y = eff.y();
+    int lineH = 0;
+    for (QLayoutItem* item : items_) {
+      const QSize hint = item->sizeHint();
+      int nextX = x + hint.width() + hSpace_;
+      if (nextX - hSpace_ > eff.right() + 1 && lineH > 0) {
+        x = eff.x();
+        y += lineH + vSpace_;
+        nextX = x + hint.width() + hSpace_;
+        lineH = 0;
+      }
+      if (!testOnly) item->setGeometry(QRect(QPoint(x, y), hint));
+      x = nextX;
+      lineH = std::max(lineH, hint.height());
+    }
+    return y + lineH - rect.y() + m.bottom();
+  }
+
+  std::vector<QLayoutItem*> items_;
+  int hSpace_ = 6;
+  int vSpace_ = 6;
+};
+
+class FocusKeyChipWidget final : public QWidget {
+ public:
+  FocusKeyChipWidget(const QString& keyText, const QString& deltaText, core::FocusState state,
+                     std::function<void()> onClick, QWidget* parent = nullptr)
+      : QWidget(parent),
+        keyText_(keyText),
+        deltaText_(deltaText),
+        state_(state),
+        onClick_(std::move(onClick)) {
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover, true);
+    setMouseTracking(true);
+    setFixedHeight(25);
+    recalcWidth();
+  }
+
+  QSize sizeHint() const override { return QSize(widthHint_, 25); }
+  QSize minimumSizeHint() const override { return sizeHint(); }
+
+ protected:
+  void enterEvent(QEnterEvent* event) override {
+    hovered_ = true;
+    update();
+    QWidget::enterEvent(event);
+  }
+  void leaveEvent(QEvent* event) override {
+    hovered_ = false;
+    pressed_ = false;
+    update();
+    QWidget::leaveEvent(event);
+  }
+  void mousePressEvent(QMouseEvent* event) override {
+    if (event->button() == Qt::LeftButton) {
+      pressed_ = true;
+      update();
+      event->accept();
+      return;
+    }
+    QWidget::mousePressEvent(event);
+  }
+  void mouseReleaseEvent(QMouseEvent* event) override {
+    if (event->button() == Qt::LeftButton && pressed_) {
+      pressed_ = false;
+      const bool inside = rect().contains(event->pos());
+      update();
+      if (inside && onClick_) onClick_();
+      event->accept();
+      return;
+    }
+    QWidget::mouseReleaseEvent(event);
+  }
+
+  void paintEvent(QPaintEvent* /*event*/) override {
+    const auto& pal = ThemeManager::instance().palette();
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    QColor bg = pal.surfaceAlt;
+    QColor border = pal.border;
+    QColor keyCol = pal.text;
+    QColor deltaCol = pal.textMuted;
+
+    if (state_ == core::FocusState::Active) {
+      bg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
+      border = pal.accent;
+      border.setAlpha(hovered_ ? 140 : 84);
+      keyCol = pal.accentText;
+    } else if (state_ == core::FocusState::Done) {
+      bg = ThemeManager::blendOver(pal.okSoft, pal.surface);
+      border = pal.ok;
+      border.setAlpha(hovered_ ? 130 : 72);
+      deltaCol = pal.ok;
+    } else if (hovered_) {
+      bg = pal.pill;
+      border = pal.borderStrong;
+    }
+
+    const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    p.setBrush(bg);
+    p.setPen(QPen(border, 1.0));
+    p.drawRoundedRect(r, 7.0, 7.0);
+
+    QFont kf = font();
+    kf.setFamilies({QStringLiteral("SF Mono"), QStringLiteral("Menlo"), QStringLiteral("Consolas"),
+                    QStringLiteral("JetBrains Mono"), QStringLiteral("monospace")});
+    kf.setPixelSize(12);
+    kf.setWeight(QFont::Bold);
+    const QFontMetricsF kfm(kf);
+    const qreal kw = kfm.horizontalAdvance(keyText_);
+
+    p.setFont(kf);
+    p.setPen(keyCol);
+    p.drawText(QRectF(8.0, 0.0, kw + 2.0, height()), Qt::AlignLeft | Qt::AlignVCenter, keyText_);
+
+    QFont df = font();
+    df.setPixelSize(11);
+    df.setWeight(QFont::Normal);
+    p.setFont(df);
+    p.setPen(deltaCol);
+    const qreal dx = 8.0 + kw + 5.0;
+    p.drawText(QRectF(dx, 0.0, width() - dx - 7.0, height()), Qt::AlignLeft | Qt::AlignVCenter, deltaText_);
+  }
+
+ private:
+  void recalcWidth() {
+    QFont kf = font();
+    kf.setFamilies({QStringLiteral("SF Mono"), QStringLiteral("Menlo"), QStringLiteral("Consolas"),
+                    QStringLiteral("JetBrains Mono"), QStringLiteral("monospace")});
+    kf.setPixelSize(12);
+    kf.setWeight(QFont::Bold);
+    QFont df = font();
+    df.setPixelSize(11);
+    const int kw = static_cast<int>(std::ceil(QFontMetricsF(kf).horizontalAdvance(keyText_)));
+    const int dw = static_cast<int>(std::ceil(QFontMetricsF(df).horizontalAdvance(deltaText_)));
+    widthHint_ = 8 + kw + 5 + dw + 8;
+    setFixedWidth(widthHint_);
+  }
+
+  QString keyText_;
+  QString deltaText_;
+  core::FocusState state_ = core::FocusState::Past;
+  std::function<void()> onClick_;
+  int widthHint_ = 64;
+  bool hovered_ = false;
+  bool pressed_ = false;
+};
+
+}  // namespace
+
+class FocusProgressGroupWidget final : public QWidget {
+ public:
+  explicit FocusProgressGroupWidget(QWidget* parent = nullptr) : QWidget(parent) {
+    root_ = new QVBoxLayout(this);
+    root_->setContentsMargins(0, 0, 0, 0);
+    root_->setSpacing(8);
+  }
+
+  void setData(const QString& title, bool isLetter,
+               const std::map<std::string, core::FocusItemStatus>& fs,
+               const std::function<void(bool, const QString&)>& onOpen) {
+    while (QLayoutItem* item = root_->takeAt(0)) {
+      if (QWidget* w = item->widget()) {
+        w->hide();
+        w->setParent(nullptr);
+        w->deleteLater();
+      }
+      delete item;
+    }
+
+    const auto& pal = ThemeManager::instance().palette();
+    auto* hdr = new QLabel(title, this);
+    hdr->setStyleSheet(
+        QStringLiteral("QLabel { color: %1; font-size: 12.5px; font-weight: 600; padding-bottom: 2px; }")
+            .arg(pal.text.name()));
+    root_->addWidget(hdr);
+
+    const core::FocusState order[] = {
+        core::FocusState::Active, core::FocusState::Done, core::FocusState::Rest, core::FocusState::Past};
+    int addedRows = 0;
+
+    for (auto st : order) {
+      std::vector<std::pair<QString, core::FocusItemStatus>> items;
+      for (const auto& [k, info] : fs) {
+        if (info.status == st) items.emplace_back(QString::fromStdString(k), info);
+      }
+      if (items.empty()) continue;
+
+      if (addedRows > 0) {
+        auto* div = new QFrame(this);
+        div->setFrameShape(QFrame::HLine);
+        div->setFixedHeight(1);
+        div->setStyleSheet(QStringLiteral("QFrame { background: %1; border: none; }").arg(pal.hair.name()));
+        root_->addWidget(div);
+      }
+
+      auto* rowWidget = new QWidget(this);
+      auto* rowLay = new QHBoxLayout(rowWidget);
+      rowLay->setContentsMargins(0, 2, 0, 2);
+      rowLay->setSpacing(10);
+
+      // Left real rounded status pill with distinct semantic color
+      QString pillText;
+      QColor pillBg = pal.pill;
+      QColor pillFg = pal.textMuted;
+      QColor pillBorder(Qt::transparent);
+      switch (st) {
+        case core::FocusState::Active:
+          pillText = L("Practicing", "练习中");
+          pillBg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
+          pillFg = pal.accentText;
+          pillBorder = pal.accent;
+          pillBorder.setAlpha(76);
+          break;
+        case core::FocusState::Done:
+          pillText = L("✓ Mastered", "✓ 已攻克");
+          pillBg = ThemeManager::blendOver(pal.okSoft, pal.surface);
+          pillFg = pal.ok;
+          pillBorder = pal.ok;
+          pillBorder.setAlpha(76);
+          break;
+        case core::FocusState::Rest:
+          pillText = L("Retest", "待复测");
+          pillBg = ThemeManager::blendOver(pal.reviewSoft, pal.surface);
+          pillFg = pal.reviewText;
+          pillBorder = pal.reviewText;
+          pillBorder.setAlpha(64);
+          break;
+        case core::FocusState::Past:
+          pillText = fmt::focusState(st);
+          pillBg = pal.pill;
+          pillFg = pal.textMuted;
+          break;
+      }
+
+      auto* pillHost = new QWidget(rowWidget);
+      pillHost->setFixedWidth(I18n::instance().isChinese() ? 78 : 94);
+      auto* pillHostLay = new QVBoxLayout(pillHost);
+      pillHostLay->setContentsMargins(0, 1, 0, 0);
+      pillHostLay->setSpacing(0);
+      auto* pillLbl = new QLabel(pillText, pillHost);
+      pillLbl->setAlignment(Qt::AlignCenter);
+      pillLbl->setFixedHeight(22);
+      pillLbl->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+      pillLbl->setStyleSheet(
+          QStringLiteral("QLabel { background: %1; color: %2; border: %3; border-radius: 11px; "
+                         "padding: 0 9px; font-size: 11px; font-weight: 600; }")
+              .arg(pillBg.name(), pillFg.name(),
+                   pillBorder.alpha() > 0
+                       ? QStringLiteral("1px solid %1").arg(ThemeManager::cssColor(pillBorder))
+                       : QStringLiteral("none")));
+      pillHostLay->addWidget(pillLbl, 0, Qt::AlignLeft | Qt::AlignTop);
+      pillHostLay->addStretch(1);
+      rowLay->addWidget(pillHost, 0, Qt::AlignTop);
+
+      auto* chipsHost = new QWidget(rowWidget);
+      auto* flow = new ChipFlowLayout(chipsHost, 6, 6);
+      for (const auto& [kq, info] : items) {
+        const QString exTxt = info.startExcess
+                                  ? QStringLiteral("%1→%2 ms")
+                                        .arg(std::round(*info.startExcess), 0, 'f', 0)
+                                        .arg(std::round(info.excess), 0, 'f', 0)
+                                  : QStringLiteral("%1 ms").arg(std::round(info.excess), 0, 'f', 0);
+        const QString keyCopy = kq;
+        auto* chip = new FocusKeyChipWidget(
+            kq, exTxt, st,
+            [onOpen, isLetter, keyCopy]() {
+              if (onOpen) onOpen(isLetter, keyCopy);
+            },
+            chipsHost);
+        flow->addWidget(chip);
+      }
+      rowLay->addWidget(chipsHost, 1);
+      root_->addWidget(rowWidget);
+      ++addedRows;
+    }
+
+    if (addedRows == 0) {
+      auto* empty = new QLabel(L("No focus practiced in this mode yet", "还没有练过这个模式的重点"), this);
+      empty->setStyleSheet(QStringLiteral("QLabel { color: %1; font-size: 12px; padding: 2px 0; }")
+                               .arg(pal.textMuted.name()));
+      root_->addWidget(empty);
+    }
+    root_->addStretch(1);
+  }
+
+ private:
+  QVBoxLayout* root_ = nullptr;
+};
+
+namespace {
+
 int tabNameToIndex(const std::string& name) {
   if (name == "overview") return 0;
   if (name == "trend") return 1;
@@ -1263,11 +1601,11 @@ QWidget* StatsView::buildOverviewPage() {
   focusTitle_ = makeCardTitle(focusCard);
   cl->addWidget(focusTitle_);
   auto* focusRow = new QHBoxLayout();
-  focusRow->setSpacing(20);
-  focusLetterBody_ = makeRichLabel(focusCard);
-  focusBigramBody_ = makeRichLabel(focusCard);
-  focusRow->addWidget(focusLetterBody_, 1);
-  focusRow->addWidget(focusBigramBody_, 1);
+  focusRow->setSpacing(24);
+  focusLetterWidget_ = new FocusProgressGroupWidget(focusCard);
+  focusBigramWidget_ = new FocusProgressGroupWidget(focusCard);
+  focusRow->addWidget(focusLetterWidget_, 1);
+  focusRow->addWidget(focusBigramWidget_, 1);
   cl->addLayout(focusRow);
   lay->addWidget(focusCard);
 
@@ -1300,7 +1638,7 @@ QWidget* StatsView::buildOverviewPage() {
 
   lay->addStretch(1);
 
-  for (QLabel* l : {progressBody_, focusLetterBody_, focusBigramBody_, bnLetterBody_, bnLetterLink_, bnBigramBody_,
+  for (QLabel* l : {progressBody_, bnLetterBody_, bnLetterLink_, bnBigramBody_,
                     bnBigramLink_, errMixBody_, errMixLink_, crossTrackBody_}) {
     connect(l, &QLabel::linkActivated, this, onLink);
   }
@@ -2583,43 +2921,18 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     }
   }
 
-  // Focus status across all history
+  // Focus status across all history (rendered with real rounded pills + clickable keycap chips)
   const auto fsl = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, allSessions_, globalImpact_, historyCache_);
   const auto fsb = core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, allSessions_, globalImpact_, historyCache_);
-
-  auto renderFocusGroup = [&pal](const QString& label, const QString& typeStr,
-                                 const std::map<std::string, core::FocusItemStatus>& fs) {
-    QStringList rows;
-    const core::FocusState order[] = {
-        core::FocusState::Active, core::FocusState::Done, core::FocusState::Rest, core::FocusState::Past};
-    for (auto st : order) {
-      QStringList chips;
-      for (const auto& [k, info] : fs) {
-        if (info.status != st) continue;
-        const QString kq = QString::fromStdString(k);
-        const QString exTxt = info.startExcess
-                                  ? QStringLiteral("%1→%2&nbsp;ms")
-                                        .arg(std::round(*info.startExcess), 0, 'f', 0)
-                                        .arg(std::round(info.excess), 0, 'f', 0)
-                                  : QStringLiteral("%1&nbsp;ms").arg(std::round(info.excess), 0, 'f', 0);
-        chips.push_back(
-            QStringLiteral("<span style='white-space:nowrap;'><a href='detail:%1:%2' style='text-decoration:none;color:%3;'>"
-                           "<span style=\"font-family:%6;font-weight:700;\">%2</span>"
-                           "&nbsp;<span style='font-size:11px;color:%4;'>%5</span></a></span>")
-                .arg(typeStr, htmlEsc(kq), pal.text.name(), pal.textMuted.name(), exTxt,
-                     ThemeManager::monoCss()));
-      }
-      if (!chips.isEmpty()) {
-        rows.push_back(QStringLiteral("<tr><td width='86' valign='top'>%1</td><td>%2</td></tr>")
-                           .arg(focusStatePillHtml(st, pal), chips.join(QStringLiteral(" &nbsp;"))));
-      }
-    }
-    if (rows.isEmpty()) {
-      return QStringLiteral("<div><b>%1</b><div class='muted'>%2</div></div>")
-          .arg(label, L("No focus practiced in this mode yet", "还没有练过这个模式的重点"));
-    }
-    return QStringLiteral("<div><b>%1</b><table class='mini'>%2</table></div>").arg(label, rows.join(QString()));
+  const auto openFocusDetail = [this](bool isLetter, const QString& key) {
+    emit openDetailRequested(isLetter, key, {});
   };
+  if (focusLetterWidget_) {
+    focusLetterWidget_->setData(fmt::mode(core::Mode::Letter), true, fsl, openFocusDetail);
+  }
+  if (focusBigramWidget_) {
+    focusBigramWidget_->setData(fmt::mode(core::Mode::Bigram), false, fsb, openFocusDetail);
+  }
 
   // Top bottlenecks
   const auto topLetters = core::AdaptiveEngine::rankImpact(core::Mode::Letter, imp);
@@ -2769,8 +3082,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     return QStringLiteral("<a href='%1' style='color:%2;text-decoration:none;font-size:12px;'>%3</a>")
         .arg(href, pal.accentText.name(), text);
   };
-  focusLetterBody_->setText(css + renderFocusGroup(fmt::mode(core::Mode::Letter), QStringLiteral("letter"), fsl));
-  focusBigramBody_->setText(css + renderFocusGroup(fmt::mode(core::Mode::Bigram), QStringLiteral("bigram"), fsb));
+  // Focus progress widgets already populated above.
 
   if (isSingleZh || isSingleCode) {
     const v3::Track effTr = effectiveStatsTrack();

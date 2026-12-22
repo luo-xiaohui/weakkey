@@ -891,8 +891,8 @@ for (const state of ['active', 'done', 'rest', 'past']) {
 const row = document.createElement('div');
 row.className = 'focus-status-row';
 const lbl = document.createElement('span');
-lbl.className = 'focus-status-lbl';
-lbl.textContent = t(`focus.${state}`);
+lbl.className = `focus-status-lbl st-${state}`;
+lbl.textContent = state === 'done' ? `✓ ${t(`focus.${state}`)}` : t(`focus.${state}`);
 row.appendChild(lbl);
 const group = items.filter(st => st.status === state);
 if (!group.length) row.appendChild(document.createTextNode('—'));

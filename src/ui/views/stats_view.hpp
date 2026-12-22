@@ -37,6 +37,7 @@ class MetricTile;
 class RecordsTableModel;
 class ScatterPlotWidget;
 class TrendChartWidget;
+class FocusProgressGroupWidget;
 
 struct LatencyTrend {
   double change = 0.0;
@@ -205,8 +206,8 @@ class StatsView : public QWidget {
   QLabel* progressBody_ = nullptr;
   QLabel* progressNote_ = nullptr;
   QLabel* focusTitle_ = nullptr;
-  QLabel* focusLetterBody_ = nullptr;
-  QLabel* focusBigramBody_ = nullptr;
+  FocusProgressGroupWidget* focusLetterWidget_ = nullptr;
+  FocusProgressGroupWidget* focusBigramWidget_ = nullptr;
   QLabel* bnLetterTitle_ = nullptr;
   QLabel* bnLetterBody_ = nullptr;
   QLabel* bnLetterLink_ = nullptr;

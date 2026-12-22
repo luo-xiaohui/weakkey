@@ -313,11 +313,14 @@ void DeckPickerPopover::setupUi() {
 
   auto* root = new QVBoxLayout(card_);
   root->setContentsMargins(10, 10, 10, 8);
-  root->setSpacing(5);
+  root->setSpacing(6);
+  root->setSizeConstraint(QLayout::SetMinimumSize);
 
   // 1) Top 3-segment mode switcher: English | Chinese | Code
   auto* segFrame = new QFrame(card_);
   segFrame->setObjectName(QStringLiteral("deckTrackSeg"));
+  segFrame->setFixedHeight(28);
+  segFrame->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   auto* segLayout = new QHBoxLayout(segFrame);
   segLayout->setContentsMargins(2, 2, 2, 2);
   segLayout->setSpacing(2);
@@ -327,6 +330,7 @@ void DeckPickerPopover::setupUi() {
     btn->setAutoDefault(false);
     btn->setCursor(Qt::PointingHandCursor);
     btn->setFixedHeight(24);
+    btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     connect(btn, &QPushButton::clicked, this, [this, i]() {
       v3::Track targetTrack = v3::Track::En;
       if (i == 0) {
@@ -616,7 +620,6 @@ void DeckPickerPopover::rebuildDynamicSections() {
   const auto& pal = ThemeManager::instance().palette();
   const bool isCode = track_ == v3::Track::Code;
   const QString builtinId = builtinBankIdForTrack(track_);
-  const bool builtinActive = activeBankId_.isEmpty() || activeBankId_ == builtinId || isCode;
   const int entryCount = builtinEntryCountForTrack(track_, scheme_);
 
   builtinHeaderLabel_->setText(
@@ -627,13 +630,6 @@ void DeckPickerPopover::rebuildDynamicSections() {
       : (v3::capabilities(track_).isChinese ? L("Chinese Common Words", "中文常用词")
                                             : L("English Common Words", "英文常用词"));
   const QString builtinCount = isCode ? formatSnippetCount(entryCount) : wordsText(entryCount);
-
-  builtinRow_->configure(builtinTitle, builtinCount, builtinActive, false, [this, builtinId]() {
-    activeBankId_ = builtinId;
-    rebuildDynamicSections();
-    emit deckSelected(builtinId);
-    close();
-  });
 
   // Clear custom rows immediately so no stale QLabel paints at (0,0) before deferred deletion.
   while (QLayoutItem* item = customListLayout_->takeAt(0)) {
@@ -649,26 +645,39 @@ void DeckPickerPopover::rebuildDynamicSections() {
       ? QStringLiteral("code")
       : (v3::capabilities(track_).isChinese ? QStringLiteral("zh") : QStringLiteral("en"));
   std::vector<DeckItem> filtered;
+  bool customMatchesActive = false;
   for (const auto& d : customDecks_) {
     if (isCode) {
-      if (d.lang == QStringLiteral("code")) filtered.push_back(d);
+      if (d.lang == QStringLiteral("code")) {
+        filtered.push_back(d);
+        if (d.bankId == activeBankId_) customMatchesActive = true;
+      }
     } else if (d.lang.isEmpty() || d.lang == wantLang) {
       filtered.push_back(d);
+      if (d.bankId == activeBankId_) customMatchesActive = true;
     }
   }
+  const bool builtinActive = isCode || !customMatchesActive;
+
+  builtinRow_->configure(builtinTitle, builtinCount, builtinActive, false, [this, builtinId]() {
+    activeBankId_ = builtinId;
+    rebuildDynamicSections();
+    emit deckSelected(builtinId);
+    close();
+  });
 
   if (filtered.empty()) {
     auto* emptyLabel = new QLabel(
         isCode
-            ? L("Use Paste Code mode or import custom packs below.",
-                "可在顶栏切至「粘贴代码」，或在下方管理词库。")
+            ? L("Use Paste Code mode or import packs below.",
+                "顶部可切「粘贴代码」，或下方导入代码库")
             : L("No custom lexicons yet.", "暂无自定义词库"),
         customListContainer_);
     emptyLabel->setWordWrap(true);
     emptyLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 11.5px; padding: 2px 10px;")
                                   .arg(pal.textMuted.name()));
     customListLayout_->addWidget(emptyLabel);
-    if (customScroll_) customScroll_->setFixedHeight(isCode ? 36 : 24);
+    if (customScroll_) customScroll_->setFixedHeight(24);
   } else {
     for (const auto& deck : filtered) {
       const bool active = deck.bankId == activeBankId_;
@@ -689,7 +698,17 @@ void DeckPickerPopover::rebuildDynamicSections() {
   }
 
   applyThemeStyles();
-  adjustSize();
+#ifdef Q_OS_WIN
+  constexpr int kShadowPad = 0;
+#else
+  constexpr int kShadowPad = 12;
+#endif
+  if (card_ && card_->layout()) {
+    card_->layout()->activate();
+    const int cardH = card_->sizeHint().height();
+    card_->setFixedHeight(cardH);
+    setFixedHeight(cardH + kShadowPad * 2);
+  }
 }
 
 void DeckPickerPopover::refreshTheme() {
