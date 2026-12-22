@@ -3394,6 +3394,43 @@ await uiTest('Release: background timer saves once, Chinese paste and scoped res
   app.repo.extras.clockWatermarks={[key]:{day:70000,maxTs:70000*86400000}};
   assert.equal(app._buildV3Engine().metrics.health.maxObservedDay,70000);
 });
+await uiTest('Kept history engines match a full replay through rounds, deletes and filters', ({ app }) => {
+  const day = 86400000, scope = { track: 'zh-quanpin', schemeId: 'quanpin', layout: 'qwerty', partitionId: '' };
+  const rounds = Array.from({ length: 14 }, (_, i) => {
+    const text = 'zhong guo ren min shi jie he ping zhong shi';
+    const events = [...text].map((k, p) => ({ p, k: p % (7 + i) === 3 ? 'x' : k, ok: p % (7 + i) !== 3, ft: true,
+      lat: p ? 110 + (p * 37 + i * 53) % 190 : 0 }));
+    return { id: `h${i}`, mode: i % 3 ? 'letter' : 'bigram', track: scope.track, schemeId: scope.schemeId, layout: 'qwerty',
+      startedAt: Date.now() - (20 - i) * day, focus: i % 3 ? ['z', 'h', 'n'] : [], text, pos: text.length, events,
+      units: [], drill: i === 9, probePlan: [{ start: 0, end: 5, holdout: i % 2 === 0, availableWords: 3 }] };
+  });
+  const dump = engine => JSON.stringify([engine.metrics.impact().units, engine.metrics.impact().health.regularSeq,
+    engine.states, [...engine.runs], engine.startExcess, engine.metrics.medianLatency()],
+  (k, v) => (k === 'maxObservedTsMs' ? 0 : v));
+  const check = (list, override = null) => {
+    const kept = app._buildV3Engine(scope, override);
+    const held = app.v3Histories;
+    app.v3Histories = new Map();
+    const fresh = app._buildV3Engine(scope, override);
+    app.v3Histories = held;
+    assert.equal(dump(kept), dump(fresh));
+    assert.equal(kept.metrics.health.regularSeq, (override || list).filter(s => !s.drill).length);
+  };
+  app.realSessions = [];
+  for (const s of rounds) {
+    app.realSessions = [...app.realSessions, s];
+    check(app.realSessions);
+  }
+  const id = [...app.v3Histories.keys()][0], engine = app.v3Histories.get(id).engine;
+  app._buildV3Engine(scope);
+  assert.equal(app.v3Histories.get(id).engine, engine, 'unchanged history is not replayed');
+  check(app.realSessions, app.realSessions.slice(-4));
+  assert.equal(app.v3Histories.get(id).engine, engine, 'a filter keeps the full history');
+  app.realSessions = app.realSessions.filter(s => s.id !== 'h5');
+  check(app.realSessions);
+  app.realSessions = [{ ...rounds[0], id: 'imported', startedAt: 1 }, ...app.realSessions];
+  check(app.realSessions);
+});
 await uiTest('Release: aborted destructive transactions retain pending data',async({app})=>{
   const repo=app.repo;
   repo.pendingQueue.set('one',{id:'one'});

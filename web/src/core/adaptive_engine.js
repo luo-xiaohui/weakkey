@@ -330,6 +330,13 @@ export class TrainingEngineV3 {
     for(const key of Object.keys(this.states))
       this.states[key]=reduceFocus(this.states[key],{tsMs:h.maxObservedTsMs,currentDay:h.maxObservedDay});
   }
+  // A read-only copy with its own clock. Do not append to it: the history totals are shared.
+  at(tsMs,day) {
+    const view=Object.assign(Object.create(TrainingEngineV3.prototype),this,{states:{...this.states}});
+    view.metrics=Object.assign(Object.create(EngineV3.prototype),this.metrics,{health:{...this.metrics.health}});
+    view.advanceClock(tsMs,day);
+    return view;
+  }
   append(s) {
     const starts=s.drill?[]:(s.focus||[]).filter(k=>validFocus(s.track??'en',s.mode,k)&&!this.runs.get(k)?.rounds);
     const prior=starts.length?this.metrics.impact().units:null;

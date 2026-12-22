@@ -65,6 +65,7 @@ export class WeakKeyApp {
     this.customSessions = new Map();
 
     this.historyCache = new HistoryCache();
+    this.v3Histories = new Map();
     this.summaries = this.historyCache.summaries;
     this.aggCache = null;
     this.impactCache = null;
@@ -464,6 +465,31 @@ export class WeakKeyApp {
     return deck?.lang===(cap.isChinese?'zh':'en')?deck:null;
   }
 
+  // Replaying a long history on every round is slow, so each scope keeps its engine and appends what is new.
+  // Any other change (delete, import, demo data, a filtered list) no longer matches and is replayed.
+  _v3History(scope, sessions) {
+    const list = sessions.filter(s => {
+      if (!s || s.mode === 'custom') return false;
+      const track = s.track || 'en';
+      return track === scope.track && (s.schemeId || defaultSchemeForTrack(track)) === scope.schemeId &&
+        (s.layout || 'qwerty') === scope.layout && recordScope(s).partitionId === scope.partitionId;
+    });
+    const id = JSON.stringify([scope.track, scope.schemeId, scope.layout, scope.partitionId]);
+    const cached = this.v3Histories.get(id);
+    const reuse = cached && cached.list.length <= list.length && cached.list.every((s, i) => s === list[i]);
+    const engine = reuse ? cached.engine : new TrainingEngineV3(scope);
+    for (const s of reuse ? list.slice(cached.list.length) : list) {
+      try {
+        engine.append(s);
+      } catch {
+        // Skip malformed or out-of-scope records
+      }
+    }
+    // A shorter list is a statistics filter. Keep the full history for the next round.
+    if (reuse || !cached || sessions === this.activeSessions()) this.v3Histories.set(id, { engine, list });
+    return engine;
+  }
+
   _buildV3Engine(scopeOverride = null, sessionsOverride = null) {
     const activeBank = this._getActiveBank();
     const track = scopeOverride?.track || this.settings.track || 'en';
@@ -474,26 +500,12 @@ export class WeakKeyApp {
     const partitionId = scopeOverride?.partitionId !== undefined
       ? scopeOverride.partitionId
       : (activeBank?.sandbox ? activeBank.hash : '');
-    const eng = new TrainingEngineV3({ layout, track, schemeId, partitionId });
-    const list = sessionsOverride || this.activeSessions();
-    for (const s of list) {
-      if (!s || s.mode === 'custom') continue;
-      const st = s.track || 'en';
-      const sc = s.schemeId || defaultSchemeForTrack(st);
-      const sl = s.layout || 'qwerty';
-      const sp=recordScope(s).partitionId;
-      if (st !== track || sc !== schemeId || sl !== layout || sp !== partitionId) continue;
-      try {
-        eng.append(s);
-      } catch {
-        // Skip malformed or out-of-scope records
-      }
-    }
-    const key=clockKey(eng.metrics.scope);
+    const base = this._v3History({ layout, track, schemeId, partitionId }, sessionsOverride || this.activeSessions());
+    const key=clockKey(base.metrics.scope);
     const saved=this.repo.extras.clockWatermarks?.[key];
     const now=Date.now(),day=Math.floor((now-new Date(now).getTimezoneOffset()*60000)/86400000);
     const n=(x,max=8640000000000000)=>Number.isSafeInteger(x)&&x>=0&&x<=max?x:0;
-    eng.advanceClock(Math.max(now,n(saved?.maxTs??saved)),Math.max(day,n(saved?.day,100000001)));
+    const eng=base.at(Math.max(now,n(saved?.maxTs??saved)),Math.max(day,n(saved?.day,100000001)));
     const h=eng.metrics.health;
     if(!this.demoMode&&!sessionsOverride&&this.repo.db&&
        (saved?.day!==h.maxObservedDay||saved?.maxTs!==h.maxObservedTsMs))

@@ -1394,8 +1394,12 @@ export class EngineV3 {
   }
   medianLatency() {return medianBin(this.lat,190);}
   impact(rebuild=false) {
-    if(!rebuild && this.snapshot && this.snapshot.health.maxObservedDay===this.health.maxObservedDay &&
-      this.snapshot.health.maxObservedTsMs===this.health.maxObservedTsMs) return this.snapshot;
+    if(!rebuild && this.snapshot) {
+      const {maxObservedDay,maxObservedTsMs}=this.health,old=this.snapshot;
+      if(old.health.maxObservedDay===maxObservedDay && old.health.maxObservedTsMs===maxObservedTsMs) return old;
+      // Appending clears the snapshot, so only the clock moved, and no unit depends on it.
+      return this.snapshot=Object.freeze({...old,health:Object.freeze({...old.health,maxObservedDay,maxObservedTsMs})});
+    }
     const h={...this.health,medIn:medianBin(this.lat,190),errCost:medianBin(this.recovery,450)};
     const units={},levels={},global=this.read('global'),initial=this.read('initial');
     const fallback=[logLatency(h.medIn),0],letters=new Map();
