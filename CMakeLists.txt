@@ -90,6 +90,11 @@ if(WEAKKEY_BUILD_UI)
     src/ui/demo_data.cpp
     src/ui/views/practice_view.cpp
     src/ui/views/stats_view.cpp
+    src/ui/views/stats_view_errors.cpp
+    src/ui/views/stats_view_overview.cpp
+    src/ui/views/stats_view_records.cpp
+    src/ui/views/stats_view_weakness.cpp
+    src/ui/views/stats_view_weakness_v3.cpp
     src/ui/dialogs/detail_dialog.cpp
     src/ui/dialogs/data_dialog.cpp
     src/ui/dialogs/about_dialog.cpp
@@ -105,7 +110,7 @@ if(WEAKKEY_BUILD_UI)
   endif()
   weakkey_apply_warnings(weakkey_widgets)
 
-  set(WEAKKEY_APP_SOURCES src/main.cpp)
+  set(WEAKKEY_APP_SOURCES src/main.cpp src/ui/automation.cpp)
   if(APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/AppIcon.icns")
     set(WEAKKEY_MAC_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/AppIcon.icns")
     set_source_files_properties("${WEAKKEY_MAC_ICON}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")

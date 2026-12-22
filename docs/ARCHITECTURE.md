@@ -8,7 +8,7 @@ WeakKey records a practice session as a prompt, its keyboard layout and an order
 | --- | --- | --- |
 | Domain | `weakkey_core` in `src/core/` | ISO C++20 value types, 26/27-key domain, keyboard geometry, deterministic math, English & offline MIT Chinese word banks, 5-scheme Pinyin tables, 8,105-char FMM annotator, 6-format wordlist codec, phonetic error classifier, prompt generation, input state, v2/v3 metrics and adaptation |
 | Persistence | `weakkey_storage` in `src/storage/` | Core records, SQLite v3 transactions & v1/v2→v3 atomic migrations (`word_banks`, `derived_cache`), import validation, and v1/v2/v3 JSON + CSV conversion |
-| Presentation | `weakkey_widgets` and `WeakKey` in `src/ui/` and `src/main.cpp` | Qt 6 Widgets, Ruby 3-line canvas, 3-zone Shuangpin heatmap, Deck Picker & Lexicon dialogs, 5-tab stats IA, event delivery, localization, theme, custom painting and startup |
+| Presentation | `weakkey_widgets` and `WeakKey` in `src/ui/` and `src/main.cpp` (scripted screenshots in `src/ui/automation.cpp`) | Qt 6 Widgets, Ruby 3-line canvas, 3-zone Shuangpin heatmap, Deck Picker & Lexicon dialogs, 5-tab stats IA, event delivery, localization, theme, custom painting and startup |
 
 The first two layers build with **zero Qt dependencies**. Storage depends on the core. The executable wires both into the UI. The core sees ordinary values, strings and spans. It has no access to the database, system locale or window state. The presentation layer converts between Qt and domain types at the boundary and translates stable identifiers into labels.
 
