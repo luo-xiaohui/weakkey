@@ -47,6 +47,7 @@ class PracticeView : public QWidget {
                              const core::AggregateStats& agg,
                              const core::ImpactModel& impact);
   void startFreshSession(bool sameText = false);
+  const std::string& currentRoundId() const { return controller_.currentRecord().id; }
   // Shared with MainWindow; synced against the same history snapshot passed to refreshHistoryContext().
   void setHistoryCache(core::HistoryCache* cache) { historyCache_ = cache; }
   // Text for Mode::Custom (memory only). Applies from the next round.
@@ -158,6 +159,7 @@ class PracticeView : public QWidget {
   bool historyReplay_ = false;     // result page shows a stored (historical) record
   bool historyContextReady_ = false;
   bool imeComposing_ = false;
+  int tabArmedAt_ = -1;  // Event count when Tab asked for a second press.
   bool kbCollapsedForSpace_ = false;
   // Result page: keyboard folded because summary + action bar leave < 160 px (with hysteresis).
   bool kbResultCollapsed_ = false;

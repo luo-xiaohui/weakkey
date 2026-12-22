@@ -3440,6 +3440,7 @@ import {formatV3UnitLabel,secondsPerThousand} from '../src/ui/unit_label.js';
 import {buildV3ItemDetail} from '../src/ui/detail_dialog.js';
 import {computeTrackBaseStats,matchesWeaknessSubTab,recordScope} from '../src/core/metrics_engine.js';
 import {selectFocusV3Filtered} from '../src/core/adaptive_engine.js';
+import {decodeTextFile} from '../src/ui/lexicon_dialog.js';
 
 function waveHistory() {
   const row=(track,schemeId,text)=>({id:schemeId,mode:'letter',track,schemeId,layout:'qwerty',
@@ -4299,6 +4300,65 @@ test('3.0.1 the old 40-character code default moves to 120 exactly once',()=>{
   assert.equal(migrateSettings(JSON.parse(JSON.stringify(chosen))).len,40,'a later choice of 40 stays');
   assert.equal(migrateSettings({track:'code',schemeId:'code_cpp',len:60}).len,60);
   assert.equal(migrateSettings({track:'en',len:40}).len,40);
+});
+
+test('3.0.1 idle rounds say which weak spots are resting',()=>{
+  const states={h:{phase:'Active',flags:{resting:true}},s:{phase:'Done',flags:{}},';':{phase:'Done',flags:{}}};
+  const g=generateV3({scope:{track:'zh-quanpin',schemeId:'quanpin'},impact:{units:{},health:{medIn:150},scope:{track:'zh-quanpin'}},states});
+  assert.deepEqual(g.idle,{done:['s'],rest:['h']});
+});
+await uiTest('3.0.1 header names resting keys instead of claiming there is no weakness',({app})=>{
+  app.engine.startNewSession({mode:'letter',text:'the',parts:'ppp',focus:[],idle:{done:['e'],rest:['r','b']}});
+  app.practiceView.renderStatusHeader();
+  const text=collectText(app.dom.statusLeft);
+  assert.match(text,/e just graduated/);
+  assert.match(text,/r, b resting/);
+  assert.ok(!text.includes(EN['focus.idle_desc']));
+});
+test('3.0.1 heatmap ignores pauses',()=>{
+  const ev=(p,lat)=>({p,t:'a',k:'a',ok:1,ft:1,bs:0,lat});
+  const heat=heatmapV3([{track:'en',text:'aaa',events:[ev(0,200),ev(1,600000),ev(2,2000)]}],{});
+  assert.deepEqual(heat.a,{n:3,err:0,latN:1,latSum:200});
+});
+test('3.0.1 accented letters keep their base letter',()=>{
+  assert.equal(normalizeCustomText('Café naïve Straße Łódź œuvre — it’s'),'Cafe naive Strasse Lodz oeuvre - it\'s');
+});
+test('3.0.1 word lists decode UTF-8, UTF-16 and GBK, and refuse the rest',()=>{
+  const bytes=(...v)=>new Uint8Array(v).buffer;
+  assert.equal(decodeTextFile(new TextEncoder().encode('\ufeff中国').buffer),'中国');
+  assert.equal(decodeTextFile(bytes(0xff,0xfe,0x2d,0x4e,0xfd,0x56)),'中国');
+  assert.equal(decodeTextFile(bytes(0xd6,0xd0,0xb9,0xfa)),'中国');
+  assert.equal(decodeTextFile(bytes(0xff,0xff,0x00)),null);
+});
+await uiTest('3.0.1 Caps Lock warns and is not scored; Tab asks twice only in a running code round',({app,key})=>{
+  const caps={getModifierState:k=>k==='CapsLock'};
+  app._beginSession({mode:'letter',text:'the',parts:'ppp',focus:[]},null);
+  key('T',caps);
+  assert.equal(app.dom.imeBanner.hidden,false);
+  assert.equal(app.dom.imeBanner.textContent,EN['practice.caps_warn']);
+  assert.equal(app.engine.record.events.length,0);
+  key('t',{getModifierState:()=>false});
+  assert.equal(app.dom.imeBanner.hidden,true);
+  assert.equal(app.engine.pos,1);
+  let id=app.engine.record.id;
+  key('Tab');
+  assert.notEqual(app.engine.record.id,id,'English changes at once');
+
+  app.selectTrack('code');
+  id=app.engine.record.id;
+  key('Tab');
+  assert.notEqual(app.engine.record.id,id,'an untouched code round changes at once');
+  id=app.engine.record.id;
+  const text=app.engine.record.text;
+  key(text[0]);
+  key('Tab');
+  assert.equal(app.engine.record.id,id);
+  assert.equal(collectText(app.dom.toast).trim(),EN['practice.tab_again']);
+  key(text[1]==='\n'?'Enter':text[1]);
+  key('Tab');
+  assert.equal(app.engine.record.id,id,'typing again disarms the second press');
+  key('Tab');
+  assert.notEqual(app.engine.record.id,id);
 });
 
 console.log('Including S5+S6+B2B: '+passed+' passed, '+failed+' failed.');

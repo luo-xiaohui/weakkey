@@ -2,6 +2,7 @@
 
 #include "ui/generated_tokens.hpp"
 #include "ui/i18n.hpp"
+#include "ui/text_decoding.hpp"
 #include "ui/theme_manager.hpp"
 
 #include <QButtonGroup>
@@ -538,7 +539,14 @@ void LexiconImportDialog::loadFileFromPath(const QString& filePath) {
     return;
   }
   const QByteArray bytes = file.readAll();
-  pasteEdit_->setPlainText(QString::fromUtf8(bytes));
+  const auto text = decodeTextFile(bytes);
+  if (!text) {
+    fileStatusLabel_->setText(L("Unrecognised text encoding. Save the file as UTF-8 and try again.",
+                                "无法识别文件编码，请另存为 UTF-8 后重试。"));
+    fileStatusLabel_->show();
+    return;
+  }
+  pasteEdit_->setPlainText(*text);
   const QFileInfo fi(filePath);
   if (nameEdit_->text().trimmed().isEmpty()) {
     nameEdit_->setText(fi.completeBaseName());

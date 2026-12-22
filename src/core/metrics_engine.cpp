@@ -1046,7 +1046,7 @@ std::map<char,RawKeyStat> heatmapV3(std::span<const SessionRecord> sessions,cons
     auto& v=out[physical(t)];
     ++v.n;
     v.err+=!e.ok;
-    if(e.ok && e.latMs && *e.latMs>0) {v.latSum+=*e.latMs; ++v.latN;}
+    if(e.ok && e.latMs && *e.latMs>0 && *e.latMs<kLatencyCapMs) {v.latSum+=*e.latMs; ++v.latN;}
   }
   return out;
 }

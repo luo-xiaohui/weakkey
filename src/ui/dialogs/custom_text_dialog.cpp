@@ -106,7 +106,13 @@ core::CustomTextRequest CustomTextDialog::request() const {
   core::CustomTextRequest req;
   // Typographic punctuation from pasted articles maps to its plain US-keyboard form instead of
   // being dropped ("don’t" stays "don't").
-  QString text = editor_->toPlainText();
+  QString text = editor_->toPlainText().normalized(QString::NormalizationForm_D);
+  // Accented letters keep their base letter: "café" becomes "cafe", not "caf".
+  text.removeIf([](QChar c) { return c.unicode() >= 0x300 && c.unicode() <= 0x36f; });
+  for (const auto& [letter, plain] : {std::pair{u'ß', "ss"}, {u'æ', "ae"}, {u'Æ', "AE"}, {u'œ', "oe"}, {u'Œ', "OE"},
+                                      {u'ø', "o"}, {u'Ø', "O"}, {u'đ', "d"}, {u'Đ', "D"}, {u'ł', "l"}, {u'Ł', "L"}, {u'ı', "i"}}) {
+    text.replace(QChar(letter), QLatin1String(plain));
+  }
   text.replace(QChar(0x2018), QLatin1Char('\'')).replace(QChar(0x2019), QLatin1Char('\''));
   text.replace(QChar(0x201C), QLatin1Char('"')).replace(QChar(0x201D), QLatin1Char('"'));
   text.replace(QChar(0x2013), QLatin1Char('-')).replace(QChar(0x2014), QLatin1Char('-'));

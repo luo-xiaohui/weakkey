@@ -514,6 +514,14 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   g.manual=!r.focus.empty();
   g.focus=r.focus;
   if(r.impact && !g.manual) g.focus=selectFocusV3Filtered(*r.impact,r.states,r.mode);
+  if(g.focus.empty() && r.impact) {
+    g.idle.emplace();
+    for(const auto& [k,state]:r.states) {
+      if(!validFocus(r.scope.track,r.mode,k)) continue;
+      auto* bucket=state.flags.resting?&g.idle->rest:state.phase==Phase::Done?&g.idle->done:nullptr;
+      if(bucket && bucket->size()<4) bucket->push_back(k);
+    }
+  }
   const auto& scheme=r.scope.schemeId;
   std::vector<ZhWordEntry> words;
   std::map<std::string,double> freq;

@@ -96,9 +96,13 @@ if(WEAKKEY_BUILD_UI)
     src/ui/dialogs/custom_text_dialog.cpp
     src/ui/dialogs/lexicon_manager_dialog.cpp
     src/ui/dialogs/lexicon_import_dialog.cpp
+    src/ui/text_decoding.cpp
   )
   target_include_directories(weakkey_widgets PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(weakkey_widgets PUBLIC weakkey_storage Qt6::Widgets)
+  if(APPLE)
+    target_link_libraries(weakkey_widgets PRIVATE "-framework CoreFoundation")
+  endif()
   weakkey_apply_warnings(weakkey_widgets)
 
   set(WEAKKEY_APP_SOURCES src/main.cpp)

@@ -1167,6 +1167,7 @@ export class WeakKeyApp {
   _beginSession(gen, pace, layout = this.settings.layout, pending = false) {
     this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
     this.engine.startNewSession(gen, pace, layout);
+    this.tabArmedAt = null;
     if (this.engine.record) {
       this.engine.record.utcOffsetMin = -new Date().getTimezoneOffset();
       if (!this.engine.record.track) {
@@ -1628,7 +1629,16 @@ export class WeakKeyApp {
   }
 
   _hideImeWarning() {
-    if (!this.dom.imeBanner.hidden) this.dom.imeBanner.hidden = true;
+    this.dom.imeBanner.hidden = !this.capsLock;
+    if (this.capsLock) this.dom.imeBanner.textContent = t('practice.caps_warn');
+  }
+
+  // Browsers report the lock only with an input event, so the banner follows the last key.
+  _syncCapsLock(ev) {
+    const on = ev.getModifierState?.('CapsLock') === true;
+    if (on === Boolean(this.capsLock)) return;
+    this.capsLock = on;
+    this._hideImeWarning();
   }
 
   _showTip(ev, text) {
@@ -1819,10 +1829,14 @@ export class WeakKeyApp {
     });
 
     let shiftSide='Unknown';
-    window.addEventListener('keyup',ev=>{if(ev.key==='Shift') shiftSide='Unknown';});
+    window.addEventListener('keyup',ev=>{
+      if(ev.key==='Shift') shiftSide='Unknown';
+      this._syncCapsLock(ev);
+    });
     window.addEventListener('blur',()=>{shiftSide='Unknown';});
     document.addEventListener('visibilitychange',()=>{if(document.hidden) shiftSide='Unknown';});
     window.addEventListener('keydown', (ev) => {
+      this._syncCapsLock(ev);
       if(ev.key==='Shift') shiftSide=ev.code==='ShiftLeft'?'L':ev.code==='ShiftRight'?'R':'Unknown';
       if (this._anyDialogOpen()) return;
       const tag = ev.target?.tagName;
@@ -1869,6 +1883,13 @@ export class WeakKeyApp {
 
       if (ev.key === 'Tab') {
         ev.preventDefault();
+        // Tab is an indent reflex in code. Do not throw away a running round on one press.
+        if (this.engine.state === 'running' && this.engine.record.track === 'code' &&
+            this.tabArmedAt !== this.engine.record.events.length) {
+          this.tabArmedAt = this.engine.record.events.length;
+          this._showToast(t('practice.tab_again'));
+          return;
+        }
         this.startNewSession();
         return;
       }
@@ -1900,6 +1921,11 @@ export class WeakKeyApp {
 
       const codeTrack=this.engine.record?.track==='code';
       if (ev.key.length === 1 || (codeTrack&&ev.key==='Enter')) {
+        // An inverted letter case is the lock, not a typing error.
+        if (this.capsLock && /^[a-z ]$/i.test(ev.key)) {
+          ev.preventDefault();
+          return;
+        }
         const code = ev.key.charCodeAt(0);
         if (code > 126) {
           this._showImeWarning();

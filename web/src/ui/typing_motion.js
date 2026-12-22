@@ -145,7 +145,7 @@ export class TypingMotion {
     const lineHeight = Number.isFinite(parsedLh) && parsedLh > 0 ? parsedLh : (isRuby ? 72 : 48);
     const offset = isRuby ? 1 : parseFloat(style.fontSize) * 0.18 - 3;
     const rbCache = isRuby ? new Map() : null;
-    let firstTop;
+    let firstTop, previous;
 
     this.cells = this.chars.map(el => {
       const r = el.getBoundingClientRect();
@@ -172,9 +172,15 @@ export class TypingMotion {
         };
         rbCache.set(rbChar, rbInfo);
       }
+      if (!rbChar && previous) {
+        // The space after a word spans both rows. Keep the caret on the row being typed.
+        const width = Math.max(r.width, 9);
+        return { ...previous, rbChar: previous.rbChar, x: r.left - base.left + 1, width,
+          hzX: r.left - base.left + 1, hzWidth: width };
+      }
       const rowTop = rbInfo ? rbInfo.top : r.top;
       firstTop ??= rowTop;
-      return {
+      return previous = {
         ruby: true,
         rbChar,
         x: r.left - base.left + 1,

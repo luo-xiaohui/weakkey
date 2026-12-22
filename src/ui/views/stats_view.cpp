@@ -3265,7 +3265,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   const double avgRhy = rhyCount > 0 ? sumRhy / rhyCount : 0.0;
   const double avgHes = count > 0 ? sumHes / count : 0.0;
   const QString startGapStr = (agg.startLat > 0.0 && agg.meanLat > 0.0)
-                                  ? QStringLiteral("+%1 ms").arg(std::round(agg.startLat - agg.meanLat), 0, 'f', 0)
+                                  ? fmtSignedMs(agg.startLat - agg.meanLat)
                                   : QStringLiteral("—");
 
   // Single-track speed isolation (EN WPM vs ZH CPM) + multi-track cross-track summary.

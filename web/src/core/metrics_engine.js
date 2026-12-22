@@ -1248,7 +1248,7 @@ export function heatmapV3(sessions,{layout='qwerty',track='en',schemeId='none',p
     for(const e of s.events) if(e.ft&&!e.bs&&(s.text?.[e.p]||e.t)) {
       const v=out[physical(s.text?.[e.p]||e.t)]??={n:0,err:0,latN:0,latSum:0};
       v.n++; if(!e.ok) v.err++;
-      if(e.ok&&e.lat>0) {v.latN++;v.latSum+=e.lat;}
+      if(e.ok&&e.lat>0&&e.lat<LATENCY_CAP_MS) {v.latN++;v.latSum+=e.lat;}
     }
   }
   return out;

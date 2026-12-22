@@ -1741,6 +1741,7 @@ void PracticeView::resetReplayUi() {
 }
 
 void PracticeView::startFreshSession(bool sameText) {
+  tabArmedAt_ = -1;
   tickTimer_->stop();
   resetReplayUi();
   hidePendingSettingsHint();
@@ -2076,6 +2077,16 @@ void PracticeView::keyPressEvent(QKeyEvent* event) {
   }
 
   if (key == Qt::Key_Tab) {
+    // Tab is an indent reflex in code. Do not throw away a running round on one press.
+    const auto typed = static_cast<int>(controller_.currentRecord().events.size());
+    if (controller_.state() == core::SessionState::Running && controller_.currentRecord().track == "code" &&
+        tabArmedAt_ != typed) {
+      tabArmedAt_ = typed;
+      canvas_->setImeWarning(L("Press Tab again for a new round. This round will be discarded.",
+                               "再按一次 Tab 换一组，本组进度会丢失。"));
+      event->accept();
+      return;
+    }
     startFreshSession(false);
     event->accept();
     return;

@@ -358,7 +358,10 @@ export function generateDrill(sourceRecord, sourceSummary, drillMode, ctx) {
 export function normalizeCustomText(rawText, options = {}) {
   const keepCase = options.keepCase !== false;
   const keepPunct = options.keepPunct !== false;
+  const letters = { ß: 'ss', æ: 'ae', Æ: 'AE', œ: 'oe', Œ: 'OE', ø: 'o', Ø: 'O', đ: 'd', Đ: 'D', ł: 'l', Ł: 'L', ı: 'i' };
   let text = String(rawText || '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[ßæÆœŒøØđĐłŁı]/g, c => letters[c])
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2013\u2014]/g, '-')
@@ -498,6 +501,15 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
     if(/^[!-~]+$/.test(token)&&!/[a-z]/i.test(token)&&!words.some(w=>w.word.includes(token)))
       words.push({word:'a '+token+' b '+token+' c'});
   }
+  let idle=null;
+  if(!focus.length&&impact&&mode!=='test') {
+    idle={done:[],rest:[]};
+    for(const k of Object.keys(states).sort()) {
+      if(!validFocus(track,mode,k))continue;
+      const bucket=states[k].flags?.resting?idle.rest:states[k].phase==='Done'?idle.done:null;
+      if(bucket&&bucket.length<4)bucket.push(k);
+    }
+  }
   const review=Object.keys(states).sort().filter(k=>!states[k].flags?.resting&&['ReviewDue','PendingVerify'].includes(states[k].phase));
   const retest=Object.keys(impact?.units||{}).filter(k=>impact.units[k].tier==='needsRetest');
   let pool=[];
@@ -596,7 +608,7 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
   } else if(mode==='test') draw(count,'p',1);
   else {draw(p,'p',1);draw(p+e,'e',2);draw(count,'t',3);}
   const prepared=prepareText(chosen,schemeId,autoSkipIndent);
-  return {prepared,...prepared,...focusMask(track,prepared,focus),...(limited&&{limitedCoverage:true}),manual,warning,skippedWords,text:prepared.targetKeys,parts,probePlan,focus,layout,mode,track,schemeId,
+  return {prepared,...prepared,...focusMask(track,prepared,focus),...(limited&&{limitedCoverage:true}),manual,warning,skippedWords,text:prepared.targetKeys,parts,probePlan,focus,idle,layout,mode,track,schemeId,
     drillWords,drill:!!drill.length,seed:seed>>>0,policyVersion:3,probeVersion:3,
     source:bank?.sandbox||scope.partitionId?'sandbox':bank?'installed':'builtin',bankId:bank?.id,
     bankHash:bank?.sandbox?bank.hash:scope.partitionId||bank?.hash,

@@ -45,6 +45,17 @@ function triggerDownload(filename, content, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// Word lists come from spreadsheets and older editors: UTF-8, UTF-16 with a byte order
+// mark, or GB18030 (a superset of GBK). Returns null instead of guessing.
+export function decodeTextFile(buffer) {
+  const b = new Uint8Array(buffer);
+  const utf16 = b[0] === 0xff && b[1] === 0xfe ? 'utf-16le' : b[0] === 0xfe && b[1] === 0xff ? 'utf-16be' : null;
+  for (const label of utf16 ? [utf16] : ['utf-8', 'gb18030']) {
+    try { return new TextDecoder(label, { fatal: true }).decode(b); } catch { /* Try the next one. */ }
+  }
+  return null;
+}
+
 export class LexiconDialog {
   constructor(dialogEl, callbacks = {}) {
     this.el = dialogEl;
@@ -444,10 +455,11 @@ export class LexiconDialog {
       const loadFile = async (f) => {
         if (!f) return;
         if (f.size > MAX_UPLOAD_BYTES) { w.error = t('lex.wiz.err_too_large'); this.render(); return; }
+        const text = decodeTextFile(await f.arrayBuffer());
+        if (text === null) { w.error = t('lex.wiz.err_encoding'); this.render(); return; }
+        w.rawText = text;
         w.filename = f.name;
         w.name = f.name.replace(/\.[^.]+$/, '');
-        try {w.rawText=new TextDecoder('utf-8',{fatal:true}).decode(await f.arrayBuffer());}
-        catch(e){w.error=e.message;this.render();return;}
         w.error = '';
         this.render();
       };

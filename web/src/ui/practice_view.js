@@ -402,7 +402,14 @@ export class PracticeView {
     } else {
       const idle = document.createElement('span');
       idle.className = 'sub';
-      idle.textContent = t('focus.idle_desc');
+      const names = keys => (keys || []).map(k => formatV3UnitLabel(k, rec.track)).join(getLang() === 'zh' ? '、' : ', ');
+      const why = [
+        gen.idle?.done?.length && t('focus.idle_done', { k: names(gen.idle.done) }),
+        gen.idle?.rest?.length && t('focus.idle_rest', { k: names(gen.idle.rest) }),
+      ].filter(Boolean);
+      idle.textContent = why.length
+        ? t('focus.idle_why', { why: why.join(getLang() === 'zh' ? '，' : '; ') }) : t('focus.idle_desc');
+      idle.title = idle.textContent;
       left.appendChild(idle);
     }
 

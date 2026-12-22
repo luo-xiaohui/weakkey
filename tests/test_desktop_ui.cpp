@@ -13,6 +13,7 @@
 #include "ui/i18n.hpp"
 #include "ui/main_window.hpp"
 #include "ui/records_table_model.hpp"
+#include "ui/text_decoding.hpp"
 #include "ui/theme_manager.hpp"
 #include "ui/views/practice_view.hpp"
 #include "ui/views/stats_view.hpp"
@@ -920,6 +921,42 @@ void checkWave2Regressions() {
     QSettings().remove(QStringLiteral("ui/keyboardDim"));
     ThemeManager::instance().setThemeMode(themeBefore);
     ThemeManager::instance().applyToApplication(qApp);
+  }
+
+  // 2c. Word lists decode the encodings spreadsheets produce and refuse the rest.
+  {
+    const QString china = QStringLiteral("中国");
+    require(decodeTextFile(QByteArray("\xef\xbb\xbf") + china.toUtf8()) == china, "UTF-8 with BOM");
+    require(decodeTextFile(QByteArray("\xff\xfe\x2d\x4e\xfd\x56", 6)) == china, "UTF-16");
+    require(decodeTextFile(QByteArray("\xd6\xd0\xb9\xfa", 4)) == china, "GBK");
+    require(!decodeTextFile(QByteArray("\xff\xff\x00", 3)), "unknown bytes are refused");
+  }
+
+  // 2d. Tab asks twice only while a code round is running.
+  {
+    MainWindow win(std::make_unique<weakkey::storage::InMemorySessionRepository>(), {});
+    win.show();
+    win.selectSchemeForAutomation(weakkey::v3::SchemeId::CodeCpp);
+    settle();
+    auto* view = win.findChild<PracticeView*>();
+    auto* canvas = win.findChild<TypingCanvasWidget*>();
+    require(view && canvas, "practice view exists");
+    const auto press = [&](int key, const QString& text) {
+      QKeyEvent ev(QEvent::KeyPress, key, Qt::NoModifier, text);
+      QApplication::sendEvent(view, &ev);
+    };
+    std::string round = view->currentRoundId();
+    press(Qt::Key_Tab, QStringLiteral("\t"));
+    require(view->currentRoundId() != round, "ready round changes at once");
+    round = view->currentRoundId();
+    press(Qt::Key_Z, QStringLiteral("z"));
+    press(Qt::Key_Tab, QStringLiteral("\t"));
+    require(view->currentRoundId() == round, "running code round waits");
+    press(Qt::Key_Z, QStringLiteral("z"));
+    press(Qt::Key_Tab, QStringLiteral("\t"));
+    require(view->currentRoundId() == round, "typing disarms the second press");
+    press(Qt::Key_Tab, QStringLiteral("\t"));
+    require(view->currentRoundId() != round, "second press changes the round");
   }
 
   // 3. Empty DB importing golden_v3_backup.json (zh-shuangpin + English activeBankId "mine")
