@@ -712,11 +712,17 @@ class FocusKeyChipWidget final : public QWidget {
       bg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
       border = pal.accent;
       border.setAlpha(hovered_ ? 140 : 84);
+      deltaCol = pal.accent;
     } else if (state_ == core::FocusState::Done) {
       bg = ThemeManager::blendOver(pal.okSoft, pal.surface);
       border = pal.ok;
       border.setAlpha(hovered_ ? 130 : 72);
       deltaCol = pal.ok;
+    } else if (state_ == core::FocusState::Rest) {
+      bg = ThemeManager::blendOver(pal.reviewSoft, pal.surface);
+      border = pal.reviewText;
+      border.setAlpha(hovered_ ? 130 : 72);
+      deltaCol = pal.reviewText;
     } else if (hovered_) {
       bg = pal.pill;
       border = pal.borderStrong;
@@ -725,7 +731,7 @@ class FocusKeyChipWidget final : public QWidget {
     const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     p.setBrush(bg);
     p.setPen(QPen(border, 1.0));
-    p.drawRoundedRect(r, 7.0, 7.0);
+    p.drawRoundedRect(r, 6.0, 6.0);
 
     const QFont kf = ThemeManager::monoFont(12, QFont::Bold);
     const QFontMetricsF kfm(kf);
@@ -817,21 +823,21 @@ class FocusProgressGroupWidget final : public QWidget {
       rowLay->setContentsMargins(0, 2, 0, 2);
       rowLay->setSpacing(10);
 
-      // Left real rounded status pill with distinct semantic color
+      // Left crisp uniform-width rectangular status badge with symmetric semantic color
       QString pillText;
       QColor pillBg = pal.pill;
       QColor pillFg = pal.textMuted;
-      QColor pillBorder(Qt::transparent);
+      QColor pillBorder = pal.border;
       switch (st) {
         case core::FocusState::Active:
           pillText = L("Practicing", "练习中");
           pillBg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
-          pillFg = pal.text;
+          pillFg = pal.accent;
           pillBorder = pal.accent;
           pillBorder.setAlpha(76);
           break;
         case core::FocusState::Done:
-          pillText = L("✓ Mastered", "✓ 已攻克");
+          pillText = L("Mastered", "已攻克");
           pillBg = ThemeManager::blendOver(pal.okSoft, pal.surface);
           pillFg = pal.ok;
           pillBorder = pal.ok;
@@ -842,34 +848,34 @@ class FocusProgressGroupWidget final : public QWidget {
           pillBg = ThemeManager::blendOver(pal.reviewSoft, pal.surface);
           pillFg = pal.reviewText;
           pillBorder = pal.reviewText;
-          pillBorder.setAlpha(64);
+          pillBorder.setAlpha(68);
           break;
         case core::FocusState::Past:
           pillText = fmt::focusState(st);
           pillBg = pal.pill;
           pillFg = pal.textMuted;
+          pillBorder = pal.border;
           break;
       }
 
       // Opaque border: translucent ones overlap at the rounded corners and paint darker dots there.
-      if (pillBorder.alpha() > 0) pillBorder = ThemeManager::blendOver(pillBorder, pal.surface);
+      if (pillBorder.alpha() > 0 && pillBorder.alpha() < 255) {
+        pillBorder = ThemeManager::blendOver(pillBorder, pal.surface);
+      }
 
+      const int badgeW = I18n::instance().isChinese() ? 66 : 78;
       auto* pillHost = new QWidget(rowWidget);
-      pillHost->setFixedWidth(I18n::instance().isChinese() ? 78 : 94);
+      pillHost->setFixedWidth(badgeW + 4);
       auto* pillHostLay = new QVBoxLayout(pillHost);
-      pillHostLay->setContentsMargins(0, 1, 0, 0);
+      pillHostLay->setContentsMargins(0, 0, 0, 0);
       pillHostLay->setSpacing(0);
       auto* pillLbl = new QLabel(pillText, pillHost);
       pillLbl->setAlignment(Qt::AlignCenter);
-      pillLbl->setFixedHeight(22);
-      pillLbl->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+      pillLbl->setFixedSize(badgeW, 25);
       pillLbl->setStyleSheet(
-          QStringLiteral("QLabel { background: %1; color: %2; border: %3; border-radius: 11px; "
-                         "padding: 0 9px; font-size: 11px; font-weight: 600; }")
-              .arg(pillBg.name(), pillFg.name(),
-                   pillBorder.alpha() > 0
-                       ? QStringLiteral("1px solid %1").arg(ThemeManager::cssColor(pillBorder))
-                       : QStringLiteral("none")));
+          QStringLiteral("QLabel { background: %1; color: %2; border: 1px solid %3; border-radius: 5px; "
+                         "padding: 0px; font-size: 11px; font-weight: 600; }")
+              .arg(pillBg.name(), pillFg.name(), ThemeManager::cssColor(pillBorder)));
       pillHostLay->addWidget(pillLbl, 0, Qt::AlignLeft | Qt::AlignTop);
       pillHostLay->addStretch(1);
       rowLay->addWidget(pillHost, 0, Qt::AlignTop);

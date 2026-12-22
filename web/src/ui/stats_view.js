@@ -903,16 +903,22 @@ const row = document.createElement('div');
 row.className = 'focus-status-row';
 const lbl = document.createElement('span');
 lbl.className = `focus-status-lbl st-${state}`;
-lbl.textContent = state === 'done' ? `✓ ${t(`focus.${state}`)}` : t(`focus.${state}`);
+lbl.textContent = t(`focus.${state}`);
 row.appendChild(lbl);
 const group = items.filter(st => st.status === state);
 if (!group.length) row.appendChild(document.createTextNode('—'));
 for (const st of group.slice(0, 6)) {
 const chip = document.createElement('button');
 chip.type = 'button';
-chip.className = state === 'active' ? 'focus-chip on' : 'focus-chip';
+chip.className = `focus-chip fc-${state}`;
+const kEl = document.createElement('span');
+kEl.className = 'fc-k';
+kEl.textContent = st.key;
+const dEl = document.createElement('span');
+dEl.className = 'fc-d';
 const before = st.startExcess == null ? '' : Math.round(st.startExcess) + ' → ';
-chip.textContent = st.key + ' ' + before + Math.round(st.excess) + ' ms';
+dEl.textContent = before + Math.round(st.excess) + ' ms';
+chip.append(kEl, dEl);
 chip.addEventListener('click', () => this.onOpenDetail(isLetter, st.key, focusSnapshot));
 row.appendChild(chip);
 }
