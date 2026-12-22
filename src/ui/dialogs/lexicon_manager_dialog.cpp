@@ -283,15 +283,13 @@ class LexiconListDelegate final : public QStyledItemDelegate {
 
     const QRectF rowRect = QRectF(option.rect).adjusted(4, 1, -4, -1);
     if (selected) {
-      QColor border = pal.accent;
-      border.setAlpha(61);
-      painter->setBrush(pal.sel);
-      painter->setPen(QPen(border, 1.0));
-      painter->drawRoundedRect(rowRect, 8.0, 8.0);
+      painter->setBrush(pal.pill);
+      painter->setPen(Qt::NoPen);
+      painter->drawRoundedRect(rowRect, 7.0, 7.0);
     } else if (hovered) {
       painter->setBrush(pal.surfaceAlt);
       painter->setPen(Qt::NoPen);
-      painter->drawRoundedRect(rowRect, 8.0, 8.0);
+      painter->drawRoundedRect(rowRect, 7.0, 7.0);
     }
 
     int rightEdge = static_cast<int>(rowRect.right()) - 10;

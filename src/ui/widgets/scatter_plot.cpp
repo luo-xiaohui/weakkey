@@ -539,8 +539,8 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   // Keep the legend on one line. The subtitle gives up space first.
   {
     const QString legend = hasManual_
-        ? L("Pinned only · Redder = more time lost / 1k words", "仅手动专练 · 越红 = 每千词多花越多")
-        : L("Auto focus · Redder = more time lost / 1k words", "自动推荐 · 越红 = 每千词多花越多");
+        ? L("Pinned only · Redder = bigger slowdown", "仅手动专练 · 越红越拖速")
+        : L("Auto focus · Redder = bigger slowdown", "自动推荐 · 越红越拖速");
     const double legendW = fmS.horizontalAdvance(legend);
     const double legendX = width() - kPadR - legendW;
     p.setPen(Qt::NoPen);

@@ -324,7 +324,7 @@ export const EN = {
   'scatter.auto_focus': 'Auto focus · {items}',
   'scatter.auto_hint': 'Click to pin/unpin focus · Hold or right-click for details',
   'scatter.pinned_count': 'Pinned {n}/{max}',
-  'scatter.legend_line': 'Next-round focus · Redder = more time lost / 1k words',
+  'scatter.legend_line': 'Auto focus · Redder = bigger slowdown',
   'scatter.q_tl': 'Fast & accurate',
   'scatter.q_tr': 'Slow, accurate',
   'scatter.q_bl': 'Fast, error-prone',

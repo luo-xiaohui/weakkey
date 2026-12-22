@@ -10,6 +10,7 @@
 
 class QLabel;
 class QPushButton;
+class QScrollArea;
 class QVBoxLayout;
 class QWidget;
 
@@ -75,6 +76,7 @@ class DeckPickerPopover : public QFrame {
   QLabel* builtinHeaderLabel_ = nullptr;
   DeckRowWidget* builtinRow_ = nullptr;
   QLabel* customHeaderLabel_ = nullptr;
+  QScrollArea* customScroll_ = nullptr;
   QWidget* customListContainer_ = nullptr;
   QVBoxLayout* customListLayout_ = nullptr;
   QPushButton* manageBtn_ = nullptr;

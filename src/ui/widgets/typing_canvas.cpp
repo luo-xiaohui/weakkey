@@ -39,9 +39,9 @@ constexpr int kCodeFontPx = 22;           // code font-size
 constexpr int kShakeTicks = 16;
 
 // Ruby 3-line geometry (all primary constants sourced from generated_tokens.hpp)
-constexpr double kRubyCharGap = 3.0;
-constexpr double kRubyPinyinBandH = 19.0;
-constexpr double kRubyHanziBandH = 29.0;
+constexpr double kRubyCharGap = 6.0;
+constexpr double kRubyPinyinBandH = 23.0;
+constexpr double kRubyHanziBandH = 28.0;
 constexpr double kRubyAlphaThreshold = 0.15;
 
 // Always resolve directly from ThemeManager::monoFont so global QSS `QWidget { font-size: 13px; }`

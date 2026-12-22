@@ -239,13 +239,10 @@ export class DeckPicker {
       const row = document.createElement('button');
       row.type = 'button';
       row.className = `deck-row${active ? ' on' : ''}`;
-      const chk = document.createElement('span');
-      chk.className = 'deck-row-chk';
-      if (active) chk.appendChild(svgIcon(14, 14, 'M2.5 7.5 L5.8 10.8 L11.5 3.8', 1.8));
       const name = document.createElement('span');
       name.className = 'deck-row-name';
       name.textContent = title;
-      row.append(chk, name);
+      row.append(name);
       if (sandbox) {
         const iso = document.createElement('span');
         iso.className = 'deck-iso-tag';
@@ -257,6 +254,12 @@ export class DeckPicker {
         cnt.className = 'deck-row-cnt tnum';
         cnt.textContent = String(count);
         row.appendChild(cnt);
+      }
+      if (active) {
+        const chk = document.createElement('span');
+        chk.className = 'deck-row-chk';
+        chk.appendChild(svgIcon(12, 12, 'M2 6.5 L4.8 9.3 L10 3.2', 1.7));
+        row.appendChild(chk);
       }
       row.addEventListener('click', (e) => { e.stopPropagation(); onClick(); this.close(); });
       return row;

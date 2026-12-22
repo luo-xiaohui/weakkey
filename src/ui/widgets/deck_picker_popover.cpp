@@ -128,7 +128,7 @@ class PopoverCardWidget final : public QWidget {
 class DeckRowWidget final : public QWidget {
  public:
   explicit DeckRowWidget(QWidget* parent = nullptr) : QWidget(parent) {
-    setFixedHeight(38);
+    setFixedHeight(32);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover, true);
     setMouseTracking(true);
@@ -187,40 +187,35 @@ class DeckRowWidget final : public QWidget {
 
     const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     QColor bg(Qt::transparent);
-    QColor border(Qt::transparent);
     if (active_) {
-      bg = pal.sel;
-      border = pal.accent;
-      border.setAlpha(61);  // ~0.24 alpha subtle accent ring
+      bg = pal.pill;
     } else if (hovered_ || pressed_) {
       bg = pal.surfaceAlt;
     }
 
-    if (bg.alpha() > 0 || border.alpha() > 0) {
+    if (bg.alpha() > 0) {
       p.setBrush(bg);
-      p.setPen(border.alpha() > 0 ? QPen(border, 1.0) : Qt::NoPen);
-      p.drawRoundedRect(r, tokens::kControlRadius, tokens::kControlRadius);
+      p.setPen(Qt::NoPen);
+      p.drawRoundedRect(r, 7.0, 7.0);
     }
 
     constexpr int kPadX = 10;
-    constexpr int kCheckSlot = 16;
-    constexpr int kCheckGap = 8;
+    int rightEdge = width() - kPadX;
 
-    // Fixed 16px checkmark slot on the left so all row titles align 100% vertically
+    // Subtle right-side brand-orange checkmark when active (keeps title flush left with section header)
     if (active_) {
-      const qreal cx = kPadX + kCheckSlot * 0.5;
+      const qreal cx = rightEdge - 6.0;
       const qreal cy = height() * 0.5;
       QPainterPath check;
-      check.moveTo(cx - 4.5, cy + 0.3);
-      check.lineTo(cx - 1.3, cy + 3.6);
-      check.lineTo(cx + 5.0, cy - 3.4);
-      QPen pen(pal.accent, 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+      check.moveTo(cx - 4.0, cy + 0.2);
+      check.lineTo(cx - 1.2, cy + 3.1);
+      check.lineTo(cx + 4.3, cy - 2.9);
+      QPen pen(pal.accent, 1.65, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
       p.setPen(pen);
       p.setBrush(Qt::NoBrush);
       p.drawPath(check);
+      rightEdge -= 18;
     }
-
-    int rightEdge = width() - kPadX;
 
     // Right-aligned monospace count
     if (!countText_.isEmpty()) {
@@ -242,26 +237,26 @@ class DeckRowWidget final : public QWidget {
     if (sandbox_) {
       const QString badgeText = L("Isolated", "独立统计");
       QFont bf = font();
-      bf.setPixelSize(11);
+      bf.setPixelSize(10);
       bf.setWeight(QFont::Medium);
       p.setFont(bf);
       const QFontMetricsF bfm(bf);
-      const int bw = static_cast<int>(std::ceil(bfm.horizontalAdvance(badgeText))) + 12;
-      const int bh = 18;
+      const int bw = static_cast<int>(std::ceil(bfm.horizontalAdvance(badgeText))) + 10;
+      const int bh = 16;
       const QRectF badgeRect(rightEdge - bw, (height() - bh) * 0.5, bw, bh);
       p.setPen(Qt::NoPen);
-      p.setBrush(pal.pill);
+      p.setBrush(active_ ? pal.surface : pal.pill);
       p.drawRoundedRect(badgeRect, 4.0, 4.0);
-      p.setPen(pal.text2);
+      p.setPen(pal.textMuted);
       p.drawText(badgeRect, Qt::AlignCenter, badgeText);
-      rightEdge -= bw + 8;
+      rightEdge -= bw + 6;
     }
 
-    // Primary title (13px, pal.text, weight 600 when active, never all-orange)
-    const int titleLeft = kPadX + kCheckSlot + kCheckGap;
+    // Primary title flush left with section header
+    const int titleLeft = kPadX;
     const int titleWidth = std::max(24, rightEdge - titleLeft);
     QFont tf = font();
-    tf.setPixelSize(13);
+    tf.setPixelSize(12);
     tf.setWeight(active_ ? QFont::DemiBold : QFont::Normal);
     p.setFont(tf);
     const QFontMetricsF tfm(tf);
@@ -317,21 +312,21 @@ void DeckPickerPopover::setupUi() {
 #endif
 
   auto* root = new QVBoxLayout(card_);
-  root->setContentsMargins(14, 14, 14, 12);
-  root->setSpacing(10);
+  root->setContentsMargins(10, 10, 10, 8);
+  root->setSpacing(5);
 
   // 1) Top 3-segment mode switcher: English | Chinese | Code
   auto* segFrame = new QFrame(card_);
   segFrame->setObjectName(QStringLiteral("deckTrackSeg"));
   auto* segLayout = new QHBoxLayout(segFrame);
-  segLayout->setContentsMargins(3, 3, 3, 3);
-  segLayout->setSpacing(3);
+  segLayout->setContentsMargins(2, 2, 2, 2);
+  segLayout->setSpacing(2);
   for (int i = 0; i < 3; ++i) {
     auto* btn = new QPushButton(segFrame);
     btn->setCheckable(true);
     btn->setAutoDefault(false);
     btn->setCursor(Qt::PointingHandCursor);
-    btn->setFixedHeight(28);
+    btn->setFixedHeight(24);
     connect(btn, &QPushButton::clicked, this, [this, i]() {
       v3::Track targetTrack = v3::Track::En;
       if (i == 0) {
@@ -380,7 +375,7 @@ void DeckPickerPopover::setupUi() {
     chip->setCheckable(true);
     chip->setAutoDefault(false);
     chip->setCursor(Qt::PointingHandCursor);
-    chip->setFixedHeight(28);
+    chip->setFixedHeight(26);
     const v3::SchemeId sc = kZhSchemes[i];
     connect(chip, &QPushButton::clicked, this, [this, sc]() {
       if (sc == v3::SchemeId::Quanpin) {
@@ -431,7 +426,7 @@ void DeckPickerPopover::setupUi() {
     chip->setCheckable(true);
     chip->setAutoDefault(false);
     chip->setCursor(Qt::PointingHandCursor);
-    chip->setFixedHeight(28);
+    chip->setFixedHeight(26);
     const v3::SchemeId sc = kCodeSchemes[i];
     connect(chip, &QPushButton::clicked, this, [this, sc]() {
       if (track_ == v3::Track::Code && scheme_ == sc) {
@@ -462,20 +457,20 @@ void DeckPickerPopover::setupUi() {
   customHeaderLabel_ = new QLabel(card_);
   root->addWidget(customHeaderLabel_);
 
-  auto* scroll = new QScrollArea(card_);
-  scroll->setWidgetResizable(true);
-  scroll->setFrameShape(QFrame::NoFrame);
-  scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  scroll->setMaximumHeight(168);
-  scroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
+  customScroll_ = new QScrollArea(card_);
+  customScroll_->setWidgetResizable(true);
+  customScroll_->setFrameShape(QFrame::NoFrame);
+  customScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  customScroll_->setMaximumHeight(148);
+  customScroll_->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
 
-  customListContainer_ = new QWidget(scroll);
+  customListContainer_ = new QWidget(customScroll_);
   customListContainer_->setStyleSheet(QStringLiteral("background: transparent;"));
   customListLayout_ = new QVBoxLayout(customListContainer_);
   customListLayout_->setContentsMargins(0, 0, 0, 0);
-  customListLayout_->setSpacing(4);
-  scroll->setWidget(customListContainer_);
-  root->addWidget(scroll);
+  customListLayout_->setSpacing(3);
+  customScroll_->setWidget(customListContainer_);
+  root->addWidget(customScroll_);
 
   // 5) Clean footer action bar
   auto* divider = new QFrame(card_);
@@ -487,7 +482,7 @@ void DeckPickerPopover::setupUi() {
   manageBtn_ = new QPushButton(card_);
   manageBtn_->setAutoDefault(false);
   manageBtn_->setCursor(Qt::PointingHandCursor);
-  manageBtn_->setFixedHeight(32);
+  manageBtn_->setFixedHeight(28);
   connect(manageBtn_, &QPushButton::clicked, this, [this]() {
     close();
     emit manageLexiconsRequested();
@@ -665,15 +660,15 @@ void DeckPickerPopover::rebuildDynamicSections() {
   if (filtered.empty()) {
     auto* emptyLabel = new QLabel(
         isCode
-            ? L("Use Paste Code mode or import a custom code snippet pack.",
-                "可在顶部切换「粘贴代码」模式，或在词库管理中导入自定义代码库。")
-            : L("No custom lexicons yet — import TSV, CSV, TXT, or .wkpack.json.",
-                "暂无自定义词库，可点击下方导入词表或词库包。"),
+            ? L("Use Paste Code mode or import custom packs below.",
+                "可在顶栏切至「粘贴代码」，或在下方管理词库。")
+            : L("No custom lexicons yet.", "暂无自定义词库"),
         customListContainer_);
     emptyLabel->setWordWrap(true);
-    emptyLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding: 2px 4px;")
+    emptyLabel->setStyleSheet(QStringLiteral("color: %1; font-size: 11.5px; padding: 2px 10px;")
                                   .arg(pal.textMuted.name()));
     customListLayout_->addWidget(emptyLabel);
+    if (customScroll_) customScroll_->setFixedHeight(isCode ? 36 : 24);
   } else {
     for (const auto& deck : filtered) {
       const bool active = deck.bankId == activeBankId_;
@@ -686,6 +681,10 @@ void DeckPickerPopover::rebuildDynamicSections() {
         close();
       });
       customListLayout_->addWidget(row);
+    }
+    if (customScroll_) {
+      const int contentH = static_cast<int>(filtered.size()) * 35 - 3;
+      customScroll_->setFixedHeight(std::min(148, std::max(32, contentH)));
     }
   }
 
@@ -715,16 +714,14 @@ void DeckPickerPopover::applyThemeStyles() {
             .arg(pal.pill.name(), pal.text2.name(), pal.navSelected.name(), pal.text.name()));
   }
 
-  QColor softBorder = pal.accent;
-  softBorder.setAlpha(110);
   const QString chipStyle =
       QStringLiteral("QPushButton { background: %1; color: %2; border: 1px solid %3; "
-                     "border-radius: %4px; font-size: 12px; font-weight: 500; padding: 2px 6px; } "
+                     "border-radius: %4px; font-size: 12px; font-weight: 500; padding: 1px 6px; } "
                      "QPushButton:hover { background: %8; border-color: %9; color: %10; } "
                      "QPushButton:checked { background: %5; color: %6; border-color: %7; font-weight: 600; }")
           .arg(pal.surface.name(), pal.text2.name(), pal.border.name())
           .arg(tokens::kChipRadius)
-          .arg(ThemeManager::cssColor(pal.accentSoft), pal.accentText.name(), ThemeManager::cssColor(softBorder),
+          .arg(pal.pill.name(), pal.text.name(), pal.borderStrong.name(),
                pal.surfaceAlt.name(), pal.borderStrong.name(), pal.text.name());
   for (auto* chip : zhSchemeBtns_) chip->setStyleSheet(chipStyle);
   for (auto* chip : codeSchemeBtns_) chip->setStyleSheet(chipStyle);
@@ -735,7 +732,7 @@ void DeckPickerPopover::applyThemeStyles() {
           .arg(ThemeManager::cssColor(pal.reviewSoft), pal.reviewText.name()));
 
   const QString headerStyle =
-      QStringLiteral("QLabel { color: %1; font-size: 11px; font-weight: 600; padding: 2px 2px 0 2px; }")
+      QStringLiteral("QLabel { color: %1; font-size: 11px; font-weight: 600; padding: 4px 10px 0 10px; }")
           .arg(pal.textMuted.name());
   builtinHeaderLabel_->setStyleSheet(headerStyle);
   customHeaderLabel_->setStyleSheet(headerStyle);

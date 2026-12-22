@@ -324,7 +324,7 @@ export const ZH = {
   'scatter.auto_focus': '自动专练 · {items}',
   'scatter.auto_hint': '单击点切专练 · 长按或右键看详情',
   'scatter.pinned_count': '已钉选 {n}/{max}',
-  'scatter.legend_line': '下轮专练 · 越红 = 每千词失时越多',
+  'scatter.legend_line': '自动推荐 · 越红越拖速',
   'scatter.q_tl': '又快又准',
   'scatter.q_tr': '偏慢但准',
   'scatter.q_bl': '快但易错',
