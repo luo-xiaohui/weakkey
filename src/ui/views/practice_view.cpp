@@ -997,9 +997,10 @@ void PracticeView::setupUi() {
     const QString scheme = url.scheme();
     const QString path = url.path();
     if (scheme == QStringLiteral("detail")) {
-      const QStringList parts = path.split(QLatin1Char(':'));
-      if (parts.size() == 2) {
-        emit openDetailRequested(parts[0] == QStringLiteral("letter"), parts[1]);
+      if(auto parsed=fmt::parseDetailPath(path)) {
+        if(lastCompletedRecord_ && (lastCompletedRecord_->track!="en" || lastCompletedRecord_->source=="sandbox"))
+          emit openUnitRequested(parsed->second,core::trainingScope(*lastCompletedRecord_));
+        else emit openDetailRequested(parsed->first,parsed->second);
       }
     } else if (scheme == QStringLiteral("stats")) {
       emit openStatsRequested();
@@ -1416,22 +1417,43 @@ const core::WordBankRecord* PracticeView::activeWordBank() const {
   return nullptr;
 }
 
-void PracticeView::syncShuangpinKeyboard() {
+void PracticeView::clearShuangpinResets() {
+  shuangpinFadeResetSeq_.clear();
+  saveShuangpinFadeOverrides();
+}
+
+std::optional<int> PracticeView::effectiveFade(const core::ScopeKey& scope,const std::string& id,
+                                               const core::ImpactV3& impact) const {
+  if(scope.track!="zh-shuangpin" || !(id.size()==1 || (id.starts_with("final:") && id.size()>6)))return {};
+  const char slot=id.size()==1?id.front():id[6];
+  auto it=shuangpinFadeResetSeq_.find(core::clockKey(scope)+"|"+slot);
+  if(it!=shuangpinFadeResetSeq_.end() && regularShuangpinCount(scope)-it->second<3)return 0;
+  const auto prefs=settings_.trackPrefs.find("zh");
+  const auto mode=prefs==settings_.trackPrefs.end()?"always":prefs->second.spKeycapHintMode;
+  if(mode=="always")return 0;
+  if(mode=="error_only")return 3;
+  std::optional<int> level;
+  for(const auto& [key,n]:impact.mastery.levels)
+    if(key.starts_with("final:") && key.size()>6 && key[6]==slot)level=std::min(level.value_or(3),n);
+  return level;
+}
+
+void PracticeView::syncShuangpinKeyboard(const core::ScopeKey* overrideScope) {
   if (!keyboard_) return;
-  const v3::Track track = v3::parseTrack(settings_.track).value_or(v3::Track::En);
+  const v3::Track track = v3::parseTrack(overrideScope?overrideScope->track:settings_.track).value_or(v3::Track::En);
   if (track != v3::Track::ZhShuangpin) {
     keyboard_->setShuangpinMode(v3::SchemeId::None);
     keyboard_->setPerKeyFadeOverrides({});
     return;
   }
-  v3::SchemeId scheme = v3::parseSchemeId(settings_.schemeId).value_or(v3::SchemeId::Xiaohe);
+  v3::SchemeId scheme = v3::parseSchemeId(overrideScope?overrideScope->schemeId:settings_.schemeId).value_or(v3::SchemeId::Xiaohe);
   if (!v3::isShuangpinScheme(scheme)) {
     scheme = v3::SchemeId::Xiaohe;
   }
   keyboard_->setShuangpinMode(scheme);
 
   const auto* bank=activeWordBank();
-  const core::ScopeKey scope{settings_.layout,settings_.track,std::string(v3::toString(scheme)),
+  const core::ScopeKey scope=overrideScope?*overrideScope:core::ScopeKey{settings_.layout,settings_.track,std::string(v3::toString(scheme)),
       bank && bank->sandbox?bank->hash:std::string{}};
   const auto prefix=core::clockKey(scope)+"|";
   const int seq=regularShuangpinCount(scope);
@@ -1832,7 +1854,7 @@ void PracticeView::startFreshSession(bool sameText) {
     keyboard_->setSessionLetterStats(nullptr);
     keyboard_->setHeatmapMode(settings_.heatMode);
     keyboard_->setLayoutId(gen.layout);
-    syncShuangpinKeyboard();
+    syncShuangpinKeyboard(&gen.scope);
     core::AggregateStats heat;
     heat.letters=core::heatmapV3(sessions_,core::trainingScope(controller_.currentRecord()));
     keyboard_->setAggregateStats(heat);
@@ -1875,7 +1897,7 @@ void PracticeView::startDrillForRecord(const core::SessionRecord& record,
     keyboard_->setSessionLetterStats(nullptr);
     keyboard_->setHeatmapMode(settings_.heatMode);
     keyboard_->setLayoutId(gen.layout);
-    syncShuangpinKeyboard();
+    syncShuangpinKeyboard(&gen.scope);
     core::AggregateStats heat;
     heat.letters=core::heatmapV3(sessions_,core::trainingScope(controller_.currentRecord()));
     keyboard_->setAggregateStats(heat);
@@ -2457,7 +2479,7 @@ void PracticeView::renderStatusBanner() {
     const bool isLetter = (gen.mode == core::Mode::Letter);
     for (const auto& f : gen.focus) {
       const QString fq = QString::fromStdString(f);
-      const QString label = fmt::v3UnitLabel(f);
+      const QString label = fmt::v3UnitLabel(f,genTrack);
       auto* pill = new QPushButton(label, focusChipBar_);
       pill->setCursor(Qt::PointingHandCursor);
       pill->setFocusPolicy(Qt::NoFocus);
@@ -2469,8 +2491,9 @@ void PracticeView::renderStatusBanner() {
         const QString why = fmt::focusExplanation(wit->second);
         pill->setToolTip(why.isEmpty() ? QString() : QStringLiteral("%1 — %2").arg(label, why));
       }
-      connect(pill, &QPushButton::clicked, this, [this, isLetter, fq]() {
-        emit openDetailRequested(isLetter, fq);
+      connect(pill, &QPushButton::clicked, this, [this, isLetter, fq,scope=gen.scope]() {
+        if(scope.track!="en" || !scope.partitionId.empty())emit openUnitRequested(fq,scope);
+        else emit openDetailRequested(isLetter, fq);
       });
       if (layout) {
         layout->addWidget(pill);
@@ -2514,6 +2537,26 @@ void PracticeView::renderRevealCard(const core::SessionRecord& rec) {
     return;
   }
   const auto& pal = ThemeManager::instance().palette();
+  if(rec.track!="en" || rec.source=="sandbox") {
+    core::TrainingEngineV3 eng(core::trainingScope(rec));
+    for(const auto& s:sessions_)eng.append(s);
+    const auto impact=eng.metrics.impact();
+    const auto mode=rec.mode==core::Mode::Bigram?rec.mode:core::Mode::Letter;
+    const auto keys=core::selectFocusV3Filtered(impact,eng.capsules(),mode);
+    const auto tr=v3::parseTrack(rec.track).value_or(v3::Track::En);
+    QStringList items;
+    for(const auto& k:keys) {
+      const auto& u=impact.units.at(k);
+      items << QStringLiteral("<a href='%1'>%2</a> %3").arg(
+          fmt::detailHref(mode==core::Mode::Letter,QString::fromStdString(k)),
+          htmlEsc(fmt::v3UnitLabel(k,tr)),fmt::secondsPerThousand(u.savedSecPerK,v3::capabilities(tr).speedUnit));
+      if(items.size()==3)break;
+    }
+    revealTitle_->setText(L("Calibration complete","校准完成"));
+    revealBody_->setText(items.empty()?L("Collecting more samples","正在积累更多样本"):items.join(QStringLiteral(" · ")));
+    revealCard_->show();
+    return;
+  }
   const auto ranked = core::AdaptiveEngine::rankImpact(core::Mode::Letter, impact_);
   revealTitle_->setText(L("Calibration done — here's what slows you down", "校准完成——这些按键最拖慢你"));
   QStringList rows;
@@ -2540,7 +2583,9 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                                      const core::SessionSummary& sum,
                                      bool preserveReplay) {
   const auto& pal = ThemeManager::instance().palette();
-  const auto one = core::MetricsEngine::aggregate({rec});
+  auto one = core::MetricsEngine::aggregate({rec});
+  const auto base=rec.track=="code"?core::computeTrackBaseStats(std::span(&rec,1)):core::TrackBaseStats{};
+  if(rec.track=="code")one.confusions=base.confusions;
   const auto layoutId = rec.layout;
 
   const bool accOk = core::isAccOk(sum.acc, settings_.targetAcc);
@@ -2558,34 +2603,18 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   // Code-specific per-session metrics (symbol accuracy, Shift/bracket errors, same-hand Shift ratio)
   int codeSymAttempts = 0;
   int codeSymOk = 0;
-  int codeMissingShift = 0;
-  int codeExtraShift = 0;
-  int codeBracketMismatch = 0;
-  int codeShiftedKnown = 0;
-  int codeSameHandShiftCount = 0;
+  const int codeMissingShift=base.shiftMissed,codeExtraShift=base.shiftExtra,codeBracketMismatch=base.bracketMismatch;
+  const int codeShiftedKnown=base.leftShift+base.rightShift,codeSameHandShiftCount=base.sameHandShift;
   struct SymLat { double sum = 0.0; int n = 0; };
   std::map<char, SymLat> codeSymLat;
   if (isCodeTrack) {
     for (const auto& ev : rec.events) {
       if (ev.isBackspace) continue;
       const unsigned char uc = static_cast<unsigned char>(ev.target);
-      const bool isSym = !std::isalnum(uc) && ev.target != ' ' && ev.target != '\n' && ev.target != '\r';
+      const bool isSym = uc>32 && uc<=126 && !std::isalpha(uc);
       if (ev.firstTry && isSym) {
         ++codeSymAttempts;
         if (ev.ok) ++codeSymOk;
-      }
-      if (ev.firstTry && !ev.ok) {
-        const std::string cls = core::classifyCodeError(ev.target, ev.typed);
-        if (cls == "shift_missed") ++codeMissingShift;
-        else if (cls == "shift_extra") ++codeExtraShift;
-        else if (cls == "bracket_mismatch") ++codeBracketMismatch;
-      }
-      if (ev.ok && ev.firstTry && ev.shift && *ev.shift != core::ShiftSide::Unknown &&
-          core::sameHandShift(ev.target, *ev.shift, layoutId)) {
-        ++codeSameHandShiftCount;
-        ++codeShiftedKnown;
-      } else if (ev.ok && ev.firstTry && ev.shift && *ev.shift != core::ShiftSide::Unknown) {
-        ++codeShiftedKnown;
       }
       if (ev.ok && ev.firstTry && isSym && ev.latMs && *ev.latMs > 0.0 && *ev.latMs < core::kLatencyCapMs) {
         auto& sl = codeSymLat[ev.target];
@@ -2605,7 +2634,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   if (!rec.drill) {
     for (const auto& s : sessions_) {
       const std::string sTrack = s.track.empty() ? "en" : s.track;
-      if (s.drill || s.id == rec.id || s.mode != rec.mode || sTrack != recTrack || s.startedAtMs > rec.startedAtMs) {
+      if (s.drill || s.id == rec.id || s.mode != rec.mode || sTrack != recTrack || core::trainingScope(s)!=core::trainingScope(rec) || s.startedAtMs > rec.startedAtMs) {
         continue;
       }
       if (auto it = summaries_.find(s.id); it != summaries_.end()) {
@@ -2808,11 +2837,18 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   // Focus progress rows (uses updated sessions_/impact_ emitted before renderResultPanel)
   QString focusSection;
   if (!rec.focus.empty() && rec.mode != core::Mode::Test && rec.mode != core::Mode::Custom && !rec.drill) {
-    const auto fs = core::AdaptiveEngine::computeFocusStatus(rec.mode, sessions_, impact_, historyCache_);
+    std::map<std::string,core::FocusItemStatus> fs;
+    if(recTrack=="en" && rec.source!="sandbox")fs=core::AdaptiveEngine::computeFocusStatus(rec.mode,sessions_,impact_,historyCache_);
+    core::TrainingEngineV3 eng(core::trainingScope(rec));
+    core::ImpactV3 progress;
+    if(recTrack!="en" || rec.source=="sandbox") {
+      for(const auto& s:sessions_)eng.append(s);
+      progress=eng.metrics.impact();
+    }
     QString rows;
     for (const auto& fk : rec.focus) {
       const QString fkQ = QString::fromStdString(fk);
-      const QString linkType = (rec.mode == core::Mode::Letter) ? QStringLiteral("letter") : QStringLiteral("bigram");
+      const auto href=fmt::detailHref(rec.mode==core::Mode::Letter,fkQ);
       QString val = QStringLiteral("—");
       if (auto it = fs.find(fk); it != fs.end()) {
         const QString startStr = it->second.startExcess
@@ -2823,10 +2859,16 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                   .arg(std::round(it->second.excess), 0, 'f', 0)
                   .arg(focusStatePill(it->second.status, pal, pal.surface));
       }
-      const QString fkLabel = fmt::v3UnitLabel(fk);
-      rows += QStringLiteral("<tr><td><a href='detail:%1:%2' style=\"font-family:%5;font-weight:700;color:%3;text-decoration:none;\">%6</a></td>"
-                             "<td align='right'>%4</td></tr>")
-                  .arg(linkType, htmlEsc(fkQ), pal.text.name(), val, ThemeManager::monoCss(), htmlEsc(fkLabel));
+      if(auto it=progress.units.find(fk);it!=progress.units.end() && it->second.hasSamples) {
+        const auto& u=it->second;
+        val=QString::number(std::max(0.,u.latencyDeltaMs)+u.errorCostMs,'f',0)+QStringLiteral(" ms");
+        if(eng.startExcess.contains(fk))val=QString::number(eng.startExcess.at(fk),'f',0)+QStringLiteral(" → ")+val;
+        if(eng.capsules().contains(fk))val+=QStringLiteral(" · ")+fmt::capsuleState(eng.capsules().at(fk));
+      }
+      const QString fkLabel = fmt::v3UnitLabel(fk,recTr);
+      rows += QStringLiteral("<tr><td><a href='%1' style=\"font-family:%4;font-weight:700;color:%2;text-decoration:none;\">%5</a></td>"
+                             "<td align='right'>%3</td></tr>")
+                  .arg(href, pal.text.name(), val, ThemeManager::monoCss(), htmlEsc(fkLabel));
     }
     focusSection = QStringLiteral("<td valign='top' width='25%'><h4>%2</h4><table width='100%' class='mini-tbl'>%1</table></td>")
                        .arg(rows, L("Focus progress", "本组重点进度"));

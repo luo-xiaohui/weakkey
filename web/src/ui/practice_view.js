@@ -1,14 +1,14 @@
 import {capabilities} from '../core/canonical_v3.js';
 import { COLD_SESSIONS, isAccOk } from '../core/constants.js';
 import { visibleChar } from '../core/keyboard_layout.js';
-import { computeSummary, extractDrillWords, roundStats, sameHandShift } from '../core/metrics_engine.js';
+import { computeTrackBaseStats,unitExcess,computeSummary, extractDrillWords, roundStats,recordScope } from '../core/metrics_engine.js';
 import { generateDrillV3 } from '../core/session_gen.js';
 import { TypingMotion } from './typing_motion.js';
 import { getLang, t } from '../i18n/index.js';
 import { formatV3UnitLabel } from './unit_label.js';
 
 const REPLAY_SPEEDS = [0.5, 1, 2, 4];
-const SHIFTED_CHARS = '~!@#$%^&*()_+{}|:"<>?ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
 
 function setText(el, value) {
   if (el.textContent !== value) el.textContent = value;
@@ -22,7 +22,7 @@ export class PracticeView {
       keyboard,
       getSettings,
       getAdaptiveCount,
-      onOpenDetail,
+      onOpenDetail,getProgress,
       onClearManual,
       onApplyPending,
       onStartDrill,
@@ -42,6 +42,7 @@ export class PracticeView {
     this.getSettings = getSettings;
     this.getAdaptiveCount = getAdaptiveCount;
     this.onOpenDetail = onOpenDetail;
+    this.getProgress=getProgress;
     this.onClearManual = onClearManual;
     this.onApplyPending = onApplyPending;
     this.onStartDrill = onStartDrill;
@@ -278,16 +279,16 @@ export class PracticeView {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'focus-chip';
-      chip.textContent = `${item.key} (+${Math.round(item.excess)}ms)`;
-      chip.addEventListener('click', () => this.onOpenDetail(true, item.key));
+      chip.textContent = `${formatV3UnitLabel(item.key,this.coldRevealData.record?.track)} (+${Math.round(item.excess)}ms)`;
+      chip.addEventListener('click', () => this.onOpenDetail(true,item.key,this.coldRevealData.record));
       chips.appendChild(chip);
     }
     for (const item of this.coldRevealData.bigrams || []) {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'focus-chip';
-      chip.textContent = `${item.key} (+${Math.round(item.excess)}ms)`;
-      chip.addEventListener('click', () => this.onOpenDetail(false, item.key));
+      chip.textContent = `${formatV3UnitLabel(item.key,this.coldRevealData.record?.track)} (+${Math.round(item.excess)}ms)`;
+      chip.addEventListener('click', () => this.onOpenDetail(false,item.key,this.coldRevealData.record));
       chips.appendChild(chip);
     }
     card.appendChild(chips);
@@ -302,6 +303,9 @@ export class PracticeView {
     this.dom.textCanvas.hidden = false;
     this.dom.resultPanel.hidden = true;
     this.dom.resultPanel.replaceChildren();
+    const revealed=this.coldRevealData?.record;
+    if(revealed && JSON.stringify(recordScope(revealed))!==JSON.stringify(recordScope(this.engine.record)))
+      this.coldRevealData=null;
     this._renderColdReveal();
     this.renderStatusHeader();
     this.refreshCanvas();
@@ -375,7 +379,7 @@ export class PracticeView {
         const chip = document.createElement('button');
         chip.type = 'button';
         chip.className = 'focus-chip';
-        const label = formatV3UnitLabel(fk);
+        const label = formatV3UnitLabel(fk,rec.track);
         chip.textContent = label;
         const why = gen.why?.[fk]?.text ?? gen.why?.[fk] ?? '';
         chip.addEventListener('click', () => this.onOpenDetail(isLetter, fk));
@@ -842,20 +846,16 @@ export class PracticeView {
       accPass ? t('result.acc_pass') : t('result.acc_miss', { t: settings.targetAcc }),
       accPass ? 'ok' : 'no'
     );
-    let codeShiftN = 0, codeSameSh = 0;
+    const base=(isCode||isZh)?computeTrackBaseStats([record]):null;
+    const codeShiftN=base?base.leftShift+base.rightShift:0,codeSameSh=base?.sameHandShift||0;
     if (isCode) {
       let symN = 0, symOk = 0, slowSym = '', slowLat = 0;
-      const layout = record.layout || settings.layout || 'qwerty';
       for (const ev of record.events || []) {
         if (!ev.ft || ev.bs) continue;
         const ch = record.text?.[ev.p] || ev.t || '';
         if (ch > ' ' && ch <= '~' && !/[a-z]/i.test(ch)) {
           symN++;
           if (ev.ok) { symOk++; if (ev.lat > slowLat) { slowLat = ev.lat; slowSym = ch; } }
-        }
-        if (ev.ok && ch && SHIFTED_CHARS.includes(ch) && (ev.sh === 'L' || ev.sh === 'R')) {
-          codeShiftN++;
-          if (sameHandShift(ch, ev.sh, layout)) codeSameSh++;
         }
       }
       addKpi(t('result.code_sym_acc'), symN ? `${((symOk / symN) * 100).toFixed(1)}%` : '—', slowSym ? `${t('result.code_slowest')} ${slowSym}` : '');
@@ -876,7 +876,7 @@ export class PracticeView {
         const avg = v.s / v.n;
         if (avg > slowLat) { slowLat = avg; slowSyl = sy; }
       }
-      const phCnt = Object.values(record.phoneticConfusions || {}).reduce((a, g) => a + (typeof g === 'number' ? g : Object.values(g || {}).reduce((x, y) => x + y, 0)), 0);
+      const phCnt = Object.values(base.phonetic.counts).reduce((a,b)=>a+b,0);
       addKpi(t('result.zh_slowest_syl'), slowSyl || '—', slowLat ? `${Math.round(slowLat)} ms` : '');
       addKpi(t('result.zh_phonetic'), String(phCnt));
     } else {
@@ -889,7 +889,9 @@ export class PracticeView {
     const iqrPct = Math.round((summary.rhythmIqr || 0) * 100);
     const note = document.createElement('div');
     note.className = 'res-note';
-    note.textContent = t('result.note_line', {
+    note.textContent = isZh||isCode
+      ? [t('metric.errors')+' '+summary.errors,t('metric.hesitations')+' '+summary.hesitations,t('overview.rhythm_iqr')+' '+iqrPct+'%'].join(' · ')
+      : t('result.note_line', {
       awpm: (summary.activeWpm || summary.wpm).toFixed(1),
       chars: summary.chars,
       err: summary.errors,
@@ -1018,7 +1020,17 @@ export class PracticeView {
       }));
     buildMiniCol(t('result.col_bigrams'), slowBigrams);
 
-    const wrongKeys = Object.entries(agg.letters || {})
+    // The physical heatmap folds "!" into "1". Details need the original target.
+    const targets=isCode?{}:agg.letters;
+    if(isCode)for(const e of record.events) {
+      const t=record.text[e.p];
+      if(!e.ft||e.bs||!t)continue;
+      const item=targets[t]??={n:0,err:0};
+      item.n++;if(!e.ok)item.err++;
+    }
+    const openTarget=key=>isCode?(/^[^a-zA-Z\s]$/.test(key)?()=>this.onOpenDetail(true,'sym:'+key,record):null)
+      : key?.length===1?()=>this.onOpenDetail(true,key,record):null;
+    const wrongKeys = Object.entries(targets || {})
       .filter(([, it]) => it.err > 0)
       .map(([k, it]) => ({ key: k, err: it.err, rate: it.n ? (it.err / it.n) * 100 : 0 }))
       .sort((a, b) => b.err - a.err || b.rate - a.rate)
@@ -1026,19 +1038,20 @@ export class PracticeView {
       .map((it) => ({
         left: visibleChar(it.key, getLang()),
         right: `${it.err}\u00d7 (${it.rate.toFixed(0)}%)`,
-        onClick: () => this.onOpenDetail(true, it.key),
+        onClick: openTarget(it.key),
       }));
     buildMiniCol(t('result.col_wrong'), wrongKeys);
 
-    const confPairs = Object.entries(agg.confusions || {})
+    const confPairs = (base?Object.entries(base.confusions).flatMap(([expected,typed])=>
+      Object.entries(typed).map(([actual,n])=>[[expected,actual],n])):Object.entries(agg.confusions || {}))
       .sort((a, b) => b[1] - a[1])
       .slice(0, 5)
       .map(([pair, cnt]) => {
-        const [exp, typed] = pair.split('>');
+        const [exp, typed] = base?pair:pair.split('>');
         return {
           left: `${visibleChar(exp, getLang())}\u2192${visibleChar(typed, getLang())}`,
           right: `${cnt}\u00d7`,
-          onClick: exp && exp.length === 1 ? () => this.onOpenDetail(true, exp) : null,
+          onClick: openTarget(exp),
         };
       });
     buildMiniCol(t('result.col_confusions'), confPairs);
@@ -1046,14 +1059,23 @@ export class PracticeView {
     if (hasFocus) {
       const isLetter = record.mode === 'letter';
       const src = isLetter ? agg.letters : agg.bigrams;
+      const eng=(isZh||isCode)?this.getProgress?.(record):null;
+      const units=eng?.metrics.impact().units;
       const focusRows = record.focus.slice(0, 5).map((fk) => {
+        const unit=units?.[fk];
+        if(unit?.hasSamples) {
+          const start=eng.startExcess[fk];
+          return {left:formatV3UnitLabel(fk,record.track),
+            right:(start==null?'':Math.round(start)+' → ')+Math.round(unitExcess(unit))+' ms',
+            onClick:()=>this.onOpenDetail(isLetter,fk,record)};
+        }
         const st = src && src[fk];
         const latTxt = st && st.latN > 0 ? `${Math.round(st.latSum / st.latN)}ms` : '\u2014';
         const errTxt = st && st.n > 0 ? `${((st.err / st.n) * 100).toFixed(0)}%` : '0%';
         return {
-          left: formatV3UnitLabel(fk),
+          left: formatV3UnitLabel(fk,record.track),
           right: `${latTxt} \u00b7 ${errTxt}`,
-          onClick: () => this.onOpenDetail(isLetter, fk),
+          onClick: () => this.onOpenDetail(isLetter, fk,record),
         };
       });
       buildMiniCol(t('result.col_focus'), focusRows);

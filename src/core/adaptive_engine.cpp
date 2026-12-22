@@ -289,16 +289,25 @@ bool validFocus(std::string_view track,Mode mode,std::string_view k) {
   if(mode!=Mode::Letter && mode!=Mode::Bigram) return false;
   bool single=mode==Mode::Letter;
   if(track=="code") return single?k.starts_with("sym:")&&k.size()==5:k.starts_with("cpair:")&&k.size()==8;
-  if(track=="en") return k.size()==(single?1u:2u) && k.find(' ')==k.npos;
-  if(single && k.size()==1 && k!=" ") return true;
+  if(track=="en") return k.size()==(single?1u:2u) && std::all_of(k.begin(),k.end(),isLowerLetter);
+  if(single && k.size()==1) return (track=="zh-quanpin" || track=="zh-shuangpin") &&
+      (isLowerLetter(k[0]) || (track=="zh-shuangpin" && k==";"));
   if(track=="zh-quanpin") return single?k.starts_with("dim:"):k.starts_with("syl:");
   return track=="zh-shuangpin" && (single?k.starts_with("final:"):k.starts_with("in_syllable:")||k.starts_with("cross_syllable:"));
 }
 std::vector<std::string> selectFocusV3(const ImpactV3& impact, Mode mode) {
+  return selectFocusV3Filtered(impact,{},mode);
+}
+std::vector<std::string> selectFocusV3Filtered(const ImpactV3& impact,
+    const std::map<std::string,FocusCapsuleVM>& states,Mode mode) {
   std::vector<std::string> keys;
   const bool letter=mode==Mode::Letter;
   for (const auto& [k,u]:impact.units)
-    if (validFocus(impact.scope.track,mode,k) && u.tier=="train") keys.push_back(k);
+    if (validFocus(impact.scope.track,mode,k) && u.tier=="train") {
+      auto it=states.find(k);
+      if(it==states.end() || (!it->second.flags.resting &&
+          (it->second.phase==Phase::Active || it->second.phase==Phase::Relapsed))) keys.push_back(k);
+    }
   std::sort(keys.begin(),keys.end(),[&](auto& a,auto& b){
     return impactBefore(impact.units.at(a),a,impact.units.at(b),b);
   });
@@ -326,6 +335,16 @@ void TrainingEngineV3::advanceClock(std::int64_t tsMs,int day) {
 }
 
 bool TrainingEngineV3::append(const SessionRecord& s) {
+  if(s.mode==Mode::Custom || trainingScope(s)!=metrics.scope()) return false;
+  std::optional<ImpactV3> prior;
+  if(!s.drill) for(const auto& key:s.focus) {
+    if(!validFocus(s.track,s.mode,key) || (runs_.contains(key) && runs_.at(key).rounds)) continue;
+    if(!prior) prior=metrics.impact();
+    auto it=prior->units.find(key);
+    if(it!=prior->units.end() && it->second.hasSamples)
+      startExcess[key]=std::max(0.,it->second.latencyDeltaMs)+it->second.errorCostMs;
+    else startExcess.erase(key);
+  }
   if (!metrics.append(s)) return false;
   const auto& h=metrics.health();
   advanceClock(h.maxObservedTsMs,h.maxObservedDay);

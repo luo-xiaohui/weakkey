@@ -3423,5 +3423,119 @@ await uiTest('Release: persisted clock merge, import diagnostics and committed c
   assert.deepEqual(repo.extras.clockWatermarks,{});
 });
 
+import {INITIALS_23,FINALS_34} from '../src/core/pinyin_tables.js';
+import {formatV3UnitLabel,secondsPerThousand} from '../src/ui/unit_label.js';
+import {buildV3ItemDetail} from '../src/ui/detail_dialog.js';
+import {computeTrackBaseStats,matchesWeaknessSubTab,recordScope} from '../src/core/metrics_engine.js';
+import {selectFocusV3Filtered} from '../src/core/adaptive_engine.js';
+
+function waveHistory() {
+  const row=(track,schemeId,text)=>({id:schemeId,mode:'letter',track,schemeId,layout:'qwerty',
+    text,pos:text.length,parts:'t'.repeat(text.length),focus:[],startedAt:1,
+    events:[...text].map((t,p)=>({t,p,k:t,ok:true,ft:true,dt:p?100:0,lat:p?100:null,ts:p*100}))});
+  const en=row('en','none','ab cd');
+  en.events[3].dt=250;
+  const zh=row('zh-quanpin','quanpin','lv');
+  zh.units=[{word:0,start:0,length:2,syllable:'lv'}];zh.displayText='绿';
+  Object.assign(zh.events[1],{ok:false,k:'u'});
+  const sp=row('zh-shuangpin','xiaohe','ni');
+  const alt={...sp,id:'abc',schemeId:'abc',source:'sandbox',bankHash:'h',bankId:'self'};
+  const code=row('code','code_symbols','ab:#?!(1x');
+  code.events[2].sh='R';code.events[2].dt=400;
+  code.events[3].sh='L';
+  for(let p=5;p<9;p++)Object.assign(code.events[p],{ok:false,k:'1)!q'[p-5]});
+  code.events.push({...code.events.at(-1),ft:false},{...code.events.at(-1),ft:false,bs:true});
+  return [en,zh,sp,alt,code,{...zh,id:'custom',mode:'custom'}];
+}
+
+test('Wave 1: canonical 58 labels, mixed track event denominators and probes',()=>{
+  for(let i=0;i<58;i++)assert.equal(formatV3UnitLabel('dim:'+i),i===23?EN['zh.diag.zero_initial']:
+    i<23?EN['zh.diag.initial']+' '+INITIALS_23[i]:EN['zh.diag.final']+' '+FINALS_34[i-24]);
+  assert.notEqual(formatV3UnitLabel('j','zh-quanpin'),formatV3UnitLabel('dim:11'));
+  assert.ok(secondsPerThousand(2,'CpmChars').includes('chars'));
+  const rows=waveHistory(),[,zh,sp,alt,code]=rows;
+  const b=computeTrackBaseStats(rows);
+  assert.deepEqual([b.firstTryN,b.firstTryErrors,b.confusions.v.u,b.latN,b.latSum,b.meanKeyLatMs,
+    b.firstKeyExtraMs,b.symbolExtraMs,b.phonetic.counts.yu_v],[20,5,1,8,1100,137.5,112.5,100,1]);
+  assert.deepEqual([b.shiftMissed,b.shiftExtra,b.bracketMismatch,b.other,b.leftShift,b.rightShift,
+    b.sameHandShift,b.unknownShift,b.sameHandBySymbol['#']],[1,1,1,1,1,1,2,1,1]);
+  assert.equal(computeTrackBaseStats([zh]).meanKeyLatMs,null);
+  assert.equal(computeSummary(code).hasProbe,false);
+  assert.equal(probeProgress(Array(6).fill(code),new Map([[code.id,computeSummary(code)]])),null);
+  assert.equal(recordScope(alt).partitionId,'h');
+  const eng=new TrainingEngineV3(recordScope(sp));
+  rows.forEach(s=>eng.append(s));
+  assert.equal(eng.metrics.health.regularSeq,1);
+  assert.ok(matchesWeaknessSubTab(sp.track,0,'i')&&matchesWeaknessSubTab(sp.track,2,'cross_syllable:in'));
+});
+
+test('Wave 1: pre-round starting cost, raw attempts and position-level details',()=>{
+  const [,zh,,,code]=waveHistory(),scope=recordScope(zh);
+  const eng=new TrainingEngineV3(scope),id='dim:29';
+  eng.append({...zh,focus:[id]});
+  assert.equal(eng.startExcess[id],undefined);
+  eng.append(zh);
+  const u=eng.metrics.impact().units[id],start=Math.max(0,u.latencyDeltaMs)+u.errorCostMs;
+  const good={...zh,focus:[id],events:zh.events.map(e=>({...e,ok:true,k:e.t}))};
+  eng.append(good);eng.append(good);
+  assert.ok(start>0);assert.equal(eng.startExcess[id],start);
+  assert.equal(eng.metrics.impact().units.v.rawAttempts,4);
+  assert.equal(buildV3ItemDetail([good],'v',scope).history[0].meanLat,100);
+  assert.equal(buildV3ItemDetail([zh],'l',scope).confusions.length,0);
+  assert.equal(buildV3ItemDetail([zh],'v',scope).confusions[0].typed,'u');
+  for(const id of ['sym::','sym:#','sym:?','shift:L'])assert.equal(buildV3ItemDetail([code],id,recordScope(code)).history[0].n,1);
+  assert.deepEqual(selectFocusV3Filtered({scope,units:{[id]:{tier:'train'}}},{[id]:{phase:'Done'}},'letter'),[]);
+  assert.deepEqual(generateV3({scope:recordScope(code),focus:['y','sym::']}).focus,['sym::']);
+});
+
+await uiTest('Wave 1: EN detail from Code, invalid scoped pins, no duplicate error cost',({app})=>{
+  app.realSessions=parseBackupJson(fs.readFileSync(path.join(ROOT,'tests/fixtures/ui_demo.json'),'utf8')).sessions;
+  app._rebuildCaches();app.selectTrack('code');app.view='stats';
+  const key='code|code_symbols|qwerty||letter';
+  app._updateSettings({statsTab:'weakness',manualFocusByScope:{[key]:['y','dim:11','sym:#']}});
+  assert.deepEqual(app.settings.manualFocusByScope[key],['sym:#']);
+  app.toggleManualFocus('letter','y');
+  app.statsView.scopeTrack='en';app.statsView.render();
+  app.dom.statsView.find(el=>el.tagName==='TR'&&el.classList.contains('click')).onclick();
+  const unit=app.detailDialog.stack[0].key;
+  app.dom.detailDialog.find(el=>el.tagName==='BUTTON'&&el.textContent?.includes('Pin')).onclick();
+  assert.ok(app.settings.manualLetter.includes(unit));
+  assert.deepEqual(app.settings.manualFocusByScope[key],['sym:#']);
+  const imp=app.impactCache;
+  app.detailDialog.open(true,unit,{scope:{track:'en',schemeId:'none',layout:'qwerty',partitionId:''},
+    impact:{...imp,errCost:350,letters:{...imp.letters,[unit]:{...imp.letters[unit],exErr:37}}}});
+  assert.match(collectText(app.dom.detailDialog),/\+37 ms/);
+  assert.doesNotMatch(collectText(app.dom.detailDialog),/12950/);
+});
+
+await uiTest('Wave 1: special symbols, cold reveal, regular vs sandbox partition',({app})=>{
+  const [,zh,,alt,code]=waveHistory();
+  const focused={...code,focus:['sym::']};
+  app.practiceView.renderResult(focused,computeSummary(focused));
+  const progress=app.practiceView.getProgress(focused);
+  assert.equal(progress.metrics.impact().units['sym::'].rawAttempts,1);
+  assert.doesNotMatch(collectText(app.dom.resultPanel),/NaN|WPM|sym::/);
+  app.realSessions=[code,zh,alt,{...alt,id:'regular',source:'installed'}];
+  assert.equal(app.practiceView.getProgress(focused).metrics.impact().units['sym::'].rawAttempts,1);
+  app._rebuildCaches();
+  app.practiceView.setColdReveal({record:zh,letters:[{key:'dim:11',excess:23}]});
+  const text=collectText(app.dom.coldRevealCard);
+  assert.match(text,/Initial j/);assert.doesNotMatch(text,/NaN|dim:/);
+  for(const id of ['sym::','sym:#','sym:?']){
+    app.practiceView.onOpenDetail(true,id,code);
+    assert.equal(app.detailDialog.stack[0].key,id);
+    assert.equal(app.detailDialog.snapshot.scope.track,'code');
+    assert.doesNotMatch(collectText(app.dom.detailDialog),/sym:|NaN|err.substitution/);
+  }
+  app.statsView.scopeTrack='zh-shuangpin';
+  app.settings.statsTab='overview';
+  app.statsView.scopeDeck=JSON.stringify(['self','h']);
+  let seen;
+  app.statsView._renderOverview=(_,sessions)=>{seen=sessions.map(s=>s.id);};
+  app.statsView.render();assert.deepEqual(seen,['abc']);
+  app.statsView.scopeDeck=JSON.stringify([app.statsView.scopeDeck,'']);
+  app.statsView.render();assert.deepEqual(seen,['regular']);
+});
+
 console.log('Including S5+S6+B2B: '+passed+' passed, '+failed+' failed.');
 if(failed) process.exit(1);

@@ -252,7 +252,31 @@ QString capsuleState(const core::FocusCapsuleVM& capsule) {
   return L("Active", "进行中");
 }
 
-QString v3UnitLabel(const std::string& unitKey) {
+QString secondsPerThousand(double seconds,v3::SpeedUnit unit) {
+  if(unit==v3::SpeedUnit::CpmChars)
+    return QString::number(seconds,'f',1)+L(" s / 1k chars"," 秒 / 千字符");
+  return secondsPerThousand(seconds,unit==v3::SpeedUnit::CpmHanzi);
+}
+
+// Keep arbitrary ASCII symbols out of URL delimiters and HTML attributes.
+QString detailHref(bool letter,const QString& key) {
+  return (letter?QStringLiteral("detail:l/"):QStringLiteral("detail:b/"))+
+      QString::fromLatin1(key.toUtf8().toHex());
+}
+std::optional<std::pair<bool,QString>> parseDetailPath(const QString& path) {
+  for(const auto& prefix:{QStringLiteral("letter:"),QStringLiteral("bigram:")})
+    if(path.startsWith(prefix) && path.size()>prefix.size())
+      return std::pair{prefix==QStringLiteral("letter:"),path.mid(prefix.size())};
+  if(!path.startsWith(QStringLiteral("l/")) && !path.startsWith(QStringLiteral("b/")))return {};
+  const auto hex=path.mid(2).toLatin1();
+  const auto bytes=QByteArray::fromHex(hex);
+  if(bytes.isEmpty() || bytes.toHex()!=hex) return {};
+  return std::pair{path[0]==QLatin1Char('l'),QString::fromUtf8(bytes)};
+}
+
+QString v3UnitLabel(const std::string& unitKey,v3::Track track) {
+  if(v3::capabilities(track).isChinese && unitKey.size()==1)
+    return L("Key %1","按键 %1").arg(QString::fromStdString(unitKey));
   if (unitKey.rfind("dim:", 0) == 0) {
     const int idx = std::atoi(unitKey.c_str() + 4);
     if (idx >= 0 && static_cast<std::size_t>(idx) < v3::kInitialCount) {

@@ -319,7 +319,7 @@ void DetailDialog::setupUi() {
                                      : core::ScopeKey{settings_.layout, settings_.track, settings_.schemeId, {}};
     const core::Mode focusMode = isLetter_ ? core::Mode::Letter : core::Mode::Bigram;
     const std::string keyStd = currentKey_.toStdString();
-    if (v3Ctx_ && !core::validFocus(scope.track, focusMode, keyStd)) return;
+    if (!core::validFocus(scope.track, focusMode, keyStd)) return;
     auto& manualList = settings_.manualFor(scope, focusMode);
     auto it = std::find(manualList.begin(), manualList.end(), keyStd);
     if (it != manualList.end()) {
@@ -410,7 +410,7 @@ void DetailDialog::refreshFocusButton() {
                                    : core::ScopeKey{settings_.layout, settings_.track, settings_.schemeId, {}};
   const core::Mode focusMode = isLetter_ ? core::Mode::Letter : core::Mode::Bigram;
   const std::string key = currentKey_.toStdString();
-  const bool canFocus = !v3Ctx_ || core::validFocus(scope.track, focusMode, key);
+  const bool canFocus = core::validFocus(scope.track, focusMode, key);
   focusToggleBtn_->setVisible(canFocus);
   if (!canFocus) return;
   const auto& manualList = settings_.manualFor(scope, focusMode);
@@ -470,12 +470,12 @@ void DetailDialog::navigateTo(NavEntry entry) {
   if (entry.isLetter == isLetter_ && entry.key == currentKey_) {
     return;
   }
-  history_.push_back({isLetter_, currentKey_, nearbyKeys_});
+  history_.push_back({isLetter_, currentKey_, nearbyKeys_,v3Ctx_});
   showEntry(std::move(entry));
 }
 
 void DetailDialog::showEntry(NavEntry entry) {
-  v3Ctx_.reset();
+  v3Ctx_=std::move(entry.context);
   isLetter_ = entry.isLetter;
   currentKey_ = std::move(entry.key);
   nearbyKeys_ = std::move(entry.nearby);
@@ -491,7 +491,7 @@ void DetailDialog::loadKey() {
   const std::string keyStd = key.toStdString();
   const auto& pal = ThemeManager::instance().palette();
 
-  const auto layoutId = settings_.layout;
+  const auto layoutId = v3Ctx_?v3Ctx_->scope.layout:settings_.layout;
   const bool isZh = v3Ctx_ && v3::capabilities(v3Ctx_->track).isChinese;
   const bool isCode = v3Ctx_ && v3Ctx_->track == v3::Track::Code;
   const bool isV3Unit = isZh || isCode || (keyStd.find(':') != std::string::npos);
@@ -590,6 +590,8 @@ void DetailDialog::loadKey() {
   std::vector<std::optional<double>> v3LatSeries;
   std::vector<std::optional<double>> v3ErrSeries;
   bool v3HasTrend = false;
+  std::map<core::ConfusionKey,int> codeMisses;
+  std::map<std::string,int> codeFragments;
   if (isV3Unit && v3Ctx_) {
     std::vector<const core::SessionRecord*> scopedSessions;
     scopedSessions.reserve(sessions_.size());
@@ -598,37 +600,45 @@ void DetailDialog::loadKey() {
         scopedSessions.push_back(&s);
       }
     }
-    const std::size_t maxPts = 20;
-    const std::size_t startIdx = scopedSessions.size() > maxPts ? scopedSessions.size() - maxPts : 0;
-    double latLogSum = 0.0;
-    double latW = 0.0;
-    for (std::size_t i = startIdx; i < scopedSessions.size(); ++i) {
-      core::EngineV3 eng(v3Ctx_->scope);
-      eng.append(*scopedSessions[i]);
-      const auto m = eng.read(keyStd);
-      if (m.attempts > 0.0) {
-        v3HasTrend = true;
-        if (m.latW > 0.0) {
-          v3LatSeries.push_back(std::exp(m.logSum / m.latW));
-          latLogSum += m.logSum;
-          latW += m.latW;
-        } else {
-          v3LatSeries.push_back(std::nullopt);
-        }
-        v3ErrSeries.push_back((m.errors / m.attempts) * 100.0);
+    double total=0;
+    int n=0;
+    for(auto it=scopedSessions.rbegin();it!=scopedSessions.rend();++it) {
+      const auto* s=*it;
+      const auto m=core::computeUnitRoundStats(*s,keyStd);
+      if(!m.attempts) continue;
+      if(isCode) {
+        for(auto& [pair,count]:m.confusions)codeMisses[pair]+=count;
+        for(auto& [line,count]:m.fragments)codeFragments[line]+=count;
       }
+      total+=m.latSum;
+      n+=m.latN;
+      if(v3LatSeries.size()>=20)continue;
+      double errorRate=double(m.errors)/m.attempts;
+      if(keyStd.size()==1) {
+        // Physical-key estimates pool incoming transitions, including swap
+        // attribution. Keep the latency trace in observed milliseconds.
+        core::EngineV3 round(v3Ctx_->scope);
+        if(!round.append(*s))continue;
+        const auto pooled=round.impact();
+        const auto unit=pooled.units.find(keyStd);
+        if(unit==pooled.units.end() || !unit->second.hasSamples)continue;
+        errorRate=unit->second.errors/unit->second.attempts;
+      }
+      v3HasTrend=true;
+      v3LatSeries.push_back(m.latN?std::optional(m.latSum/m.latN):std::nullopt);
+      v3ErrSeries.push_back(100.*errorRate);
     }
-    if (latW > 0.0 && !meanLat) {
-      meanLat = std::exp(latLogSum / latW);
-    }
+    std::reverse(v3LatSeries.begin(),v3LatSeries.end());
+    std::reverse(v3ErrSeries.begin(),v3ErrSeries.end());
+    if(n)meanLat=total/n;
   }
 
   if (v3Ctx_ && v3Ctx_->causal) {
     const auto& c = *v3Ctx_->causal;
     if (c.attempts > 0.0) {
       hasRaw = true;
-      sampleN = static_cast<int>(std::lround(c.attempts));
-      errRatePct = (c.errors / std::max(1.0, c.attempts)) * 100.0;
+      sampleN = static_cast<int>(c.rawAttempts);
+      errRatePct = (c.errors / c.attempts) * 100.0;
     }
     exLat = c.latencyDeltaMs;
     exErr = c.errorCostMs;
@@ -712,7 +722,7 @@ void DetailDialog::loadKey() {
       if (c.errorCostMs >= 1.0) {
         parts << L("Error penalty +%1 ms", "错误折合 +%1 ms").arg(std::round(c.errorCostMs), 0, 'f', 0);
       }
-      parts << fmt::secondsPerThousand(c.savedSecPerK, isZh);
+      parts << fmt::secondsPerThousand(c.savedSecPerK,v3::capabilities(v3Ctx_->track).speedUnit);
       if (v3Ctx_->capsule) {
         parts << L("State: %1", "当前状态：%1").arg(badgeSpec.text.isEmpty() ? fmt::capsuleState(*v3Ctx_->capsule) : badgeSpec.text);
       }
@@ -742,6 +752,22 @@ void DetailDialog::loadKey() {
       }
     }
 
+    if(isCode) {
+      const auto ranked=[](const auto& counts) {
+        using Map=std::decay_t<decltype(counts)>;
+        std::vector<std::pair<typename Map::key_type,int>> rows(counts.begin(),counts.end());
+        std::stable_sort(rows.begin(),rows.end(),[](auto& a,auto& b){return a.second>b.second;});
+        if(rows.size()>5)rows.resize(5);
+        return rows;
+      };
+      if(!codeMisses.empty())html+=QStringLiteral("<h4>%1</h4>").arg(L("Wrong keys","错键"));
+      for(const auto& [pair,count]:ranked(codeMisses))
+        html+=QStringLiteral("<div>%1 → %2 · %3</div>").arg(htmlEsc(fmt::visibleChar(static_cast<unsigned char>(pair.target))),htmlEsc(fmt::visibleChar(pair.typed)),timesText(count));
+      if(!codeFragments.empty())html+=QStringLiteral("<h4>%1</h4>").arg(L("Related code","关联片段"));
+      for(const auto& [line,count]:ranked(codeFragments))
+        html+=QStringLiteral("<div class='mono'>%1 · %2</div>").arg(htmlEsc(QString::fromStdString(line)),timesText(count));
+      anySection|=!codeFragments.empty()||!codeMisses.empty();
+    }
     if (!anySection) {
       html += QStringLiteral("<div class='muted'>%1</div>").arg(L("Not enough samples", "样本不足"));
     }

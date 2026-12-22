@@ -4,10 +4,21 @@
 #include <algorithm>
 
 namespace weakkey::storage {
+inline bool validScopedPin(std::string_view key,std::string_view value) {
+  const auto first=key.find('|'),last=key.rfind('|');
+  if(first==key.npos || first==last || value.size()>64) return false;
+  const auto mode=key.substr(last+1);
+  if(mode!="letter" && mode!="bigram")return false;
+  return core::validFocus(key.substr(0,first),mode=="letter"?core::Mode::Letter:core::Mode::Bigram,value);
+}
 inline json::Value trackSettingsJson(const core::AppSettings& s) {
   using V=json::Value;
   V::Object prefs,manual;
-  for(auto& [key,keys]:s.manualFocusByScope) manual[key]=V::Array(keys.begin(),keys.end());
+  for(const auto& [key,keys]:s.manualFocusByScope) {
+    V::Array clean;
+    for(const auto& k:keys) if(validScopedPin(key,k) && clean.size()<4) clean.emplace_back(k);
+    manual[key]=std::move(clean);
+  }
   for(auto& [id,p]:s.trackPrefs) {
     const char* heat=p.heatMode==core::HeatmapMode::Latency?"lat":p.heatMode==core::HeatmapMode::ErrorRate?"err":"off";
     prefs[id]=V::Object{{"mode",core::modeToString(p.mode)},{"wordCount",p.wordCount},
@@ -24,7 +35,7 @@ inline void readTrackSettings(core::AppSettings& s,const json::Value& root) {
     s.manualFocusByScope.clear();
     for(auto& [key,arr]:*m->object()) if(arr.array() && key.size()<=512) {
       auto& list=s.manualFocusByScope[key];
-      for(auto& v:*arr.array()) if(v.string() && v.string()->size()<=64 && list.size()<4) list.push_back(*v.string());
+      for(auto& v:*arr.array()) if(v.string() && validScopedPin(key,*v.string()) && list.size()<4) list.push_back(*v.string());
     }
   }
   if(auto prefs=root.find("trackPrefs");prefs && prefs->object()) {

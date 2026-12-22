@@ -270,15 +270,18 @@ export function reduceFocus(state, e) {
 }
 
 export function validFocus(track,mode,k) {
-  if(!['letter','bigram'].includes(mode)) return false;
+  if(typeof k!=='string'||!['letter','bigram'].includes(mode)) return false;
   const single=mode==='letter';
   if(track==='code') return single?/^sym:.$/.test(k):/^cpair:..$/.test(k);
-  if(track==='en') return k.length===(single?1:2)&&!k.includes(' ');
-  if(single&&k.length===1&&k!==' ') return true;
+  if(track==='en') return k.length===(single?1:2)&&/^[a-z]+$/.test(k);
+  if(single&&k.length===1)return track==='zh-quanpin'?isLowerLetter(k):track==='zh-shuangpin'&&(isLowerLetter(k)||k===';');
   if(track==='zh-quanpin') return k.startsWith(single?'dim:':'syl:');
   return track==='zh-shuangpin'&&(single?k.startsWith('final:'):/^(in_syllable|cross_syllable):/.test(k));
 }
-export function selectFocusV3({units,health,scope}, mode='letter',states={}) {
+export function selectFocusV3(impact,mode='letter',states={}) {
+  return selectFocusV3Filtered(impact,states,mode);
+}
+export function selectFocusV3Filtered({units,health,scope},states={},mode='letter') {
   const len=mode==='letter'?1:2, cap=len+2;
   const keys=Object.keys(units).filter(k=>validFocus(scope?.track??'en',mode,k) && units[k].tier==='train' &&
     (!states[k]||(!states[k].flags?.resting&&['Active','Relapsed'].includes(states[k].phase))))
@@ -290,7 +293,7 @@ export function selectFocusV3({units,health,scope}, mode='letter',states={}) {
   return keys.slice(0,cap);
 }
 
-import {EngineV3,compareImpact,sessionChannels} from './metrics_engine.js';
+import {EngineV3,compareImpact,sessionChannels,unitExcess} from './metrics_engine.js';
 
 
 export class TrainingEngineV3 {
@@ -298,6 +301,7 @@ export class TrainingEngineV3 {
     this.metrics=new EngineV3(scope,source);
     this.states={};
     this.runs = new Map();
+    this.startExcess = {};
   }
   advanceClock(tsMs,day) {
     const h=this.metrics.health;
@@ -307,7 +311,14 @@ export class TrainingEngineV3 {
       this.states[key]=reduceFocus(this.states[key],{tsMs:h.maxObservedTsMs,currentDay:h.maxObservedDay});
   }
   append(s) {
+    const starts=s.drill?[]:(s.focus||[]).filter(k=>validFocus(s.track??'en',s.mode,k)&&!this.runs.get(k)?.rounds);
+    const prior=starts.length?this.metrics.impact().units:null;
     if(!this.metrics.append(s)) return false;
+    for(const k of starts) {
+      const u=prior[k];
+      if(u?.hasSamples)this.startExcess[k]=unitExcess(u);
+      else delete this.startExcess[k];
+    }
     const h=this.metrics.health;
     this.advanceClock(h.maxObservedTsMs,h.maxObservedDay);
     if(s.drill || !['letter','bigram'].includes(s.mode)) return true;

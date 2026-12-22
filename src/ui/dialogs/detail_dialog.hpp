@@ -42,7 +42,6 @@ class DetailDialog : public QDialog {
     QString displayLabel;
     std::optional<core::FocusCapsuleVM> capsule;
     std::optional<core::CausalReasonVM> causal;
-    std::vector<std::pair<QString, int>> zhErrorExamples;  // (hanzi/word, count)
     std::optional<int> shuangpinFadeLevel;                 // 0..3 (L0..L3)
     QString shuangpinSlotKey;
   };
@@ -63,6 +62,7 @@ class DetailDialog : public QDialog {
     bool isLetter;
     QString key;
     QStringList nearby;
+    std::optional<V3Context> context{};
   };
 
   void setupUi();

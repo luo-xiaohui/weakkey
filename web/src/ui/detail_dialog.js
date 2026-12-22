@@ -1,7 +1,7 @@
-import {zhErrorCounts,channelsAt} from '../core/metrics_engine.js';
+import {zhErrorCounts,sessionChannels,matchesUnitEvent,recordScope} from '../core/metrics_engine.js';
 import {capabilities,defaultSchemeForTrack} from '../core/canonical_v3.js';
-import { buildItemDetail, EngineV3 } from '../core/metrics_engine.js';
-import { computeFocusStatus } from '../core/adaptive_engine.js';
+import { buildItemDetail } from '../core/metrics_engine.js';
+import { computeFocusStatus,validFocus } from '../core/adaptive_engine.js';
 import { fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
 import { getLang, t } from '../i18n/index.js';
 import { formatV3UnitLabel } from './unit_label.js';
@@ -102,11 +102,6 @@ const PHASE_TO_STATE = {
   Relapsed: 'relapsed',
 };
 
-function matchV3Unit(key,u,text,track) {
-  for(let p=u.start;p<(u.start+u.length||u.end);p++)
-    if(channelsAt(track,text,p,u).includes(key)) return true;
-  return false;
-}
 function filterScopeSessions(sessions, scope) {
   if (!Array.isArray(sessions) || !scope) return sessions || [];
   const track = scope.track || 'en';
@@ -118,7 +113,7 @@ function filterScopeSessions(sessions, scope) {
     const st = s.track || 'en';
     const sc = s.schemeId || defaultSchemeForTrack(st);
     const sl = s.layout || 'qwerty';
-    const sp = s.partitionId || (s.source === 'sandbox' ? s.bankHash || '' : '');
+    const sp=recordScope(s).partitionId;
     return st === track && sc === schemeId && sl === layout && sp === partitionId;
   });
 }
@@ -131,10 +126,11 @@ function zhTopErrorWords(sessions, key, scope) {
   return [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 5);
 }
 
-function buildV3ItemDetail(sessions, key, scopeOrTrack) {
+export function buildV3ItemDetail(sessions, key, scopeOrTrack) {
   const history = [];
   const confMap = new Map();
   const wordStats = new Map();
+  let totalLat=0,timed=0;
   const track = typeof scopeOrTrack === 'string' ? scopeOrTrack : scopeOrTrack?.track;
   const scopedList = typeof scopeOrTrack === 'object' && scopeOrTrack
     ? filterScopeSessions(sessions, scopeOrTrack)
@@ -144,68 +140,38 @@ function buildV3ItemDetail(sessions, key, scopeOrTrack) {
     if (!s || !Array.isArray(s.events) || !s.events.length) continue;
     const sTrack = s.track || 'en';
     if (track && sTrack !== track) continue;
-    const eng = new EngineV3({
-      track: sTrack,
-      schemeId: s.schemeId || defaultSchemeForTrack(sTrack),
-      layout: s.layout || 'qwerty',
-      partitionId: s.partitionId || (s.source === 'sandbox' ? s.bankHash || '' : ''),
-    });
-    eng.append(s);
-    const uStat = eng.impact().units?.[key];
-    if (uStat && uStat.attempts > 0) {
-      history.push({
-        startedAt: s.startedAt || 0,
-        n: uStat.attempts,
-        meanLat: Number.isFinite(uStat.predicted) ? uStat.predicted : null,
-        errRate: uStat.attempts > 0 ? uStat.errors / uStat.attempts : 0,
-      });
-    }
-
-    if (Array.isArray(s.units) && s.units.length) {
-      const words = (s.displayText || s.text || '').split(' ');
-      const evByPos = new Map();
-      for (const ev of s.events) {
-        if (!ev || !ev.ft) continue;
-        evByPos.set(ev.p, ev);
+    const channels=sessionChannels(s);
+    const code=sTrack==='code';
+    const words=(s.displayText||s.text).split(code?'\n':' ');
+    let n=0,errors=0,latN=0,latSum=0,i=0;
+    const units=s.units||[];
+    for(const ev of s.events) {
+      if(!matchesUnitEvent(s,ev,key,channels))continue;
+      n++;
+      while(i<units.length&&(units[i].end??units[i].start+units[i].length)<=ev.p)i++;
+      const u=units[i],target=s.text[ev.p];
+      const word=code?s.text.slice(s.text.lastIndexOf('\n',ev.p-1)+1).split('\n',1)[0]:words[u?.word];
+      const w=wordStats.get(word)||{word,latN:0,latSum:0,err:0};
+      if(!ev.ok) {
+        errors++;w.err++;
+        const ck=target+ev.k;
+        const pair=confMap.get(ck)||{target,typed:ev.k,count:0,kind:'substitution'};
+        pair.count++;confMap.set(ck,pair);
+      } else if(ev.lat>0&&ev.lat<=2000) {
+        latN++;latSum+=ev.lat;w.latN++;w.latSum+=ev.lat;
       }
-      for (const u of s.units) {
-        if (!matchV3Unit(key, u, s.text || '', sTrack)) continue;
-        const w = words[u.word] || (s.text || '').slice(u.start, u.end);
-        let latSum = 0;
-        let latN = 0;
-        let errs = 0;
-        for (let p = u.start; p < u.end; p++) {
-          const ev = evByPos.get(p);
-          if (!ev) continue;
-          if (!ev.ok) {
-            errs++;
-            const ck = `${ev.t || ''}->${ev.k || ''}`;
-            const cur = confMap.get(ck) || { target: ev.t || '', typed: ev.k || '', count: 0, kind: 'substitution' };
-            cur.count++;
-            confMap.set(ck, cur);
-          } else if (ev.lat > 0) {
-            latSum += ev.lat;
-            latN++;
-          }
-        }
-        if (w && (latN > 0 || errs > 0)) {
-          const ws = wordStats.get(w) || { word: w, latSum: 0, latN: 0, err: 0 };
-          ws.latSum += latSum;
-          ws.latN += latN;
-          ws.err += errs;
-          wordStats.set(w, ws);
-        }
-      }
+      if(word)wordStats.set(word,w);
     }
+    timed+=latN;totalLat+=latSum;
+    if(n)history.push({startedAt:s.startedAt||0,n,meanLat:latN?latSum/latN:null,errRate:errors/n});
   }
-
   const confusions = [...confMap.values()].sort((a, b) => b.count - a.count).slice(0, 6);
   const topSlowWords = [...wordStats.values()]
     .map((w) => ({ word: w.word, meanLat: w.latN > 0 ? w.latSum / w.latN : 0, err: w.err }))
     .sort((a, b) => b.err - a.err || b.meanLat - a.meanLat)
     .slice(0, 6);
 
-  return { history, confusions, topSlowBigrams: [], topSlowWords };
+  return { history, confusions, topSlowBigrams: [], topSlowWords,meanLat:timed?totalLat/timed:null };
 }
 
 export class DetailDialog {
@@ -277,26 +243,18 @@ export class DetailDialog {
     const current = this.stack[this.stack.length - 1];
     if (!current) return;
     const {key}=current;
-    const scope = this.snapshot?.v3Engine?.metrics?.scope || null;
-    const isLetter = scope ? !/^(syl|in_syllable|cross_syllable|cpair):/.test(key) : current.isLetter;
-    const rawSessions = (this.snapshot && this.snapshot.sessions) || this.getSessions();
-    const impact = (this.snapshot && this.snapshot.impact) || this.getImpact();
-    const track = scope?.track || (this.snapshot && this.snapshot.track) || this.getTrack();
-    const isZhTrack = capabilities(track).isChinese;
-    const isV3Prefixed = /^(sym:|cpair:|shift:|syl:|dim:|final:|in_syllable:|cross_syllable:)/.test(key);
-    const v3Scope = (isV3Prefixed || isZhTrack)
-      ? (scope || {
-          track,
-          schemeId: (this.getTrack() === track && this.getSchemeId()) || defaultSchemeForTrack(track),
-          layout: this.getLayout() || 'qwerty',
-          partitionId: '',
-        })
-      : null;
-    const sessions = v3Scope ? filterScopeSessions(rawSessions, v3Scope) : rawSessions;
-    const detail = (isV3Prefixed || isZhTrack)
-      ? buildV3ItemDetail(sessions, key, v3Scope)
-      : buildItemDetail(sessions, isLetter, key, impact);
-    const impItem = isLetter ? impact.letters[key] : impact.bigrams[key];
+    const track=this.snapshot?.v3Engine?.metrics.scope.track||this.snapshot?.scope?.track||this.snapshot?.track||this.getTrack();
+    const scope=this.snapshot?.v3Engine?.metrics.scope||this.snapshot?.scope||{
+      track,schemeId:(this.getTrack()===track&&this.getSchemeId())||defaultSchemeForTrack(track),
+      layout:this.getLayout()||'qwerty',partitionId:''};
+    const isZhTrack=capabilities(track).isChinese;
+    const isV3=isZhTrack||capabilities(track).isCode||!!scope.partitionId;
+    const isLetter=isV3?validFocus(track,'letter',key):current.isLetter;
+    const rawSessions=this.snapshot?.sessions||this.getSessions();
+    const sessions=isV3?filterScopeSessions(rawSessions,scope):rawSessions;
+    const impact=this.snapshot?.impact||this.getImpact();
+    const detail=isV3?buildV3ItemDetail(sessions,key,scope):buildItemDetail(sessions,isLetter,key,impact);
+    const impItem=isV3?null:(isLetter?impact?.letters?.[key]:impact?.bigrams?.[key]);
     const manualList = this.getManualList(isLetter ? 'letter' : 'bigram',scope);
     const isPinned = manualList.includes(key);
 
@@ -323,13 +281,13 @@ export class DetailDialog {
     keyBadge.className = 'focus-chip';
     keyBadge.style.fontSize = '18px';
     keyBadge.style.padding = '2px 10px';
-    keyBadge.textContent = formatV3UnitLabel(key);
+    keyBadge.textContent = formatV3UnitLabel(key,track);
     left.appendChild(keyBadge);
 
     const badges = document.createElement('div');
     badges.className = 'detail-badges';
     if (isLetter) {
-      const fInfo = fingerInfoOf(key, this.getLayout());
+      const fInfo = fingerInfoOf(key, scope.layout);
       if (fInfo) {
         const fBadge = document.createElement('span');
         fBadge.className = 'detail-badge';
@@ -344,7 +302,7 @@ export class DetailDialog {
     }
     const allSessions = this.getSessions();
     const allImpact = this.getImpact();
-    const v3Eng = this.snapshot?.v3Engine || (isZhTrack && this.getV3Engine ? this.getV3Engine({ track }) : null);
+    const v3Eng = this.snapshot?.v3Engine || (isV3 ? this.getV3Engine?.(scope) : null);
     const v3State = this.snapshot?.v3State || (v3Eng && v3Eng.states && v3Eng.states[key]) || null;
     const v3Impact = v3Eng ? v3Eng.metrics.impact() : null;
     const v3Unit = this.snapshot?.v3Unit || (v3Impact && v3Impact.units && v3Impact.units[key]) || null;
@@ -352,7 +310,7 @@ export class DetailDialog {
     let badgeStatus = null;
     if (v3State) {
       badgeStatus = v3State.flags?.resting ? 'rest' : PHASE_TO_STATE[v3State.phase] || 'active';
-    } else if (!isZhTrack && !isV3Prefixed) {
+    } else if (!isV3) {
       const focusMap = computeFocusStatus(isLetter ? 'letter' : 'bigram', allSessions, allImpact, this.historyCache);
       const focusSt = focusMap && focusMap[key];
       if (focusSt && focusSt.status) badgeStatus = focusSt.status;
@@ -419,7 +377,7 @@ export class DetailDialog {
       this.onTogglePin(isLetter ? 'letter' : 'bigram', key,scope);
       this._render();
     });
-    if(!key.startsWith('shift:')) right.appendChild(pinBtn);
+    if(validFocus(track,isLetter?'letter':'bigram',key)) right.appendChild(pinBtn);
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
@@ -435,8 +393,8 @@ export class DetailDialog {
     // Metric cards including category expected baseline
     const grid = document.createElement('div');
     grid.className = 'dmetrics';
-    const unitSavedKey = isZhTrack || capabilities(track).isCode ? 'metric.saved_per_1k_chars' : 'metric.saved_per_1k';
-    const latVal = v3Unit ? v3Unit.predicted : impItem?.lat;
+    const unitSavedKey = capabilities(track).isCode?'metric.saved_per_1k_code':isZhTrack ? 'metric.saved_per_1k_chars' : 'metric.saved_per_1k';
+    const latVal = isV3?detail.meanLat:impItem?.lat;
     const baseVal = v3Unit ? v3Unit.baseline : impItem?.exp;
     const exVal = v3Unit ? v3Unit.latencyDeltaMs : impItem?.exLatSigned;
     const impVal = v3Unit ? v3Unit.savedSecPerK : impItem ? impItem.impact / 1000 : null;
@@ -479,7 +437,7 @@ export class DetailDialog {
 
     if (v3Unit || impItem) {
       const latPart = Math.round(v3Unit ? v3Unit.latencyDeltaMs : impItem?.exLatSigned || 0);
-      const errPart = Math.round(v3Unit ? v3Unit.errorCostMs : (impItem?.exErr || 0) * (impact?.errCost || 350));
+      const errPart = Math.round(v3Unit ? v3Unit.errorCostMs : (impItem?.exErr || 0));
       const cause = document.createElement('div');
       cause.className = 'sub';
       cause.style.marginBottom = '10px';
@@ -598,7 +556,7 @@ export class DetailDialog {
 
     // Chinese Top 5 Error Words
     if (isZhTrack) {
-      const zhWords = zhTopErrorWords(sessions, key, v3Scope);
+      const zhWords = zhTopErrorWords(sessions, key, scope);
       if (zhWords.length) {
         const hZh = document.createElement('h4');
         hZh.textContent = t('detail.zh_top_words');

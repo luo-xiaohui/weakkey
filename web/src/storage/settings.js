@@ -1,3 +1,4 @@
+import { validFocus } from '../core/adaptive_engine.js';
 import { STATS_RANGES, normalizeLayout, normalizeMode } from '../core/constants.js';
 
 import {TRACKS,SCHEME_IDS,capabilities,isValidTrackScheme,defaultSchemeForTrack} from '../core/canonical_v3.js';
@@ -120,6 +121,8 @@ export function migrateSettings(raw) {
   merged.backupTs = Number(merged.backupTs) > 0 ? Number(merged.backupTs) : 0;
 
   if(!isValidTrackScheme(merged.track,merged.schemeId)) merged.schemeId=defaultSchemeForTrack(merged.track);
+  merged.manualLetter=merged.manualLetter.filter(k=>validFocus('en','letter',k)).slice(0,4);
+  merged.manualBigram=merged.manualBigram.filter(k=>validFocus('en','bigram',k)).slice(0,4);
   Object.assign(merged,cleanTrackSettings(src));
   return merged;
 }
@@ -148,7 +151,7 @@ export function cleanTrackSettings(s) {
   const trackPrefs={},manualFocusByScope={};
   for(const [k,v] of Object.entries(s.manualFocusByScope||{}))
     if(k.includes('|')&&k.length<=512&&Array.isArray(v))
-      manualFocusByScope[k]=v.filter(x=>typeof x==='string'&&x.length<=64).slice(0,4);
+      manualFocusByScope[k]=v.filter(x=>validFocus(k.split('|')[0],k.split('|').at(-1),x)&&x.length<=64).slice(0,4);
   for(const id of ['en','zh','code']) {
     const row=s.trackPrefs?.[id];
     if(!row||typeof row!=='object') continue;
@@ -186,6 +189,9 @@ export function updateTrackSettings(s,patch) {
       codeAutoSkipIndent:p.codeAutoSkipIndent,spKeycapHint:p.spKeycapHint,...patch,trackPrefs:prefs};
   }
   if(!next.activeBankId)next.activeBankHash='';
+  if(patch.manualFocusByScope)next.manualFocusByScope=cleanTrackSettings(patch).manualFocusByScope;
+  if(patch.manualLetter)next.manualLetter=patch.manualLetter.filter(k=>validFocus('en','letter',k)).slice(0,4);
+  if(patch.manualBigram)next.manualBigram=patch.manualBigram.filter(k=>validFocus('en','bigram',k)).slice(0,4);
   remember(next);
   return next;
 }

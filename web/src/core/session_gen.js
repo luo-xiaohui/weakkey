@@ -220,11 +220,11 @@ export function generatePractice(mode, ctx) {
   const bankSize = WORDS.length;
   const rawLen = ctx.settings && ctx.settings.len ? ctx.settings.len : 40;
   const length = Math.max(10, Math.min(200, Math.round(rawLen)));
-  const manual = ctx.settings?.layout && ctx.settings.layout!=='qwerty'?
+  const manual = (ctx.settings?.layout && ctx.settings.layout!=='qwerty'?
     ctx.settings.manualFocusByScope?.[['en','none',ctx.settings.layout,'',mode].join('|')]||[]:
     mode === 'letter'
       ? (ctx.settings && ctx.settings.manualLetter) || []
-      : (ctx.settings && ctx.settings.manualBigram) || [];
+      : (ctx.settings && ctx.settings.manualBigram) || []).filter(k=>validFocus('en',mode,k));
   const normalSessions = adaptive.filter((s) => !s.drill).length;
 
   const result = {
@@ -397,7 +397,7 @@ import {computeEffectiveFrequencies,exportWordBankTsv} from './wordlist_codec.js
 import {CODE_PACKS} from "./code_packs.js";
 import {channelsAt} from "./metrics_engine.js";
 import {isValidTrackScheme,defaultSchemeForTrack,capabilities,isTrack} from './canonical_v3.js';
-import {selectFocusV3,validFocus} from './adaptive_engine.js';
+import {selectFocusV3Filtered,validFocus} from './adaptive_engine.js';
 
 export function prepareCodeText(text,autoSkipIndent=false) {
   const p={displayText:'',targetKeys:'',units:[],keyToUnit:[],unitToWord:[],skippedIndent:[],skippedWords:0};
@@ -474,6 +474,7 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
     focus=[];drillWords=[];states={};impact=null;bank=null;seed=1;
     scope={...scope,partitionId:''};count=code?2000:zh?600:360;
   }
+  focus=(focus||[]).filter(k=>validFocus(track,mode,k));
   const manualInput=focus;
   const fallback=reason=>({...generateV3({scope:{...scope,partitionId:''},seed,count,mode,focus:manualInput,drillWords}),warning:reason,skippedWords});
   let words,freq;
@@ -490,7 +491,7 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
   } else words=code?CODE_PACKS[schemeId].map(word=>({word})):zh?
     (mode==='test'?ZH_WORDS.slice(0,360):ZH_WORDS):WORDS.map((word,i)=>({word,holdout:i%5===0}));
   const manual=!!focus?.length;
-  if (!manual) focus=impact?selectFocusV3(impact,mode,states):[];
+  if (!manual) focus=impact?selectFocusV3Filtered(impact,states,mode):[];
   if(schemeId==='code_symbols') for(const id of focus) {
     if(!validFocus('code',mode,id)) continue;
     const token=id.slice(id.indexOf(':')+1);

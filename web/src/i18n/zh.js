@@ -74,6 +74,8 @@ export const ZH = {
   // Metrics
   'metric.impact': '弱点影响分',
   'metric.excess_lat': '耗时超出',
+  'metric.saved_per_1k_code': '秒/千字符',
+  'err.substitution': '误击',
   'metric.saved_per_1k': '秒 / 千词',
   'metric.probe': '探针',
   'metric.full_session': '整组',

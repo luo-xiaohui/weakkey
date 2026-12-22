@@ -43,7 +43,10 @@ QString secondsPerThousand(double seconds, bool isChineseTrack = false);
 // 6-state v3 focus capsule label.
 QString capsuleState(const core::FocusCapsuleVM& capsule);
 // Human-readable display label for a v3 weakness unit key.
-QString v3UnitLabel(const std::string& unitKey);
+QString v3UnitLabel(const std::string& unitKey,v3::Track track=v3::Track::En);
+QString secondsPerThousand(double seconds,v3::SpeedUnit unit);
+QString detailHref(bool letter,const QString& key);
+std::optional<std::pair<bool,QString>> parseDetailPath(const QString& path);
 // Phonetic confusion axis label.
 QString phoneticAxis(const std::string& key);
 

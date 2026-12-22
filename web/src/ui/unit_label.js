@@ -1,16 +1,22 @@
 import { getLang, t } from '../i18n/index.js';
 
-const ZH_INITIALS = ['b','p','m','f','d','t','n','l','g','k','h','j','q','x','zh','ch','sh','r','z','c','s','y','w'];
-const ZH_FINALS = ['a','o','e','i','u','v','ai','ei','ui','ao','ou','iu','ie','ve','er','an','en','in','un','vn','ang','eng','ing','ong','ia','iao','ian','iang','iong','ua','uo','uai','uan','uang'];
+import { INITIALS_23, FINALS_34, ZERO_INITIAL_ID } from '../core/pinyin_tables.js';
 
-export function formatV3UnitLabel(id) {
+export function secondsPerThousand(val,unit='Wpm') {
+  const name=unit==='CpmChars'?'metric.saved_per_1k_code':unit==='CpmHanzi'?'metric.saved_per_1k_chars':'metric.saved_per_1k';
+  return val.toFixed(1)+' '+t(name);
+}
+
+export function formatV3UnitLabel(id,track='en') {
+  if(id?.length===1 && (track==='zh-quanpin'||track==='zh-shuangpin'))
+    return (getLang()==='zh'?'按键 ':'Key ')+id;
   if (!id || typeof id !== 'string') return '';
   if (id.startsWith('dim:')) {
     const idx = Number(id.slice(4));
-    if (idx >= 0 && idx < ZH_INITIALS.length) return `${t('zh.diag.initial')} ${ZH_INITIALS[idx]}`;
-    if (idx === ZH_INITIALS.length) return t('zh.diag.zero_initial');
-    const fi = idx - ZH_INITIALS.length - 1;
-    if (fi >= 0 && fi < ZH_FINALS.length) return `${t('zh.diag.final')} ${ZH_FINALS[fi]}`;
+    if (idx >= 0 && idx < INITIALS_23.length) return `${t('zh.diag.initial')} ${INITIALS_23[idx]}`;
+    if (idx === ZERO_INITIAL_ID) return t('zh.diag.zero_initial');
+    const fi = idx - ZERO_INITIAL_ID - 1;
+    if (fi >= 0 && fi < FINALS_34.length) return `${t('zh.diag.final')} ${FINALS_34[fi]}`;
     return id;
   }
   if (id.startsWith('syl:')) return id.slice(4);

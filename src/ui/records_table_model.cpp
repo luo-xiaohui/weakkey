@@ -20,7 +20,7 @@ void RecordsTableModel::setSessions(const std::vector<core::SessionRecord>& sess
     const auto found = summaries.find(it->id);
     const auto& summary = found == summaries.end() ? empty : found->second;
     QStringList focus;
-    for (const auto& key : it->focus) focus.append(fmt::v3UnitLabel(key));
+    for (const auto& key : it->focus) focus.append(fmt::v3UnitLabel(key,v3::parseTrack(it->track).value_or(v3::Track::En)));
     Tag tag = Tag::None;
     if (it->drill) tag = Tag::Drill;
     else if (it->cold) tag = Tag::Calibration;

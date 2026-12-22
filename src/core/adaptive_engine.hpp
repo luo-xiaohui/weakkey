@@ -48,6 +48,8 @@ class AdaptiveEngine {
 namespace weakkey::core {
 FocusCapsuleVM reduceFocus(FocusCapsuleVM state, const FocusEvidence& evidence);
 bool validFocus(std::string_view track,Mode mode,std::string_view key);
+std::vector<std::string> selectFocusV3Filtered(const ImpactV3& impact,
+    const std::map<std::string,FocusCapsuleVM>& states,Mode mode);
 std::vector<std::string> selectFocusV3(const ImpactV3& impact, Mode mode);
 }
 
@@ -60,6 +62,8 @@ class TrainingEngineV3 {
   bool append(const SessionRecord& session);
   void advanceClock(std::int64_t tsMs,int day);
   const auto& capsules() const {return states_;}
+  // Session-derived only. Missing entries have no observed pre-focus baseline.
+  std::map<std::string,double> startExcess;
   EngineV3 metrics;
  private:
   struct FocusRun {

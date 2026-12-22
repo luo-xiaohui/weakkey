@@ -1,3 +1,4 @@
+import {formatV3UnitLabel} from './unit_label.js';
 import {capabilities} from '../core/canonical_v3.js';
 import { t } from '../i18n/index.js';
 
@@ -230,7 +231,7 @@ export function renderTrendView(
   let gestureAnchorRatio = 0.5;
   const clipId = `trend-clip-${Math.random().toString(36).slice(2, 9)}`;
 
-  const sessionCpm = (s,sum) => basis==='probe'?sum?.probeSpeed:sum?.speed;
+  const sessionCpm = (s,sum) => basis==='probe'?(sum?.hasProbe?sum.probeSpeed:null):sum?.speed;
 
   const extractSeries = () => {
     const pts = [];
@@ -238,9 +239,10 @@ export function renderTrendView(
       const s = sessions[i];
       const sum = summaries.get(s.id);
       if (!sum) continue;
+      if(basis==='probe' && ['wpm','acc'].includes(trendState.activeMetric) && !sum.hasProbe)continue;
       let val = null;
       if (trendState.activeMetric === 'wpm') {
-        val = isNonWpm ? sessionCpm(s, sum) : (basis === 'probe' ? sum.probeWpm : sum.wpm);
+        val = basis==='probe'?sum.probeSpeed:sum.speed??sum.wpm;
       } else if (trendState.activeMetric === 'acc') {
         const a = basis === 'probe' ? sum.probeAcc : sum.acc;
         val = a != null ? a * 100 : null;
@@ -337,7 +339,7 @@ export function renderTrendView(
     if (Array.isArray(pt.session.focus) && pt.session.focus.length) {
       const focusLine = document.createElement('div');
       focusLine.className = 'trend-card-focus';
-      focusLine.textContent = t('trend.card_focus', { items: pt.session.focus.join(' ') });
+      focusLine.textContent = t('trend.card_focus', { items: pt.session.focus.map(k=>formatV3UnitLabel(k,track)).join(' ') });
       pinCard.appendChild(focusLine);
     }
 
@@ -1175,7 +1177,7 @@ export function renderTrendView(
       byDay.set(day, rec);
     }
     rec.count++;
-    rec.wpmSum += sum.wpm;
+    rec.wpmSum += sum.speed ?? sum.wpm;
     rec.okSum += sum.ok || 0;
     rec.keysSum += sum.keys || 0;
     rec.hesSum += sum.hesitations;
@@ -1190,7 +1192,7 @@ export function renderTrendView(
   for (const col of [
     t('col.date'),
     t('overview.sessions'),
-    t('metric.wpm'),
+    speedLabel,
     t('metric.acc'),
     t('metric.hesitations'),
   ]) {

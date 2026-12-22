@@ -115,6 +115,30 @@ class MetricsEngine {
 } // namespace weakkey::core
 
 namespace weakkey::core {
+struct TrackBaseStats {
+  // Intervals exclude whitespace and word starts. Extras compare word starts
+  // with that mean, and code symbols with non-symbols on the same code track.
+  double latSum=0;
+  int latN=0, firstTryN=0, firstTryErrors=0;
+  std::optional<double> meanKeyLatMs, firstKeyExtraMs, symbolExtraMs;
+  std::map<ConfusionKey,int> confusions;
+  int shiftMissed=0, shiftExtra=0, bracketMismatch=0, other=0;
+  int leftShift=0, rightShift=0, sameHandShift=0, unknownShift=0;
+  std::map<char,int> sameHandBySymbol;
+  PhoneticConfusionSummaryVM phonetic;
+};
+TrackBaseStats computeTrackBaseStats(std::span<const SessionRecord> sessions);
+bool matchesWeaknessSubTab(std::string_view track,int subTabIdx,std::string_view unitId);
+inline bool matchesWeaknessSubTab(v3::Track track,int idx,std::string_view id) {
+  return matchesWeaknessSubTab(v3::toString(track),idx,id);
+}
+struct UnitRoundStats {
+  int attempts=0, errors=0, latN=0;
+  double latSum=0;
+  std::map<ConfusionKey,int> confusions;
+  std::map<std::string,int> fragments;
+};
+UnitRoundStats computeUnitRoundStats(const SessionRecord&,std::string_view id);
 int completedUnits(const SessionRecord&);
 std::vector<PreparedUnit> decodedUnits(const SessionRecord&);
 std::vector<std::string> channelsAt(std::string_view track,std::string_view text,int pos,const PreparedUnit* unit);

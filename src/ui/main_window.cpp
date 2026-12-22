@@ -723,6 +723,21 @@ void MainWindow::setupUi() {
   // PracticeView signals
   connect(practiceView_, &PracticeView::sessionCompleted, this, &MainWindow::onSessionCompleted);
   connect(practiceView_, &PracticeView::saveCustomSessionRequested, this, &MainWindow::onSessionCompleted);
+  connect(practiceView_,&PracticeView::openUnitRequested,this,[this](const QString& key,const core::ScopeKey& scope){
+    DetailDialog::V3Context ctx;
+    ctx.scope=scope;
+    ctx.track=v3::parseTrack(scope.track).value_or(v3::Track::En);
+    ctx.scheme=v3::parseSchemeId(scope.schemeId).value_or(v3::SchemeId::None);
+    core::TrainingEngineV3 eng(scope);
+    for(const auto& s:sessions_)eng.append(s);
+    if(statsView_->syncClock)statsView_->syncClock(eng);
+    const auto snapshot=eng.metrics.impact();
+    const auto id=key.toStdString();
+    ctx.displayLabel=fmt::v3UnitLabel(id,ctx.track);
+    if(snapshot.units.contains(id))ctx.causal=snapshot.units.at(id);
+    if(eng.capsules().contains(id))ctx.capsule=eng.capsules().at(id);
+    openV3DetailDialogFor(key,ctx);
+  });
   connect(practiceView_, &PracticeView::openDetailRequested, this,
           [this](bool isLetter, const QString& key) { openDetailDialogFor(isLetter, key, {}); });
   connect(practiceView_, &PracticeView::openStatsRequested, this, [this]() { switchToStatsTab(0); });
@@ -1618,7 +1633,14 @@ void MainWindow::openDetailDialogFor(bool isLetter, const QString& key, const QS
   dlg.exec();
 }
 
-void MainWindow::openV3DetailDialogFor(const QString& unitKey, const DetailDialog::V3Context& ctx) {
+void MainWindow::openV3DetailDialogFor(const QString& unitKey, const DetailDialog::V3Context& source) {
+  auto ctx=source;
+  if(ctx.track==v3::Track::ZhShuangpin) {
+    core::EngineV3 eng(ctx.scope);
+    for(const auto& row:sessions_)eng.append(row);
+    ctx.shuangpinFadeLevel=practiceView_->effectiveFade(ctx.scope,unitKey.toStdString(),eng.impact());
+    if(ctx.shuangpinFadeLevel)ctx.shuangpinSlotKey=unitKey;
+  }
   const bool single=core::validFocus(ctx.scope.track,core::Mode::Letter,unitKey.toStdString());
   auto toggleFromDetail = [this,scope=ctx.scope](bool letter, const QString& item) {
     const auto mode=letter?core::Mode::Letter:core::Mode::Bigram;
@@ -2531,6 +2553,7 @@ void MainWindow::openDataDialog() {
     sessions_.clear();
     wordBanks_.clear();
     clockMarks_.clear();
+    practiceView_->clearShuangpinResets();
     pendingUnsaved_.clear();
     exportedPendingIds_.clear();
     wordBanksDirtySinceBackup_ = false;
@@ -2706,6 +2729,7 @@ std::vector<std::string>& MainWindow::scopedManual(bool isLetter) {
 void MainWindow::onToggleManualFocus(bool isLetter, const QString& key, bool allowUndo,
                                      const std::optional<core::ScopeKey>& scopeOverride) {
   const core::Mode mode = isLetter ? core::Mode::Letter : core::Mode::Bigram;
+  if(!core::validFocus(scopeOverride?scopeOverride->track:settings_.track,mode,key.toStdString()))return;
   auto& list = scopeOverride ? settings_.manualFor(*scopeOverride, mode) : scopedManual(isLetter);
   auto& undo = isLetter ? letterUndo_ : bigramUndo_;
   undo = allowUndo ? FocusUndo{key, list, scopeOverride} : FocusUndo{};

@@ -1,4 +1,6 @@
 #include "test_support.hpp"
+#include "core/pinyin_tables.hpp"
+#include <QUrl>
 #include "core/adaptive_engine.hpp"
 #include "core/metrics_engine.hpp"
 #include "ui/demo_data.hpp"
@@ -17,6 +19,7 @@
 #include "ui/widgets/deck_picker_popover.hpp"
 #include "ui/widgets/keyboard_heatmap.hpp"
 #include "ui/widgets/scatter_plot.hpp"
+#include "ui/widgets/mini_sparkline.hpp"
 #include "ui/widgets/trend_chart.hpp"
 #include "ui/widgets/typing_canvas.hpp"
 
@@ -678,7 +681,7 @@ void checkV3FiveTabStatsAndDetail() {
   causal.attempts = 20;
   causal.errors = 2;
   ctx.causal = causal;
-  ctx.zhErrorExamples = {{QStringLiteral("中国"), 3}};
+
   ctx.shuangpinFadeLevel = 2;
   ctx.shuangpinSlotKey = QStringLiteral("sp:initial:zh");
 
@@ -1350,6 +1353,43 @@ int main(int argc, char** argv) try {
   I18n::instance().setLanguage(Language::English, false);
   I18n::applyPlatformFont();
   app.setWindowIcon(appIcon());
+  for(std::size_t i=0;i<58;++i) {
+    using namespace weakkey::v3;
+    const auto name=fmt::v3UnitLabel("dim:"+std::to_string(i));
+    const auto expected=i==23?T("zh.diag.zero_initial"):
+        (i<23?T("zh.diag.initial"):T("zh.diag.final"))+QStringLiteral(" ")+
+        QString::fromLatin1((i<23?kInitials23[i]:kFinals34[i-24]).data());
+    require(name==expected,"canonical phonetic label");
+  }
+  for(const auto* id:{"sym::","sym:#","sym:?","cpair:::","dim:11","sym:%","sym:&","sym:/"}) {
+    const auto key=QString::fromLatin1(id);
+    QUrl url(fmt::detailHref(true,key));
+    auto result=fmt::parseDetailPath(url.path());
+    require(result && result->second==key,"lossless unit URL");
+  }
+  {
+    using namespace weakkey::core;
+    SessionRecord rec;
+    rec.track="zh-quanpin";rec.schemeId="quanpin";rec.mode=Mode::Letter;
+    rec.text="lv";rec.pos=2;rec.displayText="绿";
+    rec.units={{R"({"word":0,"start":0,"length":2,"syllable":"lv"})"}};
+    rec.events={{0,'l','l',true,true,false,0,{},0},{1,'v','v',true,true,false,133,133,133}};
+    DetailDialog::V3Context ctx;
+    ctx.scope={rec.layout,rec.track,rec.schemeId};
+    ctx.track=weakkey::v3::Track::ZhQuanpin;
+    ctx.scheme=weakkey::v3::SchemeId::Quanpin;
+    EngineV3 eng(ctx.scope);
+    eng.append(rec);
+    ctx.causal=eng.impact().units.at("v");
+    ctx.displayLabel=fmt::v3UnitLabel("v",ctx.track);
+    DetailDialog dialog(true,QStringLiteral("v"),{},{rec},{},{},{},{});
+    dialog.setV3Context(ctx);
+    auto sparks=dialog.findChildren<MiniSparklineWidget*>();
+    require(sparks.size()==2 && !sparks[0]->isHidden() && !sparks[1]->isHidden(),"pooled key detail trend");
+    const auto labels=dialog.findChildren<QLabel*>();
+    require(std::any_of(labels.begin(),labels.end(),[](auto* l){return l->text().contains(QStringLiteral("133 ms"));}),
+            "observed physical key latency");
+  }
   checkDemo();
   auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
   auto& storage = *repo;

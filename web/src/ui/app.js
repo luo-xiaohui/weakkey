@@ -14,14 +14,14 @@ import {
   HistoryCache,
   computeImpact,
   computeSummary,
-  heatmapV3,
+  heatmapV3,recordScope,unitExcess,
 } from '../core/metrics_engine.js';
 import {
   TrainingEngineV3,
   computeAutoPace,
   rankImpact,
   selectAutoFocus,
-  selectFocusV3,
+  selectFocusV3Filtered,validFocus,
 } from '../core/adaptive_engine.js';
 import {
   generateCustomSession,prepareCodeText,
@@ -32,6 +32,7 @@ import {
 } from '../core/session_gen.js';
 import { TypingEngine } from '../core/typing_engine.js';
 import { IdbRepo } from '../storage/idb_repo.js';
+import { formatV3UnitLabel } from './unit_label.js';
 import { loadSettings, saveSettings,updateTrackSettings,bankKey,clockKey,focusScope } from '../storage/settings.js';
 import { exportBackupJson, parseBackupJson } from '../storage/backup_codec.js';
 import { getLang, setLanguage, t } from '../i18n/index.js';
@@ -201,7 +202,9 @@ export class WeakKeyApp {
         if (this.demoMode) return;
         if(!await this.repo.clearSessions())throw Error(t('storage.unavailable'));
         this.realSessions = [];
-        this._updateSettings({ coldRevealShown: false });
+        this.practiceView.setColdReveal(null);
+        this._updateSettings({ coldRevealShown: false, spMasteryResets:{} });
+        this._syncShuangpinKeyboard();
         this._rebuildCaches();
         this._refreshChrome();
         this.startNewSession();
@@ -211,6 +214,7 @@ export class WeakKeyApp {
         if (this.demoMode) return;
         if(!await this.repo.clearAll())throw Error(t('storage.unavailable'));
         this.realSessions = [];
+        this.practiceView.setColdReveal(null);
         this.customDecks = [];
         this.repo.extras = { wordBanks: [], extensions: {}, clockWatermarks: {} };
         this._updateSettings({ backupTs: 0, backupDirty: false, coldRevealShown: false, activeBankId: '',activeBankHash:'',spMasteryResets:{} });
@@ -234,7 +238,15 @@ export class WeakKeyApp {
       keyboard: this.keyboard,
       getSettings: () => this.settings,
       getAdaptiveCount: () => this._currentScopeAdaptiveCount(),
-      onOpenDetail: (isLetter, key) => this.detailDialog.open(isLetter, key),
+      onOpenDetail: (isLetter,key,rec=this.engine.record) => {
+        const scope=recordScope(rec||this.settings);
+        this.detailDialog.open(isLetter,key,{scope,track:scope.track});
+      },
+      getProgress: rec=>{
+        // renderResult precedes _addRecord; a later redraw already includes rec.
+        const rows=this.activeSessions();
+        return this._buildV3Engine(recordScope(rec),rows.some(s=>s.id===rec.id)?rows:[...rows,rec]);
+      },
       onClearManual: (mode) => this.clearManualFocus(mode),
       onApplyPending: () => this.startNewSession(),
       onStartDrill: (rec, sum) => this.startDrillSession(rec, sum),
@@ -256,7 +268,7 @@ export class WeakKeyApp {
       getV3Engine: (scopeOverride, sessionsOverride) => this._buildV3Engine(scopeOverride, sessionsOverride),
       historyCache: this.historyCache,
       getGlobalImpact: () => this.impactCache,
-      getActiveFocus: (mode) => this._getActiveFocus(mode),
+      getActiveFocus: (mode,scope) => this._getActiveFocus(mode,scope),
       getManualList: (mode, scope) => this._manual(mode, scope),
       isDemoMode: () => this.demoMode,
       onUpdateSettings: (patch) => this._updateSettings(patch),
@@ -479,7 +491,7 @@ export class WeakKeyApp {
       const st = s.track || 'en';
       const sc = s.schemeId || defaultSchemeForTrack(st);
       const sl = s.layout || 'qwerty';
-      const sp = s.partitionId || (s.source === 'sandbox' ? s.bankHash || '' : '');
+      const sp=recordScope(s).partitionId;
       if (st !== track || sc !== schemeId || sl !== layout || sp !== partitionId) continue;
       try {
         eng.append(s);
@@ -526,38 +538,48 @@ export class WeakKeyApp {
   _getShuangpinMasteryLevel(key, spKey, v3Impact) {
     const slot = spKey || (key && key.startsWith('final:') ? key.split(':')[1] : key);
     if (slot && this._isShuangpinResetActive(slot,v3Impact?.scope)) return 0;
-    const levels = v3Impact?.mastery?.levels;
-    if (!levels) return null;
+    // Only physical keys have an effective keyboard hint level.
+    if(slot?.length!==1)return null;
+    const mode=this._spHintMode();
+    if(mode==='always')return 0;
+    if(mode==='error_only')return 3;
+    const levels=(v3Impact?.scope?this._buildV3Engine(v3Impact.scope).metrics.impact():v3Impact)?.mastery?.levels;
+    if(!levels)return null;
     let best = null;
     for (const [uid, lvl] of Object.entries(levels)) {
       if (uid === key || (slot && uid.startsWith(`final:${slot}:`))) {
         best = best == null ? lvl : Math.min(best, lvl);
       }
     }
-    return best;
+    return best??0;
   }
 
-  _syncShuangpinKeyboard() {
-    const track = this.settings.track || 'en';
-    const schemeId = this.settings.schemeId || defaultSchemeForTrack(track);
+  _spHintMode() {
+    return this.settings.track==='zh-shuangpin'?this.settings.hintMode:this.settings.trackPrefs?.zh?.spHintMode||'always';
+  }
+
+  _syncShuangpinKeyboard(record=null) {
+    const track = record?.track || this.settings.track || 'en';
+    const schemeId = record?.schemeId || this.settings.schemeId || defaultSchemeForTrack(track);
     this.keyboard.setCodeShiftGuide(capabilities(track).isCode && this.settings.codeShiftGuide !== false);
     if (track === 'zh-shuangpin' && isShuangpinSchemeId(schemeId) && this.settings.spKeycapHint !== false) {
-      const eng = this._buildV3Engine({ track, schemeId, layout: this.settings.layout });
+      const eng = this._buildV3Engine(record?recordScope(record):{track,schemeId,layout:this.settings.layout});
       const levels = eng.metrics.impact().mastery?.levels || {};
       const resets = this.settings.spMasteryResets || {};
+      const hm=this._spHintMode();
       const masteryMap = {};
       for (const [uid, lvl] of Object.entries(levels)) {
         const key = uid.startsWith('final:') ? uid.split(':')[1] : uid;
         if (!key) continue;
-        const nextLvl = this._isShuangpinResetActive(key) ? 0 : lvl;
+        const nextLvl = this._isShuangpinResetActive(key,eng.metrics.scope)||hm==='always'
+          ? 0 : hm==='error_only'?3:lvl;
         masteryMap[key] = masteryMap[key] == null ? nextLvl : Math.min(masteryMap[key], nextLvl);
       }
       for (const k of Object.keys(resets)) {
         const slot=k.split('|').at(-1);
-        if(k===clockKey(eng.metrics.scope)+'|'+slot&&this._isShuangpinResetActive(slot))masteryMap[slot]=0;
+        if(k===clockKey(eng.metrics.scope)+'|'+slot&&this._isShuangpinResetActive(slot,eng.metrics.scope))masteryMap[slot]=0;
       }
-      const hm = this.settings.hintMode || 'smart_fade';
-      const defaultLvl = hm === 'always' ? 0 : hm === 'error_only' ? 3 : null;
+      const defaultLvl = hm === 'error_only' ? 3 : 0;
       this.keyboard.setShuangpinScheme(schemeId, masteryMap, defaultLvl);
     } else {
       this.keyboard.setShuangpinScheme(null);
@@ -572,7 +594,7 @@ export class WeakKeyApp {
       [clockKey(this._spScope(scope))+'|'+key]: { seq, ts: Date.now() },
     };
     this._updateSettings({ spMasteryResets: resets });
-    this._syncShuangpinKeyboard();
+    this._syncShuangpinKeyboard(this.engine.record?.drill?this.engine.record:null);
     this._showToast(t('detail.sp_reset_done'));
   }
 
@@ -659,7 +681,7 @@ export class WeakKeyApp {
       return;
     }
     const bank=this._getActiveBank();
-    const scope={...this.settings,partitionId:bank?.sandbox?bank.hash:''};
+    const scope=this.engine.record?.drill?recordScope(this.engine.record):{...this.settings,partitionId:bank?.sandbox?bank.hash:''};
     this.keyboard.updateHeatmap(this.settings.heatMode,{letters:heatmapV3(this.activeSessions(),scope)},focusSet);
   }
 
@@ -672,15 +694,15 @@ export class WeakKeyApp {
     this.keyboard.updateHeatmap('err', {letters:heatmapV3([record],{...record,partitionId:record.partitionId??(record.source==='sandbox'?record.bankHash:'')})}, focusSet, true);
   }
 
-  _getActiveFocus(mode) {
-    const manual = this._manual(mode);
+  _getActiveFocus(mode,scope) {
+    const manual = this._manual(mode,scope);
     if (manual && manual.length) return manual.slice();
-    if(this.settings.track!=='en'||this._getActiveBank()){
-      const eng=this._buildV3Engine();
-      return selectFocusV3(eng.metrics.impact(),mode,eng.states);
+    if(scope?scope.track!=='en'||scope.partitionId:this.settings.track!=='en'||this._getActiveBank()){
+      const eng=this._buildV3Engine(scope);
+      return selectFocusV3Filtered(eng.metrics.impact(),eng.states,mode);
     }
     const sessions = this.activeSessions();
-    const adaptiveNormal = sessions.filter((s) => isAdaptiveSession(s) && !s.drill).length;
+    const adaptiveNormal = sessions.filter((s) => isEnBaselineSession(s) && isAdaptiveSession(s) && !s.drill).length;
     if (adaptiveNormal < COLD_SESSIONS) return [];
     return selectAutoFocus(mode, sessions, this.impactCache, this.historyCache);
   }
@@ -1155,7 +1177,8 @@ export class WeakKeyApp {
       }
     }
     if (this.keyboard.layoutId !== layout) this.keyboard.renderLayout(layout);
-    this._syncShuangpinKeyboard();
+    this._syncShuangpinKeyboard(this.engine.record);
+    if(gen.drill)this._updateKeyboardHeatmap();
     this._setTypingFocusMode(false);
     this.practiceView.setPendingChanges(pending);
     this.practiceView.renderSession();
@@ -1180,7 +1203,7 @@ export class WeakKeyApp {
       const st = s.track || 'en';
       const sc = s.schemeId || defaultSchemeForTrack(st);
       const sl = s.layout || 'qwerty';
-      const sp = s.partitionId || (s.source === 'sandbox' ? s.bankHash || '' : '');
+      const sp=recordScope(s).partitionId;
       return st === track && sc === schemeId && sl === layout && sp === partitionId;
     });
   }
@@ -1338,26 +1361,22 @@ export class WeakKeyApp {
     // New sessions can use the updated history even when storage is still busy.
     const id = rec.id;
     await this._addRecord(rec);
-    this._syncShuangpinKeyboard();
     if (this.engine.record?.id !== id || this.engine.state !== 'done') return;
-    const recScope = {
-      track: rec.track || 'en',
-      schemeId: rec.schemeId || defaultSchemeForTrack(rec.track || 'en'),
-      layout: rec.layout || this.settings.layout || 'qwerty',
-      partitionId: rec.partitionId || (rec.source === 'sandbox' ? rec.bankHash || '' : ''),
-    };
+    this._syncShuangpinKeyboard(rec);
+    const recScope=recordScope(rec);
     const adaptiveNormal = this._sessionsForScope(recScope).filter((s) => isAdaptiveSession(s) && !s.drill).length;
     if (!rec.drill && !this.settings.coldRevealShown && adaptiveNormal === COLD_SESSIONS) {
-      if (recScope.track !== 'en') {
+      if (recScope.track !== 'en' || recScope.partitionId) {
         const v3Eng = this._buildV3Engine(recScope);
         const v3Impact = v3Eng.metrics.impact();
-        const picked = selectFocusV3(v3Impact, rec.mode === 'bigram' ? 'bigram' : 'letter').slice(0, 3);
-        const mapped = picked.map((k) => ({ key: k, impact: Math.max(0, (v3Impact.units?.[k]?.latencyDeltaMs || 0) + (v3Impact.units?.[k]?.errorCostMs || 0)) }));
-        if (mapped.length) this.practiceView.setColdReveal({ letters: mapped, bigrams: [] });
+        const mode=rec.mode==='bigram'?'bigram':'letter';
+        const picked=selectFocusV3Filtered(v3Impact,v3Eng.states,mode).slice(0,3);
+        const mapped=picked.map(key=>({key,excess:unitExcess(v3Impact.units[key])}));
+        if(mapped.length)this.practiceView.setColdReveal({record:rec,[mode==='letter'?'letters':'bigrams']:mapped});
       } else {
         const letters = rankImpact('letter', this.impactCache).slice(0, 3);
         const bigrams = rankImpact('bigram', this.impactCache).slice(0, 3);
-        if (letters.length || bigrams.length) this.practiceView.setColdReveal({ letters, bigrams });
+        if (letters.length || bigrams.length) this.practiceView.setColdReveal({record:rec,letters,bigrams});
       }
     }
   }
@@ -1456,17 +1475,21 @@ export class WeakKeyApp {
   _manualKey(mode,scope) {
     if(scope) return scope.track==='en'&&!scope.partitionId&&scope.layout==='qwerty'?'':focusScope(scope,mode,scope.partitionId);
     const b=this._getActiveBank();
-    const partition=b?.sandbox?b.hash:'';
+    const partition=b?.sandbox?b.hash||b.id:'';
     return this.settings.track==='en'&&!partition&&this.settings.layout==='qwerty'?'':focusScope(this.settings,mode,partition);
   }
   _manual(mode,source) {
     const key=this._manualKey(mode,source);
-    return key?this.settings.manualFocusByScope?.[key]||[]:this.settings[mode==='letter'?'manualLetter':'manualBigram'];
+    const list=key?this.settings.manualFocusByScope?.[key]:this.settings[mode==='letter'?'manualLetter':'manualBigram'];
+    return (list||[]).filter(k=>validFocus(source?.track||this.settings.track,mode,k));
   }
   _setManual(scope,prop,keys) {
     this._updateSettings(scope?{manualFocusByScope:{...this.settings.manualFocusByScope,[scope]:keys}}:{[prop]:keys});
   }
   toggleManualFocus(mode, key,source) {
+    const track=source?.track||this.settings.track;
+    if(!validFocus(track,mode,key))return false;
+    const label=formatV3UnitLabel(key,track);
     const prop = mode === 'letter' ? 'manualLetter' : 'manualBigram';
     const scope=this._manualKey(mode,source);
     const prev=this._manual(mode,source).slice();
@@ -1476,14 +1499,14 @@ export class WeakKeyApp {
     const idx = next.indexOf(key);
     if (idx >= 0) {
       next.splice(idx, 1);
-      msg = t('scatter.toast_removed', { k: key });
+      msg = t('scatter.toast_removed', { k: label });
     } else if (next.length >= MAX_MANUAL_FOCUS) {
       const evicted = next.shift();
       next.push(key);
-      msg = t('scatter.toast_evicted', { k: key, old: evicted });
+      msg = t('scatter.toast_evicted', { k: label, old: formatV3UnitLabel(evicted,track) });
     } else {
       next.push(key);
-      msg = t('scatter.toast_added', { k: key });
+      msg = t('scatter.toast_added', { k: label });
     }
 
     this._setManual(scope,prop,next);

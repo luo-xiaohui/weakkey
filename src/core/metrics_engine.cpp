@@ -410,16 +410,18 @@ SessionSummary MetricsEngine::computeSummary(const SessionRecord& session) {
         keys+=!e.isBackspace;
         if(charAt(session.parts,e.pos)=='p') ms+=e.dtMs;
       }
-      if(session.track=="code" && !e.isBackspace) {
+      if(session.track=="code" && e.firstTry && !e.isBackspace) {
         const char t=charAt(session.text,e.pos);
         auto kind=classifyCodeError(t,e.typed);
         if(!kind.empty()) ++result.codeErrors[kind];
-        if(sameHandShift(t,e.shift.value_or(ShiftSide::Unknown),session.layout)) ++result.codeErrors["same_hand_shift"];
+        if(e.ok && sameHandShift(t,e.shift.value_or(ShiftSide::Unknown),session.layout)) ++result.codeErrors["same_hand_shift"];
       }
     }
     result.keysPerUnit=result.completedUnits?double(keys)/result.completedUnits:0;
     result.probeSpeed=session.drill?0:isTest?result.speed:ms>0?probe*60000./ms:0;
   }
+  if(result.speedUnit!=v3::SpeedUnit::Wpm && probeKeys>0) result.probeAcc=double(probeOk)/probeKeys;
+  result.hasProbe=result.probeSpeed>0 && result.probeChars>0 && trainingPolicy(session).contributesProbe;
   return result;
 }
 
@@ -943,6 +945,99 @@ std::vector<std::vector<std::string>> sessionChannels(const SessionRecord& s) {
   }
   return result;
 }
+bool matchesWeaknessSubTab(std::string_view tr,int idx,std::string_view k) {
+  if(idx<0 || idx>2) return false;
+  const bool key=k.size()==1 && k!=" ";
+  if(tr=="en") return idx==0?key:idx==1 && k.size()==2 && k.find(' ')==k.npos;
+  if(tr=="zh-quanpin") return idx==0?key:k.starts_with(idx==1?"dim:":"syl:");
+  if(tr=="zh-shuangpin") return idx==0?(key||k.starts_with("final:")):
+      k.starts_with(idx==1?"in_syllable:":"cross_syllable:");
+  return tr=="code" && k.starts_with(idx==0?"sym:":idx==1?"cpair:":"shift:");
+}
+
+TrackBaseStats computeTrackBaseStats(std::span<const SessionRecord> sessions) {
+  TrackBaseStats out;
+  double firstSum=0, symSum=0, plainSum=0;
+  int firstN=0, symN=0, plainN=0;
+  for(const auto& s:sessions) {
+    if(s.mode==Mode::Custom) continue;
+    const bool zh=v3::capabilities(s.track).isChinese, code=s.track=="code";
+    const auto units=zh?decodedUnits(s):std::vector<PreparedUnit>{};
+    std::size_t i=0;
+    for(const auto& e:s.events) {
+      if(!e.firstTry || e.isBackspace || e.pos<0 || std::size_t(e.pos)>=s.text.size()) continue;
+      const auto p=static_cast<std::size_t>(e.pos);
+      const char t=s.text[p];
+      ++out.firstTryN;
+      if(!e.ok) {
+        ++out.firstTryErrors;
+        ++out.confusions[{t,e.typed}];
+        if(code) {
+          const auto kind=classifyCodeError(t,e.typed);
+          if(kind=="shift_missed") ++out.shiftMissed;
+          else if(kind=="shift_extra") ++out.shiftExtra;
+          else if(kind=="bracket_mismatch") ++out.bracketMismatch;
+          else ++out.other;
+        } else if(zh && t!=' ') {
+          while(i<units.size() && units[i].start+units[i].length<=e.pos) ++i;
+          if(i<units.size() && units[i].start<=e.pos) {
+            auto d=diagnosis(s,e,&units[i],i?std::string_view(units[i-1].syllable):std::string_view{});
+            if(d.phonetic!=PhoneticErrorKind::None)
+              ++out.phonetic.counts[std::string(phoneticErrorKindToString(d.phonetic))];
+          }
+        }
+        continue;
+      }
+      // Posture is measured on correct first attempts requiring Shift.
+      if(code && physical(t)!=t) {
+        const auto side=e.shift.value_or(ShiftSide::Unknown);
+        if(side==ShiftSide::L) ++out.leftShift;
+        else if(side==ShiftSide::R) ++out.rightShift;
+        else ++out.unknownShift;
+        if(sameHandShift(t,side,s.layout)) {
+          ++out.sameHandShift;
+          if(symbol(t)) ++out.sameHandBySymbol[t];
+        }
+      }
+      if(!e.pos || e.nullDt || t<=' ' || !(e.dtMs>0 && e.dtMs<=2000)) continue;
+      if(s.text[p-1]<=' ') { firstSum+=e.dtMs; ++firstN; continue; }
+      out.latSum+=e.dtMs;
+      ++out.latN;
+      if(code) {
+        if(symbol(t)) {symSum+=e.dtMs; ++symN;}
+        else {plainSum+=e.dtMs; ++plainN;}
+      }
+    }
+  }
+  if(out.latN) out.meanKeyLatMs=out.latSum/out.latN;
+  if(firstN && out.latN) out.firstKeyExtraMs=firstSum/firstN-*out.meanKeyLatMs;
+  if(symN && plainN) out.symbolExtraMs=symSum/symN-plainSum/plainN;
+  return out;
+}
+
+UnitRoundStats computeUnitRoundStats(const SessionRecord& s,std::string_view id) {
+  UnitRoundStats r;
+  if(s.mode==Mode::Custom) return r;
+  const auto channels=sessionChannels(s);
+  for(const auto& e:s.events) {
+    if(!e.firstTry || e.isBackspace || e.pos<0 || std::size_t(e.pos)>=channels.size()) continue;
+    const auto& ids=channels[static_cast<std::size_t>(e.pos)];
+    const char t=s.text[static_cast<std::size_t>(e.pos)];
+    const auto side=e.shift.value_or(ShiftSide::Unknown);
+    const bool shift=s.track=="code" && physical(t)!=t && side!=ShiftSide::Unknown &&
+        (id==(side==ShiftSide::L?"shift:L":"shift:R") || (id=="shift:same_hand" && sameHandShift(t,side,s.layout)));
+    if(!shift && std::find(ids.begin(),ids.end(),id)==ids.end()) continue;
+    ++r.attempts;
+    if(!e.ok) {++r.errors; ++r.confusions[{t,e.typed}];}
+    else if(e.latMs && *e.latMs>0 && *e.latMs<=2000) {r.latSum+=*e.latMs; ++r.latN;}
+    if(s.track=="code") {
+      auto p=std::size_t(e.pos);
+      auto start=p && s.text[p-1]!='\n'?s.text.rfind('\n',p-1)+1:p;
+      ++r.fragments[s.text.substr(start,std::min<std::size_t>(160,s.text.find('\n',p)-start))];
+    }
+  }
+  return r;
+}
 std::map<char,RawKeyStat> heatmapV3(std::span<const SessionRecord> sessions,const ScopeKey& scope) {
   std::map<char,RawKeyStat> out;
   for(auto& s:sessions) if(trainingScope(s)==scope) for(auto& e:s.events) {
@@ -957,7 +1052,7 @@ std::map<char,RawKeyStat> heatmapV3(std::span<const SessionRecord> sessions,cons
 }
 std::map<std::string,int> zhErrorCounts(std::span<const SessionRecord> sessions,std::string_view key,std::optional<ScopeKey> scope) {
   std::map<std::string,int> counts;
-  for(auto& s:sessions) if(capabilities(s.track).isChinese && (!scope || trainingScope(s)==*scope)) {
+  for(auto& s:sessions) if(s.mode!=Mode::Custom && capabilities(s.track).isChinese && (!scope || trainingScope(s)==*scope)) {
     auto ids=sessionChannels(s);
     std::istringstream input(s.displayText);
     std::vector<std::string> words;
@@ -1151,6 +1246,7 @@ ImpactV3 EngineV3::impact() const {
     out.units[id]=reason(m,base,h);
     auto& pool=letters[id[1]];
     pool.r=merge(pool.r,residual(m,base));
+    pool.r.freshCount+=m.freshCount;
     pool.expected+=base.p*m.attempts;
     pool.mu+=base.mu*m.latW;
   }
@@ -1179,6 +1275,7 @@ ImpactV3 EngineV3::impact() const {
   out.scope=scope_;
   out.codeErrors=codeErrors_;
   for(auto& [id,u]:out.units) {
+    u.rawAttempts=id.size()==1?letters.at(id[0]).r.freshCount:read(id).freshCount;
     u.hasSamples=u.attempts>0;
     // ms per occurrence * occurrences per 1000 completed units / 1000 ms per second.
     if(completed_ && occurrences_.contains(id)) u.savedSecPerK=u.excessLowMs*occurrences_.at(id)/completed_;

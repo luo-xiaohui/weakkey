@@ -39,6 +39,8 @@ class PracticeView : public QWidget {
   void refreshSettings(const core::AppSettings& settings);
   std::function<void(core::TrainingEngineV3&)> syncClock;
   void setWordBanks(const std::vector<core::WordBankRecord>& banks);
+  void clearShuangpinResets();
+  std::optional<int> effectiveFade(const core::ScopeKey&,const std::string& id,const core::ImpactV3&) const;
   void resetShuangpinFadeSlot(const QString& slotKey,const core::ScopeKey& scope);
   void refreshHistoryContext(const std::vector<core::SessionRecord>& sessions,
                              const std::unordered_map<std::string, core::SessionSummary>& summaries,
@@ -69,6 +71,7 @@ class PracticeView : public QWidget {
 
  signals:
   void sessionCompleted(const core::SessionRecord& record);
+  void openUnitRequested(const QString& key,const core::ScopeKey& scope);
   void openDetailRequested(bool isLetter, const QString& key);
   void openStatsRequested();
   void openStatsTabRequested(int tabIndex);
@@ -124,7 +127,7 @@ class PracticeView : public QWidget {
   int calibrationRoundsDone() const;
   QString imeSwitchHint() const;
   const core::WordBankRecord* activeWordBank() const;
-  void syncShuangpinKeyboard();
+  void syncShuangpinKeyboard(const core::ScopeKey* overrideScope=nullptr);
   void applyCanvasForSession(const core::GeneratedSession& gen);
   void updateHeatmapHint(const std::map<char, core::RawKeyStat>& heat);
 

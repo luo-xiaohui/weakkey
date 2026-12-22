@@ -258,6 +258,7 @@ struct SessionSummary {
   std::optional<double> probeWpm;
   std::optional<double> probeAcc;
   int probeChars = 0;
+  bool hasProbe = false;
   double cv = 0.0;
   double rhythmIqr = 0.0;
   int hesitations = 0;
@@ -480,6 +481,7 @@ struct TrackPrefs {
   bool codeShiftGuide=true,codeSameHandWarn=true,codeAutoSkipIndent=false;
   bool operator==(const TrackPrefs&) const = default;
 };
+bool validFocus(std::string_view track,Mode mode,std::string_view key);
 struct AppSettings {
   std::map<std::string,TrackPrefs> trackPrefs{};
   std::map<std::string,std::vector<std::string>> manualFocusByScope{};
@@ -516,9 +518,11 @@ struct AppSettings {
     return track+"|"+schemeId+"|"+layoutToString(layout)+"|"+partition+"|"+modeToString(m);
   }
   std::vector<std::string>& manualFor(const ScopeKey& scope,Mode m) {
-    if(scope.track=="en" && scope.partitionId.empty() && scope.layout==KeyboardLayoutId::QwertyUs)
-      return m==Mode::Letter?manualLetter:manualBigram;
-    return manualFocusByScope[scope.track+"|"+scope.schemeId+"|"+layoutToString(scope.layout)+"|"+scope.partitionId+"|"+modeToString(m)];
+    auto& list=(m==Mode::Letter || m==Mode::Bigram) && scope.track=="en" && scope.partitionId.empty() && scope.layout==KeyboardLayoutId::QwertyUs
+        ? (m==Mode::Letter?manualLetter:manualBigram)
+        : manualFocusByScope[scope.track+"|"+scope.schemeId+"|"+layoutToString(scope.layout)+"|"+scope.partitionId+"|"+modeToString(m)];
+    std::erase_if(list,[&](const auto& k){return !validFocus(scope.track,m,k);});
+    return list;
   }
   std::vector<std::string>& manualFor(Mode m,const std::string& partition={}) {
     return manualFor({layout,track,schemeId,partition},m);
@@ -577,6 +581,7 @@ struct CausalReasonVM {
   std::string tier="explore";
   double savedSecPerK=0;
   bool hasSamples=false;
+  std::int64_t rawAttempts=0;
 };
 struct ShuangpinMasteryVM {
   std::map<std::string,int> levels;

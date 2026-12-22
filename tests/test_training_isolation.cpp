@@ -509,8 +509,80 @@ void waveA() {
   }
 }
 
+void waveOne() {
+  auto row=[](std::string track,std::string scheme,std::string text){
+    SessionRecord s;
+    s.track=track;s.schemeId=scheme;s.text=text;s.mode=Mode::Letter;
+    s.pos=static_cast<int>(text.size());
+    s.parts.assign(text.size(),'t');
+    for(int p=0;p<s.pos;++p) {
+      const auto ch=static_cast<unsigned char>(text[static_cast<std::size_t>(p)]);
+      s.events.push_back({p,static_cast<char>(ch),ch,true,true,false,p?100.:0.,p?std::optional(100.):std::nullopt,p*100.});
+    }
+    return s;
+  };
+  auto en=row("en","none","ab cd");
+  en.events[3].dtMs=250;
+  auto zh=row("zh-quanpin","quanpin","lv");
+  zh.units={{R"({"word":0,"start":0,"length":2,"syllable":"lv"})"}};
+  zh.displayText="绿";
+  zh.events[1].ok=false;zh.events[1].typed='u';
+  auto sp=row("zh-shuangpin","xiaohe","ni");
+  auto alt=sp;alt.schemeId="abc";alt.source="sandbox";alt.bankHash="h";
+  auto code=row("code","code_symbols","ab:#?!(1x");
+  code.events[2].shift=ShiftSide::R;
+  code.events[2].dtMs=400;
+  code.events[3].shift=ShiftSide::L;
+  for(std::size_t i=5;i<9;++i){code.events[i].ok=false;code.events[i].typed=U"1)!q"[i-5];}
+  auto retry=code.events.back();retry.firstTry=false;code.events.push_back(retry);
+  retry.isBackspace=true;code.events.push_back(retry);
+  auto custom=zh;custom.mode=Mode::Custom;
+  std::vector<SessionRecord> mixed{en,zh,sp,alt,code,custom};
+  const auto b=computeTrackBaseStats(mixed);
+  require(b.firstTryN==20 && b.firstTryErrors==5 && b.confusions.at({'v','u'})==1 &&
+          b.latN==8 && b.latSum==1100 && b.meanKeyLatMs==137.5 && b.firstKeyExtraMs==112.5 &&
+          b.symbolExtraMs==100 && b.phonetic.counts.at("yu_v")==1,"mixed base stats");
+  require(b.shiftMissed==1 && b.shiftExtra==1 && b.bracketMismatch==1 && b.other==1 &&
+          b.leftShift==1 && b.rightShift==1 && b.unknownShift==1 && b.sameHandShift==2 &&
+          b.sameHandBySymbol.at('#')==1,"exclusive error vs posture");
+  require(!computeTrackBaseStats(std::span(&zh,1)).meanKeyLatMs &&
+          zhErrorCounts(mixed,"").at("绿")==1 && !MetricsEngine::computeSummary(code).hasProbe,
+          "absent latency, custom exclusion, probe gap");
+  TrainingEngineV3 eng(trainingScope(sp));
+  for(const auto& s:mixed)eng.append(s);
+  require(eng.metrics.health().regularSeq==1,"scheme and sandbox isolation");
+  for(auto id:{"sym::","sym:#","sym:?"})require(computeUnitRoundStats(code,id).attempts==1,id);
+  require(matchesWeaknessSubTab("zh-shuangpin",0,"i") && matchesWeaknessSubTab("zh-shuangpin",2,"cross_syllable:in") &&
+          matchesWeaknessSubTab("zh-quanpin",0,"v") && matchesWeaknessSubTab("code",1,"cpair:::"),"tabs");
+  TrainingEngineV3 qp(trainingScope(zh));
+  zh.focus={"dim:29"};
+  qp.append(zh);
+  require(!qp.startExcess.contains("dim:29"),"no fake baseline");
+  zh.focus.clear();qp.append(zh);
+  auto prior=qp.metrics.impact().units.at("dim:29");
+  zh.focus={"dim:29"};zh.events[1].ok=true;zh.events[1].typed='v';
+  qp.append(zh);
+  const double start=std::max(0.,prior.latencyDeltaMs)+prior.errorCostMs;
+  qp.append(zh);
+  const auto model=qp.metrics.impact();
+  require(start>0 && qp.startExcess.at("dim:29")==start && model.units.at("v").rawAttempts==4 &&
+          computeUnitRoundStats(zh,"v").latSum==100,"pre-append baseline and physical key");
+  AppSettings prefs;
+  const auto scope=trainingScope(code);
+  prefs.manualFor(scope,Mode::Letter)={"y","sym:#","dim:7"};
+  require(prefs.manualFor(scope,Mode::Letter)==std::vector<std::string>{"sym:#"},"reject invalid pins");
+  GenerationV3 req;
+  req.scope=scope;req.focus={"j","sym::"};
+  require(generateV3(req).focus==std::vector<std::string>{"sym::"},"clean generation");
+  ImpactV3 impact;impact.scope=scope;impact.units["sym::"].tier="train";
+  std::map<std::string,FocusCapsuleVM> states;
+  states["sym::"].phase=Phase::Done;
+  require(selectFocusV3Filtered(impact,states,Mode::Letter).empty(),"exclude mastered pins");
+}
+
 int main() {
   try {
+    waveOne();
     waveA();
     testV3();
     testV3Performance();

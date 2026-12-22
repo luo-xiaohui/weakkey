@@ -440,15 +440,17 @@ export function computeSummary(session) {
         if(!e.bs) keys++;
         if(session.parts?.[e.p]==='p') ms+=e.dt||0;
       }
-      if(session.track==='code'&&!e.bs) {
+      if(session.track==='code'&&e.ft&&!e.bs) {
         const kind=classifyCodeError(e.t,e.k);
         if(kind) count(kind);
-        if(sameHandShift(e.t,e.sh,session.layout)) count('same_hand_shift');
+        if(e.ok&&sameHandShift(e.t,e.sh,session.layout)) count('same_hand_shift');
       }
     }
     result.keysPerUnit=result.completedUnits?keys/result.completedUnits:0;
     result.probeSpeed=session.drill?0:isTest?result.speed:ms?probe*60000/ms:0;
   }
+  if(result.speedUnit!=='Wpm' && probeKeys>0)result.probeAcc=probeOk/probeKeys;
+  result.hasProbe=result.probeSpeed>0 && result.probeChars>0 && isAdaptiveSession(session) && !session.drill;
   return result;
 }
 
@@ -1163,11 +1165,86 @@ export function sessionChannels(s) {
     return channelsAt(s.track,s.text,p,units[j]?.start<=p?units[j]:null);
   });
 }
+export function recordScope(s) {
+  const track=s.track||'en';
+  return {track,schemeId:s.schemeId||defaultSchemeForTrack(track),layout:s.layout||'qwerty',
+    partitionId:s.partitionId||(s.source==='sandbox'?s.bankHash||s.bankId||'sandbox':'')};
+}
+export function unitExcess(u) {return Math.max(0,u.latencyDeltaMs)+u.errorCostMs;}
+
+export function matchesWeaknessSubTab(track,i,k) {
+  if(!Number.isInteger(i)||i<0||i>2) return false;
+  const key=k.length===1&&k!==' ';
+  if(track==='en')return i===0?key:i===1&&k.length===2&&!k.includes(' ');
+  if(track==='zh-quanpin')return i===0?key:k.startsWith(i===1?'dim:':'syl:');
+  if(track==='zh-shuangpin')return i===0?key||k.startsWith('final:'):k.startsWith(i===1?'in_syllable:':'cross_syllable:');
+  return track==='code'&&k.startsWith(['sym:','cpair:','shift:'][i]);
+}
+
+export function computeTrackBaseStats(sessions) {
+  const r={latSum:0,latN:0,meanKeyLatMs:null,firstKeyExtraMs:null,symbolExtraMs:null,
+    firstTryN:0,firstTryErrors:0,confusions:{},phonetic:{counts:{}},
+    shiftMissed:0,shiftExtra:0,bracketMismatch:0,other:0,leftShift:0,rightShift:0,
+    sameHandShift:0,unknownShift:0,sameHandBySymbol:{}};
+  let first=0,fn=0,sym=0,sn=0,plain=0,pn=0;
+  const inc=(obj,key)=>obj[key]=(obj[key]||0)+1;
+  for(const s of sessions) {
+    if(s.mode==='custom') continue;
+    const code=s.track==='code',zh=capabilities(s.track).isChinese,units=s.units||[];
+    let i=0;
+    for(const e of s.events) {
+      const t=s.text[e.p];
+      if(!e.ft||e.bs||!t) continue;
+      r.firstTryN++;
+      const symbol=t>' '&&t<='~'&&!/[a-z]/i.test(t);
+      if(!e.ok) {
+        r.firstTryErrors++;
+        inc(r.confusions[t]??={},e.k);
+        if(code) inc(r,({shift_missed:'shiftMissed',shift_extra:'shiftExtra',bracket_mismatch:'bracketMismatch'})[classifyCodeError(t,e.k)]||'other');
+        else if(zh&&t!==' ') {
+          while(i<units.length&&(units[i].end??units[i].start+units[i].length)<=e.p)i++;
+          if(units[i]?.start<=e.p) {
+            const kind=diagnosis(s,e,i).phonetic;
+            if(kind!=='none')inc(r.phonetic.counts,kind);
+          }
+        }
+        continue;
+      }
+      if(code&&physical(t)!==t) {
+        inc(r,e.sh==='L'?'leftShift':e.sh==='R'?'rightShift':'unknownShift');
+        if(sameHandShift(t,e.sh,s.layout)) {
+          r.sameHandShift++;
+          if(symbol)inc(r.sameHandBySymbol,t);
+        }
+      }
+      if(!e.p||t<=' '||!(e.dt>0&&e.dt<=2000))continue;
+      if(s.text[e.p-1]<=' ') {first+=e.dt;fn++;continue;}
+      r.latSum+=e.dt;r.latN++;
+      if(code) {
+        if(symbol){sym+=e.dt;sn++;}
+        else {plain+=e.dt;pn++;}
+      }
+    }
+  }
+  if(r.latN)r.meanKeyLatMs=r.latSum/r.latN;
+  if(fn&&r.latN)r.firstKeyExtraMs=first/fn-r.meanKeyLatMs;
+  if(sn&&pn)r.symbolExtraMs=sym/sn-plain/pn;
+  return r;
+}
+
+export function matchesUnitEvent(s,e,key,channels) {
+  const t=s.text[e.p];
+  if(!t||e.bs||!e.ft||s.mode==='custom')return false;
+  if(key.startsWith('shift:'))return s.track==='code'&&physical(t)!==t&&['L','R'].includes(e.sh)&&
+    (key==='shift:'+e.sh||(key==='shift:same_hand'&&sameHandShift(t,e.sh,s.layout)));
+  return channels[e.p]?.includes(key);
+}
+
 export function heatmapV3(sessions,{layout='qwerty',track='en',schemeId='none',partitionId=''}) {
   const out={};
   for(const s of sessions) {
     if((s.layout??'qwerty')!==layout||(s.track??'en')!==track||(s.schemeId??'none')!==schemeId||
-       (s.partitionId??(s.source==='sandbox'?s.bankHash??s.bankId??'sandbox':''))!==partitionId) continue;
+       recordScope(s).partitionId!==partitionId) continue;
     for(const e of s.events) if(e.ft&&!e.bs&&(s.text?.[e.p]||e.t)) {
       const v=out[physical(s.text?.[e.p]||e.t)]??={n:0,err:0,latN:0,latSum:0};
       v.n++; if(!e.ok) v.err++;
@@ -1178,7 +1255,7 @@ export function heatmapV3(sessions,{layout='qwerty',track='en',schemeId='none',p
 }
 export function zhErrorCounts(sessions,key) {
   const counts=new Map();
-  for(const s of sessions) if(capabilities(s.track).isChinese) {
+  for(const s of sessions) if(s.mode!=='custom' && capabilities(s.track).isChinese) {
     const channels=sessionChannels(s),words=(s.displayText||"").split(' ');
     for(const e of s.events) if(e.ft&&!e.ok&&!e.bs&&(!key||channels[e.p]?.includes(key))) {
       const u=s.units?.find(v=>v.start<=e.p&&e.p<(v.start+v.length||v.end));
@@ -1232,7 +1309,7 @@ export class EngineV3 {
   append(s) {
     const {layout,track,schemeId,partitionId}=this.scope;
     if(s.mode==='custom'||(s.layout??'qwerty')!==layout||(s.track??'en')!==track||
-      (s.schemeId??'none')!==schemeId||(s.partitionId??(s.source==='sandbox'?s.bankHash??s.bankId??'sandbox':''))!==partitionId) return false;
+      (s.schemeId??'none')!==schemeId||recordScope(s).partitionId!==partitionId) return false;
     this.snapshot=null;
     const h=this.health,d=this.domain;
     const ts=s.startedAt??0;
@@ -1344,6 +1421,7 @@ export class EngineV3 {
       let pool=letters.get(id[1]);
       if(!pool) letters.set(id[1],pool={r:emptyMoment(),expected:0,mu:0});
       merge(pool.r,residual(m,base));
+      pool.r[8]+=m[8];
       pool.expected+=base[1]*m[4];
       pool.mu+=base[0]*m[0];
     }
@@ -1363,6 +1441,7 @@ export class EngineV3 {
       if(id.startsWith('final:')) levels[id]=m[0]<4?0:u.predicted>1.5*h.medIn?1:u.predicted>1.15*h.medIn?2:3;
     }
     for(const [id,unit] of Object.entries(units)) {
+      unit.rawAttempts=id.length===1?letters.get(id).r[8]:this.read(id)[8];
       unit.hasSamples=unit.attempts>0;
       unit.savedSecPerK=this.completed?unit.excessLowMs*(this.occurrences.get(id)||0)/this.completed:0;
       Object.freeze(unit);

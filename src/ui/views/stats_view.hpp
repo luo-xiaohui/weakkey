@@ -9,6 +9,7 @@
 #include <functional>
 #include <array>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -159,6 +160,11 @@ class StatsView : public QWidget {
   std::string lastSettingsTrack_;
   std::string scopeLayout_ = "all";
   std::string scopeBank_ = "default";
+  std::string bankBase_, bankPartition_;
+  std::map<std::string,std::pair<std::string,std::string>> bankScopes_;
+  std::shared_ptr<core::TrainingEngineV3> cachedEngine_;
+  const core::TrainingEngineV3& filteredEngine(const core::ScopeKey& scope);
+  void openScopedDetail(const QString& key);
   int weaknessSubIdx_ = 0;
   std::vector<core::SessionRecord> allSessions_;
   std::unordered_map<std::string, core::SessionSummary> summaries_;

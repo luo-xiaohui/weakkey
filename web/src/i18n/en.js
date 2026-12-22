@@ -74,6 +74,8 @@ export const EN = {
   // Metrics
   'metric.impact': 'Impact Score',
   'metric.excess_lat': 'Excess Latency',
+  'metric.saved_per_1k_code': 's / 1k chars',
+  'err.substitution': 'Substitution',
   'metric.saved_per_1k': 's / 1k words',
   'metric.probe': 'Probe Only',
   'metric.full_session': 'Full Session',

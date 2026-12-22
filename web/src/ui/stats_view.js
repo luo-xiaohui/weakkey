@@ -1,5 +1,5 @@
 import { bankKey } from '../storage/settings.js';
-import {compareImpact} from '../core/metrics_engine.js';
+import {compareImpact,recordScope,matchesWeaknessSubTab,computeTrackBaseStats} from '../core/metrics_engine.js';
 import {capabilities} from '../core/canonical_v3.js';
 import { STATS_RANGES, isAdaptiveSession, isAccOk, MAX_MANUAL_FOCUS } from '../core/constants.js';
 import {
@@ -7,7 +7,6 @@ defaultSchemeForTrack,
 weaknessSubTabsForTrack,
 } from '../core/canonical_v3.js';
 import {
-EngineV3,
 aggregate,
 computeImpact,
 extractDrillWords,
@@ -22,7 +21,7 @@ import { renderScatterSection } from './scatter_plot.js';
 import { schemeLabel } from './deck_picker.js';
 import { formatV3UnitLabel } from './unit_label.js';
 const TABS = ['overview', 'trend', 'weakness', 'errors', 'records'];
-const CODE_ERROR_KEYS = ['shift_missed', 'shift_extra', 'bracket_mismatch', 'same_hand_shift'];
+const CODE_ERROR_KEYS = ['shift_missed', 'shift_extra', 'bracket_mismatch','other'];
 function friendlyFocusLabel(st) {
   if (!st) return '';
   if (st.phase === 'Done') return t('focus.state_mastered');
@@ -39,18 +38,6 @@ Done: 'done',
 ReviewDue: 'review_due',
 Relapsed: 'relapsed',
 };
-function matchSubTabUnit(subTab, id) {
-if(subTab==='symbols') return id.startsWith('sym:');
-if(subTab==='operators') return id.startsWith('cpair:');
-if(subTab==='shift') return id.startsWith('shift:');
-if (subTab === 'keys') return id.length === 1;
-if (subTab === 'initials_finals') return id.startsWith('dim:');
-if (subTab === 'syllables') return id.startsWith('syl:');
-if (subTab === 'key_slots') return id.startsWith('final:') || id.length === 1;
-if (subTab === 'sp_pairs') return id.startsWith('in_syllable:');
-if (subTab === 'cross_char') return id.startsWith('cross_syllable:');
-return false;
-}
 const REPLAY_SPEEDS = [0.5, 1, 2, 4];
 const LETTER_MIN_N = 10;
 const TABLE_COLLAPSE_LIMIT = 60;
@@ -135,7 +122,7 @@ return wrap;
 export function probeProgress(sessions, summaries) {
 const probes = sessions.filter(s => isAdaptiveSession(s) && !s.drill)
 .map(s => summaries.get(s.id))
-.filter(m => m?.probeChars >= 20 && Number.isFinite(m.probeSpeed ?? m.probeWpm) && Number.isFinite(m.probeAcc));
+.filter(m => (m?.hasProbe ?? (m?.probeChars>=20)) && Number.isFinite(m.probeSpeed ?? m.probeWpm) && Number.isFinite(m.probeAcc));
 if (probes.length < 4) return null;
 const k = Math.min(5, Math.floor(probes.length / 2));
 const mean = (items, key) => items.reduce((sum, m) => sum + (key==='probeSpeed' ? m.probeSpeed??m.probeWpm : m[key]), 0) / k;
@@ -281,7 +268,7 @@ this.render();
 return;
 }
 const manualList = this._manualListFor(mode, this.activeScatterScope);
-const activeFocusList = this.getActiveFocus(mode) || [];
+const activeFocusList = this.getActiveFocus(mode,this.activeScatterScope) || [];
 const manualSet = new Set(manualList);
 this.activeScatterCtrl.updateFocus(manualList, activeFocusList);
 for (const [key, btn] of this.activeFocusButtons.entries()) {
@@ -319,18 +306,19 @@ if (!s) continue;
 trackSet.add(s.track || 'en');
 layoutSet.add(s.layout || 'qwerty');
 if (s.bankId) {
-const isSb = s.source === 'sandbox';
-const id=bankKey({id:s.bankId,hash:s.bankHash});
-if (!deckMap.has(id)) {
-const found = this.getCustomDecks().find((d) => bankKey(d) === id);
-deckMap.set(id, { id, name: found?.name || s.bankId, sandbox: isSb });
+const partitionId=recordScope(s).partitionId;
+const base=bankKey({id:s.bankId,hash:s.bankHash});
+const found=this.getCustomDecks().find(d=>bankKey(d)===base);
+const sandbox=!!partitionId;
+const id=(found?.sandbox??sandbox)===sandbox && (!deckMap.has(base)||deckMap.get(base).partitionId===partitionId)
+  ? base : JSON.stringify([base,partitionId]);
+deckMap.set(id,{id,base,partitionId,name:found?.name||s.bankId,sandbox});
 }
 }
-}
-for (const d of this.getCustomDecks()) {
-if (d && d.id && !deckMap.has(bankKey(d))) {
-deckMap.set(bankKey(d), { id: bankKey(d), name: d.name || d.id, sandbox: Boolean(d.sandbox) });
-}
+for(const d of this.getCustomDecks()) {
+if(!d?.id)continue;
+const id=bankKey(d);
+if(!deckMap.has(id)) deckMap.set(id,{id,base:id,partitionId:d.sandbox?d.hash||d.id:'',name:d.name||d.id,sandbox:!!d.sandbox});
 }
 const presentTracks = ['en', 'zh-quanpin', 'zh-shuangpin','code'].filter((tr) => trackSet.has(tr));
 const presentLayouts = [...layoutSet];
@@ -352,10 +340,10 @@ const ly = s.layout || 'qwerty';
 if (this.scopeTrack !== 'all' && tr !== this.scopeTrack) return false;
 if (this.scopeLayout !== 'all' && ly !== this.scopeLayout) return false;
 if (this.scopeDeck === 'standard') {
-if (s.source === 'sandbox') return false;
+if (recordScope(s).partitionId) return false;
 } else if (this.scopeDeck === 'builtin') {
-if (s.source === 'sandbox' || s.bankId) return false;
-} else if (bankKey({id:s.bankId,hash:s.bankHash}) !== this.scopeDeck) {
+if (recordScope(s).partitionId || s.bankId) return false;
+} else if (bankKey({id:s.bankId,hash:s.bankHash}) !== selectedDeckMeta.base || recordScope(s).partitionId!==selectedDeckMeta.partitionId) {
 return false;
 }
 return true;
@@ -593,7 +581,9 @@ return;
 const cache = scoped.length === allSessions.length && effectiveTrack === 'en' ? this.historyCache : null;
 const imp = computeImpact(scoped, cache);
 const agg = cache ? cache.aggregate() : aggregate(scoped);
-const detailSnapshot = { sessions: scoped, impact: imp, track: effectiveTrack === 'multi' ? 'en' : effectiveTrack };
+const scope={...recordScope(localFiltered.at(-1)),partitionId:selectedDeckMeta?.partitionId||''};
+if(effectiveTrack==='en'||effectiveTrack==='multi')Object.assign(scope,{track:'en',schemeId:'none',layout:this.scopeLayout!=='all'?this.scopeLayout:settings.layout||'qwerty'});
+const detailSnapshot = {sessions:scoped, impact:imp, track:scope.track,scope};
 if (activeTab === 'overview') {
 this._renderOverview(panel, scoped, summaries, agg, imp, detailSnapshot, effectiveTrack, filteredTracks);
 } else if (activeTab === 'trend') {
@@ -691,7 +681,8 @@ const targetAcc = this.getSettings().targetAcc;
 const accOk = isAccOk(avgAcc / 100, targetAcc);
 const totalMin = Math.max(1, Math.round(totalDurMs / 60000));
 const avgHes = n ? (totalHes / n).toFixed(1) : '0.0';
-const meanLatText = agg && agg.meanLat > 0 ? `${Math.round(agg.meanLat)} ms` : '\u2014';
+const keyMean=effectiveTrack==='en'?agg.meanLat:computeTrackBaseStats(sessions).meanKeyLatMs;
+const meanLatText = keyMean > 0 ? `${Math.round(keyMean)} ms` : '\u2014';
 const startDeltaText =
 agg && agg.startLat > 0 && agg.meanLat > 0
 ? t('overview.word_start_delta', { ms: Math.max(0, Math.round(agg.startLat - agg.meanLat)) })
@@ -804,7 +795,7 @@ addKpi(t('overview.avg_wpm'), avgWpm.toFixed(1), bestWpm > 0 ? t('overview.best_
 addKpi(t('overview.avg_acc'), `${avgAcc.toFixed(1)}%`, t('overview.target_acc', { pct: targetAcc }), accOk ? 'good' : '');
 addKpi(t('overview.sessions'), String(n), t('overview.total_min', { min: totalMin }));
 addKpi(t('overview.rhythm_iqr'), iqrCount ? `${avgIqrPct}%` : '\u2014', t('overview.avg_hes', { n: avgHes }));
-addKpi(t('overview.inword_lat'), meanLatText, startDeltaText);
+addKpi(t(isZh||isCode?'metric.avg_lat':'overview.inword_lat'), meanLatText, startDeltaText);
 kpiBox.appendChild(kpiRow);
 container.appendChild(kpiBox);
 const progress = probeProgress(sessions, summaries);
@@ -860,7 +851,7 @@ const focusImpact = isScopedSubset
 ? computeImpact(focusHistory, this.historyCache)
 : this.getGlobalImpact?.() ?? computeImpact(focusHistory);
 const focusCache = isScopedSubset ? null : this.historyCache;
-const focusSnapshot = isScopedSubset ? detailSnapshot : { sessions: focusHistory, impact: focusImpact, track: 'en' };
+const focusSnapshot = {...detailSnapshot,sessions:focusHistory,impact:focusImpact};
 const focusMaps = {
 letter: computeFocusStatus('letter', focusHistory, focusImpact, focusCache),
 bigram: computeFocusStatus('bigram', focusHistory, focusImpact, focusCache),
@@ -1064,7 +1055,7 @@ const cls = st.flags?.resting ? 'rest' : PHASE_TO_STATE[st.phase] || 'active';
 const chip = document.createElement('button');
 chip.type = 'button';
 chip.className = `focus-chip ${cls}`;
-chip.textContent = `${formatV3UnitLabel(uid)} · ${t(`focus.${cls}`)}`;
+chip.textContent = `${formatV3UnitLabel(uid,v3Eng.metrics.scope.track)} · ${t(`focus.${cls}`)}`;
 chip.addEventListener('click', () =>
 this.onOpenDetail(true, uid, { ...detailSnapshot, sessions: zhPick.sessions, track: effectiveTrack, v3Engine: v3Eng, v3Unit: v3Impact.units?.[uid], v3State: st })
 );
@@ -1101,7 +1092,7 @@ this.onOpenDetail(true, item.id, { ...detailSnapshot, sessions: zhPick.sessions,
 const tdK = document.createElement('td');
 const chip = document.createElement('span');
 chip.className = 'focus-chip';
-chip.textContent = formatV3UnitLabel(item.id);
+chip.textContent = formatV3UnitLabel(item.id,effectiveTrack);
 tdK.appendChild(chip);
 const tdLat = document.createElement('td');
 tdLat.className = 'tnum';
@@ -1137,18 +1128,11 @@ const sc = s.schemeId || defaultSchemeForTrack(track);
 const ly = s.layout || 'qwerty';
 return sc === preferredScheme && ly === preferredLayout;
 });
-const basePool = filtered.length ? filtered : pool;
-const sample = basePool[basePool.length - 1] || latest;
-const partitionId = sample?.partitionId || (sample?.source === 'sandbox' ? sample?.bankHash || '' : '');
-const finalSessions = basePool.filter((s) => {
-const sp = s.partitionId || (s.source === 'sandbox' ? s.bankHash || '' : '');
-return sp === partitionId;
-});
+const sample=filtered.at(-1)||latest;
+const selected=recordScope(sample);
 return {
-schemeId: preferredScheme,
-layout: preferredLayout,
-partitionId,
-sessions: finalSessions,
+...selected,
+sessions:pool.filter(s=>{const k=recordScope(s);return k.schemeId===selected.schemeId&&k.layout===selected.layout&&k.partitionId===selected.partitionId;}),
 multiSchemeOrLayout: schemes.size > 1 || layouts.size > 1,
 };
 }
@@ -1203,15 +1187,7 @@ const settings = this.getSettings();
 if (track === 'en') {
 const isLetter = this.weaknessSubTab === 'letters';
 const mode = isLetter ? 'letter' : 'bigram';
-const selDeck = this.scopeDeck !== 'standard' && this.scopeDeck !== 'builtin'
-? this.getCustomDecks().find((d) => bankKey(d) === this.scopeDeck)
-: null;
-const enScope = {
-track: 'en',
-schemeId: 'none',
-layout: this.scopeLayout !== 'all' ? this.scopeLayout : (settings.layout || 'qwerty'),
-partitionId: selDeck?.sandbox ? (selDeck.hash || '') : '',
-};
+const enScope=detailSnapshot.scope;
 this._renderScatterAndTable(
 container,
 isLetter,
@@ -1238,7 +1214,7 @@ const v3Eng = this.getV3Engine
 : null;
 const v3Impact = v3Eng ? v3Eng.metrics.impact() : { units: {} };
 const v3States = v3Eng ? v3Eng.states : {};
-const stateEntries = Object.entries(v3States || {}).filter(([uid]) => matchSubTabUnit(this.weaknessSubTab, uid));
+const stateEntries = Object.entries(v3States || {}).filter(([uid]) => matchesWeaknessSubTab(track,subTabs.indexOf(this.weaknessSubTab), uid));
 if (stateEntries.length) {
 const stBox = document.createElement('div');
 stBox.className = 'box';
@@ -1252,7 +1228,7 @@ const cls = st.flags?.resting ? 'rest' : PHASE_TO_STATE[st.phase] || 'active';
 const chip = document.createElement('button');
 chip.type = 'button';
 chip.className = `focus-chip ${cls}`;
-chip.textContent = `${formatV3UnitLabel(uid)} · ${friendlyFocusLabel(st)}`;
+chip.textContent = `${formatV3UnitLabel(uid,v3Eng.metrics.scope.track)} · ${friendlyFocusLabel(st)}`;
 chip.addEventListener('click', () =>
 this.onOpenDetail(true, uid, { ...detailSnapshot, sessions: zhPick.sessions, track, v3Engine: v3Eng, v3Unit: v3Impact.units?.[uid], v3State: st })
 );
@@ -1268,10 +1244,10 @@ stBox.appendChild(wrap);
 container.appendChild(stBox);
 }
 const rows = Object.entries(v3Impact.units || {})
-.filter(([id, u]) => u && u.hasSamples && matchSubTabUnit(this.weaknessSubTab, id))
+.filter(([id, u]) => u && u.hasSamples && matchesWeaknessSubTab(track,subTabs.indexOf(this.weaknessSubTab), id))
 .map(([id, u]) => ({
 id,
-label: formatV3UnitLabel(id),
+label: formatV3UnitLabel(id,track),
 u,
 st: v3States[id] || null,
 impactScore: u.savedSecPerK,
@@ -1298,7 +1274,7 @@ t('col.count'),
 t('metric.avg_lat'),
 t('col.excess'),
 t('metric.err_rate'),
-t('col.sec_per_1k_chars'),
+t(track==='code'?'metric.saved_per_1k_code':'col.sec_per_1k_chars'),
 ]) {
 const th = document.createElement('th');
 th.textContent = lbl;
@@ -1334,7 +1310,7 @@ tdSt.textContent = '\u2014';
 }
 const tdN = document.createElement('td');
 tdN.className = 'tnum';
-tdN.textContent = String(r.u.attempts);
+tdN.textContent = String(r.u.rawAttempts);
 const tdLat = document.createElement('td');
 tdLat.className = 'tnum';
 tdLat.textContent = Number.isFinite(r.u.predicted) ? `${Math.round(r.u.predicted)} ms` : '\u2014';
@@ -1379,7 +1355,7 @@ return map;
 _renderScatterAndTable(container, isLetter, sessions, agg, imp, manualList, minN, detailSnapshot, scope = null) {
 const mode = isLetter ? 'letter' : 'bigram';
 this.activeScatterScope = scope;
-const activeFocusList = this.getActiveFocus(mode) || [];
+const activeFocusList = this.getActiveFocus(mode,this.activeScatterScope) || [];
 const trendMap = this._computeTrendMap(sessions, isLetter);
 const allItems = tableRows(isLetter, agg, imp, minN, trendMap, this.getSettings().layout);
 const scatterItems = allItems.filter((x) => x.x != null);
@@ -1608,37 +1584,7 @@ const kinds = agg.errorKinds || {};
 const totalErrs = Object.values(kinds).reduce((a, b) => a + b, 0);
 const zhSessions = (sessions || []).filter((s) => capabilities(s.track).isChinese);
 if (zhSessions.length > 0 && capabilities(effectiveTrack).isChinese) {
-const phonCounts = {
-flat_retroflex: 0,
-front_back_nasal: 0,
-initial_nl: 0,
-initial_fh: 0,
-yu_v: 0,
-cross_scheme: 0,
-scheme_variant: 0,
-};
-const byScope = new Map();
-for (const s of zhSessions) {
-const key = `${s.track}|${s.schemeId || defaultSchemeForTrack(s.track)}|${s.layout || 'qwerty'}|${s.partitionId || ''}`;
-if (!byScope.has(key)) byScope.set(key, []);
-byScope.get(key).push(s);
-}
-for (const grp of byScope.values()) {
-const first = grp[0];
-const eng = new EngineV3({
-layout: first.layout || 'qwerty',
-track: first.track,
-schemeId: first.schemeId || defaultSchemeForTrack(first.track),
-partitionId: first.partitionId || '',
-});
-for (const s of grp) {
-try { eng.append(s); } catch { /* skip */ }
-}
-const c = eng.metrics ? eng.metrics.impact().phonetic?.counts : eng.impact().phonetic?.counts;
-if (c) {
-for (const k of Object.keys(phonCounts)) phonCounts[k] += c[k] || 0;
-}
-}
+const phonCounts=computeTrackBaseStats(zhSessions).phonetic.counts;
 const groups = phonCounts.yu_v > 0 ? [...PHONETIC_GROUPS, 'yu_v'] : PHONETIC_GROUPS;
 const maxPh = Math.max(1, ...groups.map((g) => phonCounts[g] || 0));
 const pBox = document.createElement('div');
@@ -1703,14 +1649,8 @@ container.appendChild(csBox);
 }
 const codeSessions = (sessions || []).filter((s) => capabilities(s.track).isCode);
 if (codeSessions.length > 0 && capabilities(effectiveTrack).isCode) {
-const sums = this.getSummaries ? this.getSummaries() : null;
-const codeCounts = { shift_missed: 0, shift_extra: 0, bracket_mismatch: 0, same_hand_shift: 0 };
-for (const s of codeSessions) {
-const ce = sums?.get?.(s.id)?.codeErrors;
-if (ce) {
-for (const k of CODE_ERROR_KEYS) codeCounts[k] += ce[k] || 0;
-}
-}
+const base=computeTrackBaseStats(codeSessions);
+const codeCounts={shift_missed:base.shiftMissed,shift_extra:base.shiftExtra,bracket_mismatch:base.bracketMismatch,same_hand_shift:base.sameHandShift,other:base.other};
 const maxCodeErr = Math.max(1, ...CODE_ERROR_KEYS.map((k) => codeCounts[k] || 0));
 const cBox = document.createElement('div');
 cBox.className = 'box code-error-card';
@@ -1723,7 +1663,7 @@ const row = document.createElement('div');
 row.className = 'phonetic-row';
 row.dataset.codeErr = k;
 const lbl = document.createElement('span');
-lbl.textContent = t(`errors.${k}`);
+lbl.textContent = k==='other'?t('err.other'):t(`errors.${k}`);
 const trackEl = document.createElement('div');
 trackEl.className = 'bar-track phonetic-sym';
 const fill = document.createElement('span');
@@ -1736,6 +1676,14 @@ val.textContent = `${cnt}\u00d7`;
 row.append(lbl, trackEl, val);
 cBox.appendChild(row);
 }
+const known=base.leftShift+base.rightShift;
+if(known) {
+  const posture=document.createElement('div');
+  posture.className='sub';
+  posture.dataset.codeErr='same_hand_shift';
+  posture.textContent=t('errors.same_hand_shift')+' '+base.sameHandShift+'/'+known;
+  cBox.appendChild(posture);
+}
 if (codeCounts.same_hand_shift > 0 && this.getSettings().codeSameHandWarn !== false) {
 const warnTip = document.createElement('div');
 warnTip.className = 'sub';
@@ -1746,6 +1694,7 @@ cBox.appendChild(warnTip);
 }
 container.appendChild(cBox);
 }
+if(capabilities(effectiveTrack).isChinese||capabilities(effectiveTrack).isCode)return;
 const kindBox = document.createElement('div');
 kindBox.className = 'box';
 const h = document.createElement('h4');
@@ -2165,7 +2114,7 @@ tr.className = `rec-vrow${s.id === this.selectedRecordId ? ' sel' : ''}`;
 tr.dataset.id = s.id;
 const trTrack = s.track || 'en';
 const rowUnit = capabilities(trTrack).speedUnit;
-const focusText = Array.isArray(s.focus) && s.focus.length ? s.focus.map(formatV3UnitLabel).join(' · ') : '\u2014';
+const focusText = Array.isArray(s.focus) && s.focus.length ? s.focus.map(k=>formatV3UnitLabel(k,trTrack)).join(' · ') : '\u2014';
 let speedText = '\u2014';
 if (rowUnit === 'CpmHanzi') {
 const cpm = sum?.speed;

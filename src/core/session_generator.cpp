@@ -221,9 +221,10 @@ GeneratedSession generatePractice(Mode mode, const GeneratorContext& ctx) {
   const auto length = static_cast<std::size_t>(std::clamp(ctx.settings.len == 0 ? 40 : ctx.settings.len, 10, 200));
   const auto pinned=ctx.settings.manualFocusByScope.find(ctx.settings.focusScope(mode));
   const std::vector<std::string> empty;
-  const auto& manual=ctx.settings.layout==KeyboardLayoutId::QwertyUs?
+  auto manual=ctx.settings.layout==KeyboardLayoutId::QwertyUs?
       (mode==Mode::Letter?ctx.settings.manualLetter:ctx.settings.manualBigram):
       pinned!=ctx.settings.manualFocusByScope.end()?pinned->second:empty;
+  std::erase_if(manual,[&](const auto& k){return !validFocus("en",mode,k);});
   const auto normalSessions = std::count_if(ctx.sessions.begin(), ctx.sessions.end(),
       [](const auto& s) { return isEnBaselineSession(s) && trainingPolicy(s).contributesColdStart; });
 
@@ -509,15 +510,10 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   g.mode=r.mode;
   g.layout=r.scope.layout;
   g.seed=r.seed;
+  std::erase_if(r.focus,[&](const auto& k){return !validFocus(r.scope.track,r.mode,k);});
   g.manual=!r.focus.empty();
   g.focus=r.focus;
-  if(r.impact && !g.manual) {
-    auto eligible=*r.impact;
-    for(const auto& [key,state]:r.states)
-      if(state.flags.resting || (state.phase!=Phase::Active && state.phase!=Phase::Relapsed))
-        eligible.units.erase(key);
-    g.focus=selectFocusV3(eligible,r.mode);
-  }
+  if(r.impact && !g.manual) g.focus=selectFocusV3Filtered(*r.impact,r.states,r.mode);
   const auto& scheme=r.scope.schemeId;
   std::vector<ZhWordEntry> words;
   std::map<std::string,double> freq;
