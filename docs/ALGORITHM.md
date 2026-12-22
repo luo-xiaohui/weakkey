@@ -24,12 +24,12 @@ Consider transitions between adjacent lowercase letters within a word. Skip back
 
 ### 2. Estimate the cost of correcting an error
 
-Let `M` be the weighted mean clean latency across all pairs, defaulting to 190 ms. For correct events at previously mistyped positions, cap each measured latency at 3,000 ms. Let `R` be their weighted median and `W` their total weight.
+Let `M` be the weighted mean clean latency across all pairs, defaulting to 190 ms, and let `H` be their weighted median. For correct events at previously mistyped positions, cap each measured latency at 3,000 ms. Let `R` be their weighted median and `W` their total weight.
 
 - With `W < 5`, use `C = 450 ms`.
-- Otherwise use `C = clamp(R − M, 150 ms, 1,200 ms)`.
+- Otherwise use `C = clamp(R − H, 150 ms, 1,200 ms)`.
 
-Using the weighted median clamped to `[150, 1200] ms` prevents isolated distractions from distorting error cost. A correction already includes the normal time to type the character, so subtracting the clean mean isolates the extra time.
+Using the weighted median clamped to `[150, 1200] ms` prevents isolated distractions from distorting error cost. A correction already includes the normal time to type the character, so subtracting the clean median isolates the extra time.
 
 ### 3. Compare like movements
 
@@ -50,23 +50,23 @@ The rhythm column applies to a separate single-session calculation. With at leas
 
 ### 4. Smooth the estimates and isolate excess time
 
-Use ten prior observations at each baseline. All probabilities are fractions between zero and one.
+Use eight prior observations for latency and twenty for errors. Latencies are right-skewed while `B` is a median, so remove the gap `G = max(0, M − H)` before comparing. All probabilities are fractions between zero and one.
 
 ```text
-smoothed latency   T = (S + 10 × B) / (L + 10)
-smoothed error     Q = (E + 10 × P) / (N + 10)
-latency penalty    D = max(0, T − B)
+latency difference V = (S − L × (B + G)) / (L + 8)
+smoothed error     Q = (E + 20 × P) / (N + 20)
+latency penalty    D = max(0, V)
 error penalty      F = max(0, Q − P) × C
 excess per use     X = D + F
 ```
 
-The explanation can show the signed latency difference `T − B`. The ranker clips the penalties separately so a speed gain cannot cancel a reliability problem.
+The explanation can show the signed latency difference `V`. The ranker clips the penalties separately so a speed gain cannot cancel a reliability problem.
 
 ### 5. Convert a penalty to time lost
 
 Use the pair's [frequency](data-sources.md) `f` in occurrences per 1,000 words. An unlisted pair receives 0.05. Internal impact is `I = f × X` milliseconds per 1,000 words. Display `I / 1000` in seconds. A letter receives the sum of all incoming pair impacts. Its excess is that sum divided by the sum of their frequencies.
 
-For example, suppose `B = 180`, `P = 0.02`, `C = 450`, `S = 4000`, `L = 20`, `E = 2` and `N = 22`. Then `T ≈ 193.33` and `Q = 0.06875`. The two penalties total about 35.27 ms. At 40 occurrences per 1,000 words the estimated loss is **1.41 seconds**.
+For example, suppose `B = 180`, `G = 0`, `P = 0.02`, `C = 450`, `S = 4000`, `L = 20`, `E = 2` and `N = 22`. Then `V ≈ 14.29` and `Q ≈ 0.0571`. The two penalties total about 31.00 ms. At 40 occurrences per 1,000 words the estimated loss is **1.24 seconds**.
 
 ## Physical error attribution
 
@@ -86,11 +86,11 @@ The ANSI maps normalize case and shifted symbols for physical lookup. Colemak-DH
 
 ## Selecting and rotating focus
 
-Automatic practice starts with three eligible sessions of probe words (strictly scoped by `isEnBaselineSession` for English baseline or `trainingScope` for v3 tracks). A manual selection takes precedence. After cold start, require at least eight effective attempts, a matching practice word and excess of at least 8 ms. Rank by descending lower-confidence-bound impact (`impactLow` / `excessLow`), breaking ties alphabetically. Choose up to three letters or four bigrams. The generator aims for 70% targeted words and fills the balance with probes. An empty selection produces a probe session.
+Automatic practice starts with three eligible sessions of probe words (strictly scoped by `isEnBaselineSession` for English baseline or `trainingScope` for v3 tracks). A manual selection takes precedence. After cold start, require at least four effective attempts, a matching practice word, a confident excess of at least 2 ms and a mean excess of at least `max(8 ms, 4% of H)`. Rank by descending lower-confidence-bound impact (`impactLow` / `excessLow`), breaking ties alphabetically. Choose up to three letters or four bigrams. The generator aims for 70% targeted words and fills the balance with probes. An empty selection produces a probe session.
 
 For each focus, count the latest consecutive run and the number of eligible same-mode sessions since its last appearance. Compute the starting baseline from history strictly before the run. Evaluate the following rules in order.
 
-1. **Graduate** a previously weak item (starting excess above 10 ms) when impact falls to at most 40% of a positive starting impact or measured excess reaches 10 ms or less. Exclude it while fewer than six sessions have elapsed.
+1. **Graduate** a previously weak item (starting excess above the same `max(8 ms, 4% of H)` threshold) after at least six fresh attempts, when impact falls to at most 40% of a positive starting impact or excess returns to the threshold. Exclude it while fewer than six sessions have elapsed.
 2. Mark a previously non-weak item **past** once it leaves focus.
 3. **Rest** an item after at least four consecutive sessions if the starting estimate is missing, impact remains above 80% of its initial value, or the run reaches eight sessions. Rest expires after four sessions away.
 4. Other items are **active** on their latest appearance and **past** once absent.
@@ -114,7 +114,8 @@ WeakKey v3.0 extends the adaptive loop to **Chinese Quanpin**, **5-Scheme Shuang
 
 - **Strict Scope Isolation**: `trainingScope(s)` partitions evidence by `(layout, track, schemeId, partitionId)` so English baseline (`isEnBaselineSession`), Chinese Quanpin, each Shuangpin scheme, and sandbox custom decks (`source == "sandbox"`) never contaminate one another.
 - **Dynamic 26/27-Key Domain**: `KeyDomain` activates the `;` key alongside `a–z` for Microsoft and Sogou Shuangpin schemes (`ing`).
-- **Chinese 58-Dimension & 4-Group Phonetic Attribution**: Full Pinyin tracks 23 initials + 35 finals (`dim:*`) and syllable units (`syl:*`); `ZhErrorClassifier` separates 4 Mandarin confusion groups (flat/retroflex `z/c/s ↔ zh/ch/sh`, front/back nasal `n ↔ ng`, `n ↔ l`, `f ↔ h`) from physical key slips with swap suppression on `zhi→zi` and dropped `g`.
+- **Chinese 58-Dimension & 4-Group Phonetic Attribution**: Full Pinyin tracks 23 initials, the zero initial and 34 finals (`dim:*`) and syllable units (`syl:*`); `ZhErrorClassifier` separates 4 Mandarin confusion groups (flat/retroflex `z/c/s ↔ zh/ch/sh`, front/back nasal `n ↔ ng`, `n ↔ l`, `f ↔ h`) from physical key slips with swap suppression on `zhi→zi` and dropped `g`.
 - **Shuangpin 3-Channel Mastery & SmartFade**: Tracks `final:<key>:<final>`, `in_syllable`, and `cross_syllable` transitions, driving 4-level SmartFade keyboard hint progression (`L0`–`L3`) with per-key L0 reset (auto-expiring after 3 regular Shuangpin sessions).
 - **Custom Word Bank Frequency Shrinkage (`τ = 5,000`)**: Shrinks custom deck frequencies toward the built-in general prior via empirical Bayes (`n / (n + τ)`), disabling `bank_only` for unweighted word lists.
 - **Focus lifecycle and verification**. Custom decks use FNV-1a over UTF-8 words to reserve approximately 20% of entries. Decks of up to 20 usable entries keep all words available, and manual targets can use any matching entry. Code and custom decks schedule a complete verification material before spending the regular budget. Each distinct prompt contributes at most two confirmations. The engine uses five phases (Active, PendingVerify, Done, ReviewDue, Relapsed) with plateau rest (≥8 consecutive rounds or ≥4 without improvement, expiring after 4 rounds away).
+- **Round composition**. Code and Chinese rounds reserve about 20% random probe material, and every code round keeps at least one random line so the trend continues after a focus appears. Each stream uses an independently mixed seed. Neighbours never match and an entry appears at most twice unless the deck is too small. Automatic focus keeps one unit per physical key. Timed tests draw fresh text from the 360 most frequent words or the selected code pack.

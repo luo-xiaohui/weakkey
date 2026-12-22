@@ -20,7 +20,7 @@ Use UTF-8 JSON. The [JSON Schema](../spec/backup-v3.schema.json) describes the v
   "app": "weakkey",
   "version": 3,
   "schema_revision": 1,
-  "app_version": "3.0.0",
+  "app_version": "3.0.1",
   "exported_at": "2026-12-21T00:00:01.000Z",
   "sessions": [{
     "id": "example-one",
@@ -63,7 +63,7 @@ Use UTF-8 JSON. The [JSON Schema](../spec/backup-v3.schema.json) describes the v
 - `version` is the integer format major. v3.0 writers emit `3` (and readers accept v1, v2, and v3, rejecting newer majors). `schema_revision` starts at 1. `app_version` identifies the exporting build. `exported_at` is a UTC timestamp.
 - `sessions` is required (may be empty in v3 when `word_banks` is nonempty). v3 stores all modes (`letter`, `bigram`, `test`, `custom`) uniformly in `sessions`, keyed by `(track, schemeId, source, bankId, bankHash)`.
 - `word_banks` carries custom word decks keyed by `(id, hash)`. Content fields (`lang`, `kind`, `normalizerVersion`, `tokenizerVersion`, `entries`) are immutable under `(id, hash)`; mutable presentation fields (`name`, `freqMode`, `sandbox`) merge by highest `revision`.
-- `settings` carries v3 preferences including `track`, `schemeId`, `activeBankId`, `activeBankHash`, `freqMode`, `rubyLayout`, `hintMode`, `statsTab`, `targetAcc` (90–99), `sessionLen` (10–200), `paceOn`, `layout`, `manual.{letter,bigram}`, and `statsRange`. On fresh-install restore, incompatible cross-track `activeBankId` values are cleared automatically.
+- `settings` carries v3 preferences including `track`, `schemeId`, `activeBankId`, `activeBankHash`, `freqMode`, `rubyLayout`, `hintMode`, `statsTab`, `targetAcc` (90–99), `sessionLen` (10–200), `paceOn`, `layout`, `manual.{letter,bigram}`, `statsRange`, and the display fields `highlightFocus`, `lookahead`, `wrongCharHint`, `paceCaret`, `paceLock`, `theme` and `kbMode`. On fresh-install restore, incompatible cross-track `activeBankId` values are cleared automatically.
 - `clockWatermarks` merges monotonically per scope key (`max`) so older backups never regress clock state. Each scope uses the key `layout|track|schemeId|partitionId` and stores `{maxTs,day}` in Unix milliseconds and local epoch days. A legacy number supplies `maxTs`. A selected deck is identified by both ID and hash. Legacy IDs resolve only when unique.
 - **v2-Compatible Export**: Both clients offer an optional v2-compatible export with an inline preflight preview that exports standard English built-in sessions while counting excluded Chinese, custom, and sandbox sessions.
 
@@ -95,7 +95,7 @@ All timing values are nonnegative milliseconds. The maximum allowed `ts` is 2,14
 
 The native reader accepts a v1 envelope or a legacy bare array of sessions. The `app` field can be absent or contain `weakkey` or `WeakKey Native 1.1`. Legacy `practice` maps to `bigram`, omitted layouts default to QWERTY and empty legacy part masks expand to probes. The native legacy reader also accepts boolean event flags and numeric session flags. Export again from a v2 client to obtain the canonical structure.
 
-For cross-client imports and exports, both clients enforce the same hard budgets: 64 MiB UTF-8 payload, 10,000 sessions, 25,000 events per session, 500,000 events overall, 500,000 combined unit and probe-plan entries overall, and 16 MiB / 100,000 entries for `word_banks`. Duplicate IDs resolve deterministically by first occurrence before sorting by `(startedAt, id)`. Unknown v3 tracks are skipped and counted. Invalid envelopes, invalid `(track, schemeId)` pairs, malformed bank entries, unsupported versions, and summary files fail import atomically.
+For cross-client imports and exports, both clients enforce the same hard budgets: 64 MiB UTF-8 payload, 10,000 sessions, 25,000 events per session, 500,000 events overall, 500,000 combined unit and probe-plan entries overall, and 16 MiB / 100,000 entries for `word_banks`. An export beyond a budget is written as several complete v3 files named `-1ofN`, cut in chronological order. Every part carries the decks, settings and clocks, so the wire format is unchanged and older 3.x clients can import the parts one at a time. Select all parts together to restore: they are validated before the first write. Duplicate IDs resolve deterministically by first occurrence before sorting by `(startedAt, id)`. Unknown v3 tracks are skipped and counted. Invalid envelopes, invalid `(track, schemeId)` pairs, malformed bank entries, unsupported versions, and summary files fail import atomically.
 
 ## Keystroke CSV
 

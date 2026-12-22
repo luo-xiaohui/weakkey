@@ -15,6 +15,7 @@ cmake --preset headless-test
 cmake --build --preset headless-test -j
 ctest --preset headless-test --output-on-failure
 
-# Web algorithm parity tests (Node.js 20+)
+# Web algorithm parity tests (Node.js 22+)
 node web/tests/parity.test.mjs
+node web/tests/flows.test.mjs   # drives a local Chrome
 ```

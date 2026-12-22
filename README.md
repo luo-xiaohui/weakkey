@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/luo-xiaohui/weakkey/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/luo-xiaohui/weakkey/ci.yml?branch=main&label=CI" alt="CI" /></a>
-  <a href="https://github.com/luo-xiaohui/weakkey/releases/latest"><img src="https://img.shields.io/badge/Release-v3.0.0-e8892f" alt="Release v3.0.0" /></a>
+  <a href="https://github.com/luo-xiaohui/weakkey/releases/latest"><img src="https://img.shields.io/badge/Release-v3.0.1-e8892f" alt="Release v3.0.1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f9e5b" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Web-1d1d1f" alt="Platforms" />
 </p>
@@ -79,19 +79,19 @@ It then builds drills from **real English words** (70% targeted at your top bott
 ## Installation
 
 ### macOS (Apple Silicon, macOS 13.3+)
-1. Download `WeakKey-3.0.0-macos-arm64.dmg` from [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest).
+1. Download `WeakKey-3.0.1-macos-arm64.dmg` from [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest).
 2. Drag `WeakKey.app` into `/Applications`.
 3. **First-launch note**: Open-source builds are ad-hoc signed (not Apple-notarized). If macOS Gatekeeper blocks the first launch, right-click `WeakKey.app` → **Open**, or allow it under *System Settings → Privacy & Security*.
 4. Database location: `~/Library/Application Support/WeakKey/WeakKey/weakkey.sqlite3` (automatically migrates data from v1/v2 or older `WeakKeyNative` installs on first launch).
 
 ### Windows 10 / 11 (x64 Portable)
-1. Download `WeakKey-3.0.0-windows-x64.zip` from [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest).
+1. Download `WeakKey-3.0.1-windows-x64.zip` from [GitHub Releases](https://github.com/luo-xiaohui/weakkey/releases/latest).
 2. **Extract the entire archive** to any folder (UTF-8 and paths with spaces are fully supported) and launch `WeakKey.exe`.
 3. **First-launch note**: Unsigned builds may trigger Windows SmartScreen (*More info → Run anyway*). Verify integrity against `SHA256SUMS.txt`.
 4. Database location: `%LOCALAPPDATA%\WeakKey\WeakKey\weakkey.sqlite3` (automatically migrates data from v1/v2 or older `WeakKeyNative` installs).
 
 ### HTML Web Edition (Online or Single-File Offline)
-- Use directly on [GitHub Pages](https://luo-xiaohui.github.io/weakkey/), or download `WeakKey-3.0.0-web-offline.html` from [Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) and double-click it offline—zero servers, zero CDNs, zero external fetches.
+- Use directly on [GitHub Pages](https://luo-xiaohui.github.io/weakkey/), or download `WeakKey-3.0.1-web-offline.html` from [Releases](https://github.com/luo-xiaohui/weakkey/releases/latest) and double-click it offline—zero servers, zero CDNs, zero external fetches.
 
 ---
 
@@ -109,7 +109,7 @@ WeakKey contains **zero networking code** (the Windows release is CI-verified to
 ### Prerequisites
 - CMake >= 3.21, C++20 compiler (AppleClang 15+ / GCC 12+ / MSVC 2022)
 - Qt 6 (`Qt6::Widgets` only; not needed for `headless-test`)
-- Node.js >= 20 (for building and testing the HTML Web Edition)
+- Node.js >= 22 (for building and testing the HTML Web Edition)
 
 ### Headless Core & Storage Tests (Zero Qt)
 ```bash
@@ -145,6 +145,7 @@ ctest --test-dir build/linux-release --output-on-failure
 ```bash
 node scripts/build-web.mjs
 node web/tests/parity.test.mjs
+node web/tests/flows.test.mjs   # drives a local Chrome
 ```
 
 </details>

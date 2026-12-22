@@ -171,6 +171,13 @@ def check_assets(directory, version):
     print("".join(lines), end="")
 
 
+def release_notes(version):
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    section = re.search(rf"^## {re.escape(version)}\n+(.*?)(?=^## |\Z)", text, re.M | re.S)
+    require(section and section[1].strip(), f"CHANGELOG.md has no notes for {version}")
+    return section[1].strip()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-repo", action="store_true", help="scan the public repository")
@@ -178,6 +185,7 @@ def main():
     parser.add_argument("--prepare-web", action="store_true", help="add MIT notice and offline checksum after build-web")
     parser.add_argument("--tag", help="require an exact vMAJOR.MINOR.PATCH tag")
     parser.add_argument("--artifacts", type=Path, help="verify the flat release download directory on macOS")
+    parser.add_argument("--notes", action="store_true", help="print the changelog section of VERSION and exit")
     args = parser.parse_args()
     if not any(vars(args).values()):
         parser.error("specify --check-repo or a verification mode")
@@ -185,6 +193,10 @@ def main():
     require(re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version), "invalid VERSION")
     if args.tag is not None:
         require(args.tag == "v" + version, "tag does not match VERSION")
+    notes = release_notes(version)
+    if args.notes:
+        print(notes)
+        return
     print(f"WeakKey {version}")
     check_repo(args.check_core)
     if args.prepare_web:

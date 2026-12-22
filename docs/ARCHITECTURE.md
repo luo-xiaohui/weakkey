@@ -57,6 +57,7 @@ cmake --build --preset headless-test --parallel
 ctest --preset headless-test --output-on-failure
 node scripts/build-web.mjs
 node web/tests/parity.test.mjs
+node web/tests/flows.test.mjs   # drives a local Chrome
 node web/tests/wordlist_codec.test.mjs
 ```
 
