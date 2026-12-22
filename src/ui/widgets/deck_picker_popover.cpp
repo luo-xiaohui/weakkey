@@ -316,10 +316,10 @@ void DeckPickerPopover::setupUi() {
   root->setSpacing(6);
   root->setSizeConstraint(QLayout::SetMinimumSize);
 
-  // 1) Top 3-segment mode switcher: English | Chinese | Code
+  // 1) Top 3-segment mode switcher: English | Chinese | Code (matches navSeg 1:1)
   auto* segFrame = new QFrame(card_);
   segFrame->setObjectName(QStringLiteral("deckTrackSeg"));
-  segFrame->setFixedHeight(28);
+  segFrame->setFixedHeight(tokens::kControlHeight);
   segFrame->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   auto* segLayout = new QHBoxLayout(segFrame);
   segLayout->setContentsMargins(2, 2, 2, 2);
@@ -329,8 +329,8 @@ void DeckPickerPopover::setupUi() {
     btn->setCheckable(true);
     btn->setAutoDefault(false);
     btn->setCursor(Qt::PointingHandCursor);
-    btn->setFixedHeight(24);
-    btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    btn->setFocusPolicy(Qt::NoFocus);
+    btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     connect(btn, &QPushButton::clicked, this, [this, i]() {
       v3::Track targetTrack = v3::Track::En;
       if (i == 0) {
@@ -725,17 +725,18 @@ void DeckPickerPopover::applyThemeStyles() {
 
   if (auto* seg = card_->findChild<QFrame*>(QStringLiteral("deckTrackSeg"))) {
     seg->setStyleSheet(
-        QStringLiteral("QFrame#deckTrackSeg { background: %1; border-radius: 8px; } "
+        QStringLiteral("QFrame#deckTrackSeg { background: %1; border: 1px solid %5; border-radius: 8px; } "
                        "QFrame#deckTrackSeg QPushButton { background: transparent; border: none; "
-                       "border-radius: 6px; color: %2; font-size: 12px; font-weight: 500; } "
-                       "QFrame#deckTrackSeg QPushButton:hover { color: %4; } "
-                       "QFrame#deckTrackSeg QPushButton:checked { background: %3; color: %4; font-weight: 600; }")
-            .arg(pal.pill.name(), pal.text2.name(), pal.navSelected.name(), pal.text.name()));
+                       "border-radius: 6px; padding: 0px 6px; min-height: 0px; color: %2; font-size: 12px; font-weight: 500; } "
+                       "QFrame#deckTrackSeg QPushButton:hover:!checked { color: %4; } "
+                       "QFrame#deckTrackSeg QPushButton:checked { background: %3; color: %4; font-weight: 600; "
+                       "border: 1px solid %5; }")
+            .arg(pal.pill.name(), pal.textMuted.name(), pal.navSelected.name(), pal.text.name(), pal.border.name()));
   }
 
   const QString chipStyle =
       QStringLiteral("QPushButton { background: %1; color: %2; border: 1px solid %3; "
-                     "border-radius: %4px; font-size: 12px; font-weight: 500; padding: 1px 6px; } "
+                     "border-radius: %4px; font-size: 12px; font-weight: 500; padding: 0px 6px; min-height: 0px; } "
                      "QPushButton:hover { background: %8; border-color: %9; color: %10; } "
                      "QPushButton:checked { background: %5; color: %6; border-color: %7; font-weight: 600; }")
           .arg(pal.surface.name(), pal.text2.name(), pal.border.name())
