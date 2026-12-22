@@ -778,11 +778,7 @@ main.practice-wrap {
 
 .sfilter select {
   height: 28px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--text);
   border-radius: 7px;
-  padding: 0 8px;
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
@@ -964,6 +960,68 @@ main.practice-wrap {
 .chart .axis-title {
   font-size: 10.5px;
   fill: var(--muted);
+}
+
+.ov-progress {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 8px 24px;
+  margin-bottom: 6px;
+  color: var(--text2);
+  font-size: 13px;
+}
+
+.ov-progress strong {
+  font-size: 20px;
+  color: var(--text);
+}
+
+.ov-progress .good,
+.ov-progress .bad {
+  font-weight: 600;
+}
+
+.dlg-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.touch-hint {
+  display: none;
+}
+
+@media (hover:none) and (pointer:coarse) {
+  .touch-hint {
+    display: block;
+    margin-top: 10px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--focus-soft);
+    color: var(--text);
+    font-size: 13px;
+  }
+}
+
+@media (max-width:719px) {
+  .kbd {
+    min-width: 0;
+    gap: 4px;
+  }
+  .krow {
+    gap: 3px;
+  }
+  .key {
+    min-width: 0;
+    height: 32px;
+    border-radius: 5px;
+    font-size: 12px;
+  }
+  .key.sp {
+    font-size: 0;
+    padding: 0;
+  }
 }
 
 .quad-label {
@@ -1597,7 +1655,6 @@ main.practice-wrap {
   margin-bottom: 8px;
 }
 
-.trend-ctrl-left,
 .trend-ctrl-right {
   display: inline-flex;
   align-items: center;

@@ -49,7 +49,6 @@ export const DEFAULT_SETTINGS = Object.freeze({
   spKeycapHint: true,
   backupDirty: false,
   backupTs: 0,
-  coldRevealShown: false,
 });
 
 const RANGE_MIGRATION = {
@@ -138,7 +137,7 @@ export function migrateSettings(raw) {
 }
 
 // Device-local bookkeeping stays out of a restore. Lengths and pins use their own wire names.
-const LOCAL_ONLY = new Set(['backupDirty', 'backupTs', 'coldRevealShown', 'customSaveHistory',
+const LOCAL_ONLY = new Set(['backupDirty', 'backupTs', 'customSaveHistory',
   'len', 'manualLetter', 'manualBigram']);
 const RESTORED_KEYS = [...Object.keys(DEFAULT_SETTINGS).filter(k => !LOCAL_ONLY.has(k)), 'spMasteryResets'];
 

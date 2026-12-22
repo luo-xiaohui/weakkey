@@ -187,7 +187,9 @@ button.lnk {
 }
 
 /* Same chevron as the deck picker capsule instead of the platform arrow. */
-.ctl select {
+.ctl select,
+.sel-sm,
+.sfilter select {
   -webkit-appearance: none;
   appearance: none;
   padding-right: 26px;
@@ -225,6 +227,7 @@ button.lnk {
 }
 
 .btn:focus-visible,
+.switch:focus-visible,
 select:focus-visible,
 input:focus-visible,
 textarea:focus-visible {
@@ -367,10 +370,10 @@ textarea:focus-visible {
 .sel-sm {
   height: 26px;
   border: 1px solid var(--border);
-  background: var(--card);
+  background-color: var(--card);
   color: var(--text);
   border-radius: 6px;
-  padding: 0 8px;
+  padding: 0 26px 0 8px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
@@ -675,6 +678,9 @@ dialog.dlg p {
     height: auto;
     padding: 8px 12px;
     overflow: visible;
+  }
+  .toolbar .spacer {
+    flex: 1 0 100%;
   }
 }
 

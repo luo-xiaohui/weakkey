@@ -742,8 +742,20 @@ test('8c. P1 regressions: i18n placeholder parity, scatter quadrants, replay ts 
   assert.equal(/\{[^}]+\}/.test(EN['scatter.auto_focus'].replace('{items}', 'e t')), false);
   assert.equal(/\{[^}]+\}/.test(ZH['trend.zoom_badge'].replace('{n}', '5').replace('{total}', '20')), false);
   assert.equal(/\{[^}]+\}/.test(EN['records.replay_title'].replace('{mode}', 'Letter').replace('{date}', '2026-01-01')), false);
-  assert.ok('overview.focus_mastered' in EN && 'overview.focus_resting' in EN);
-  assert.ok('overview.focus_mastered' in ZH && 'overview.focus_resting' in ZH);
+  assert.deepEqual(Object.keys(EN).filter(key => !(key in ZH)), [], 'missing Chinese text');
+  assert.deepEqual(Object.keys(ZH).filter(key => !(key in EN)), [], 'missing English text');
+  // Every key named in the source has text, and every text is still used somewhere.
+  const uiSource = ['ui', 'core', 'storage', 'i18n'].flatMap(dir => {
+    const root = path.join(ROOT, 'web', 'src', dir);
+    return fs.readdirSync(root).filter(f => f.endsWith('.js') && !(dir === 'i18n' && f !== 'index.js'))
+      .map(f => fs.readFileSync(path.join(root, f), 'utf8'));
+  }).join('\n');
+  const quoted = new Set([...uiSource.matchAll(/['"`]([a-z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)['"`]/g)].map(m => m[1]));
+  const prefixes = [...uiSource.matchAll(/`([a-z][a-z_]*\.[a-z_.]*)\$\{/g)].map(m => m[1]);
+  const called = [...uiSource.matchAll(/\bt\(\s*'([a-zA-Z0-9_.]+)'/g)].map(m => m[1]);
+  assert.deepEqual([...new Set(called)].filter(key => !(key in EN)), [], 'text missing for a key in use');
+  assert.deepEqual(Object.keys(EN).filter(key => !quoted.has(key) && !prefixes.some(p => key.startsWith(p))), [],
+    'unused text');
 
   // 3) Scatter quadrant mapping
   const scatterJs = fs.readFileSync(path.join(uiDir, 'scatter_plot.js'), 'utf8');
@@ -983,8 +995,8 @@ test('9k. Overview uses first/last k qualifying probe rounds', () => {
   sessions[1].drill = true;
   sums.get(2).probeChars = 19;
   assert.equal(probeProgress(sessions.slice(0, 6), sums), null);
-  assert.deepEqual(probeProgress(sessions.slice(0, 7), sums), { k: 2, wpmDelta: 2, accDelta: 0 });
-  assert.deepEqual(probeProgress(sessions, sums), { k: 5, wpmDelta: 6, accDelta: 0 });
+  assert.deepEqual(probeProgress(sessions.slice(0, 7), sums), { k: 2, speed: [33.5, 35.5], acc: [90, 90], wpmDelta: 2, accDelta: 0 });
+  assert.deepEqual(probeProgress(sessions, sums), { k: 5, speed: [35, 41], acc: [90, 90], wpmDelta: 6, accDelta: 0 });
 });
 
 await uiTest('9l. Demo statistics, four-pin labels, bar order, trend details and global focus', ({ app }) => {
@@ -2422,7 +2434,7 @@ await uiTest('S5.4. DetailDialog unified 4-state badge, limitedCoverage, ZH Top 
   });
   const dlg = app.dom.detailDialog;
   assert.ok(dlg.find(el => el.textContent === EN['focus.state_retest']), 'DetailDialog must render unified 4-state retest badge');
-  assert.ok(!dlg.find(el => el.textContent === EN['focus.pending_verify']), 'DetailDialog must not leak pending_verify label');
+  assert.ok(!dlg.find(el => /pending.?verify|verifying/i.test(el.textContent || '')), 'DetailDialog must not leak pending_verify label');
   assert.ok(dlg.find(el => el.textContent === EN['stats.limited_coverage']), 'DetailDialog must render limitedCoverage badge');
   const resetBtn = dlg.find(el => el.dataset?.spReset === 'ang');
   assert.ok(resetBtn, 'DetailDialog must render Shuangpin Reset Hint (L0) button');
@@ -3118,7 +3130,7 @@ await uiTest('C-Fix.3 (P1-3). Multi-line Code & deleted-bank records use generat
   view.renderResult(codeRec, codeSum);
   const expectedN = generateDrillV3(codeRec, codeSum).drillWords.length;
   assert.equal(expectedN, 1);
-  assert.ok(collectText(app.dom.resultPanel).includes(EN['result.drill_btn'].replace('{n}', String(expectedN))));
+  assert.ok(collectText(app.dom.resultPanel).includes(EN['result.drill_lines'].replace('{n}', String(expectedN))));
 
   // Deleted custom bank on EN track still routes to generateDrillV3 via record.bankId
   app.customDecks = [];
@@ -4248,7 +4260,7 @@ test('3.0.1 a restore brings back every preference and rejects foreign values', 
   const backup = parseBackupJson(exportBackupJson([], { ...migrateSettings({}), ...saved, backupTs: 5 })).preferences;
   const patch = restorablePreferences(backup, migrateSettings({}));
   for (const [k, v] of Object.entries(saved)) assert.equal(patch[k], v, k);
-  assert.ok(!('backupTs' in patch) && !('coldRevealShown' in patch), 'device bookkeeping');
+  assert.ok(!('backupTs' in patch), 'device bookkeeping');
   const odd = restorablePreferences({ highlightFocus: 'yes', theme: 'neon', mode: 'custom', paceLock: 'x' }, migrateSettings({}));
   assert.deepEqual(odd, { theme: 'auto' });
   assert.ok(!('paceLock' in restorablePreferences({ paceLock: 1000000 }, migrateSettings({}))), 'out-of-range pacer');

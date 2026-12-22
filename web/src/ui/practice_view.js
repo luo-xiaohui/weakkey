@@ -60,7 +60,6 @@ export class PracticeView {
       onStartDrill,
       onRestart,
       onNext,
-      onDismissColdReveal,
       onToggleSessionHeatmap,
       onSaveCustom,
       onEditCustom,
@@ -82,7 +81,6 @@ export class PracticeView {
     this.onSaveCustom = onSaveCustom;
     this.onEditCustom = onEditCustom;
     this.onNext = onNext;
-    this.onDismissColdReveal = onDismissColdReveal;
     this.onToggleSessionHeatmap = onToggleSessionHeatmap || (() => {});
     this.showTip = showTip;
     this.hideTip = hideTip;
@@ -294,7 +292,6 @@ export class PracticeView {
     dismiss.addEventListener('click', () => {
       this.coldRevealData = null;
       card.hidden = true;
-      this.onDismissColdReveal();
     });
     head.appendChild(dismiss);
     card.appendChild(head);
@@ -335,9 +332,7 @@ export class PracticeView {
     this.dom.textCanvas.hidden = false;
     this.dom.resultPanel.hidden = true;
     this.dom.resultPanel.replaceChildren();
-    const revealed=this.coldRevealData?.record;
-    if(revealed && JSON.stringify(recordScope(revealed))!==JSON.stringify(recordScope(this.engine.record)))
-      this.coldRevealData=null;
+    this.coldRevealData = null; // Belongs to the result it was revealed with.
     this._renderColdReveal();
     this.renderStatusHeader();
     this.refreshCanvas();
@@ -1154,7 +1149,7 @@ export class PracticeView {
       const drillBtn = document.createElement('button');
       drillBtn.type = 'button';
       drillBtn.className = 'btn';
-      drillBtn.textContent = t('result.drill_btn', { n: drillWords.length });
+      drillBtn.textContent = t(isCode ? 'result.drill_lines' : 'result.drill_btn', { n: drillWords.length });
       drillBtn.addEventListener('click', () => this.onStartDrill(record, summary));
       actions.appendChild(drillBtn);
     }

@@ -39,8 +39,10 @@ export function probeProgress(sessions, summaries) {
   if (probes.length < 4) return null;
   const k = Math.min(5, Math.floor(probes.length / 2));
   const mean = (items, key) => items.reduce((sum, m) => sum + (key==='probeSpeed' ? m.probeSpeed??m.probeWpm : m[key]), 0) / k;
-  const delta = key => mean(probes.slice(-k), key) - mean(probes.slice(0, k), key);
-  return { k, wpmDelta: delta('probeSpeed'), accDelta: delta('probeAcc') * 100 };
+  const first = probes.slice(0, k), last = probes.slice(-k);
+  const speed = [mean(first, 'probeSpeed'), mean(last, 'probeSpeed')];
+  const acc = [mean(first, 'probeAcc') * 100, mean(last, 'probeAcc') * 100];
+  return { k, speed, acc, wpmDelta: speed[1] - speed[0], accDelta: acc[1] - acc[0] };
 }
 
 export function tableRows(isLetter, agg, imp, minN, trends, layout) {

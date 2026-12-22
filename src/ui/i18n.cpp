@@ -33,7 +33,7 @@ constexpr Term kGlossary[] = {
     {"mode.bigram", "Bigrams", "组合练习"},
     {"mode.test", "60s Test", "标准测试 (60s)"},
     {"mode.custom", "Custom Text", "自定义文本"},
-    {"mode.drill", "Drill misses (20)", "错词短训 (20词)"},
+    {"mode.drill", "Drill misses", "错词短训"},
     {"track.en", "English", "英文"},
     {"track.zh-quanpin", "Chinese Quanpin", "中文全拼"},
     {"track.zh-shuangpin", "Chinese Shuangpin", "中文双拼"},

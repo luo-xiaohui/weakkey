@@ -29,7 +29,7 @@ export const recordsPage = {
     vscroll.className = 'rec-vscroll';
     const tbl = document.createElement('table');
     tbl.className = 'rec-tbl';
-    const colWidths = ['13%', '19%', '16%', '10%', '11%', '17%', '14%'];
+    const colWidths = ['12%', '16%', '20%', '13%', '9%', '13%', '17%'];
     const colgroup = document.createElement('colgroup');
     for (const w of colWidths) {
       const col = document.createElement('col');
@@ -108,7 +108,7 @@ export const recordsPage = {
           : extractDrillWords(sel, sum);
         if (words.length > 0) {
           drillBtn.hidden = false;
-          drillBtn.textContent = t('result.drill_btn', { n: words.length });
+          drillBtn.textContent = t(sel.track === 'code' ? 'result.drill_lines' : 'result.drill_btn', { n: words.length });
         } else {
           drillBtn.hidden = true;
         }
@@ -217,9 +217,9 @@ export const recordsPage = {
         } else if (trTrack === 'code') {
           tagParts.push(t('track.code'));
           tagParts.push(schemeLabel(s.schemeId || defaultSchemeForTrack(trTrack)));
-        } else tagParts.push('EN');
+        } else tagParts.push(t('track.en'));
         if (s.source === 'sandbox') tagParts.push(t('badge.sandbox'));
-        tagParts.push(s.tag || (s.layout ? s.layout.toUpperCase() : 'QWERTY'));
+        if (s.tag || (s.layout && s.layout !== 'qwerty')) tagParts.push(s.tag || t(`layout.${s.layout.replace('-', '_')}`));
         const tagText = tagParts.join(' · ');
         const values = [
           modeLabelForTrack(s.mode, trTrack),

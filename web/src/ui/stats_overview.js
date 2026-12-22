@@ -209,33 +209,32 @@ export const overviewPage = {
     container.appendChild(kpiBox);
     const progress = probeProgress(sessions, summaries);
     if (progress) {
-      const { k, wpmDelta, accDelta } = progress;
+      const { k, speed, acc, wpmDelta, accDelta } = progress;
       const progBox = document.createElement('div');
       progBox.className = 'box';
       const h = document.createElement('h4');
-      h.textContent = t('overview.probe_window', { k });
-      progBox.appendChild(h);
+      h.textContent = t('overview.progress');
       const row = document.createElement('div');
-      row.className = 'row2';
-      row.style.gap = '24px';
-      const makeDelta = (lbl, val, unit, goodIfPositive) => {
-        const d = document.createElement('div');
-        const sign = val > 0 ? '+' : '';
-        const isGood = goodIfPositive ? val >= 0 : val <= 0;
-        const b = document.createElement('strong');
-        b.className = `tnum ${isGood ? 'good' : 'bad'}`;
-        b.textContent = `${sign}${val.toFixed(1)}${unit}`;
-        const s = document.createElement('span');
-        s.className = 'sub';
-        s.textContent = ` ${lbl}`;
-        d.appendChild(b);
-        d.appendChild(s);
-        return d;
+      row.className = 'ov-progress';
+      const addChange = (from, to, unit, delta, deltaUnit) => {
+        const cell = document.createElement('div');
+        const figures = document.createElement('strong');
+        figures.className = 'tnum';
+        figures.textContent = `${from} \u2192 ${to}`;
+        const change = document.createElement('span');
+        const rounded = Number(delta.toFixed(1));
+        change.className = `tnum ${rounded > 0 ? 'good' : rounded < 0 ? 'bad' : 'sub'}`;
+        change.textContent = `${rounded > 0 ? '+' : rounded < 0 ? '\u2212' : ''}${Math.abs(rounded).toFixed(1)}${deltaUnit}`;
+        cell.append(figures, document.createTextNode(unit ? ` ${unit} ` : ' '), change);
+        row.appendChild(cell);
       };
       const speedUnitLbl = isZh ? t('metric.cpm') : isCode ? t('metric.cpm_chars') : t('metric.wpm');
-      row.appendChild(makeDelta(speedUnitLbl, wpmDelta, '', true));
-      row.appendChild(makeDelta(t('metric.acc'), accDelta, t('overview.points'), true));
-      progBox.appendChild(row);
+      addChange(speed[0].toFixed(0), speed[1].toFixed(0), speedUnitLbl, wpmDelta, '');
+      addChange(`${acc[0].toFixed(1)}%`, `${acc[1].toFixed(1)}%`, '', accDelta, t('overview.points'));
+      const note = document.createElement('div');
+      note.className = 'sub';
+      note.textContent = t('overview.probe_window', { k });
+      progBox.append(h, row, note);
       container.appendChild(progBox);
     }
     const isV3Track = isZh || isCode;
@@ -325,7 +324,7 @@ export const overviewPage = {
           excess: Number.isFinite(st.excess) ? st.excess : 0,
         }));
         appendBreakthroughColumn(
-          isLetter ? t('stats.tab.letters') : t('stats.tab.bigrams'),
+          isLetter ? t('stats.map_letters') : t('stats.map_bigrams'),
           entries,
           (item) => this.onOpenDetail(isLetter, item.key, focusSnapshot)
         );

@@ -192,7 +192,7 @@ export class WeakKeyApp {
         if(!await this.repo.clearSessions())throw Error(t('storage.unavailable'));
         this.realSessions = [];
         this.practiceView.setColdReveal(null);
-        this._updateSettings({ coldRevealShown: false, spMasteryResets:{} });
+        this._updateSettings({ spMasteryResets:{} });
         this._syncShuangpinKeyboard();
         this._rebuildCaches();
         this._refreshChrome();
@@ -206,7 +206,7 @@ export class WeakKeyApp {
         this.practiceView.setColdReveal(null);
         this.customDecks = [];
         this.repo.extras = { wordBanks: [], extensions: {}, clockWatermarks: {} };
-        this._updateSettings({ backupTs: 0, backupDirty: false, coldRevealShown: false, activeBankId: '',activeBankHash:'',spMasteryResets:{} });
+        this._updateSettings({ backupTs: 0, backupDirty: false, activeBankId: '',activeBankHash:'',spMasteryResets:{} });
         this._rebuildCaches();
         this._refreshChrome();
         this.startNewSession();
@@ -242,7 +242,6 @@ export class WeakKeyApp {
       onStartDrill: (rec, sum) => this.startDrillSession(rec, sum),
       onRestart: () => this.restartCurrentSession(),
       onNext: () => this.startNewSession(),
-      onDismissColdReveal: () => this._updateSettings({ coldRevealShown: true }),
       onSaveCustom: (rec) => this._saveCustom(rec),
       onEditCustom: () => this.customDialog.open(),
       onToggleSessionHeatmap: (rec) => this._updateSessionHeatmap(rec),
@@ -335,6 +334,7 @@ export class WeakKeyApp {
       textCanvas: $('textCanvas'),
       resultPanel: $('resultPanel'),
       practiceHint: $('practiceHint'),
+      touchHint: $('touchHint'),
       kbdWrap: $('kbdWrap'),
       kbdGrid: $('kbdGrid'),
       fingerHint: $('fingerHint'),
@@ -783,6 +783,7 @@ export class WeakKeyApp {
     this.dom.bNavStats.setAttribute('aria-pressed', String(this.view === 'stats'));
 
     this.dom.bData.textContent = t('nav.data');
+    this.dom.touchHint.textContent = t('practice.touch_hint');
     this.dom.bData.title = this.settings.backupTs
       ? t('data.last_backup', { time: new Date(this.settings.backupTs).toLocaleString() })
       : t('data.never_backed_up');
@@ -1364,7 +1365,7 @@ export class WeakKeyApp {
     this._syncShuangpinKeyboard(rec);
     const recScope=recordScope(rec);
     const adaptiveNormal = this._sessionsForScope(recScope).filter((s) => isAdaptiveSession(s) && !s.drill).length;
-    if (!rec.drill && !this.settings.coldRevealShown && adaptiveNormal === COLD_SESSIONS) {
+    if (!rec.drill && adaptiveNormal === COLD_SESSIONS) {
       if (recScope.track !== 'en' || recScope.partitionId) {
         const v3Eng = this._buildV3Engine(recScope);
         const v3Impact = v3Eng.metrics.impact();

@@ -326,9 +326,9 @@ QString v3UnitLabel(const std::string& unitKey,v3::Track track) {
     const std::string rest = unitKey.substr(6);
     const std::size_t sep = rest.find(':');
     if (sep != std::string::npos) {
-      return QStringLiteral("%1 · %2")
-          .arg(QString::fromStdString(rest.substr(0, sep)).toUpper(),
-               QString::fromStdString(rest.substr(sep + 1)));
+      return QStringLiteral("%1 %2 (%3)")
+          .arg(T("zh.diag.final"), QString::fromStdString(rest.substr(sep + 1)),
+               QString::fromStdString(rest.substr(0, sep)).toUpper());
     }
     return QString::fromStdString(rest);
   }

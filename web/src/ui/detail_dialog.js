@@ -516,18 +516,19 @@ export class DetailDialog {
     this.el.appendChild(sparksWrap);
 
     // Letter-only: slowest incoming bigrams (clickable to drill down on stack)
-    if (isLetter && detail.topSlowBigrams.length) {
+    const slowBigrams = detail.topSlowBigrams.filter(([, imp]) => imp >= 5); // Below 0.01 s it reads as zero.
+    if (isLetter && slowBigrams.length) {
       const h4 = document.createElement('h4');
       h4.textContent = t('detail.slow_bigrams');
       this.el.appendChild(h4);
 
       const row = document.createElement('div');
       row.className = 'row2';
-      for (const [bg, imp] of detail.topSlowBigrams) {
+      for (const [bg, imp] of slowBigrams) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'focus-chip';
-        btn.textContent = `${bg} (${(imp / 1000).toFixed(1)}s)`;
+        btn.textContent = `${bg} ${(imp / 1000).toFixed(2)} s`;
         btn.addEventListener('click', () => this.push(false, bg));
         row.appendChild(btn);
       }
@@ -583,7 +584,8 @@ export class DetailDialog {
       for (const w of detail.topSlowWords) {
         const pill = document.createElement('span');
         pill.className = 'pill mid mono';
-        pill.textContent = `${w.word} · ${Math.round(w.meanLat)}ms${w.err ? ` · ${w.err} err` : ''}`;
+        pill.textContent = [w.word, w.meanLat > 0 && `${Math.round(w.meanLat)} ms`,
+          w.err > 0 && t('detail.times_wrong', { n: w.err })].filter(Boolean).join(' · ');
         row.appendChild(pill);
       }
       this.el.appendChild(row);
@@ -600,12 +602,21 @@ export class DetailDialog {
       this.el.appendChild(hHist);
       const tbl = document.createElement('table');
       tbl.className = 'tbl';
+      const headRow = document.createElement('tr');
+      for (const key of ['detail.col_date', 'detail.col_n', 'metric.avg_lat', 'metric.err_rate']) {
+        const th = document.createElement('th');
+        th.textContent = t(key);
+        headRow.appendChild(th);
+      }
+      const thead = document.createElement('thead');
+      thead.appendChild(headRow);
+      tbl.appendChild(thead);
       const tbody = document.createElement('tbody');
       for (const h of detail.history.slice(-8).reverse()) {
         const tr = document.createElement('tr');
         const d = new Date(h.startedAt);
         const cells = [
-          d.toLocaleDateString(),
+          `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
           `${h.n}`,
           h.meanLat != null ? `${Math.round(h.meanLat)} ms` : '—',
           `${(h.errRate * 100).toFixed(1)}%`,
