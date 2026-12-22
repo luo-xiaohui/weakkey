@@ -3892,8 +3892,9 @@ await uiTest('Wave 3B (P1-05): 43-syllable scatter plot sorts by impact before T
 
   const root = app.dom.statsView;
   const getDots = () => findAll(root, el => String(el.getAttribute?.('class') || el.className || '').includes('scatter-dot'));
+  const plotted = () => Number(findAll(root, el => el.tagName === 'SVG' && el['data-plotted'])[0]['data-plotted']);
   const dots = getDots();
-  assert.equal(dots.length, 40, 'Default dense scatter plot must cap at Top 40');
+  assert.equal(plotted(), 40, 'Default dense scatter plot must cap at Top 40');
   const dotLabels = dots.map(d => collectText(d));
   assert.ok(dotLabels.some(lbl => lbl.includes('zuo')), `Top-impact syllable "zuo" must appear in Top 40 scatter plot, got: ${dotLabels.join(',')}`);
 
@@ -3901,7 +3902,7 @@ await uiTest('Wave 3B (P1-05): 43-syllable scatter plot sorts by impact before T
   app.statsView.v3TableSort['zh-quanpin:syllables'] = { col: 'label', dir: 1 };
   app.statsView.render();
   const dotsAfterSort = getDots();
-  assert.equal(dotsAfterSort.length, 40);
+  assert.equal(plotted(), 40);
   assert.ok(dotsAfterSort.map(d => collectText(d)).some(lbl => lbl.includes('zuo')), 'Scatter plot must keep Top 40 by impact regardless of table sort');
 });
 

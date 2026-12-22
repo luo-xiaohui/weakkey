@@ -69,7 +69,7 @@ export function formatV3UnitLabel(id, track = 'en') {
   }
   if (id.startsWith('final:')) {
     const parts = id.split(':');
-    return `${(parts[1] || '').toUpperCase()} · ${parts[2] || ''}`;
+    return `${t('zh.diag.final')} ${parts[2] || ''} (${(parts[1] || '').toUpperCase()})`;
   }
   if (id.startsWith('in_syllable:')) {
     const pair = id.slice(12);
@@ -84,7 +84,7 @@ export function formatV3UnitLabel(id, track = 'en') {
 
 export function formatShortV3Label(id, track = 'en') {
   if (!id || typeof id !== 'string') return '';
-  if (id.length === 1) return id;
+  if (id.length === 1) return track === 'zh-shuangpin' ? id.toUpperCase() : id;
   if (id.startsWith('dim:')) {
     const idx = Number(id.slice(4));
     if (idx >= 0 && idx < INITIALS_23.length) return INITIALS_23[idx];

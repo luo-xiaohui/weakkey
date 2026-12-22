@@ -1,7 +1,7 @@
 import {capabilities} from '../core/canonical_v3.js';
-import { COLD_SESSIONS, isAccOk } from '../core/constants.js';
+import { COLD_SESSIONS, LATENCY_CAP_MS, isAccOk } from '../core/constants.js';
 import { visibleChar } from '../core/keyboard_layout.js';
-import { computeTrackBaseStats,unitExcess,computeSummary, extractDrillWords, roundStats,recordScope } from '../core/metrics_engine.js';
+import { completedUnits, computeSummary, computeTrackBaseStats, extractDrillWords, recordScope, roundStats, unitExcess, zhErrorCounts } from '../core/metrics_engine.js';
 import { generateDrillV3 } from '../core/session_gen.js';
 import { TypingMotion } from './typing_motion.js';
 import { getLang, t } from '../i18n/index.js';
@@ -12,6 +12,38 @@ const REPLAY_SPEEDS = [0.5, 1, 2, 4];
 
 function setText(el, value) {
   if (el.textContent !== value) el.textContent = value;
+}
+
+const slowestFive = groups => [...groups].sort((a, b) => b[1].sum / b[1].n - a[1].sum / a[1].n).slice(0, 5);
+const addLatency = (groups, key, ms) => {
+  const v = groups.get(key) || { sum: 0, n: 0 };
+  v.sum += ms;
+  v.n++;
+  groups.set(key, v);
+};
+const isTimed = ev => ev.ft && !ev.bs && ev.ok && ev.lat > 0 && ev.lat < LATENCY_CAP_MS;
+
+function slowestSyllables(record) {
+  const groups = new Map();
+  for (const ev of record.events) {
+    if (!isTimed(ev)) continue;
+    const unit = record.units.find(u => u.start <= ev.p && ev.p < (u.start + u.length || u.end));
+    if (unit?.syllable) addLatency(groups, unit.syllable, ev.lat);
+  }
+  return slowestFive(groups);
+}
+
+function symbolStats(record) {
+  const groups = new Map();
+  let n = 0, ok = 0;
+  for (const ev of record.events) {
+    const ch = record.text[ev.p] || '';
+    if (!ev.ft || ev.bs || !(ch > ' ' && ch <= '~') || /[a-z]/i.test(ch)) continue;
+    n++;
+    if (ev.ok) ok++;
+    if (isTimed(ev)) addLatency(groups, ch, ev.lat);
+  }
+  return { n, ok, slow: slowestFive(groups) };
 }
 
 export class PracticeView {
@@ -841,7 +873,7 @@ export class PracticeView {
     if (isZh) {
       const cpm = summary.speed || 0;
       const kpc = summary.keysPerUnit || 0;
-      addKpi(t('metric.cpm'), cpm.toFixed(1), `${kpc.toFixed(2)} ${t('metric.kpc')}`);
+      addKpi(t('metric.cpm'), cpm.toFixed(1), `${kpc.toFixed(2)} ${t('metric.kpc')}`, 'note');
     } else if (isCode) {
       addKpi(t('metric.cpm_chars'), (summary.speed || 0).toFixed(1));
     } else {
@@ -855,37 +887,13 @@ export class PracticeView {
     );
     const base=(isCode||isZh)?computeTrackBaseStats([record]):null;
     const codeShiftN=base?base.leftShift+base.rightShift:0,codeSameSh=base?.sameHandShift||0;
+    const sym = isCode ? symbolStats(record) : null;
     if (isCode) {
-      let symN = 0, symOk = 0, slowSym = '', slowLat = 0;
-      for (const ev of record.events || []) {
-        if (!ev.ft || ev.bs) continue;
-        const ch = record.text?.[ev.p] || ev.t || '';
-        if (ch > ' ' && ch <= '~' && !/[a-z]/i.test(ch)) {
-          symN++;
-          if (ev.ok) { symOk++; if (ev.lat > slowLat) { slowLat = ev.lat; slowSym = ch; } }
-        }
-      }
-      addKpi(t('result.code_sym_acc'), symN ? `${((symOk / symN) * 100).toFixed(1)}%` : '—', slowSym ? `${t('result.code_slowest')} ${slowSym}` : '');
-      addKpi(t('result.code_same_hand'), codeShiftN ? `${Math.round((codeSameSh / codeShiftN) * 100)}%` : '0%', `${codeSameSh}/${codeShiftN}`);
+      addKpi(t('result.code_sym_acc'), sym.n ? `${((sym.ok / sym.n) * 100).toFixed(1)}%` : '\u2014', sym.n ? `${sym.ok}/${sym.n}` : '', 'note');
+      addKpi(t('result.code_same_hand'), codeShiftN ? `${Math.round((codeSameSh / codeShiftN) * 100)}%` : '\u2014', codeShiftN ? `${codeSameSh}/${codeShiftN}` : '', 'note');
     } else if (isZh) {
-      let slowSyl = '', slowLat = 0;
-      const sylMap = new Map();
-      for (const ev of record.events || []) {
-        if (!ev.ft || ev.bs || !ev.ok || !(ev.lat > 0)) continue;
-        const u = (record.units || []).find((v) => v.start <= ev.p && ev.p < (v.start + v.length || v.end));
-        if (u?.syllable) {
-          const cur = sylMap.get(u.syllable) || { s: 0, n: 0 };
-          cur.s += ev.lat; cur.n++;
-          sylMap.set(u.syllable, cur);
-        }
-      }
-      for (const [sy, v] of sylMap.entries()) {
-        const avg = v.s / v.n;
-        if (avg > slowLat) { slowLat = avg; slowSyl = sy; }
-      }
-      const phCnt = Object.values(base.phonetic.counts).reduce((a,b)=>a+b,0);
-      addKpi(t('result.zh_slowest_syl'), slowSyl || '—', slowLat ? `${Math.round(slowLat)} ms` : '');
-      addKpi(t('result.zh_phonetic'), String(phCnt));
+      addKpi(t('metric.hesitations'), String(summary.hesitations));
+      addKpi(t('metric.errors'), String(summary.errors));
     } else {
       addKpi(t('metric.hesitations'), String(summary.hesitations));
       addKpi(t('metric.errors'), String(summary.errors));
@@ -896,16 +904,24 @@ export class PracticeView {
     const iqrPct = Math.round((summary.rhythmIqr || 0) * 100);
     const note = document.createElement('div');
     note.className = 'res-note';
-    note.textContent = isZh||isCode
-      ? [t('metric.errors')+' '+summary.errors,t('metric.hesitations')+' '+summary.hesitations,t('overview.rhythm_iqr')+' '+iqrPct+'%'].join(' · ')
+    const phonetic = isZh ? Object.values(base.phonetic.counts).reduce((a, b) => a + b, 0) : 0;
+    note.textContent = isZh || isCode
+      ? [
+        isZh ? t('result.note_hanzi', { n: completedUnits(record) }) : t('result.note_symbols', { n: sym.n }),
+        isCode && `${t('metric.errors')} ${summary.errors}`,
+        isCode && `${t('metric.hesitations')} ${summary.hesitations}`,
+        phonetic > 0 && `${t('result.zh_phonetic')} ${phonetic}`,
+        t('result.note_streak', { n: summary.maxStreak }),
+        `${t('overview.rhythm_iqr')} ${iqrPct}%`,
+      ].filter(Boolean).join(' \u00b7 ')
       : t('result.note_line', {
-      awpm: (summary.activeWpm || summary.wpm).toFixed(1),
-      chars: summary.chars,
-      err: summary.errors,
-      bs: summary.backspaces,
-      streak: summary.maxStreak,
-      iqr: iqrPct,
-    });
+        awpm: (summary.activeWpm || summary.wpm).toFixed(1),
+        chars: summary.chars,
+        err: summary.errors,
+        bs: summary.backspaces,
+        streak: summary.maxStreak,
+        iqr: iqrPct,
+      });
     body.appendChild(note);
 
     // 3. 3 concise borderless advice cards
@@ -946,32 +962,31 @@ export class PracticeView {
       );
     }
 
-    if (topWeak) {
+    if (isZh || isCode) {
+      this._addSlipAdvice(addAdvice, summary, base, isCode);
+    } else if (topWeak) {
       addAdvice(
         t('result.advice_bottleneck_title', { k: visibleChar(topWeak.key, getLang()) }),
-        t('result.advice_bottleneck_body', {
-          lat: topWeak.lat != null ? Math.round(topWeak.lat) : '\u2014',
-          err: topWeak.errRate.toFixed(1),
-        })
+        topWeak.lat != null
+          ? t('result.advice_bottleneck_body', { lat: Math.round(topWeak.lat), err: topWeak.errRate.toFixed(1) })
+          : t('result.advice_bottleneck_missed', { err: topWeak.errRate.toFixed(0) })
       );
     } else {
       addAdvice(t('result.advice_clean_title'), t('result.advice_clean_body'));
     }
 
-    addAdvice(
-      t('result.advice_rhythm_title'),
-      t('result.advice_rhythm_body', {
-        hes: summary.hesitations,
-        iqr: iqrPct,
-        start: startDelta,
-      })
-    );
     if (isCode && codeSameSh > 0 && settings.codeSameHandWarn !== false) {
       const warnCard = addAdvice(
         t('result.advice_same_hand_title'),
         t('result.advice_same_hand_body', { n: codeSameSh, total: codeShiftN })
       );
       warnCard.dataset.sameHandWarn = '1';
+    } else {
+      addAdvice(
+        t('result.advice_rhythm_title'),
+        [t('result.advice_rhythm_body', { hes: summary.hesitations, iqr: iqrPct }),
+          startDelta > 0 && t('result.advice_word_start', { start: startDelta })].filter(Boolean).join(' \u00b7 ')
+      );
     }
     body.appendChild(adviceGrid);
 
@@ -983,7 +998,7 @@ export class PracticeView {
     const colsWrap = document.createElement('div');
     colsWrap.className = 'res-cols';
 
-    const buildMiniCol = (title, rows) => {
+    const buildMiniCol = (title, rows, emptyText = t('result.none_short')) => {
       const col = document.createElement('div');
       col.className = 'res-col';
       const head = document.createElement('div');
@@ -994,7 +1009,7 @@ export class PracticeView {
       if (!rows.length) {
         const empty = document.createElement('div');
         empty.className = 'res-mini-empty';
-        empty.textContent = t('result.none_short');
+        empty.textContent = emptyText;
         col.appendChild(empty);
       } else {
         for (const r of rows) {
@@ -1002,7 +1017,7 @@ export class PracticeView {
           row.className = `res-mini-row${r.onClick ? ' click' : ''}`;
           if (r.onClick) row.addEventListener('click', r.onClick);
           const left = document.createElement('span');
-          left.className = 'mono';
+          left.className = r.plain ? '' : 'mono';
           left.textContent = r.left;
           const right = document.createElement('span');
           right.className = 'sub';
@@ -1025,7 +1040,31 @@ export class PracticeView {
         right: `${Math.round(it.lat)}ms`,
         onClick: () => this.onOpenDetail(false, it.key),
       }));
-    buildMiniCol(t('result.col_bigrams'), slowBigrams);
+    if (isZh) {
+      buildMiniCol(t('result.col_syllables'), slowestSyllables(record).map(([syllable, v]) => ({
+        left: syllable,
+        right: t('result.lat_times', { ms: Math.round(v.sum / v.n), n: v.n }),
+        onClick: record.track === 'zh-quanpin' ? () => this.onOpenDetail(false, `syl:${syllable}`, record) : null,
+      })), t('result.none_data'));
+      buildMiniCol(t('result.col_words'), [...zhErrorCounts([record])]
+        .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 5)
+        .map(([word, n]) => ({ left: word, right: `${n}\u00d7`, plain: true })), t('result.none_words'));
+    } else if (isCode) {
+      buildMiniCol(t('result.col_symbols'), sym.slow.map(([ch, v]) => ({
+        left: ch,
+        right: t('result.lat_times', { ms: Math.round(v.sum / v.n), n: v.n }),
+        onClick: () => this.onOpenDetail(true, `sym:${ch}`, record),
+      })), t('result.none_data'));
+      buildMiniCol(t('result.col_shift'), [
+        ['errors.shift_missed', base.shiftMissed], ['errors.shift_extra', base.shiftExtra],
+        ['errors.bracket_mismatch', base.bracketMismatch], ['weakness.shift_same_hand', codeSameSh],
+      ].filter(([, n]) => n > 0).map(([key, n]) => ({
+        left: t(key), plain: true,
+        right: key === 'weakness.shift_same_hand' ? `${n}/${codeShiftN}` : `${n}\u00d7`,
+      })), t('result.none_shift'));
+    } else {
+      buildMiniCol(t('result.col_bigrams'), slowBigrams);
+    }
 
     // The physical heatmap folds "!" into "1". Details need the original target.
     const targets=isCode?{}:agg.letters;
@@ -1047,7 +1086,7 @@ export class PracticeView {
         right: `${it.err}\u00d7 (${it.rate.toFixed(0)}%)`,
         onClick: openTarget(it.key),
       }));
-    buildMiniCol(t('result.col_wrong'), wrongKeys);
+    if (!isZh && !isCode) buildMiniCol(t('result.col_wrong'), wrongKeys);
 
     const confPairs = (base?Object.entries(base.confusions).flatMap(([expected,typed])=>
       Object.entries(typed).map(([actual,n])=>[[expected,actual],n])):Object.entries(agg.confusions || {}))
@@ -1061,7 +1100,7 @@ export class PracticeView {
           onClick: openTarget(exp),
         };
       });
-    buildMiniCol(t('result.col_confusions'), confPairs);
+    buildMiniCol(t(isZh || isCode ? 'result.col_wrong' : 'result.col_confusions'), confPairs, t('result.none_wrong'));
 
     if (hasFocus) {
       const isLetter = record.mode === 'letter';
@@ -1087,7 +1126,7 @@ export class PracticeView {
       });
       buildMiniCol(t('result.col_focus'), focusRows);
     } else {
-      buildMiniCol(t('result.col_focus'), []);
+      colsWrap.classList.add('cols-3');
     }
 
     body.appendChild(colsWrap);
@@ -1174,6 +1213,29 @@ export class PracticeView {
     actions.appendChild(nextBtn);
 
     panel.appendChild(actions);
+  }
+
+  // The dominant slip of a Chinese or code round. These tracks have no letter-pair table to rank.
+  _addSlipAdvice(addAdvice, summary, base, isCode) {
+    const shift = base.shiftMissed + base.shiftExtra;
+    if (isCode && Math.max(shift, base.bracketMismatch) >= 2) {
+      const bracket = base.bracketMismatch > shift;
+      addAdvice(
+        t('result.advice_slip_title', { kind: t(bracket ? 'errors.bracket_mismatch' : base.shiftMissed >= base.shiftExtra ? 'errors.shift_missed' : 'errors.shift_extra') }),
+        t(bracket ? 'result.advice_bracket_body' : 'result.advice_shift_body', { n: bracket ? base.bracketMismatch : shift })
+      );
+      return;
+    }
+    const kinds = Object.entries(summary.kinds || {}).sort((a, b) => b[1] - a[1]);
+    const total = kinds.reduce((n, [, count]) => n + count, 0);
+    if (total < 3) {
+      addAdvice(t(total ? 'result.advice_few_title' : 'result.advice_none_title'),
+        total ? t('result.advice_few_body', { n: total }) : t('result.advice_none_body'));
+      return;
+    }
+    const [kind, count] = kinds[0];
+    addAdvice(t('result.advice_slip_title', { kind: t(`err.${kind}`) }),
+      `${t('result.advice_slip_share', { n: count, total })}${t(`err.tip.${kind}`)}`);
   }
 
   _toggleReplay(record, host) {

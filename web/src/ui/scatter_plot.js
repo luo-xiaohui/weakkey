@@ -1,4 +1,4 @@
-import { t } from '../i18n/index.js';
+import { getLang, t } from '../i18n/index.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const HOLD_DEADZONE_MS = 160;
@@ -7,6 +7,14 @@ const DRAG_CANCEL_PX = 10;
 const DOT_RADIUS = 12;
 const DOT_RADIUS_HOVER = 14;
 const MAX_HEAT_MIX = 0.36;
+
+const MERGE_PX = 21; // Closer dots would hide each other's labels.
+
+// Round axis ticks: 1, 2 or 5 times a power of ten.
+function niceStep(span, count) {
+  const raw = Math.max(1e-6, span / count), power = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 5, 10].map(k => k * power).find(v => v >= raw);
+}
 
 function svgEl(tag, attrs = {}) {
   const el = document.createElementNS(SVG_NS, tag);
@@ -237,6 +245,7 @@ export function renderScatterSection(
   let lastVisibleSig = '';
   let currentMaxImp = 1;
   let currentSvg = null;
+  let badgeLayer = null;
   const dotHandles = new Map();
 
   const applyDotStyles = () => {
@@ -274,6 +283,7 @@ export function renderScatterSection(
         currentSvg.appendChild(h.g);
       }
     }
+    if (badgeLayer && currentSvg) currentSvg.appendChild(badgeLayer);
   };
 
   const drawAtWidth = (rawW) => {
@@ -290,20 +300,22 @@ export function renderScatterSection(
     // Compute robust axis bounds (p5-p95 with 0ms always visible)
     const xs = cleanItems.map((d) => d.x).sort((a, b) => a - b);
     const ys = cleanItems.map((d) => d.y).sort((a, b) => a - b);
-    const minX = Math.min(-20, q(xs, 0.05) * 1.1);
-    const maxX = Math.max(40, q(xs, 0.95) * 1.15);
+    const minX = Math.min(-10, q(xs, 0.05) * 1.1);
+    const maxX = Math.max(20, q(xs, 0.95) * 1.15);
     const minY = 0;
-    const qY95 = q(ys, 0.95);
-    const maxY = qY95 > 0 ? Math.max(6, qY95 * 1.15) : 6;
+    // An error rate cannot pass 100%, and the top tick should be a round number.
+    const wantY = Math.min(100, Math.max(6, q(ys, 0.95) * 1.1));
+    const stepY = Math.max(1, niceStep(wantY, 4));
+    const maxY = Math.min(100, Math.ceil(wantY / stepY) * stepY);
     const medY = q(ys, 0.5);
     const maxImp = Math.max(1, ...cleanItems.map((d) => d.impact));
     currentMaxImp = maxImp;
 
-    const H = Math.max(260, Math.min(320, Math.round(W * 0.35)));
+    const H = Math.max(280, Math.min(360, Math.round(W * 0.36)));
     const padL = 50;
     const padR = 26;
     const padT = 26;
-    const padB = 34;
+    const padB = 48;
     const innerW = W - padL - padR;
     const innerH = H - padT - padB;
     const dotPadX = 16;
@@ -319,13 +331,12 @@ export function renderScatterSection(
     const yOf = (v) =>
       finiteOr(padT + dotPadY + plotH - ((clampY(v) - minY) / Math.max(1e-6, maxY - minY)) * plotH, padT + dotPadY + plotH);
 
-    const svg = svgEl('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}` });
+    const svg = svgEl('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, 'data-plotted': cleanItems.length });
     currentSvg = svg;
     dotHandles.clear();
 
     // Horizontal grid
-    for (let i = 0; i <= 4; i++) {
-      const v = maxY - ((maxY - minY) * i) / 4;
+    for (let v = 0; v <= maxY + 1e-6; v += stepY) {
       const y = yOf(v);
       svg.appendChild(
         svgEl('line', { x1: padL, x2: W - padR, y1: y, y2: y, stroke: 'var(--grid)' })
@@ -336,32 +347,21 @@ export function renderScatterSection(
         y: y + 4,
         'text-anchor': 'end',
       });
-      lbl.textContent = `${v.toFixed(0)}%`;
+      lbl.textContent = `${v}%`;
       svg.appendChild(lbl);
     }
 
-    // Zero-excess vertical dashed reference line + "0 ms" label
-    if (minX < 0 && maxX > 0) {
-      const zx = xOf(0);
-      svg.appendChild(
-        svgEl('line', {
-          x1: zx,
-          x2: zx,
-          y1: padT,
-          y2: H - padB,
-          stroke: 'var(--axis)',
-          'stroke-dasharray': '4 3',
-        })
-      );
-      const zLbl = svgEl('text', {
-        class: 'axis-text',
-        x: zx + 4,
-        y: padT + 10,
-        'text-anchor': 'start',
-      });
-      zLbl.textContent = '0 ms';
-      svg.appendChild(zLbl);
-    }
+    // Zero-excess vertical dashed reference line. Its label is the 0 tick below.
+    svg.appendChild(
+      svgEl('line', {
+        x1: xOf(0),
+        x2: xOf(0),
+        y1: padT,
+        y2: H - padB,
+        stroke: 'var(--axis)',
+        'stroke-dasharray': '4 3',
+      })
+    );
 
     // Median error-rate solid horizontal divider line
     const my = yOf(medY);
@@ -405,21 +405,28 @@ export function renderScatterSection(
       svg.appendChild(ql);
     }
 
-    // X axis labels
-    for (let i = 0; i <= 4; i++) {
-      const v = minX + ((maxX - minX) * i) / 4;
-      const x = xOf(v);
+    // X axis ticks on round numbers, always including zero
+    const stepX = niceStep(maxX - minX, W < 560 ? 4 : 6);
+    for (let v = Math.ceil(minX / stepX) * stepX; v <= maxX + 1e-6; v += stepX) {
+      const tick = Math.round(v);
       const lbl = svgEl('text', {
         class: 'axis-text',
-        x,
-        y: H - 8,
+        x: xOf(v),
+        y: H - 28,
         'text-anchor': 'middle',
       });
-      lbl.textContent = `${v >= 0 ? '+' : ''}${Math.round(v)}ms`;
+      lbl.textContent = tick > 0 ? `+${tick}` : tick < 0 ? `\u2212${-tick}` : '0';
       svg.appendChild(lbl);
     }
+    const titleX = svgEl('text', { class: 'axis-title', x: padL + innerW / 2, y: H - 8, 'text-anchor': 'middle' });
+    titleX.textContent = t('scatter.axis_x');
+    svg.appendChild(titleX);
+    const titleY = svgEl('text', { class: 'axis-title', x: padL - 6, y: 12, 'text-anchor': 'end' });
+    titleY.textContent = t('scatter.axis_y');
+    svg.appendChild(titleY);
 
-    // Precompute overlap clusters (+N badges when dots sit within 14px)
+    // Merge crowded dots into the most important one. Its badge counts the rest and its tooltip
+    // names them. Focused dots always stay visible.
     const manualSet = new Set(currentManual);
     const activeSet = new Set(currentActive);
     const priorityOrdered = [...cleanItems].sort((a, b) => {
@@ -428,21 +435,23 @@ export function renderScatterSection(
       if (pa !== pb) return pb - pa;
       return b.impact - a.impact;
     });
-    const clusterCounts = new Map();
-    const placedLeaders = [];
+    const merged = new Map();
+    const leaders = [];
     for (const item of priorityOrdered) {
       const cx = xOf(item.x);
       const cy = yOf(item.y);
-      const leader = placedLeaders.find((p) => Math.hypot(p.cx - cx, p.cy - cy) < 14);
-      if (leader) {
-        clusterCounts.set(leader.key, (clusterCounts.get(leader.key) || 0) + 1);
-      } else {
-        placedLeaders.push({ key: item.key, cx, cy });
+      const isFocused = manualSet.has(item.key) || activeSet.has(item.key);
+      const leader = isFocused ? null : leaders.find((p) => Math.hypot(p.cx - cx, p.cy - cy) < MERGE_PX);
+      if (leader) merged.get(leader.item.key).push(item);
+      else {
+        leaders.push({ item, cx, cy });
+        merged.set(item.key, []);
       }
     }
 
     const ramp = readThemeRampColors();
-    const drawOrder = [...priorityOrdered].reverse();
+    const drawOrder = leaders.map((p) => p.item).reverse();
+    const badges = [];
 
     for (const item of drawOrder) {
       const cx = xOf(item.x);
@@ -570,32 +579,20 @@ export function renderScatterSection(
       }
 
       // Overlap cluster +N badge
-      const hiddenCount = clusterCounts.get(item.key) || 0;
-      if (hiddenCount > 0) {
-        const bx = cx + r - 1;
-        const by = cy - r + 2;
-        const pill = svgEl('rect', {
-          x: bx - 7,
-          y: by - 6.5,
-          width: hiddenCount >= 10 ? 20 : 16,
-          height: 12,
-          rx: 6,
-          fill: 'var(--card)',
-          stroke: 'var(--border)',
-          'stroke-width': 1,
-        });
+      const near = merged.get(item.key);
+      if (near.length) {
+        const label = `+${near.length}`;
+        const width = near.length >= 10 ? 22 : 17;
+        const badge = svgEl('g', { 'pointer-events': 'none' });
+        badge.appendChild(svgEl('rect', {
+          x: cx + r - 5, y: cy - r - 4, width, height: 12, rx: 6, fill: 'var(--text2)', stroke: 'var(--card)', 'stroke-width': 1,
+        }));
         const btxt = svgEl('text', {
-          x: bx + (hiddenCount >= 10 ? 3 : 1),
-          y: by + 2.5,
-          'text-anchor': 'middle',
-          fill: 'var(--muted)',
-          'font-size': '8.5',
-          'font-weight': '600',
-          'pointer-events': 'none',
+          x: cx + r - 5 + width / 2, y: cy - r + 5, 'text-anchor': 'middle', fill: 'var(--card)', 'font-size': '8.5', 'font-weight': '600',
         });
-        btxt.textContent = `+${hiddenCount}`;
-        g.appendChild(pill);
-        g.appendChild(btxt);
+        btxt.textContent = label;
+        badge.appendChild(btxt);
+        badges.push(badge);
       }
 
       // Pointer gesture state: 160ms deadzone -> 450ms hold, 10px drag cancel, pointerId match
@@ -746,13 +743,18 @@ export function renderScatterSection(
           : `${(item.impact / 1000).toFixed(2)} ${savedUnit}`;
         showTip(
           ev,
-          `${displayLabel} \u00b7 ${item.x >= 0 ? '+' : ''}${Math.round(item.x)} ms \u00b7 ${item.y.toFixed(1)}% \u00b7 ${impText}`
+          `${displayLabel} \u00b7 ${item.x >= 0 ? '+' : ''}${Math.round(item.x)} ms \u00b7 ${item.y.toFixed(1)}% \u00b7 ${impText}` +
+            (near.length ? `\n${t('scatter.also', { items: near.slice(0, 8).map((d) => d.label || labelOf(d.key)).join(getLang() === 'zh' ? '\u3001' : ', ') + (near.length > 8 ? '\u2026' : '') })}` : '')
         );
       });
 
       dotHandles.set(item.key, { g, shapeEl, txtEl: txt, pinRingEl, item });
       svg.appendChild(g);
     }
+    // Badges sit above every dot, or a neighbour would cover the count.
+    badgeLayer = svgEl('g');
+    for (const badge of badges) badgeLayer.appendChild(badge);
+    svg.appendChild(badgeLayer);
 
     chartHost.replaceChildren(svg);
   };
@@ -778,7 +780,9 @@ export function renderScatterSection(
       currentActive = [...(nextActive || [])];
       renderHeadRight();
       const nextSig = getVisibleItems().map((d) => d.key).join('\0');
-      if (nextSig !== lastVisibleSig) {
+      // A newly focused dot may be merged into a neighbour and needs its own place.
+      const hidden = [...currentManual, ...currentActive].some((k) => !dotHandles.has(k) && allCleanItems.some((d) => d.key === k));
+      if (nextSig !== lastVisibleSig || hidden) {
         lastRenderedW = 0;
         drawAtWidth(chartHost.clientWidth || box.clientWidth || 760);
       } else {
