@@ -55,6 +55,11 @@ const JS_MODULES = [
   'ui/lexicon_dialog.js',
   'ui/typing_motion.js',
   'ui/practice_view.js',
+  'ui/stats_shared.js',
+  'ui/stats_overview.js',
+  'ui/stats_weakness.js',
+  'ui/stats_errors.js',
+  'ui/stats_records.js',
   'ui/stats_view.js',
   'ui/app.js',
 ];

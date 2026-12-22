@@ -10,7 +10,8 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 import { withApp } from './ui_harness.mjs';
-import { StatsView, probeProgress, tableRows } from '../src/ui/stats_view.js';
+import { probeProgress, tableRows } from '../src/ui/stats_shared.js';
+import { StatsView } from '../src/ui/stats_view.js';
 import { EN } from '../src/i18n/en.js';
 import { ZH } from '../src/i18n/zh.js';
 
@@ -649,7 +650,7 @@ test('8a. CSS class unification, toolbar purification, scatter plot & practice s
   const viewsCss = fs.readFileSync(path.join(ROOT, 'web', 'styles', 'views.css'), 'utf8');
   const tokensCss = fs.readFileSync(path.join(ROOT, 'web', 'styles', 'tokens.css'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'web', 'src', 'ui', 'app.js'), 'utf8');
-  const statsJs = fs.readFileSync(path.join(ROOT, 'web', 'src', 'ui', 'stats_view.js'), 'utf8');
+  const statsJs = fs.readFileSync(path.join(ROOT, 'web', 'src', 'ui', 'stats_shared.js'), 'utf8');
   const scatterJs = fs.readFileSync(path.join(ROOT, 'web', 'src', 'ui', 'scatter_plot.js'), 'utf8');
   const practiceJs = fs.readFileSync(path.join(ROOT, 'web', 'src', 'ui', 'practice_view.js'), 'utf8');
   const enJs = fs.readFileSync(path.join(ROOT, 'web', 'src', 'i18n', 'en.js'), 'utf8');
@@ -673,7 +674,7 @@ test('8a. CSS class unification, toolbar purification, scatter plot & practice s
   assert.equal(appJs.includes('•'), false, 'bData must not append bullet dot to label');
 
   // Scatter plot X-axis (exLatSigned) & 160->450ms hold gesture
-  assert.ok(statsJs.includes('exLatSigned'), 'stats_view.js must use signed exLatSigned for scatter X-axis');
+  assert.ok(statsJs.includes('exLatSigned'), 'stats_shared.js must use signed exLatSigned for scatter X-axis');
   assert.ok(scatterJs.includes('HOLD_DEADZONE_MS = 160'), 'scatter_plot.js must use 160ms deadzone');
   assert.ok(scatterJs.includes('HOLD_TRIGGER_MS = 450'), 'scatter_plot.js must use 450ms hold trigger');
   assert.equal(enJs.includes('380ms'), false, 'en.js must not hardcode 380ms');
@@ -754,7 +755,7 @@ test('8c. P1 regressions: i18n placeholder parity, scatter quadrants, replay ts 
   }
 
   // 4) Replay real-time delay uses numeric ts (nextEv.ts - ev.ts), not char target t
-  const statsJs = fs.readFileSync(path.join(uiDir, 'stats_view.js'), 'utf8');
+  const statsJs = fs.readFileSync(path.join(uiDir, 'stats_records.js'), 'utf8');
   assert.ok(statsJs.includes('nextEv.ts - ev.ts'), 'stats_view.js must compute replay delay with nextEv.ts - ev.ts');
   assert.equal(statsJs.includes('nextEv.t - ev.t'), false, 'stats_view.js must not use nextEv.t - ev.t');
 
