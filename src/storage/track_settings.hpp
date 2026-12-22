@@ -49,7 +49,7 @@ inline void readPortableSettings(core::AppSettings& s,const json::Value& root) {
   flag("wrongCharHint",s.wrongCharHint);flag("paceCaret",s.paceCaret);
   if(auto v=root.find("paceLock")) {
     if(v->isNull()) s.paceLock.reset();
-    else if(v->integer() && *v->integer()>=15 && *v->integer()<=300) s.paceLock=static_cast<int>(*v->integer());
+    else if(v->integer() && *v->integer()>=15 && *v->integer()<=200) s.paceLock=static_cast<int>(*v->integer());
   }
   const auto theme=text("theme");
   if(theme=="light") s.theme=core::ThemeMode::Light;

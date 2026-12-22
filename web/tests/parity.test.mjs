@@ -4222,6 +4222,22 @@ await uiTest('3.0.1 Data dialog: v2 file reimports, and a damaged volume imports
     await app.dataDialog._handleFiles([good, good]);
     assert.deepEqual([writes, app.dataDialog.reportError], [2, false]);
     assert.match(app.dataDialog.reportText, /2 new/);
+    // A write that fails midway reports what is already stored.
+    let n = 0;
+    app.dataDialog.onImportAtomic = async rows => { if (++n === 2) throw Error('Quota'); return { inserted: rows, skippedDuplicate: 0 }; };
+    await app.dataDialog._handleFiles([good, { ...good, name: 'b.json' }]);
+    assert.match(app.dataDialog.reportText, /1 of 2 files, then b\.json failed: Quota/);
+
+    // Every part needs its own click, and only the last one marks the history as backed up.
+    let marked = 0;
+    app.dataDialog.onMarkBackedUp = () => { marked++; };
+    app.dataDialog.offerVolumes([{ name: 'p-1of2.json', json: '1' }, { name: 'p-2of2.json', json: '2' }]);
+    files.length = 0;
+    const part = i => findAll(app.dom.dataDialog, el => el.tagName === 'BUTTON' && el.textContent.startsWith(`Save file ${i} of 2`))[0];
+    part(1).onclick();
+    assert.deepEqual([files.length, marked], [1, 0]);
+    part(2).onclick();
+    assert.deepEqual([files.length, marked], [2, 1]);
   } finally { URL.createObjectURL = createObjectURL; globalThis.Blob = NativeBlob; }
 });
 
@@ -4233,7 +4249,12 @@ test('3.0.1 a restore brings back every preference and rejects foreign values', 
   for (const [k, v] of Object.entries(saved)) assert.equal(patch[k], v, k);
   assert.ok(!('backupTs' in patch) && !('coldRevealShown' in patch), 'device bookkeeping');
   const odd = restorablePreferences({ highlightFocus: 'yes', theme: 'neon', mode: 'custom', paceLock: 'x' }, migrateSettings({}));
-  assert.deepEqual(odd, { theme: 'auto', paceLock: null });
+  assert.deepEqual(odd, { theme: 'auto' });
+  assert.ok(!('paceLock' in restorablePreferences({ paceLock: 1000000 }, migrateSettings({}))), 'out-of-range pacer');
+  const oldCode = restorablePreferences({ track: 'code', schemeId: 'code_cpp', sessionLen: 40, trackPrefs: { code: { wordCount: 40 } } }, migrateSettings({}));
+  assert.deepEqual([oldCode.len, oldCode.trackPrefs.code.wordCount], [120, 120], 'an old backup still gets the new default');
+  const newCode = restorablePreferences({ track: 'code', schemeId: 'code_cpp', sessionLen: 40, codeLenMigrated: true }, migrateSettings({}));
+  assert.equal(newCode.len, 40);
 });
 
 test('3.0.1 rounds are identical on both clients and never repeat a neighbour',()=>{
@@ -4271,6 +4292,9 @@ test('3.0.1 rounds are identical on both clients and never repeat a neighbour',(
   assert.ok(words.every((w,i)=>w!==words[i-1]));
   const n=['alpha','beta','gamma'].map(w=>words.filter(v=>v===w).length);
   assert.ok(Math.max(...n)-Math.min(...n)<=2,'even repetition '+n);
+  const review=generateV3({scope:{track:'en',schemeId:'none'},seed:1,count:12,bank:parseBankV3('alpha\nbeta').wordBankRecord,
+    states:{a:{phase:'ReviewDue',flags:{},words:{}}}}).text.split(' ');
+  assert.ok(review.length===12&&review.every((w,i)=>w!==review[i-1]),'a reserved word leaves two to alternate');
   assert.equal(generateV3({scope:{track:'en',schemeId:'none'},count:12,bank:parseBankV3('alpha').wordBankRecord}).text,
     Array(12).fill('alpha').join(' '));
 });
@@ -4353,7 +4377,8 @@ await uiTest('3.0.1 Caps Lock warns and is not scored; Tab asks twice only in a 
   const text=app.engine.record.text;
   key(text[0]);
   key('Tab');
-  assert.equal(app.engine.record.id,id);
+  key('Tab',{repeat:true});
+  assert.equal(app.engine.record.id,id,'a held Tab is one press');
   assert.equal(collectText(app.dom.toast).trim(),EN['practice.tab_again']);
   key(text[1]==='\n'?'Enter':text[1]);
   key('Tab');

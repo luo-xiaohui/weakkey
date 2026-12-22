@@ -25,14 +25,15 @@ function dateStamp() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-// Returns the number of files, so the caller can explain a split backup.
-export function downloadBackup(sessions, settings, version, extras) {
+export function buildBackup(sessions, settings, version, extras) {
   const volumes = exportBackupVolumes(sessions, settings, version, extras);
-  volumes.forEach((json, i) => {
-    const part = volumes.length > 1 ? `-${i + 1}of${volumes.length}` : '';
-    triggerDownload(`weakkey-backup-${dateStamp()}${part}.json`, json, 'application/json');
-  });
-  return volumes.length;
+  return volumes.map((json, i) => ({
+    name: `weakkey-backup-${dateStamp()}${volumes.length > 1 ? `-${i + 1}of${volumes.length}` : ''}.json`, json, saved: false,
+  }));
+}
+export function saveBackupFile(file) {
+  triggerDownload(file.name, file.json, 'application/json');
+  file.saved = true;
 }
 
 export class DataDialog {
@@ -49,6 +50,7 @@ export class DataDialog {
     this.statusMsg = '';
     this.statusError = false;
     this.v2PreviewOpen = false;
+    this.volumes = null; // Parts of a split backup waiting for their own click.
   }
 
   get reportText() { return this.statusMsg; }
@@ -60,6 +62,7 @@ export class DataDialog {
   async _handleFiles(files) {
     const { demoMode } = this.getState();
     if (!files.length || demoMode) return;
+    let committed = 0;
     try {
       const batch = [];
       for (const file of files) {
@@ -77,6 +80,7 @@ export class DataDialog {
           extensions: one.extensions || {},
           clockWatermarks: one.clockWatermarks || {},
         });
+        committed++;
         added += Array.isArray(res?.inserted) ? res.inserted.length : (res?.added || 0);
         dup += (res?.skippedDuplicate || 0) + one.duplicatesInFile;
         conflicts += (res?.conflicts || 0) + one.conflictsInFile;
@@ -102,13 +106,25 @@ export class DataDialog {
       this.statusError = false;
       this.render();
     } catch (err) {
-      this.statusMsg = String(err?.message || err);
+      const message = String(err?.message || err);
+      this.statusMsg = committed
+        ? t('data.import_partial', { done: committed, n: files.length, file: files[committed]?.name || '', msg: message }) : message;
       this.statusError = true;
       this.render();
     }
   }
 
+  // Browsers may silently block every download after the first one of a click, so each part of a
+  // split backup gets its own button. History counts as backed up once all parts were saved.
+  offerVolumes(files) {
+    this.volumes = files;
+    this.statusMsg = t('data.export_volumes', { n: files.length });
+    this.statusError = false;
+    this.render();
+  }
+
   open() {
+    this.volumes = null;
     this.armedMode = null;
     this.statusMsg = '';
     this.statusError = false;
@@ -157,11 +173,14 @@ export class DataDialog {
     bBackup.textContent = t('data.export_backup');
     bBackup.disabled = sCount === 0 && dCount === 0;
     bBackup.addEventListener('click', () => {
-      let count;
-      try {count=downloadBackup(sessions,settings,version,extras);}
+      let files;
+      try {files=buildBackup(sessions,settings,version,extras);}
       catch(e){this.statusMsg=e.message;this.statusError=true;this.render();return;}
+      if (files.length > 1) { this.offerVolumes(files); return; }
+      this.volumes = null;
+      saveBackupFile(files[0]);
       this.onMarkBackedUp();
-      this.statusMsg = count > 1 ? t('data.export_volumes', { n: count }) : t('data.export_started');
+      this.statusMsg = t('data.export_started');
       this.statusError = false;
       this.render();
     });
@@ -191,6 +210,27 @@ export class DataDialog {
     });
     expRow.append(bBackup, bCsv, bSummary);
     frag.appendChild(expRow);
+
+    if (this.volumes) {
+      const parts = document.createElement('div');
+      parts.className = 'row2 backup-parts';
+      this.volumes.forEach((file, i) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `btn${file.saved ? '' : ' primary'}`;
+        b.textContent = t(file.saved ? 'data.volume_saved' : 'data.volume_save', { i: i + 1, n: this.volumes.length });
+        b.addEventListener('click', () => {
+          saveBackupFile(file);
+          if (this.volumes.every((f) => f.saved)) {
+            this.onMarkBackedUp();
+            this.statusMsg = t('data.volumes_done', { n: this.volumes.length });
+          }
+          this.render();
+        });
+        parts.appendChild(b);
+      });
+      frag.appendChild(parts);
+    }
 
     // Secondary v2 compat export
     const v2Wrap = document.createElement('div');

@@ -654,7 +654,8 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
     const auto& w=*it->second.word;
     // Do not immediately reuse verification evidence as a training example.
     for(auto* candidates:{&pool,&target,&explore}) {
-      if(candidates->size()>1)std::erase_if(*candidates,[&](const Item& row){return row.word==&w;});
+      // Two words can still alternate. One alone would fill the round with itself.
+      if(candidates->size()>(candidates==&pool?2u:1u))std::erase_if(*candidates,[&](const Item& row){return row.word==&w;});
     }
     chosen.push_back(w);
     ++frequency[w.word];

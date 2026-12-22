@@ -561,7 +561,8 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
     const {w}=rows.get(keys);
     for(const list of [pool,target,explore]){
       const i=list.findIndex(row=>row.w===w);
-      if(i>=0&&list.length>1)list.splice(i,1);
+      // Two words can still alternate. One alone would fill the round with itself.
+      if(i>=0&&list.length>(list===pool?2:1))list.splice(i,1);
     }
     chosen.push(w);frequency.set(w.word,1);
     used=zh?w.syllables.length:code?keys.length:1;
