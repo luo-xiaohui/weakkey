@@ -331,8 +331,11 @@ export class TrainingEngineV3 {
       this.states[key]=reduceFocus(this.states[key],{tsMs:h.maxObservedTsMs,currentDay:h.maxObservedDay});
   }
   // A read-only copy with its own clock. Do not append to it: the history totals are shared.
+  // Taking the snapshot now keeps the copy unchanged when the original appends more rounds.
   at(tsMs,day) {
-    const view=Object.assign(Object.create(TrainingEngineV3.prototype),this,{states:{...this.states}});
+    this.metrics.impact();
+    const view=Object.assign(Object.create(TrainingEngineV3.prototype),this,{states:{...this.states},
+      runs:new Map([...this.runs].map(([k,run])=>[k,{...run}])),startExcess:{...this.startExcess}});
     view.metrics=Object.assign(Object.create(EngineV3.prototype),this.metrics,{health:{...this.metrics.health}});
     view.advanceClock(tsMs,day);
     return view;

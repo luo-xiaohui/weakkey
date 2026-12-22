@@ -468,15 +468,17 @@ export class WeakKeyApp {
   // Replaying a long history on every round is slow, so each scope keeps its engine and appends what is new.
   // Any other change (delete, import, demo data, a filtered list) no longer matches and is replayed.
   _v3History(scope, sessions) {
-    const list = sessions.filter(s => {
+    const inScope = rows => rows.filter(s => {
       if (!s || s.mode === 'custom') return false;
       const track = s.track || 'en';
       return track === scope.track && (s.schemeId || defaultSchemeForTrack(track)) === scope.schemeId &&
         (s.layout || 'qwerty') === scope.layout && recordScope(s).partitionId === scope.partitionId;
     });
+    const startsWith = (list, head) => head.length <= list.length && head.every((s, i) => s === list[i]);
+    const list = inScope(sessions);
     const id = JSON.stringify([scope.track, scope.schemeId, scope.layout, scope.partitionId]);
     const cached = this.v3Histories.get(id);
-    const reuse = cached && cached.list.length <= list.length && cached.list.every((s, i) => s === list[i]);
+    const reuse = cached && startsWith(list, cached.list);
     const engine = reuse ? cached.engine : new TrainingEngineV3(scope);
     for (const s of reuse ? list.slice(cached.list.length) : list) {
       try {
@@ -485,8 +487,9 @@ export class WeakKeyApp {
         // Skip malformed or out-of-scope records
       }
     }
-    // A shorter list is a statistics filter. Keep the full history for the next round.
-    if (reuse || !cached || sessions === this.activeSessions()) this.v3Histories.set(id, { engine, list });
+    // A statistics filter leaves rounds out. Keep the full history for the next round instead.
+    if (reuse || sessions === this.activeSessions() || startsWith(list, inScope(this.activeSessions())))
+      this.v3Histories.set(id, { engine, list });
     return engine;
   }
 

@@ -426,7 +426,7 @@ export function renderScatterSection(
     svg.appendChild(titleY);
 
     // Merge crowded dots into the most important one. Its badge counts the rest and its tooltip
-    // names them. Focused dots always stay visible.
+    // names them. Focused dots always stay visible, side by side when they share a spot.
     const manualSet = new Set(currentManual);
     const activeSet = new Set(currentActive);
     const priorityOrdered = [...cleanItems].sort((a, b) => {
@@ -438,10 +438,15 @@ export function renderScatterSection(
     const merged = new Map();
     const leaders = [];
     for (const item of priorityOrdered) {
-      const cx = xOf(item.x);
+      let cx = xOf(item.x);
       const cy = yOf(item.y);
       const isFocused = manualSet.has(item.key) || activeSet.has(item.key);
-      const leader = isFocused ? null : leaders.find((p) => Math.hypot(p.cx - cx, p.cy - cy) < MERGE_PX);
+      const near = (x) => leaders.find((p) => Math.hypot(p.cx - x, p.cy - cy) < MERGE_PX);
+      const leader = isFocused ? null : near(cx);
+      if (isFocused) {
+        const steps = Array.from({ length: 24 }, (_, i) => cx + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * (MERGE_PX / 2));
+        cx = steps.find((x) => x >= padL && x <= W - padR && !near(x)) ?? cx;
+      }
       if (leader) merged.get(leader.item.key).push(item);
       else {
         leaders.push({ item, cx, cy });
@@ -450,12 +455,10 @@ export function renderScatterSection(
     }
 
     const ramp = readThemeRampColors();
-    const drawOrder = leaders.map((p) => p.item).reverse();
+    const drawOrder = leaders.slice().reverse();
     const badges = [];
 
-    for (const item of drawOrder) {
-      const cx = xOf(item.x);
-      const cy = yOf(item.y);
+    for (const { item, cx, cy } of drawOrder) {
       const outTop = item.y > maxY;
       const outRight = item.x > maxX;
       const outLeft = item.x < minX;

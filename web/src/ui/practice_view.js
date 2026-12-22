@@ -807,7 +807,7 @@ export class PracticeView {
         const score = (lat || 0) + errRate * 12;
         return { key, n: item.n, lat, errRate, score, isLetter: !isBigram };
       })
-      .filter((x) => x.n > 0)
+      .filter((x) => x.n > 0 && (x.lat != null || x.errRate > 0))
       .sort((a, b) => b.score - a.score)
       .slice(0, 5);
   }

@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { withApp } from './ui_harness.mjs';
 import { probeProgress, tableRows } from '../src/ui/stats_shared.js';
 import { StatsView } from '../src/ui/stats_view.js';
+import { renderScatterSection } from '../src/ui/scatter_plot.js';
 import { EN } from '../src/i18n/en.js';
 import { ZH } from '../src/i18n/zh.js';
 
@@ -3428,6 +3429,15 @@ await uiTest('Kept history engines match a full replay through rounds, deletes a
     app.realSessions = [...app.realSessions, s];
     check(app.realSessions);
   }
+  // A page holds the filtered view while it asks for the full history.
+  app.v3Histories = new Map();
+  const today = app._buildV3Engine(scope, rounds.slice(0, 2));
+  app._buildV3Engine(scope);
+  app.v3Histories = new Map();
+  const onlyToday = dump(app._buildV3Engine(scope, rounds.slice(0, 2)));
+  assert.equal(dump(today), onlyToday);
+  app.v3Histories = new Map();
+  app._buildV3Engine(scope);
   const id = [...app.v3Histories.keys()][0], engine = app.v3Histories.get(id).engine;
   app._buildV3Engine(scope);
   assert.equal(app.v3Histories.get(id).engine, engine, 'unchanged history is not replayed');
@@ -3437,6 +3447,20 @@ await uiTest('Kept history engines match a full replay through rounds, deletes a
   check(app.realSessions);
   app.realSessions = [{ ...rounds[0], id: 'imported', startedAt: 1 }, ...app.realSessions];
   check(app.realSessions);
+});
+await uiTest('Focused dots at one spot stay apart, and a slow clean key is not called missed', ({ app }) => {
+  const host = document.createElement('div');
+  const item = key => ({ key, x: 40, y: 50, impact: 5, n: 9 });
+  renderScatterSection(host, { items: [item('a'), item('b'), item('c'), { ...item('d'), x: 0, y: 1 }], activeFocusList: ['a', 'b', 'c'],
+    onTogglePin() {}, onOpenDetail() {}, showTip() {}, hideTip() {} });
+  const spots = findAll(host, el => el.getAttribute?.('class') === 'focus-ring').map(el => [Number(el.getAttribute('cx')), Number(el.getAttribute('cy'))]);
+  assert.equal(spots.length, 4);
+  spots.forEach((a, i) => spots.slice(i + 1).forEach(b => assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) >= 20, `${a} ${b}`)));
+
+  const stat = err => ({ n: 3, err, latN: 0, latSum: 0 });
+  const weak = app.practiceView._buildSessionWeakItems({ mode: 'letter' }, { letters: { a: stat(0), b: stat(1) } });
+  assert.deepEqual(weak.map(w => w.key), ['b'], 'only pauses, no slip: nothing to report');
+  assert.ok(!/never|clean/i.test(EN['result.advice_bottleneck_missed']), 'a missing time does not mean every try failed');
 });
 await uiTest('Release: aborted destructive transactions retain pending data',async({app})=>{
   const repo=app.repo;

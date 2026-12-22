@@ -163,7 +163,7 @@ export const ZH = {
   'result.advice_acc_ok_body': '达到 {t}% 目标线，共出错 {err} 次、回删 {bs} 次。',
   'result.advice_bottleneck_title': '本组瓶颈「{k}」',
   'result.advice_bottleneck_body': '平均 {lat} ms，出错 {err}%。下一组在这里放慢一点。',
-  'result.advice_bottleneck_missed': '出错 {err}%，没有一次打对。下一组在这里放慢一点。',
+  'result.advice_bottleneck_missed': '出错 {err}%，本组没有可用的耗时。下一组在这里放慢一点。',
   'result.advice_slip_title': '主要错误：{kind}',
   'result.advice_slip_share': '{total} 处出错里占 {n} 处。',
   'result.advice_shift_body': '共 {n} 次 Shift 失误。用另一只手按 Shift，符号会更稳。',

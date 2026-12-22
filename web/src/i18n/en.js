@@ -163,7 +163,7 @@ export const EN = {
   'result.advice_acc_ok_body': 'Met {t}% target with {err} error(s) and {bs} backspace(s).',
   'result.advice_bottleneck_title': 'Top Bottleneck: "{k}"',
   'result.advice_bottleneck_body': 'Avg {lat} ms, {err}% errors. Ease off here next round.',
-  'result.advice_bottleneck_missed': '{err}% errors, never typed cleanly. Ease off here next round.',
+  'result.advice_bottleneck_missed': '{err}% errors, no usable timing. Ease off here next round.',
   'result.advice_slip_title': 'Main slip: {kind}',
   'result.advice_slip_share': '{n} of {total} misses. ',
   'result.advice_shift_body': '{n} Shift slips. Hold Shift with the other hand to steady symbols.',

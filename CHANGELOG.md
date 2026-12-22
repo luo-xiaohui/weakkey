@@ -22,7 +22,7 @@ This release brings the Web edition up to the desktop app: track-specific result
 
 ### Fixed
 
-- The first-weak-keys card shows once for each track, with the round that found them. 首次弱点卡片每个轨道只在揭晓的那一组显示。
+- The first-weak-keys card shows with the round that ends calibration, then goes away. Each scheme calibrates once, as on the desktop. 首次弱点卡片只在校准完成的那一组显示；与桌面版一致，每个方案各校准一次。
 - The Enter key is named in error tables instead of blank. 错误表格会写明回车键，不再是空白。
 - The phone layout shows the whole on-screen keyboard, and the records table scrolls instead of cutting off dates. 手机上能看到完整键盘；记录表过窄时可横向滚动。
 - Shared links show a preview image, and the installed Web app uses the real icon. 分享链接有预览图，安装到桌面后显示正式图标。
