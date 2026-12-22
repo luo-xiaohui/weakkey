@@ -12,10 +12,12 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class QBoxLayout;
 class QButtonGroup;
+class QCheckBox;
 class QComboBox;
 class QFrame;
 class QGridLayout;
@@ -39,6 +41,7 @@ namespace weakkey::ui {
 class MetricTile;
 class RecordsTableModel;
 class ScatterPlotWidget;
+class ShiftDiagnosticsCard;
 class TrendChartWidget;
 class FocusProgressGroupWidget;
 
@@ -127,7 +130,7 @@ class StatsView : public QWidget {
   void populateWeaknessTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly = false);
   void populateLettersTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly = false);
   void populateBigramsTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly = false);
-  void populateV3WeaknessTab(v3::Track track, int subTab);
+  void populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnly = false);
   void populateErrorsTab(const core::AggregateStats& agg);
   void populateRecordsTab(const std::vector<core::SessionRecord>& filtered);
   void restyleForTheme();
@@ -146,8 +149,12 @@ class StatsView : public QWidget {
   void updateScatterHeights();
   void fitTableHeight(QTableWidget* table);
   void applyBigramRowLimit();
+  void applyV3RowLimit();
   void updateErrorsLayoutDirection();
   void rebuildFocusChips(bool isLetter, const std::vector<std::string>& recommended);
+  void rebuildV3FocusBar(v3::Track track, int subTab, const core::ScopeKey& scope,
+                         const std::vector<std::string>& recommended);
+  void updateV3FocusCells(v3::Track track, core::Mode subMode, const std::unordered_set<std::string>& manual);
   void forwardWheelToOuterScroll(QTableWidget* table, QScrollArea* outer);
 
   std::vector<core::SessionRecord> filterSessions() const;
@@ -255,8 +262,25 @@ class StatsView : public QWidget {
   QLabel* weaknessSummaryLabel_ = nullptr;
   QStackedWidget* weaknessStack_ = nullptr;
   QScrollArea* v3WeaknessScroll_ = nullptr;
-  QLabel* v3WeaknessTitle_ = nullptr;
+  QFrame* v3FocusBarCard_ = nullptr;
+  QWidget* v3FocusChipsHost_ = nullptr;
+  QLabel* v3ShiftNoticeLabel_ = nullptr;
+  QFrame* v3ScatterCard_ = nullptr;
+  QLabel* v3ScatterSubtitle_ = nullptr;
+  QPushButton* v3ScatterTopToggleBtn_ = nullptr;
+  ScatterPlotWidget* v3Scatter_ = nullptr;
+  ShiftDiagnosticsCard* v3ShiftCard_ = nullptr;
+  QFrame* v3TableCard_ = nullptr;
+  QLabel* v3TableTitle_ = nullptr;
+  QCheckBox* v3HideLowSampleCheck_ = nullptr;
   QTableWidget* v3WeaknessTable_ = nullptr;
+  QPushButton* v3ShowAllBtn_ = nullptr;
+  static constexpr int kV3RowLimit = 30;
+  bool v3ShowAll_ = false;
+  bool v3HideLowSamples_ = false;
+  bool v3ScatterShowAll_ = false;
+  int v3SortCol_ = 5;
+  Qt::SortOrder v3SortOrder_ = Qt::DescendingOrder;
   std::map<std::string, DetailDialog::V3Context> cachedV3Details_;
 
   // Letters sub-view (inside Weakness tab)

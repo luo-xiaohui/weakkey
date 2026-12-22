@@ -19,6 +19,7 @@
 #include "ui/widgets/deck_picker_popover.hpp"
 #include "ui/widgets/keyboard_heatmap.hpp"
 #include "ui/widgets/scatter_plot.hpp"
+#include "ui/widgets/shift_diagnostics_card.hpp"
 #include "ui/widgets/mini_sparkline.hpp"
 #include "ui/widgets/trend_chart.hpp"
 #include "ui/widgets/typing_canvas.hpp"
@@ -1417,6 +1418,266 @@ void checkOverviewSchemeFilterAndScopeCount() {
           "statsScheme filters sessions to single locked scheme");
 }
 
+void checkV3WeaknessWorkbench() {
+  using namespace weakkey::core;
+  I18n::instance().setLanguage(Language::Chinese, false);
+  settle();
+
+  // 1 & 3. Chinese Quanpin: Keys / Sounds / Syllables show v3Scatter_, matching non-empty summary,
+  //        Col 7 pin toggles without losing scroll position on focusOnly, no raw dim:/syl:,
+  //        no "0.0 s" wall, and >30 syllables collapse with "Show all" expansion.
+  {
+    auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+    auto& storage = *repo;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    const std::vector<std::string> syllables = {
+        "zhong", "guo", "kai", "fa", "shi", "jian", "xue", "xi", "cheng", "xu",
+        "she", "ji", "suan", "fa", "shu", "ju", "jie", "gou", "wang", "luo",
+        "xi", "tong", "cao", "zuo", "nei", "cun", "jin", "cheng", "xian", "ban",
+        "ben", "ce", "shi", "dai", "ma", "wen", "dang", "tu", "biao", "fen",
+        "xi", "gong", "ju", "kuang", "jia", "mo", "kuai", "jie", "kou", "fu",
+        "wu", "qi", "ke", "hu", "duan", "shu", "ru", "shu", "chu", "pan"};
+
+    // Build 2 Quanpin sessions covering >35 unique syllables + active focus units
+    for (int sIdx = 0; sIdx < 2; ++sIdx) {
+      SessionRecord rec;
+      rec.id = "qp_wb_" + std::to_string(sIdx);
+      rec.startedAtMs = now - (2 - sIdx) * 60000;
+      rec.mode = (sIdx == 0) ? Mode::Letter : Mode::Bigram;
+      rec.layout = KeyboardLayoutId::QwertyUs;
+      rec.track = "zh-quanpin";
+      rec.schemeId = "quanpin";
+      if (sIdx == 0) {
+        rec.focus = {"z", "dim:0"};
+      } else {
+        rec.focus = {"syl:zhong"};
+      }
+
+      std::string text;
+      double ts = 0.0;
+      for (std::size_t uIdx = 0; uIdx < syllables.size(); ++uIdx) {
+        if (!text.empty()) {
+          const int spPos = static_cast<int>(text.size());
+          text.push_back(' ');
+          KeystrokeEvent sp;
+          sp.pos = spPos;
+          sp.target = ' ';
+          sp.typed = ' ';
+          sp.ok = true;
+          sp.firstTry = true;
+          sp.dtMs = 110.0;
+          sp.latMs = 110.0;
+          ts += 110.0;
+          sp.tsMs = ts;
+          rec.events.push_back(sp);
+        }
+        const int start = static_cast<int>(text.size());
+        const auto& syl = syllables[uIdx];
+        text += syl;
+        rec.units.push_back({"{\"displayText\":\"字\",\"targetKeys\":\"" + syl + "\",\"syllable\":\"" + syl +
+                             "\",\"word\":" + std::to_string(uIdx) + ",\"start\":" + std::to_string(start) +
+                             ",\"length\":" + std::to_string(syl.size()) + "}"});
+        for (std::size_t j = 0; j < syl.size(); ++j) {
+          const int pos = start + static_cast<int>(j);
+          const double dt = (syl[j] == 'z' || uIdx % 7 == 0) ? 260.0 : 130.0;
+          const bool makeErr = (uIdx % 9 == 0 && j == 0);
+          if (makeErr) {
+            KeystrokeEvent err;
+            err.pos = pos;
+            err.target = syl[j];
+            err.typed = 'x';
+            err.ok = false;
+            err.firstTry = true;
+            err.dtMs = dt;
+            ts += dt;
+            err.tsMs = ts;
+            rec.events.push_back(err);
+          }
+          KeystrokeEvent ok;
+          ok.pos = pos;
+          ok.target = syl[j];
+          ok.typed = static_cast<char32_t>(syl[j]);
+          ok.ok = true;
+          ok.firstTry = !makeErr;
+          ok.dtMs = dt;
+          ok.latMs = dt;
+          ts += dt;
+          ok.tsMs = ts;
+          rec.events.push_back(ok);
+        }
+      }
+      rec.text = text;
+      rec.parts = std::string(text.size(), 'p');
+      rec.displayText = "测试中文弱点工作台";
+      rec.pos = static_cast<int>(text.size());
+      storage.saveSession(rec);
+    }
+
+    AppSettings st;
+    st.track = "zh-quanpin";
+    st.schemeId = "quanpin";
+    storage.saveSettings(st);
+
+    MainWindow win(std::move(repo), {});
+    win.resize(1280, 760);
+    win.show();
+    win.switchToStatsTab(2);
+    settle();
+
+    auto* scatter = win.findChild<ScatterPlotWidget*>(QStringLiteral("v3ScatterPlot"));
+    auto* shiftCard = dynamic_cast<ShiftDiagnosticsCard*>(
+        win.findChild<QWidget*>(QStringLiteral("v3ShiftDiagnosticsCard")));
+    auto* table = win.findChild<QTableWidget*>(QStringLiteral("v3WeaknessTable"));
+    auto* summary = win.findChild<QLabel*>(QStringLiteral("weaknessSummaryLabel"));
+    auto* showAllBtn = win.findChild<QPushButton*>(QStringLiteral("v3ShowAllBtn"));
+    require(scatter && shiftCard && table && summary && showAllBtn, "v3 weakness workbench widgets exist");
+
+    for (const int sub : {0, 1, 2}) {
+      auto* subBtn = win.findChild<QPushButton*>(QStringLiteral("weaknessSub%1").arg(sub));
+      require(subBtn != nullptr, "weakness sub button");
+      subBtn->click();
+      settle();
+
+      require(scatter->isVisible() && !shiftCard->isVisible(),
+              "quanpin sub-tabs show v3ScatterPlot and hide ShiftDiagnosticsCard");
+      require(table->columnCount() == 8 && !table->isColumnHidden(7),
+              "quanpin weakness table has 8 columns with visible Focus column");
+      require(table->rowCount() > 0, "quanpin weakness table is non-empty");
+      require(summary->isVisible() && !summary->text().trimmed().isEmpty(),
+              "quanpin top summary matches active capsules with no blank");
+      require(!summary->text().contains(QStringLiteral("dim:")) && !summary->text().contains(QStringLiteral("syl:")),
+              "quanpin summary contains no raw dim:/syl: prefix");
+
+      for (int r = 0; r < table->rowCount(); ++r) {
+        const QString dimTxt = table->item(r, 0) ? table->item(r, 0)->text() : QString();
+        const QString impTxt = table->item(r, 5) ? table->item(r, 5)->text() : QString();
+        require(!dimTxt.contains(QStringLiteral("dim:")) && !dimTxt.contains(QStringLiteral("syl:")),
+                "v3 table unit column has no raw dim:/syl:");
+        require(impTxt != QStringLiteral("0.0 s"), "v3 table impact column eliminates 0.0 s");
+      }
+
+      if (sub == 0) {
+        auto* scroll = visibleChild<QScrollArea>(win)->verticalScrollBar();
+        scroll->setValue(64);
+        settle();
+        const int beforeScroll = scroll->value();
+        require(beforeScroll > 0, "quanpin weakness page is scrollable");
+        require(table->item(0, 7) && table->item(0, 7)->text() == QStringLiteral("+ 专练"),
+                "initial col 7 is + 专练");
+        emit table->cellClicked(0, 7);
+        settle();
+        require(table->item(0, 7)->text() == QStringLiteral("已选 ×"),
+                "clicking col 7 pins unit");
+        require(scroll->value() == beforeScroll,
+                "focusOnly refresh preserves scroll position after pinning");
+        auto* restoreBtn = win.findChild<QPushButton*>(QStringLiteral("v3RestoreAutoBtn"));
+        require(restoreBtn && restoreBtn->isVisible(), "manual focus bar shows Restore Auto button");
+        restoreBtn->click();
+        settle();
+        require(table->item(0, 7)->text() == QStringLiteral("+ 专练"),
+                "Restore Auto clears manual focus");
+        require(scroll->value() == beforeScroll,
+                "focusOnly refresh preserves scroll position after Restore Auto");
+      }
+
+      if (sub == 2) {
+        require(table->rowCount() > 30, "syllables sub-tab has > 30 items");
+        require(!table->isRowHidden(0) && !table->isRowHidden(29) && table->isRowHidden(30),
+                "v3 table collapses rows > 30 by default");
+        require(showAllBtn->isVisible(), "Show all button visible when rows > 30");
+        showAllBtn->click();
+        settle();
+        require(!table->isRowHidden(30) && !table->isRowHidden(table->rowCount() - 1),
+                "clicking Show all expands full v3 table");
+      }
+    }
+  }
+
+  // 2. Code Shift sub-tab: hides v3Scatter_, shows ShiftDiagnosticsCard, hides Col 7,
+  //    and renders shift:same_hand error rate as "—".
+  {
+    auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+    auto& storage = *repo;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    SessionRecord codeRec;
+    codeRec.id = "code_shift_wb";
+    codeRec.startedAtMs = now - 30000;
+    codeRec.mode = Mode::Letter;
+    codeRec.layout = KeyboardLayoutId::QwertyUs;
+    codeRec.track = "code";
+    codeRec.schemeId = "code_cpp";
+    codeRec.text = "a!b@c#d$e%";
+    codeRec.parts = std::string(codeRec.text.size(), 'p');
+    codeRec.pos = static_cast<int>(codeRec.text.size());
+
+    double ts = 0.0;
+    for (int i = 0; i < static_cast<int>(codeRec.text.size()); ++i) {
+      const char ch = codeRec.text[static_cast<std::size_t>(i)];
+      KeystrokeEvent e;
+      e.pos = i;
+      e.target = ch;
+      e.typed = static_cast<char32_t>(ch);
+      e.ok = true;
+      e.firstTry = true;
+      e.dtMs = 160.0;
+      e.latMs = 160.0;
+      ts += 160.0;
+      e.tsMs = ts;
+      if (ch == '!' || ch == '@' || ch == '#') {
+        e.shift = ShiftSide::L;  // Left-hand symbol with Left Shift -> same-hand Shift!
+      } else if (ch == '$' || ch == '%') {
+        e.shift = ShiftSide::R;  // Left-hand symbol with Right Shift -> opposite-hand Shift
+      }
+      codeRec.events.push_back(e);
+    }
+    storage.saveSession(codeRec);
+
+    AppSettings st;
+    st.track = "code";
+    st.schemeId = "code_cpp";
+    storage.saveSettings(st);
+
+    MainWindow win(std::move(repo), {});
+    win.resize(1280, 820);
+    win.show();
+    win.switchToStatsTab(2);
+    settle();
+
+    auto* sub2 = win.findChild<QPushButton*>(QStringLiteral("weaknessSub2"));
+    require(sub2 != nullptr, "code Shift sub-tab button");
+    sub2->click();
+    settle();
+
+    auto* scatter = win.findChild<ScatterPlotWidget*>(QStringLiteral("v3ScatterPlot"));
+    auto* shiftCard = dynamic_cast<ShiftDiagnosticsCard*>(
+        win.findChild<QWidget*>(QStringLiteral("v3ShiftDiagnosticsCard")));
+    auto* shiftNotice = win.findChild<QLabel*>(QStringLiteral("v3ShiftNoticeLabel"));
+    auto* focusHost = win.findChild<QWidget*>(QStringLiteral("v3FocusChipsHost"));
+    auto* table = win.findChild<QTableWidget*>(QStringLiteral("v3WeaknessTable"));
+    require(scatter && shiftCard && shiftNotice && focusHost && table, "code Shift widgets exist");
+    require(!scatter->isVisible() && shiftCard->isVisible(),
+            "Code Shift sub-tab hides v3ScatterPlot and shows ShiftDiagnosticsCard");
+    require(shiftNotice->isVisible() && !focusHost->isVisible(),
+            "Code Shift sub-tab hides focus chip bar and shows posture notice");
+    require(table->isColumnHidden(7), "Code Shift sub-tab hides Focus column 7");
+
+    bool foundSameHand = false;
+    for (int r = 0; r < table->rowCount(); ++r) {
+      if (auto* item = table->item(r, 0);
+          item && item->data(Qt::UserRole + 13).toString() == QStringLiteral("shift:same_hand")) {
+        foundSameHand = true;
+        require(table->item(r, 4) && table->item(r, 4)->text() == QStringLiteral("—"),
+                "shift:same_hand error rate displays em-dash");
+      }
+    }
+    require(foundSameHand, "Code Shift table contains shift:same_hand row");
+  }
+
+  I18n::instance().setLanguage(Language::English, false);
+}
+
 int main(int argc, char** argv) try {
   QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
   QApplication app(argc, argv);
@@ -1497,6 +1758,7 @@ int main(int argc, char** argv) try {
   checkWaveCFixQtRegressions();
   checkUiPolishRegressions();
   checkOverviewSchemeFilterAndScopeCount();
+  checkV3WeaknessWorkbench();
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';
