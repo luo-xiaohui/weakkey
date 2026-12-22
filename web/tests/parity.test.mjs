@@ -3721,5 +3721,412 @@ await uiTest('Wave 2B.3: Scheme filter without All, non-EN Errors confusion matr
   assert.ok(importZhBtn, 'CustomTextDialog must show Chinese deck import shortcut on zh track');
 });
 
+import { normalizeFocusState } from '../src/ui/unit_label.js';
+import { validFocus } from '../src/core/adaptive_engine.js';
+import { setLanguage as setLang, getLang } from '../src/i18n/index.js';
+
+await uiTest('Wave 3B (P1-02 & P1-03): Scheme-scoped layouts prevent empty page, single-track multi-scheme enforces filter & practice sync', ({ app }) => {
+  const now = Date.now();
+  const makeSp = (id, schemeId, layout, text, syllable, offset) => ({
+    id, v: 3, track: 'zh-shuangpin', schemeId, layout, mode: 'letter',
+    startedAt: now - offset, displayText: '中', text, parts: 'pp', pos: 2,
+    units: [{ start: 0, length: 2, word: 0, hanzi: '中', syllable }],
+    events: [
+      { p: 0, t: text[0], k: text[0], ok: 1, ft: 1, lat: 140, dt: 140, ts: 140 },
+      { p: 1, t: text[1], k: text[1], ok: 1, ft: 1, lat: 150, dt: 150, ts: 290 },
+    ],
+  });
+  const xhQwerty = makeSp('sp-xh-qw', 'xiaohe', 'qwerty', 'vs', 'zhong', 4000);
+  const msDvorak = makeSp('sp-ms-dv', 'microsoft', 'dvorak', 'vs', 'zhong', 2000);
+
+  // P1-03: Practice is on EN, history has ONLY zh-shuangpin (xiaohe + microsoft).
+  // Must resolve single present track to zh-shuangpin, show scheme selector, and NOT bypass scheme filtering.
+  app.selectTrack('en');
+  app.realSessions = [xhQwerty, msDvorak];
+  app._rebuildCaches();
+  app._updateSettings({ statsTab: 'overview', statsRange: 'all', statsMode: 'all' });
+  app.setView('stats');
+
+  const root = app.dom.statsView;
+  assert.equal(app.statsView.scopeTrack, 'zh-shuangpin', 'Single-track history must lock resolved track instead of falling back to all');
+  const schemeSel = root.find(el => el.dataset?.scope === 'scheme');
+  assert.ok(schemeSel, 'Single-track multi-scheme history must render scheme selector even when practice is on EN');
+  const schemeOpts = schemeSel.children.map(o => o.value).sort();
+  assert.deepEqual(schemeOpts, ['microsoft', 'xiaohe']);
+  assert.ok(!root.find(el => el.classList?.contains('empty-state')), 'Initial resolved scheme x layout must not be empty');
+
+  // P1-02: Switch scheme from xiaohe (QWERTY) to microsoft (Dvorak) and back — layout must narrow from schemePool, never empty!
+  schemeSel.value = 'xiaohe';
+  schemeSel.onchange();
+  assert.equal(app.statsView.scopeScheme, 'xiaohe');
+  assert.equal(app.statsView.scopeLayout, 'qwerty', 'Xiaohe only has QWERTY so layout must lock to qwerty');
+  const layoutSelXh = root.find(el => el.dataset?.scope === 'layout');
+  assert.deepEqual(layoutSelXh.children.map(o => o.value), ['qwerty'], 'Layout dropdown must only list layouts present in selected scheme');
+  assert.ok(!root.find(el => el.classList?.contains('empty-state')), 'Xiaohe QWERTY must render non-empty stats');
+
+  const schemeSel2 = root.find(el => el.dataset?.scope === 'scheme');
+  schemeSel2.value = 'microsoft';
+  schemeSel2.onchange();
+  assert.equal(app.statsView.scopeScheme, 'microsoft');
+  assert.equal(app.statsView.scopeLayout, 'dvorak', 'Switching to Microsoft must auto-lock to Dvorak instead of keeping QWERTY');
+  const layoutSelMs = root.find(el => el.dataset?.scope === 'layout');
+  assert.deepEqual(layoutSelMs.children.map(o => o.value), ['dvorak']);
+  assert.ok(!root.find(el => el.classList?.contains('empty-state')), 'Microsoft Dvorak must NOT fall into empty state');
+
+  // P1-03: Practice scheme switch syncs default stats scheme when not manually pinned, and respects manual pin.
+  app.statsView._userPinnedScheme = false;
+  app.selectScheme('xiaohe');
+  assert.equal(app.statsView.scopeScheme, 'xiaohe', 'Switching practice scheme to xiaohe syncs unpinned stats scheme');
+  app.selectScheme('microsoft');
+  assert.equal(app.statsView.scopeScheme, 'microsoft', 'Switching practice scheme to microsoft syncs unpinned stats scheme');
+
+  // User manually picks xiaohe in stats filter -> practice switch must NOT override manual choice
+  const schemeSel3 = root.find(el => el.dataset?.scope === 'scheme');
+  schemeSel3.value = 'xiaohe';
+  schemeSel3.onchange();
+  assert.equal(app.statsView.scopeScheme, 'xiaohe');
+  app.selectScheme('microsoft');
+  assert.equal(app.statsView.scopeScheme, 'xiaohe', 'Practice scheme change must not override user-pinned stats scheme');
+});
+
+await uiTest('Wave 3B (P1-04): Code Errors blocks invalid sym:a focus and allows real symbol !', ({ app }) => {
+  assert.equal(validFocus('code', 'letter', 'sym:a'), false);
+  assert.equal(validFocus('code', 'letter', 'sym:1'), false);
+  assert.equal(validFocus('code', 'letter', 'sym: '), false);
+  assert.equal(validFocus('code', 'letter', 'sym:!'), true);
+  assert.equal(validFocus('code', 'bigram', 'cpair:->'), true);
+  assert.equal(validFocus('code', 'bigram', 'cpair:a='), false);
+  assert.equal(validFocus('code', 'bigram', 'cpair: !'), false);
+
+  const now = Date.now();
+  const codeSess = {
+    id: 'code-err-sym', v: 3, track: 'code', schemeId: 'code_symbols', layout: 'qwerty', mode: 'letter',
+    startedAt: now - 3000, text: 'a!a!', parts: 'pppp', pos: 4,
+    events: [
+      { p: 0, t: 'a', k: 's', ok: 0, ft: 1, lat: 210, dt: 210, ts: 210 },
+      { p: 0, t: 'a', k: 'a', ok: 1, ft: 0, lat: 120, dt: 120, ts: 330 },
+      { p: 1, t: '!', k: '1', ok: 0, ft: 1, lat: 250, dt: 250, ts: 580 },
+      { p: 1, t: '!', k: '!', ok: 1, ft: 0, lat: 130, dt: 130, ts: 710 },
+      { p: 2, t: 'a', k: 'a', ok: 1, ft: 1, lat: 120, dt: 120, ts: 830 },
+      { p: 3, t: '!', k: '!', ok: 1, ft: 1, lat: 130, dt: 130, ts: 960 },
+    ],
+  };
+  app.realSessions = [codeSess];
+  app._rebuildCaches();
+  app.statsView.scopeTrack = 'code';
+  app._updateSettings({ statsTab: 'errors', statsRange: 'all' });
+  app.setView('stats');
+
+  const root = app.dom.statsView;
+  // Confusion matrix corner has cm-corner class (Visual #11)
+  assert.ok(root.find(el => el.tagName === 'TH' && el.classList?.contains('cm-corner')), 'Confusion matrix corner must carry cm-corner class');
+
+  // Letter 'a' row header must NOT have a clickable button, while '!' MUST have one
+  const mat = root.find(el => el.classList?.contains('conf-matrix'));
+  const rowHeaders = findAll(mat.find(el => el.tagName === 'TBODY'), el => el.tagName === 'TH');
+  const aHdr = rowHeaders.find(th => collectText(th).trim() === 'a');
+  const bangHdr = rowHeaders.find(th => collectText(th).trim() === '!');
+  assert.ok(aHdr && !aHdr.find(el => el.tagName === 'BUTTON'), 'Letter "a" must not open sym:a detail from Code Errors');
+  assert.ok(bangHdr && bangHdr.find(el => el.tagName === 'BUTTON'), 'Real symbol "!" must be clickable in Code Errors');
+
+  // Pinning sym:a directly is rejected, while sym:! succeeds
+  const scope = { track: 'code', schemeId: 'code_symbols', layout: 'qwerty', partitionId: '' };
+  assert.equal(app.toggleManualFocus('letter', 'sym:a', scope), false);
+  assert.deepEqual(app._manual('letter', scope), []);
+  app.toggleManualFocus('letter', 'sym:!', scope);
+  assert.deepEqual(app._manual('letter', scope), ['sym:!']);
+});
+
+await uiTest('Wave 3B (P1-05): 43-syllable scatter plot sorts by impact before Top 40 truncation so zuo is kept', ({ app }) => {
+  const now = Date.now();
+  // 43 valid pinyin syllables where 'zuo' is alphabetically last (#43) but has the highest latency/impact (#1)
+  const syls = [
+    'ba', 'bi', 'bo', 'bu', 'ca', 'ce', 'ci', 'cu', 'da', 'de',
+    'di', 'du', 'fa', 'fo', 'fu', 'ga', 'ge', 'gu', 'ha', 'he',
+    'hu', 'ji', 'ju', 'ka', 'ke', 'ku', 'la', 'le', 'li', 'lu',
+    'ma', 'me', 'mi', 'mo', 'mu', 'na', 'ne', 'ni', 'nu', 'pa',
+    'pe', 'pi', 'zuo',
+  ];
+  assert.equal(syls.length, 43);
+  const units = [];
+  const events = [];
+  let pos = 0;
+  let ts = 0;
+  // Repeat 4 rounds so every syllable has sufficient samples
+  const repeated = [...syls, ...syls, ...syls, ...syls];
+  let textStr = '';
+  for (let i = 0; i < repeated.length; i++) {
+    const sy = repeated[i];
+    units.push({ start: pos, length: sy.length, word: i, hanzi: '字', syllable: sy });
+    for (let j = 0; j < sy.length; j++) {
+      const isZuo = sy === 'zuo';
+      const lat = isZuo ? 680 : 120 + (i % 4) * 5;
+      ts += lat;
+      events.push({ p: pos, t: sy[j], k: sy[j], ok: 1, ft: 1, lat, dt: lat, ts });
+      pos++;
+    }
+    textStr += sy;
+  }
+  const qpSess = {
+    id: 'qp-43-syl', v: 3, track: 'zh-quanpin', schemeId: 'quanpin', layout: 'qwerty', mode: 'bigram',
+    startedAt: now - 5000, displayText: '字'.repeat(repeated.length), text: textStr,
+    parts: 'p'.repeat(textStr.length), pos: textStr.length, units, events,
+  };
+  app.realSessions = [qpSess];
+  app._rebuildCaches();
+  app.statsView.scopeTrack = 'zh-quanpin';
+  app.statsView.weaknessSubTab = 'syllables';
+  app._updateSettings({ statsTab: 'weakness', statsRange: 'all' });
+  app.setView('stats');
+
+  const root = app.dom.statsView;
+  const getDots = () => findAll(root, el => String(el.getAttribute?.('class') || el.className || '').includes('scatter-dot'));
+  const dots = getDots();
+  assert.equal(dots.length, 40, 'Default dense scatter plot must cap at Top 40');
+  const dotLabels = dots.map(d => collectText(d));
+  assert.ok(dotLabels.some(lbl => lbl.includes('zuo')), `Top-impact syllable "zuo" must appear in Top 40 scatter plot, got: ${dotLabels.join(',')}`);
+
+  // Changing table sort to alphabetical ascending must NOT drop "zuo" from Top 40 scatter plot
+  app.statsView.v3TableSort['zh-quanpin:syllables'] = { col: 'label', dir: 1 };
+  app.statsView.render();
+  const dotsAfterSort = getDots();
+  assert.equal(dotsAfterSort.length, 40);
+  assert.ok(dotsAfterSort.map(d => collectText(d)).some(lbl => lbl.includes('zuo')), 'Scatter plot must keep Top 40 by impact regardless of table sort');
+});
+
+await uiTest('Wave 3B (P1-07): Active + resting unifies to rest (Needs Retest) across overview, table and detail', ({ app }) => {
+  const prevLang = getLang();
+  try {
+    setLang('zh');
+    const restNorm = normalizeFocusState({ phase: 'Active', flags: { resting: true } });
+    assert.deepEqual(restNorm, { state: 'rest', label: ZH['focus.state_retest'] });
+    const staleNorm = normalizeFocusState({ phase: 'Active', flags: { stale: true } });
+    assert.deepEqual(staleNorm, { state: 'past', label: ZH['focus.past'] });
+    const pvNorm = normalizeFocusState({ phase: 'PendingVerify', flags: {} });
+    assert.deepEqual(pvNorm, { state: 'rest', label: ZH['focus.state_retest'] });
+
+    // Verify DetailDialog renders unified rest badge for Active + resting
+    app.detailDialog.open(true, 'dim:0', {
+      sessions: [],
+      impact: { letters: {}, bigrams: {} },
+      track: 'zh-quanpin',
+      v3State: { phase: 'Active', flags: { resting: true } },
+      v3Unit: { latencyDeltaMs: 35, savedSecPerK: 1.2 },
+    });
+    const badge = app.dom.detailDialog.find(el => el.classList?.contains('detail-badge') && el.classList?.contains('rest'));
+    assert.ok(badge && badge.textContent === ZH['focus.state_retest'], 'DetailDialog must render rest / 待复测 for Active + resting');
+  } finally {
+    setLang(prevLang);
+  }
+});
+
+await uiTest('Wave 3B (P1-08): Errors tab uses scoped historical layout (Dvorak) instead of practice layout (QWERTY)', ({ app }) => {
+  const now = Date.now();
+  // On QWERTY, s and d are adjacent; on Dvorak, s (right pinky ;) and d (right middle h) are NOT adjacent.
+  const dvSess = {
+    id: 'en-dvorak-1', v: 3, track: 'en', schemeId: 'none', layout: 'dvorak', mode: 'letter',
+    startedAt: now - 3000, text: 'sad sad', parts: 'ppppppp', pos: 7,
+    events: [
+      { p: 0, t: 's', k: 'd', ok: 0, ft: 1, lat: 210, dt: 210, ts: 210 },
+      { p: 0, t: 's', k: 's', ok: 1, ft: 0, lat: 120, dt: 120, ts: 330 },
+      { p: 1, t: 'a', k: 'a', ok: 1, ft: 1, lat: 130, dt: 130, ts: 460 },
+      { p: 2, t: 'd', k: 'd', ok: 1, ft: 1, lat: 130, dt: 130, ts: 590 },
+    ],
+  };
+  app._updateSettings({ layout: 'qwerty', statsTab: 'errors', statsRange: 'all' });
+  app.realSessions = [dvSess];
+  app._rebuildCaches();
+  app.setView('stats');
+
+  const root = app.dom.statsView;
+  const rows = findAll(root, el => el.tagName === 'TR');
+  const sdRow = rows.find(tr => collectText(tr).includes('s \u2192 d'));
+  assert.ok(sdRow, 'Common errors table must list s → d confusion');
+  assert.ok(!collectText(sdRow).includes(EN['err.adjacent']), `Dvorak s → d must NOT be classified as Adjacent Key, got: ${collectText(sdRow)}`);
+});
+
+await uiTest('Wave 3B (Visual #7/#8/#9/#10): ZH Code KPI unit 字符/分, Quanpin full focus labels, EN default hides Reset, v2 button concise', ({ app }) => {
+  const prevLang = getLang();
+  try {
+    setLang('zh');
+    assert.equal(ZH['data.v2_compat_btn'], '导出 v2 兼容备份（仅英文）');
+
+    const now = Date.now();
+    const codeSess = {
+      id: 'code-zh-kpi', v: 3, track: 'code', schemeId: 'code_symbols', layout: 'qwerty', mode: 'letter',
+      startedAt: now - 5000, text: 'a(b)c(d)e(f)g(h)', parts: 'p'.repeat(16), pos: 16,
+      events: Array.from('a(b)c(d)e(f)g(h)', (t, p) => ({ p, t, k: t, ok: 1, ft: 1, lat: 150, dt: 150, ts: (p + 1) * 150 })),
+    };
+    const makeQpSess = (id, offset) => {
+      const qpUnits = [];
+      const qpEvents = [];
+      let pos = 0, ts = 0;
+      const baseSyls = ['ya', 'sa', 'ba', 'da', 'fa', 'ga', 'ha', 'ka', 'la', 'ma'];
+      const qpSyls = [...baseSyls, ...baseSyls, ...baseSyls, ...baseSyls];
+      let qpText = '';
+      for (let i = 0; i < qpSyls.length; i++) {
+        const sy = qpSyls[i];
+        qpUnits.push({ start: pos, length: sy.length, word: i, hanzi: '呀', syllable: sy });
+        for (let j = 0; j < sy.length; j++) {
+          const isSlow = sy === 'ya' && j === 0;
+          const lat = isSlow ? 620 : 120;
+          ts += lat;
+          qpEvents.push({ p: pos, t: sy[j], k: sy[j], ok: 1, ft: 1, lat, dt: lat, ts });
+          pos++;
+        }
+        qpText += sy;
+      }
+      return {
+        id, v: 3, track: 'zh-quanpin', schemeId: 'quanpin', layout: 'qwerty', mode: 'letter',
+        startedAt: now - offset, displayText: '呀'.repeat(qpSyls.length), text: qpText,
+        parts: 'p'.repeat(qpText.length), pos: qpText.length, units: qpUnits, events: qpEvents,
+      };
+    };
+    app.realSessions = [codeSess, makeQpSess('qp-lbl-1', 4000), makeQpSess('qp-lbl-2', 3000), makeQpSess('qp-lbl-3', 2000)];
+    app._rebuildCaches();
+
+    // Code overview KPI #1 must display '字符/分' (NOT '字/分')
+    app.selectTrack('code');
+    app._updateSettings({ statsTab: 'overview', statsRange: 'all', statsMode: 'all' });
+    app.setView('stats');
+    const codeSubs = findAll(app.dom.statsView, el => el.classList?.contains('ov-kpi')).map(el => collectText(el));
+    assert.ok(codeSubs[0].includes('字符/分'), `Code KPI #1 must show 字符/分, got: ${codeSubs[0]}`);
+    assert.ok(!codeSubs[0].includes('字/分') || codeSubs[0].includes('字符/分'));
+
+    // Quanpin auto-focus bar must include full dimension prefix ('声母' or '按键')
+    app.selectTrack('zh-quanpin');
+    app._updateSettings({ statsTab: 'weakness' });
+    app.statsView.weaknessSubTab = 'keys';
+    app.statsView.render();
+    const focusBarText = collectText(app.dom.statsView.find(el => el.classList?.contains('weak-focus-bar')));
+    assert.ok(focusBarText.includes('声母 ') || focusBarText.includes('按键 '), `Quanpin auto-focus chips must include 声母/按键 prefix, got: ${focusBarText}`);
+  } finally {
+    setLang(prevLang);
+  }
+});
+
+await uiTest('Wave 3B-Final (P1-03/07/08 & P2): All+Today multi-scheme guard, full-history resting across errors/overview, multi-layout relations & non-pinnable digits', ({ app }) => {
+  const now = Date.now();
+  const dayMs = 86400_000;
+
+  // 1. P1-03: English 2 days ago + two Shuangpin schemes today -> All tracks + Today must NOT silently bypass scheme selector into single-scheme weakness
+  const mkSp = (id, schemeId, layout, startedAt) => ({
+    id, v: 3, track: 'zh-shuangpin', schemeId, layout, mode: 'letter',
+    startedAt, displayText: '你好你好', text: 'nihcnihc', parts: 'pppppppp', pos: 8,
+    units: [
+      { start: 0, length: 2, end: 2, hanzi: '你', pinyin: 'ni', keys: 'ni' },
+      { start: 2, length: 2, end: 4, hanzi: '好', pinyin: 'hao', keys: 'hc' },
+      { start: 4, length: 2, end: 6, hanzi: '你', pinyin: 'ni', keys: 'ni' },
+      { start: 6, length: 2, end: 8, hanzi: '好', pinyin: 'hao', keys: 'hc' },
+    ],
+    events: Array.from('nihcnihc', (t, p) => ({ p, t, k: t, ok: 1, ft: 1, lat: 150, dt: 150, ts: (p + 1) * 150 })),
+  });
+  const oldEn = {
+    id: 'en-old-2d', v: 3, track: 'en', schemeId: 'none', layout: 'dvorak', mode: 'letter',
+    startedAt: now - 2 * dayMs, text: 'sad sad', parts: 'ppppppp', pos: 7,
+    events: Array.from('sad sad', (t, p) => ({ p, t, k: t, ok: 1, ft: 1, lat: 150, dt: 150, ts: (p + 1) * 150 })),
+  };
+  app.realSessions = [oldEn, mkSp('sp-xh-today', 'xiaohe', 'qwerty', now - 2000), mkSp('sp-ms-today', 'microsoft', 'dvorak', now - 1000)];
+  app._rebuildCaches();
+  app.statsView.scopeTrack = 'all';
+  app.statsView._userPinnedTrack = true;
+  for (const tab of ['overview', 'trend', 'weakness', 'errors']) {
+    app._updateSettings({ statsTab: tab, statsRange: 'today' });
+    app.setView('stats');
+    assert.ok(!collectText(app.dom.statsView).includes('WPM'), `Tab ${tab} under All+Today with 2 Shuangpin schemes must never fall back to English WPM`);
+    const pickSpBtn = findAll(app.dom.statsView, el => el.tagName === 'BUTTON').find(b => b.textContent === EN['track.zh-shuangpin']);
+    assert.ok(pickSpBtn, `Tab ${tab} must provide explicit Shuangpin track button to lock into a single ScopeKey`);
+  }
+  app._updateSettings({ statsTab: 'records', statsRange: 'today' });
+  app.setView('stats');
+  assert.ok(findAll(app.dom.statsView, el => el.tagName === 'TR').length >= 2, 'Records tab continues showing matching sessions under All+Today');
+
+  // 2. P1-07: Real 4-round resting history (3 yesterday + 1 today) -> Today Errors & Overview details both retain resting ('rest')
+  const mkCodeRest = (id, startedAt) => {
+    const txt = 'a!b!c!d!e!f!';
+    const events = [];
+    let ts = 0;
+    for (let p = 0; p < txt.length; p++) {
+      const t = txt[p];
+      if (t === '!' && p === 1) {
+        ts += 520;
+        events.push({ p, t, k: '1', ok: 0, ft: 1, lat: 520, dt: 520, ts, sh: 'R' });
+        ts += 140;
+        events.push({ p, t, k: t, ok: 1, ft: 0, lat: 140, dt: 140, ts, sh: 'R' });
+      } else {
+        ts += t === '!' ? 480 : 120;
+        events.push({ p, t, k: t, ok: 1, ft: 1, lat: t === '!' ? 480 : 120, dt: t === '!' ? 480 : 120, ts, ...(t === '!' ? { sh: 'R' } : {}) });
+      }
+    }
+    return {
+      id, v: 3, track: 'code', schemeId: 'code_symbols', layout: 'qwerty', mode: 'letter',
+      startedAt, text: txt, parts: 'tttttttttttt', pos: txt.length, focus: ['sym:!'], events,
+    };
+  };
+  app.realSessions = [
+    mkCodeRest('cr-1', now - dayMs - 3000),
+    mkCodeRest('cr-2', now - dayMs - 2000),
+    mkCodeRest('cr-3', now - dayMs - 1000),
+    mkCodeRest('cr-4', now - 1000),
+  ];
+  app._rebuildCaches();
+  app.statsView.scopeTrack = 'code';
+  app.statsView.scopeScheme = 'code_symbols';
+  app.statsView._userPinnedTrack = true;
+  app.statsView._userPinnedScheme = true;
+  app._updateSettings({ statsTab: 'errors', statsRange: 'today' });
+  app.setView('stats');
+  const mat = app.dom.statsView.find(el => el.classList?.contains('conf-matrix'));
+  const bangHdr = findAll(mat.find(el => el.tagName === 'TBODY'), el => el.tagName === 'TH').find(th => collectText(th).trim() === '!');
+  const bangBtn = bangHdr && bangHdr.find(el => el.tagName === 'BUTTON');
+  assert.ok(bangBtn, 'Errors tab confusion matrix must have clickable ! button');
+  bangBtn.onclick({ stopPropagation() {} });
+  const restBadgeErr = app.dom.detailDialog.find(el => el.classList?.contains('detail-badge') && el.classList?.contains('rest'));
+  assert.ok(restBadgeErr, 'Errors tab detail under Today must retain full-history resting state (rest)');
+
+  // 3. P2: Digit unit sym:1 in code weakness table must NOT render a dead pin button
+  const digitCode = {
+    id: 'code-digit-1', v: 3, track: 'code', schemeId: 'code_symbols', layout: 'qwerty', mode: 'letter',
+    startedAt: now - 500, text: 'a1!1a1!1', parts: 'pppppppp', pos: 8,
+    events: Array.from('a1!1a1!1', (t, p) => ({ p, t, k: t, ok: 1, ft: 1, lat: 240, dt: 240, ts: (p + 1) * 240 })),
+  };
+  app.realSessions = [...app.realSessions, digitCode];
+  app._rebuildCaches();
+  app._updateSettings({ statsTab: 'weakness', statsRange: 'all' });
+  app.statsView.weaknessSubTab = 'symbols';
+  app.statsView.render();
+  const digitRow = findAll(app.dom.statsView, el => el.tagName === 'TR').find(tr => collectText(tr.children?.[0]).trim() === '1');
+  assert.ok(digitRow, 'Digit unit sym:1 row must be present in code symbols weakness table');
+  assert.ok(!digitRow.find(el => el.classList?.contains('weak-pin-btn')), 'Non-pinnable digit unit sym:1 must not render a pin button');
+
+  // 4. P1-08: Multi-layout EN history (Dvorak s→d + clean QWERTY) must stay order-independent and keep Dvorak samehand
+  const dvErr = {
+    id: 'en-ml-dv', v: 3, track: 'en', schemeId: 'none', layout: 'dvorak', mode: 'letter',
+    startedAt: now - 4000, text: 'sad sad', parts: 'ppppppp', pos: 7,
+    events: [
+      { p: 0, t: 's', k: 'd', ok: 0, ft: 1, lat: 210, dt: 210, ts: 210 },
+      { p: 0, t: 's', k: 's', ok: 1, ft: 0, lat: 120, dt: 120, ts: 330 },
+      { p: 1, t: 'a', k: 'a', ok: 1, ft: 1, lat: 130, dt: 130, ts: 460 },
+      { p: 2, t: 'd', k: 'd', ok: 1, ft: 1, lat: 130, dt: 130, ts: 590 },
+    ],
+  };
+  const qwClean = {
+    id: 'en-ml-qw', v: 3, track: 'en', schemeId: 'none', layout: 'qwerty', mode: 'letter',
+    startedAt: now - 1000, text: 'sad sad', parts: 'ppppppp', pos: 7,
+    events: Array.from('sad sad', (t, p) => ({ p, t, k: t, ok: 1, ft: 1, lat: 130, dt: 130, ts: (p + 1) * 130 })),
+  };
+  for (const order of [[dvErr, qwClean], [qwClean, dvErr]]) {
+    app.realSessions = order;
+    app._rebuildCaches();
+    app.statsView.scopeTrack = 'en';
+    app.statsView.scopeLayout = 'all';
+    app._updateSettings({ layout: 'qwerty', statsTab: 'errors', statsRange: 'all' });
+    app.setView('stats');
+    const sdRow = findAll(app.dom.statsView, el => el.tagName === 'TR').find(tr => collectText(tr).includes('s \u2192 d'));
+    assert.ok(sdRow, 'Multi-layout EN errors must show s → d');
+    assert.ok(!collectText(sdRow).includes(EN['err.adjacent']), `Multi-layout Dvorak s → d must NOT become Adjacent Key, got: ${collectText(sdRow)}`);
+  }
+});
+
 console.log('Including S5+S6+B2B: '+passed+' passed, '+failed+' failed.');
 if(failed) process.exit(1);

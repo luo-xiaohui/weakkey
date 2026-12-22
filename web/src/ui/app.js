@@ -601,6 +601,8 @@ export class WeakKeyApp {
 
   selectTrack(track) {
     if (!isTrack(track)) return;
+    const prevTrack = this.settings.track || 'en';
+    const prevScheme = this.settings.schemeId || defaultSchemeForTrack(prevTrack);
     const schemeId = isValidTrackScheme(track, this.settings.schemeId)
       ? this.settings.schemeId
       : defaultSchemeForTrack(track);
@@ -608,6 +610,7 @@ export class WeakKeyApp {
     const expectedLang = capabilities(track).isChinese?'zh':track;
     const nextBankId = activeBank && activeBank.lang === expectedLang ? activeBank.id : '';
     this._updateSettings({ track, schemeId, activeBankHash:nextBankId?activeBank.hash:'',activeBankId: nextBankId });
+    this.statsView?.syncPracticeScope?.(prevTrack, prevScheme, track, schemeId);
     this._syncShuangpinKeyboard();
     this._refreshChrome();
     this._applyNextSettings();
@@ -617,7 +620,10 @@ export class WeakKeyApp {
   selectScheme(schemeId) {
     const track = isValidTrackScheme('code',schemeId)?'code':isShuangpinSchemeId(schemeId) ? 'zh-shuangpin' : schemeId === 'quanpin' ? 'zh-quanpin' : 'en';
     if (!isValidTrackScheme(track, schemeId)) return;
+    const prevTrack = this.settings.track || 'en';
+    const prevScheme = this.settings.schemeId || defaultSchemeForTrack(prevTrack);
     this._updateSettings({ track, schemeId });
+    this.statsView?.syncPracticeScope?.(prevTrack, prevScheme, track, schemeId);
     this._syncShuangpinKeyboard();
     this._refreshChrome();
     this._applyNextSettings();

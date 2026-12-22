@@ -67,7 +67,10 @@ QT_WARNING_POP
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <set>
+#include <string_view>
+#include <tuple>
 #include <unordered_set>
 
 namespace weakkey::ui {
@@ -666,6 +669,28 @@ QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal) {
   }
   return QStringLiteral("<span style='color:%1;font-size:11px;'>%2</span>")
       .arg(pal.textMuted.name(), L("Past", "以前练过"));
+}
+
+core::FocusState capsuleFocusState(const core::FocusCapsuleVM& cap) {
+  if (cap.flags.stale) return core::FocusState::Past;
+  if (cap.flags.resting) return core::FocusState::Rest;
+  switch (cap.phase) {
+    case core::Phase::Active:
+    case core::Phase::Relapsed:
+      return core::FocusState::Active;
+    case core::Phase::Done:
+      return core::FocusState::Done;
+    case core::Phase::PendingVerify:
+    case core::Phase::ReviewDue:
+      return core::FocusState::Rest;
+  }
+  return core::FocusState::Past;
+}
+
+bool sessionMatchesSchemeFilter(v3::Track tr, const std::string& scopeScheme, const core::SessionRecord& s) {
+  if ((tr != v3::Track::ZhShuangpin && tr != v3::Track::Code) || scopeScheme.empty()) return true;
+  const auto sc = v3::parseSchemeId(s.schemeId);
+  return sc && v3::isValidTrackScheme(tr, *sc) && v3::toString(*sc) == scopeScheme;
 }
 
 // Compact wrapping flow layout for clickable focus progress keycap chips.
@@ -1498,6 +1523,7 @@ void StatsView::setupUi() {
   connect(schemeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
     if (idx < 0) return;
     scopeScheme_ = schemeCombo_->itemData(idx).toString().toStdString();
+    syncScopeCombos();
     resetRecordScroll_ = true;
     rebuildFilteredViews();
   });
@@ -2366,13 +2392,19 @@ QWidget* StatsView::buildRecordsPage() {
   auto* horizontal = recordsTable_->horizontalHeader();
   horizontal->setStretchLastSection(false);
   horizontal->setMinimumSectionSize(64);
-  horizontal->setSectionResizeMode(QHeaderView::Stretch);
+  horizontal->setSectionResizeMode(0, QHeaderView::Fixed);
+  horizontal->resizeSection(0, 158);
   horizontal->setSectionResizeMode(1, QHeaderView::Fixed);
-  horizontal->resizeSection(1, 106);
-  horizontal->setSectionResizeMode(2, QHeaderView::Fixed);
-  horizontal->resizeSection(2, 110);
+  horizontal->resizeSection(1, 102);
+  horizontal->setSectionResizeMode(2, QHeaderView::Stretch);
+  horizontal->setSectionResizeMode(3, QHeaderView::Fixed);
+  horizontal->resizeSection(3, 102);
+  horizontal->setSectionResizeMode(4, QHeaderView::Fixed);
+  horizontal->resizeSection(4, 72);
   horizontal->setSectionResizeMode(5, QHeaderView::Fixed);
-  horizontal->resizeSection(5, 148);
+  horizontal->resizeSection(5, 136);
+  horizontal->setSectionResizeMode(6, QHeaderView::Fixed);
+  horizontal->resizeSection(6, 92);
   recordsTable_->setProperty("clickableRows", true);
   repolishWidget(recordsTable_);
   recordsTable_->setContextMenuPolicy(Qt::DefaultContextMenu);
@@ -2580,7 +2612,7 @@ void StatsView::syncScopeCombos() {
                                                              : L("Shuangpin scheme", "双拼方案"));
         schemeCombo_->setVisible(true);
       } else {
-        scopeScheme_ = std::string(v3::toString(defaultSc));
+        scopeScheme_ = historySchemes.empty() ? std::string() : std::string(v3::toString(defaultSc));
         schemeCombo_->setVisible(false);
       }
     } else {
@@ -2594,12 +2626,14 @@ void StatsView::syncScopeCombos() {
     const QSignalBlocker blk(layoutCombo_);
     layoutCombo_->clear();
     if (curTrack != v3::Track::En) {
+      const bool filterByScheme =
+          (curTrack == v3::Track::ZhShuangpin || curTrack == v3::Track::Code) && !scopeScheme_.empty();
       std::set<core::KeyboardLayoutId> trackLayouts;
       std::optional<core::KeyboardLayoutId> latestTrackLayout;
       for (const auto& s : allSessions_) {
         const std::string st = s.track.empty() ? "en" : s.track;
         if (st != scopeTrack_ || !matchesBank(s)) continue;
-        if (schemeCombo_ && schemeCombo_->isVisible() && !scopeScheme_.empty() && s.schemeId != scopeScheme_) continue;
+        if (filterByScheme && !sessionMatchesSchemeFilter(curTrack, scopeScheme_, s)) continue;
         trackLayouts.insert(s.layout);
         latestTrackLayout = s.layout;
       }
@@ -2776,13 +2810,15 @@ std::vector<core::SessionRecord> StatsView::activeFilteredSessions() const {
 }
 
 std::vector<core::SessionRecord> StatsView::filterSessionsForScope(bool applyRange) const {
-  const bool filterByScheme = schemeCombo_ && schemeCombo_->isVisible() && !scopeScheme_.empty();
+  const v3::Track curTrack = effectiveStatsTrack();
+  const bool filterByScheme =
+      (scopeTrack_ == "zh-shuangpin" || scopeTrack_ == "code") && !scopeScheme_.empty();
   std::vector<core::SessionRecord> scoped;
   scoped.reserve(allSessions_.size());
   for (const auto& s : allSessions_) {
     const std::string sTrack = s.track.empty() ? "en" : s.track;
     if (scopeTrack_ != "all" && sTrack != scopeTrack_) continue;
-    if (filterByScheme && s.schemeId != scopeScheme_) continue;
+    if (filterByScheme && !sessionMatchesSchemeFilter(curTrack, scopeScheme_, s)) continue;
     if (scopeLayout_ != "all" && core::layoutToString(s.layout) != scopeLayout_) continue;
     if (scopeBank_ == "default") {
       if (s.source == "sandbox") continue;
@@ -2861,9 +2897,9 @@ void StatsView::repopulateViews() {
   }
   if (resetFilterBtn_) {
     const std::string defaultTrack = settings_.track.empty() ? "en" : settings_.track;
-    const bool schemeModified = schemeCombo_ && schemeCombo_->isVisible() && !settings_.schemeId.empty() &&
+    const bool schemeModified = schemeCombo_ && !schemeCombo_->isHidden() && !settings_.schemeId.empty() &&
                                 scopeScheme_ != settings_.schemeId;
-    const bool layoutModified = layoutCombo_ && layoutCombo_->isVisible() &&
+    const bool layoutModified = layoutCombo_ && !layoutCombo_->isHidden() &&
                                 ((effectiveStatsTrack() == v3::Track::En && scopeLayout_ != "all") ||
                                  (effectiveStatsTrack() != v3::Track::En &&
                                   scopeLayout_ != core::layoutToString(settings_.layout)));
@@ -3381,20 +3417,6 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     const auto fullImp = fullEng.metrics.impact();
     const auto& capsules = fullEng.capsules();
 
-    auto mapPhase = [](core::Phase ph) {
-      switch (ph) {
-        case core::Phase::Active:
-        case core::Phase::Relapsed:
-          return core::FocusState::Active;
-        case core::Phase::Done:
-          return core::FocusState::Done;
-        case core::Phase::PendingVerify:
-        case core::Phase::ReviewDue:
-          return core::FocusState::Rest;
-      }
-      return core::FocusState::Past;
-    };
-
     std::vector<FocusProgressEntry> leftEntries;
     std::vector<FocusProgressEntry> rightEntries;
     std::unordered_set<std::string> seenKeys;
@@ -3428,7 +3450,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     };
 
     for (const auto& [k, cap] : capsules) {
-      classifyAndPush(k, mapPhase(cap.phase));
+      classifyAndPush(k, capsuleFocusState(cap));
     }
     for (const auto& s : scopeAllSessions) {
       if (s.mode == core::Mode::Custom) continue;
@@ -3663,21 +3685,32 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       if (topWeak.size() >= 5) break;
     }
 
+    const auto& fullCapsules = fullHistoryEngine(effScope).capsules();
     QString v3Html;
     if (topWeak.empty()) {
       v3Html = QStringLiteral("<div class='muted'>%1</div>").arg(L("Not enough data yet", "数据还不够"));
     } else {
       v3Html = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
       for (const auto& [k, vm] : topWeak) {
+        QString pill;
+        if (auto cit = fullCapsules.find(k); cit != fullCapsules.end()) {
+          const core::FocusState st = capsuleFocusState(cit->second);
+          if (st == core::FocusState::Active || st == core::FocusState::Rest) {
+            pill = QStringLiteral(" ") + focusStatePillHtml(st, pal);
+          }
+        }
         // Put font styling inside <a> (not on <td>) so table.mini td border-top hairline stays unbroken.
-        v3Html += QStringLiteral("<tr><td><a href='%5' style=\"font-family:%1;font-weight:700;color:%2;text-decoration:none;\">%3</a></td>"
-                                 "<td align='right'>%4</td></tr>")
+        QString savedCompact = fmt::secondsPerThousand(vm.savedSecPerK, v3::capabilities(effTr).speedUnit);
+        savedCompact.replace(QStringLiteral(" / "), QStringLiteral("/"));
+        v3Html += QStringLiteral("<tr><td><a href='%5' style=\"font-family:%1;font-weight:700;color:%2;text-decoration:none;\">%3</a>%6</td>"
+                                 "<td align='right' style='white-space:nowrap;'>%4</td></tr>")
                       .arg(ThemeManager::monoCss(), pal.text.name(),
                            htmlEsc(fmt::v3UnitLabel(k, effTr)),
-                           L("+%1 ms · %2", "综合多 %1 ms · %2")
+                           QStringLiteral("+%1 ms · %2")
                                .arg(std::round(vm.excessLowMs), 0, 'f', 0)
-                               .arg(fmt::secondsPerThousand(vm.savedSecPerK, v3::capabilities(effTr).speedUnit)),
-                           fmt::detailHref(true, QString::fromStdString(k)));
+                               .arg(savedCompact),
+                           fmt::detailHref(true, QString::fromStdString(k)),
+                           pill);
       }
       v3Html += QStringLiteral("</table>");
     }
@@ -3944,21 +3977,37 @@ const core::TrainingEngineV3& StatsView::fullHistoryEngine(const core::ScopeKey&
 
 void StatsView::openScopedDetail(const QString& key) {
   DetailDialog::V3Context ctx;
-  ctx.scope=currentStatsScope();
-  ctx.track=effectiveStatsTrack();
-  ctx.scheme=effectiveStatsScheme();
-  const auto id=key.toStdString();
-  const auto* eng = &filteredEngine(ctx.scope);
-  auto snapshot = eng->metrics.impact();
-  if (!snapshot.units.contains(id)) {
-    eng = &fullHistoryEngine(ctx.scope);
-    snapshot = eng->metrics.impact();
+  ctx.scope = currentStatsScope();
+  ctx.track = effectiveStatsTrack();
+  ctx.scheme = effectiveStatsScheme();
+  const auto id = key.toStdString();
+  const auto& fullEng = fullHistoryEngine(ctx.scope);
+  const auto fullSnap = fullEng.metrics.impact();
+  const auto& filtEng = filteredEngine(ctx.scope);
+  const auto filtSnap = filtEng.metrics.impact();
+  if (auto fit = filtSnap.units.find(id); fit != filtSnap.units.end()) {
+    ctx.causal = fit->second;
+  } else if (auto fullIt = fullSnap.units.find(id); fullIt != fullSnap.units.end()) {
+    ctx.causal = fullIt->second;
+  } else {
+    return;
   }
-  if (!snapshot.units.contains(id)) return;
-  ctx.displayLabel=fmt::v3UnitLabel(id,ctx.track);
-  ctx.causal=snapshot.units.at(id);
-  if(eng->capsules().contains(id))ctx.capsule=eng->capsules().at(id);
-  emit openV3DetailRequested(key,ctx);
+  ctx.displayLabel = fmt::v3UnitLabel(id, ctx.track);
+  // Mastery / focus capsule state always comes from full history (never lost on narrow time ranges).
+  if (auto cit = fullEng.capsules().find(id); cit != fullEng.capsules().end()) {
+    ctx.capsule = cit->second;
+  }
+  if (ctx.track == v3::Track::ZhShuangpin && id.rfind("final:", 0) == 0) {
+    if (auto mit = fullSnap.mastery.levels.find(id); mit != fullSnap.mastery.levels.end()) {
+      ctx.shuangpinFadeLevel = mit->second;
+    } else if (auto mit2 = filtSnap.mastery.levels.find(id); mit2 != filtSnap.mastery.levels.end()) {
+      ctx.shuangpinFadeLevel = mit2->second;
+    } else {
+      ctx.shuangpinFadeLevel = 0;
+    }
+    ctx.shuangpinSlotKey = key;
+  }
+  emit openV3DetailRequested(key, ctx);
 }
 
 void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly) {
@@ -3983,10 +4032,10 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
     if (!core::matchesWeaknessSubTab(tr, weaknessSubIdx_, unitKey)) continue;
     if (cap.flags.limitedCoverage) anyLimited = true;
     if (tr == v3::Track::En) continue;  // English status comes from computeFocusStatus below
-    if (cap.flags.stale) continue;
-    if (cap.flags.resting || cap.phase == core::Phase::PendingVerify || cap.phase == core::Phase::ReviewDue) {
+    const core::FocusState st = capsuleFocusState(cap);
+    if (st == core::FocusState::Rest) {
       ++retestCount;
-    } else if (cap.phase == core::Phase::Active || cap.phase == core::Phase::Relapsed) {
+    } else if (st == core::FocusState::Active) {
       addPracticing(fmt::v3UnitLabel(unitKey, tr));
     }
   }
@@ -4209,7 +4258,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
           v3ScatterShowAll_ ? L("Top %1 only", "仅看 Top %1").arg(kScatterCap)
                             : L("Show all (%1)", "查看全部 (%1)").arg(totalEligible));
     }
-    v3Scatter_->setData(scatterData, subtitle, !manualSet.empty());
+    v3Scatter_->setData(scatterData, QString(), !manualSet.empty());
   }
 
   // Fast path: focusOnly updates only focus bar, scatter highlights, and Col 7 cells — never rebuilds table or resets scroll!
@@ -4619,7 +4668,7 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
 
 void StatsView::populateErrorsTab(const core::AggregateStats& agg) {
   const auto& pal = ThemeManager::instance().palette();
-  const auto layoutId = settings_.layout;
+  const auto layoutId = currentStatsScope().layout;
 
   // 0. Chinese Phonetic Confusion Card (hide zero-sample axes + real missed hanzi examples) + Shuangpin Transfer
   const v3::Track effTrack = effectiveStatsTrack();

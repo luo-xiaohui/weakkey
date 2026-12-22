@@ -1678,6 +1678,418 @@ void checkV3WeaknessWorkbench() {
   I18n::instance().setLanguage(Language::English, false);
 }
 
+void checkWave3ABlindAuditRegressions() {
+  using namespace weakkey::core;
+  I18n::instance().setLanguage(Language::Chinese, false);
+  settle();
+
+  // P1-01: First import of two shuangpin schemes from empty history (when schemeCombo_->isVisible() is false
+  // because rootStack_ is still on the first-run page) must filter activeFilteredSessions() to a single scheme,
+  // while preserving legacy non-canonical single-scheme sessions (e.g. "cpp").
+  {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    StatsView stats;
+    AppSettings st;
+    st.track = "zh-shuangpin";
+    st.schemeId = "xiaohe";
+    stats.refreshData(st, {}, {}, {}, {});
+
+    std::vector<SessionRecord> twoSchemes;
+    for (const auto& [id, scheme] : std::vector<std::pair<std::string, std::string>>{
+             {"p101_xh", "xiaohe"}, {"p101_zr", "ziranma"}}) {
+      SessionRecord rec;
+      rec.id = id;
+      rec.startedAtMs = now - 60000;
+      rec.track = "zh-shuangpin";
+      rec.schemeId = scheme;
+      rec.mode = Mode::Letter;
+      rec.layout = KeyboardLayoutId::QwertyUs;
+      rec.text = "vsgo";
+      rec.displayText = "中国";
+      rec.pos = 4;
+      twoSchemes.push_back(std::move(rec));
+    }
+    stats.refreshData(st, twoSchemes, {}, {}, {});
+    const auto filtered = stats.activeFilteredSessions();
+    require(filtered.size() == 1 && filtered[0].schemeId == "xiaohe",
+            "P1-01: first import from empty history filters to single scheme without depending on isVisible()");
+
+    // Legacy non-canonical single scheme (e.g. "cpp") remains visible and un-dropped.
+    AppSettings legacySt;
+    legacySt.track = "code";
+    legacySt.schemeId = "code_cpp";
+    SessionRecord legacyRec;
+    legacyRec.id = "p101_legacy_cpp";
+    legacyRec.startedAtMs = now - 30000;
+    legacyRec.track = "code";
+    legacyRec.schemeId = "cpp";
+    legacyRec.mode = Mode::Letter;
+    legacyRec.layout = KeyboardLayoutId::QwertyUs;
+    legacyRec.text = "int x;";
+    legacyRec.pos = 6;
+    stats.refreshData(legacySt, {legacyRec}, {}, {}, {});
+    require(stats.activeFilteredSessions().size() == 1 &&
+                stats.activeFilteredSessions()[0].id == "p101_legacy_cpp",
+            "P1-01: legacy non-canonical single scheme (cpp) is preserved");
+  }
+
+  // P1-02: Switching scheme refreshes layout candidates so a scheme with a different layout never lands on an empty view.
+  {
+    auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+    auto& storage = *repo;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    auto makeSp = [&](const std::string& id, const std::string& scheme, KeyboardLayoutId lid, int minsAgo) {
+      SessionRecord rec;
+      rec.id = id;
+      rec.startedAtMs = now - minsAgo * 60000;
+      rec.track = "zh-shuangpin";
+      rec.schemeId = scheme;
+      rec.mode = Mode::Letter;
+      rec.layout = lid;
+      rec.text = "vsgo";
+      rec.displayText = "中国";
+      rec.pos = 4;
+      storage.saveSession(rec);
+    };
+    makeSp("p102_xh_qw", "xiaohe", KeyboardLayoutId::QwertyUs, 3);
+    makeSp("p102_xh_dv", "xiaohe", KeyboardLayoutId::Dvorak, 2);
+    makeSp("p102_zr_qw", "ziranma", KeyboardLayoutId::QwertyUs, 1);
+
+    AppSettings st;
+    st.track = "zh-shuangpin";
+    st.schemeId = "xiaohe";
+    st.layout = KeyboardLayoutId::QwertyUs;
+    storage.saveSettings(st);
+
+    MainWindow win(std::move(repo), {});
+    win.resize(1280, 820);
+    win.show();
+    win.switchToStatsTab(0);
+    settle();
+
+    auto* stats = win.findChild<StatsView*>();
+    auto* schemeCombo = win.findChild<QComboBox*>(QStringLiteral("statsScheme"));
+    auto* layoutCombo = win.findChild<QComboBox*>(QStringLiteral("statsLayout"));
+    require(stats && schemeCombo && layoutCombo, "P1-02: stats scope combos exist");
+    require(!layoutCombo->isHidden() && layoutCombo->count() == 2, "P1-02: xiaohe has 2 layouts");
+
+    const int dvIdx = layoutCombo->findData(QStringLiteral("dvorak"));
+    require(dvIdx >= 0, "P1-02: dvorak layout option exists for xiaohe");
+    layoutCombo->setCurrentIndex(dvIdx);
+    settle();
+    require(stats->activeFilteredSessions().size() == 1 &&
+                stats->activeFilteredSessions()[0].layout == KeyboardLayoutId::Dvorak,
+            "P1-02: xiaohe + dvorak filters to 1 session");
+
+    const int zrIdx = schemeCombo->findData(QStringLiteral("ziranma"));
+    require(zrIdx >= 0, "P1-02: ziranma scheme option exists");
+    schemeCombo->setCurrentIndex(zrIdx);
+    settle();
+    require(layoutCombo->isHidden(), "P1-02: single-layout ziranma hides layout combo");
+    require(stats->activeFilteredSessions().size() == 1 &&
+                stats->activeFilteredSessions()[0].schemeId == "ziranma" &&
+                stats->activeFilteredSessions()[0].layout == KeyboardLayoutId::QwertyUs,
+            "P1-02: switching to ziranma re-syncs layout and never lands on empty page");
+  }
+
+  // Helper to construct a realistic zh-quanpin session with controllable syllables, focus, latency, and timestamp.
+  auto makeQpSession = [](const std::string& id, qint64 startedAtMs, const std::vector<std::string>& focus,
+                          const std::vector<std::string>& words, double zLatMs, double baseLatMs,
+                          char partTag = 'p', bool holdoutVerify = false) {
+    SessionRecord rec;
+    rec.id = id;
+    rec.startedAtMs = startedAtMs;
+    rec.mode = Mode::Letter;
+    rec.layout = KeyboardLayoutId::QwertyUs;
+    rec.track = "zh-quanpin";
+    rec.schemeId = "quanpin";
+    rec.focus = focus;
+    std::string text;
+    double ts = 0.0;
+    for (std::size_t wIdx = 0; wIdx < words.size(); ++wIdx) {
+      if (!text.empty()) {
+        const int spPos = static_cast<int>(text.size());
+        text.push_back(' ');
+        KeystrokeEvent sp;
+        sp.pos = spPos;
+        sp.target = ' ';
+        sp.typed = ' ';
+        sp.ok = true;
+        sp.firstTry = true;
+        sp.dtMs = baseLatMs;
+        sp.latMs = baseLatMs;
+        ts += baseLatMs;
+        sp.tsMs = ts;
+        rec.events.push_back(sp);
+      }
+      const int start = static_cast<int>(text.size());
+      const auto& syl = words[wIdx];
+      text += syl;
+      const int end = static_cast<int>(text.size());
+      if (holdoutVerify && syl.find('z') != std::string::npos) {
+        rec.probePlan.push_back({"{\"start\":" + std::to_string(start) + ",\"end\":" + std::to_string(end) +
+                                 ",\"holdout\":true,\"availableWords\":3,\"verifyKey\":\"z\"}"});
+      }
+      rec.units.push_back({"{\"displayText\":\"字\",\"targetKeys\":\"" + syl + "\",\"syllable\":\"" + syl +
+                           "\",\"word\":" + std::to_string(wIdx) + ",\"start\":" + std::to_string(start) +
+                           ",\"length\":" + std::to_string(syl.size()) + "}"});
+      for (std::size_t j = 0; j < syl.size(); ++j) {
+        const int pos = start + static_cast<int>(j);
+        const double dt = (syl[j] == 'z') ? zLatMs : baseLatMs;
+        KeystrokeEvent ok;
+        ok.pos = pos;
+        ok.target = syl[j];
+        ok.typed = static_cast<char32_t>(syl[j]);
+        ok.ok = true;
+        ok.firstTry = true;
+        ok.dtMs = dt;
+        ok.latMs = dt;
+        ts += dt;
+        ok.tsMs = ts;
+        rec.events.push_back(ok);
+      }
+    }
+    rec.text = text;
+    rec.parts = std::string(text.size(), partTag);
+    rec.displayText = "测试";
+    rec.pos = static_cast<int>(text.size());
+    return rec;
+  };
+
+  // P1-06: Switching time range to "Today" must still preserve full-history mastered (Phase::Done) status in DetailDialog.
+  {
+    auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+    auto& storage = *repo;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 dayMs = 86400000LL;
+    const std::vector<std::string> words = {
+        "zhong", "guo", "zhe", "li", "zai", "na", "zhong", "zhe", "zai", "kai", "fa", "shi"};
+
+    // Day -4: Active -> PendingVerify (fast + ready), then Day -3: holdout verify -> Done (stage=1, dueDay=day-2).
+    // Day -2: ReviewDue -> holdout verify -> Done (stage=2, dueDay=day+1 -> still Done today!).
+    storage.saveSession(makeQpSession("p106_1", now - 4 * dayMs, {"z"}, words, 120.0, 140.0, 't', false));
+    storage.saveSession(makeQpSession("p106_2", now - 3 * dayMs, {"z"}, words, 120.0, 140.0, 'p', true));
+    storage.saveSession(makeQpSession("p106_3", now - 2 * dayMs, {"z"}, words, 120.0, 140.0, 'p', true));
+    // Today: one regular session containing "z" (by itself in filteredEngine it would NOT be Done).
+    storage.saveSession(makeQpSession("p106_today", now - 60000, {}, words, 125.0, 140.0, 'p', false));
+
+    AppSettings st;
+    st.track = "zh-quanpin";
+    st.schemeId = "quanpin";
+    st.statsRange = StatsRange::Today;
+    storage.saveSettings(st);
+
+    MainWindow win(std::move(repo), {});
+    win.resize(1280, 820);
+    win.show();
+    win.switchToStatsTab(2);
+    settle();
+
+    auto* stats = win.findChild<StatsView*>();
+    auto* table = win.findChild<QTableWidget*>(QStringLiteral("v3WeaknessTable"));
+    require(stats && table, "P1-06: stats and weakness table exist");
+
+    int zRow = -1;
+    for (int r = 0; r < table->rowCount(); ++r) {
+      if (auto* item = table->item(r, 0);
+          item && item->data(Qt::UserRole + 13).toString() == QStringLiteral("z")) {
+        zRow = r;
+        break;
+      }
+    }
+    require(zRow >= 0, "P1-06: unit 'z' present in Today weakness table");
+    require(table->item(zRow, 6) && table->item(zRow, 6)->text().contains(QStringLiteral("已攻克")),
+            "P1-06: weakness table shows full-history Mastered status under Today range");
+
+    bool captured = false;
+    DetailDialog::V3Context capturedCtx;
+    QString dialogBadgeText;
+    bool dialogBadgeVisible = false;
+    bool timedOut = false;
+    QObject::connect(stats, &StatsView::openV3DetailRequested, stats,
+                     [&](const QString& key, const DetailDialog::V3Context& ctx) {
+                       if (key == QStringLiteral("z")) {
+                         captured = true;
+                         capturedCtx = ctx;
+                       }
+                     });
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QTimer closer;
+    closer.setInterval(10);
+    QObject::connect(&closer, &QTimer::timeout, [&]() {
+      if (auto* dlg = qobject_cast<DetailDialog*>(QApplication::activeModalWidget())) {
+        if (auto* badge = dlg->findChild<QLabel*>(QStringLiteral("detailStateBadge"))) {
+          dialogBadgeVisible = !badge->isHidden();
+          dialogBadgeText = badge->text();
+        }
+        closer.stop();
+        dlg->reject();
+      } else if (elapsed.elapsed() > 3000) {
+        timedOut = true;
+        closer.stop();
+        if (auto* modal = QApplication::activeModalWidget()) modal->close();
+      }
+    });
+    closer.start();
+    emit table->cellClicked(zRow, 0);
+    closer.stop();
+    settle();
+    require(!timedOut, "P1-06: DetailDialog modal timeout");
+    require(captured && capturedCtx.capsule && capturedCtx.capsule->phase == Phase::Done,
+            "P1-06: openScopedDetail under Today range preserves full-history Phase::Done capsule");
+    require(dialogBadgeVisible && dialogBadgeText == QStringLiteral("已攻克"),
+            "P1-06: DetailDialog displays Mastered badge under Today range");
+  }
+
+  // P1-07: Active + resting capsule displays "待复测" consistently across Overview, Weakness table, and DetailDialog.
+  {
+    auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+    auto& storage = *repo;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const std::vector<std::string> words = {"zhong", "guo", "zhe", "li", "zai", "na"};
+
+    // 8 consecutive focused rounds on "z" that stay slow (320ms vs 130ms) -> Phase::Active + flags.resting == true.
+    for (int i = 0; i < 8; ++i) {
+      storage.saveSession(makeQpSession("p107_" + std::to_string(i), now - (10 - i) * 60000,
+                                        {"z"}, words, 320.0, 130.0, 't'));
+    }
+
+    AppSettings st;
+    st.track = "zh-quanpin";
+    st.schemeId = "quanpin";
+    storage.saveSettings(st);
+
+    MainWindow win(std::move(repo), {});
+    win.resize(1280, 820);
+    win.show();
+    win.switchToStatsTab(0);
+    settle();
+
+    // Overview focus progress should show "待复测" (Rest), not "练习中".
+    bool overviewHasRetest = false;
+    for (auto* lbl : win.findChildren<QLabel*>()) {
+      if (lbl->isVisible() && lbl->text().contains(QStringLiteral("待复测"))) {
+        overviewHasRetest = true;
+        break;
+      }
+    }
+    require(overviewHasRetest, "P1-07: Overview shows 待复测 for Active + resting capsule");
+
+    win.switchToStatsTab(2);
+    settle();
+    auto* stats = win.findChild<StatsView*>();
+    auto* summary = win.findChild<QLabel*>(QStringLiteral("weaknessSummaryLabel"));
+    auto* table = win.findChild<QTableWidget*>(QStringLiteral("v3WeaknessTable"));
+    require(stats && summary && table, "P1-07: weakness widgets exist");
+    require(summary->isVisible() && summary->text().contains(QStringLiteral("待复测")),
+            "P1-07: Weakness summary shows 待复测 for Active + resting capsule");
+
+    int zRow = -1;
+    for (int r = 0; r < table->rowCount(); ++r) {
+      if (auto* item = table->item(r, 0);
+          item && item->data(Qt::UserRole + 13).toString() == QStringLiteral("z")) {
+        zRow = r;
+        break;
+      }
+    }
+    require(zRow >= 0 && table->item(zRow, 6) && table->item(zRow, 6)->text() == QStringLiteral("待复测"),
+            "P1-07: Weakness table Col 6 shows 待复测 for Active + resting capsule");
+
+    bool captured = false;
+    DetailDialog::V3Context capturedCtx;
+    QString dialogBadgeText;
+    bool dialogBadgeVisible = false;
+    bool timedOut = false;
+    QObject::connect(stats, &StatsView::openV3DetailRequested, stats,
+                     [&](const QString& key, const DetailDialog::V3Context& ctx) {
+                       if (key == QStringLiteral("z")) {
+                         captured = true;
+                         capturedCtx = ctx;
+                       }
+                     });
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QTimer closer;
+    closer.setInterval(10);
+    QObject::connect(&closer, &QTimer::timeout, [&]() {
+      if (auto* dlg = qobject_cast<DetailDialog*>(QApplication::activeModalWidget())) {
+        if (auto* badge = dlg->findChild<QLabel*>(QStringLiteral("detailStateBadge"))) {
+          dialogBadgeVisible = !badge->isHidden();
+          dialogBadgeText = badge->text();
+        }
+        closer.stop();
+        dlg->reject();
+      } else if (elapsed.elapsed() > 3000) {
+        timedOut = true;
+        closer.stop();
+        if (auto* modal = QApplication::activeModalWidget()) modal->close();
+      }
+    });
+    closer.start();
+    emit table->cellClicked(zRow, 0);
+    closer.stop();
+    settle();
+    require(!timedOut, "P1-07: DetailDialog modal timeout");
+    require(captured && capturedCtx.capsule && capturedCtx.capsule->phase == Phase::Active &&
+                capturedCtx.capsule->flags.resting,
+            "P1-07: Detail context carries Active + resting capsule");
+    require(dialogBadgeVisible && dialogBadgeText == QStringLiteral("待复测"),
+            "P1-07: DetailDialog displays 待复测 badge for Active + resting capsule");
+  }
+
+  // P1-08: Dvorak history viewed while active practice layout is QWERTY classifies confusion pairs using Dvorak.
+  {
+    auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+    auto& storage = *repo;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    // On Dvorak, 'a' and 'o' are Adjacent (left home row). On QWERTY, 'a' and 'o' are CrossHand!
+    SessionRecord rec;
+    rec.id = "p108_dvorak";
+    rec.startedAtMs = now - 60000;
+    rec.track = "en";
+    rec.schemeId = "";
+    rec.mode = Mode::Letter;
+    rec.layout = KeyboardLayoutId::Dvorak;
+    rec.text = "aoao";
+    rec.parts = "pppp";
+    rec.pos = 4;
+    rec.events = {
+        {0, 'a', 'o', false, true, false, 150.0, 0.0, 150.0},
+        {0, 'a', 'a', true, false, false, 120.0, 120.0, 270.0},
+        {1, 'o', 'o', true, true, false, 120.0, 120.0, 390.0},
+        {2, 'a', 'o', false, true, false, 150.0, 0.0, 540.0},
+        {2, 'a', 'a', true, false, false, 120.0, 120.0, 660.0},
+        {3, 'o', 'o', true, true, false, 120.0, 120.0, 780.0},
+    };
+    storage.saveSession(rec);
+
+    AppSettings st;
+    st.track = "en";
+    st.layout = KeyboardLayoutId::QwertyUs;  // Practice setting is QWERTY!
+    storage.saveSettings(st);
+
+    MainWindow win(std::move(repo), {});
+    win.resize(1280, 820);
+    win.show();
+    win.switchToStatsTab(3);
+    settle();
+
+    auto* pairsTable = win.findChild<QTableWidget*>(QStringLiteral("confusionPairs"));
+    require(pairsTable && pairsTable->rowCount() >= 1, "P1-08: confusionPairsTable populated");
+    const QString expectedRel = fmt::relation(KeyboardLayout::relation('a', 'o', KeyboardLayoutId::Dvorak));
+    const QString qwertyRel = fmt::relation(KeyboardLayout::relation('a', 'o', KeyboardLayoutId::QwertyUs));
+    require(expectedRel != qwertyRel, "P1-08: sanity check that Dvorak and QWERTY disagree on a->o");
+    const QString actualRel = pairsTable->item(0, 2) ? pairsTable->item(0, 2)->text() : QString();
+    require(actualRel.contains(expectedRel) && !actualRel.contains(qwertyRel),
+            "P1-08: Errors tab classifies Dvorak history using Dvorak layout even when settings.layout is QWERTY");
+  }
+
+  I18n::instance().setLanguage(Language::English, false);
+}
+
 int main(int argc, char** argv) try {
   QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
   QApplication app(argc, argv);
@@ -1759,6 +2171,7 @@ int main(int argc, char** argv) try {
   checkUiPolishRegressions();
   checkOverviewSchemeFilterAndScopeCount();
   checkV3WeaknessWorkbench();
+  checkWave3ABlindAuditRegressions();
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

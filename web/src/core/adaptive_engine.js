@@ -269,10 +269,15 @@ export function reduceFocus(state, e) {
   return Object.assign(s,{words:{},errors:0,slipRetries:0});
 }
 
+const isCodeSymbolChar = (c) => typeof c === 'string' && c.length === 1 && c > ' ' && c <= '~' && !/[a-z0-9]/i.test(c);
+
 export function validFocus(track,mode,k) {
   if(typeof k!=='string'||!['letter','bigram'].includes(mode)) return false;
   const single=mode==='letter';
-  if(track==='code') return single?/^sym:.$/.test(k):/^cpair:..$/.test(k);
+  if(track==='code') {
+    if(single) return k.length===5 && k.startsWith('sym:') && isCodeSymbolChar(k[4]);
+    return k.length===8 && k.startsWith('cpair:') && isCodeSymbolChar(k[6]) && isCodeSymbolChar(k[7]);
+  }
   if(track==='en') return k.length===(single?1:2)&&/^[a-z]+$/.test(k);
   if(single&&k.length===1)return track==='zh-quanpin'?isLowerLetter(k):track==='zh-shuangpin'&&(isLowerLetter(k)||k===';');
   if(track==='zh-quanpin') return k.startsWith(single?'dim:':'syl:');

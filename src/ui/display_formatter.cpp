@@ -78,7 +78,17 @@ QString relation(core::KeyRelation r) {
 
 QString relationForPair(char32_t target, char32_t typed, core::KeyboardLayoutId layoutId,
                         const std::optional<core::ConfusionMeta>& meta) {
-  QString text = relation(core::KeyboardLayout::relation(target, typed, layoutId));
+  core::KeyRelation rel = core::KeyboardLayout::relation(target, typed, layoutId);
+  if (meta && !meta->relations.empty()) {
+    int bestCount = -1;
+    for (const auto& [r, cnt] : meta->relations) {
+      if (cnt > bestCount) {
+        bestCount = cnt;
+        rel = r;
+      }
+    }
+  }
+  QString text = relation(rel);
   if (meta && meta->n > 0 && static_cast<double>(meta->ahead) / meta->n >= 0.5) {
     const QString ahead = L("mostly typed early", "多为抢打");
     text = text.isEmpty() ? ahead : text + QStringLiteral(" · ") + ahead;

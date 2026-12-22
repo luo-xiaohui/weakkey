@@ -6,6 +6,7 @@
 #include "core/training_policy.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -285,10 +286,17 @@ FocusCapsuleVM reduceFocus(FocusCapsuleVM s, const FocusEvidence& e) {
   s.errors=s.slipRetries=0;
   return s;
 }
+bool isCodeSymbolChar(char c) {
+  const auto u = static_cast<unsigned char>(c);
+  return u > 32 && u <= 126 && !std::isalnum(u);
+}
 bool validFocus(std::string_view track,Mode mode,std::string_view k) {
   if(mode!=Mode::Letter && mode!=Mode::Bigram) return false;
   bool single=mode==Mode::Letter;
-  if(track=="code") return single?k.starts_with("sym:")&&k.size()==5:k.starts_with("cpair:")&&k.size()==8;
+  if(track=="code") {
+    if(single) return k.starts_with("sym:") && k.size()==5 && isCodeSymbolChar(k[4]);
+    return k.starts_with("cpair:") && k.size()==8 && isCodeSymbolChar(k[6]) && isCodeSymbolChar(k[7]);
+  }
   if(track=="en") return k.size()==(single?1u:2u) && std::all_of(k.begin(),k.end(),isLowerLetter);
   if(single && k.size()==1) return (track=="zh-quanpin" || track=="zh-shuangpin") &&
       (isLowerLetter(k[0]) || (track=="zh-shuangpin" && k==";"));

@@ -659,10 +659,12 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   const QFontMetricsF fmDot(dotFont);
   const QFontMetricsF fmSmallDot(smallDotFont);
 
-  // ---- Label collision pass (dots themselves always stay at their true coordinates) ----
+  // ---- Label & cluster-pill collision pass (dots themselves always stay at their true coordinates) ----
   // Labels are accepted in priority order (hovered → focus/manual → impact). An interior label
-  // that would collide with an already accepted one is hidden and counted on that winner,
-  // which then shows a tiny "+N" pill. Hover / click still surface the full overlapping group.
+  // that would collide with an already accepted label or "+N" cluster pill is hidden and counted on
+  // that winner. Near the 0% horizontal axis / plot bottom, capsule labels shift upward above their
+  // dot so they never sit across the 0% axis line. Hover / click still surface the full group.
+  const double y0 = Y(0.0);
   const size_t nPts = data_.size();
   std::vector<QRectF> labelRect(nPts);
   std::vector<bool> capsule(nPts, false);
@@ -677,7 +679,20 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     capsule[i] = tw > 2.0 * pp.radius - 3.0;  // long keys get a halo capsule
     const double w = capsule[i] ? tw + 8.0 : tw + 2.0;
     const double h = capsule[i] ? th + 3.0 : th;
-    labelRect[i] = QRectF(pp.screenPos.x() - w / 2.0, pp.screenPos.y() - h / 2.0, w, h);
+    double lx = pp.screenPos.x() - w / 2.0;
+    double ly = pp.screenPos.y() - h / 2.0;
+    if (capsule[i]) {
+      const bool nearBottom = (pp.screenPos.y() + h / 2.0 >= y0 - 2.0) || (pp.screenPos.y() >= a.bottom() - 48.0);
+      const bool nearTop = pp.clamped || (pp.screenPos.y() - h / 2.0 <= a.top() + 18.0);
+      if (nearTop && !nearBottom) {
+        ly = pp.screenPos.y() + pp.radius + 3.0;
+      } else if (nearBottom) {
+        ly = std::min(pp.screenPos.y() - pp.radius - 3.0, y0 - 4.0) - h;
+      }
+      lx = std::clamp(lx, a.left() + 2.0, std::max(a.left() + 2.0, a.right() - w - 2.0));
+      ly = std::clamp(ly, a.top() + 2.0, std::max(a.top() + 2.0, a.bottom() - h - 2.0));
+    }
+    labelRect[i] = QRectF(lx, ly, w, h);
   }
   {
     std::vector<int> accepted;
@@ -687,9 +702,9 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
       const auto ui = static_cast<size_t>(idx);
       int blocker = -1;
       if (!plotted_[ui].clamped && idx != active) {
-        for (int a : accepted) {
-          if (labelRect[ui].intersects(labelRect[static_cast<size_t>(a)].adjusted(-1.0, -1.0, 1.0, 1.0))) {
-            blocker = a;
+        for (int aIdx : accepted) {
+          if (labelRect[ui].intersects(labelRect[static_cast<size_t>(aIdx)].adjusted(-2.0, -2.0, 2.0, 2.0))) {
+            blocker = aIdx;
             break;
           }
         }
@@ -703,6 +718,92 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     }
   }
 
+  // Place "+N" cluster pills in priority order and reserve their rectangles in the collision set so
+  // no secondary label draws on top of a "+N" bubble (and no pill overlaps the 0% axis or another pill).
+  QFont pillFont;
+  pillFont.setPixelSize(11);
+  pillFont.setWeight(QFont::DemiBold);
+  const QFontMetricsF fmP(pillFont);
+  struct PlacedPill {
+    size_t owner;
+    QRectF rect;
+  };
+  std::vector<PlacedPill> placedPills;
+  {
+    std::vector<size_t> confirmedLabels;
+    confirmedLabels.reserve(nPts);
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+      const int idx = *it;
+      const auto ui = static_cast<size_t>(idx);
+      if (!showLabel[ui]) continue;
+      if (!plotted_[ui].clamped && idx != active) {
+        int pillBlocker = -1;
+        for (const auto& ppill : placedPills) {
+          if (labelRect[ui].intersects(ppill.rect.adjusted(-1.5, -1.5, 1.5, 1.5))) {
+            pillBlocker = static_cast<int>(ppill.owner);
+            break;
+          }
+        }
+        if (pillBlocker >= 0) {
+          showLabel[ui] = false;
+          hiddenCount[static_cast<size_t>(pillBlocker)] += 1 + hiddenCount[ui];
+          hiddenCount[ui] = 0;
+          continue;
+        }
+      }
+      confirmedLabels.push_back(ui);
+      if (hiddenCount[ui] <= 0) continue;
+
+      const auto& pp = plotted_[ui];
+      const QRectF& anchor = capsule[ui] ? labelRect[ui] : QRectF(pp.screenPos.x() - pp.radius,
+                                                                  pp.screenPos.y() - pp.radius,
+                                                                  2.0 * pp.radius, 2.0 * pp.radius);
+      const QString t = QStringLiteral("+%1").arg(hiddenCount[ui]);
+      const double w = fmP.horizontalAdvance(t) + 8.0;
+      const double h = 15.0;
+      const bool nearBottom = (pp.screenPos.y() >= y0 - 16.0) || (pp.screenPos.y() >= a.bottom() - 48.0);
+      const double maxBottom = nearBottom ? (y0 - 3.0) : (a.bottom() - 2.0);
+      auto clampPill = [&](QRectF r) {
+        r.moveLeft(std::clamp(r.left(), a.left() + 2.0, std::max(a.left() + 2.0, a.right() - r.width() - 2.0)));
+        r.moveTop(std::clamp(r.top(), a.top() + 2.0, std::max(a.top() + 2.0, maxBottom - r.height())));
+        return r;
+      };
+      std::vector<QRectF> candidates;
+      candidates.push_back(clampPill(QRectF(anchor.right() + 2.0, anchor.top() - h * 0.35, w, h)));
+      candidates.push_back(clampPill(QRectF(anchor.left() - w - 2.0, anchor.top() - h * 0.35, w, h)));
+      candidates.push_back(clampPill(QRectF(anchor.center().x() - w / 2.0, anchor.top() - h - 2.0, w, h)));
+      candidates.push_back(clampPill(QRectF(anchor.right() + 2.0, anchor.center().y() - h / 2.0, w, h)));
+      candidates.push_back(clampPill(QRectF(anchor.left() - w - 2.0, anchor.center().y() - h / 2.0, w, h)));
+      if (!nearBottom) {
+        candidates.push_back(clampPill(QRectF(anchor.right() + 2.0, anchor.bottom() - h * 0.65, w, h)));
+        candidates.push_back(clampPill(QRectF(anchor.left() - w - 2.0, anchor.bottom() - h * 0.65, w, h)));
+      }
+      QRectF chosen = candidates.front();
+      for (const QRectF& c : candidates) {
+        bool clash = false;
+        for (size_t j : confirmedLabels) {
+          if (j != ui && c.intersects(labelRect[j].adjusted(-1.0, -1.0, 1.0, 1.0))) {
+            clash = true;
+            break;
+          }
+        }
+        if (!clash) {
+          for (const auto& placed : placedPills) {
+            if (c.intersects(placed.rect.adjusted(-1.0, -1.0, 1.0, 1.0))) {
+              clash = true;
+              break;
+            }
+          }
+        }
+        if (!clash) {
+          chosen = c;
+          break;
+        }
+      }
+      placedPills.push_back({ui, chosen});
+    }
+  }
+
   // Quadrant captions share the label, point, edge annotation and pill exclusion areas.
   std::vector<QRectF> occupied;
   occupied.emplace_back(x0 + 2.0, a.top(), fmS.horizontalAdvance(QStringLiteral("0 ms")) + 4.0, fmS.height() + 2.0);
@@ -711,6 +812,9 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     const double r = pp.radius + 2.5;
     occupied.emplace_back(pp.screenPos.x() - r, pp.screenPos.y() - r, 2.0 * r, 2.0 * r);
     if (showLabel[i]) occupied.push_back(labelRect[i]);
+  }
+  for (const auto& placed : placedPills) {
+    occupied.push_back(placed.rect);
   }
 
   // Pinned labels first so dots stay above them
@@ -823,53 +927,25 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     p.setFont(useSmall ? smallDotFont : dotFont);
     p.setPen(pl.ink);
     const double tw = fm.horizontalAdvance(disp);
-    p.drawText(QPointF(pp.screenPos.x() - tw / 2.0, pp.screenPos.y() + (fm.ascent() - fm.descent()) / 2.0),
+    const QPointF anchorCenter = capsule[ui] ? labelRect[ui].center() : pp.screenPos;
+    p.drawText(QPointF(anchorCenter.x() - tw / 2.0, anchorCenter.y() + (fm.ascent() - fm.descent()) / 2.0),
                disp);
   }
 
-  // "+N" pills for dots that absorbed hidden neighbour labels
+  // "+N" pills for dots that absorbed hidden neighbour labels (already collision-resolved above)
   {
-    QFont pf;
-    pf.setPixelSize(11);
-    pf.setWeight(QFont::DemiBold);
-    const QFontMetricsF fmP(pf);
-    p.setFont(pf);
-    std::vector<QRectF> placedPills;
-    for (size_t i = 0; i < nPts; ++i) {
-      if (hiddenCount[i] <= 0 || !showLabel[i]) {
-        continue;
-      }
-      const auto& pp = plotted_[i];
+    p.setFont(pillFont);
+    for (const auto& placed : placedPills) {
+      const size_t i = placed.owner;
+      if (hiddenCount[i] <= 0 || !showLabel[i]) continue;
       const QString t = QStringLiteral("+%1").arg(hiddenCount[i]);
       const double w = fmP.horizontalAdvance(t) + 8.0;
-      const double h = 15.0;
-      // Try the four "shoulders" of the dot; take the first that clears every visible label
-      // and every pill already placed.
-      const double cx = pp.screenPos.x();
-      const double cy = pp.screenPos.y();
-      const double rr = pp.radius;
-      const QRectF candidates[] = {
-          QRectF(cx + rr * 0.55, cy - rr - h * 0.55, w, h),
-          QRectF(cx - rr * 0.55 - w, cy - rr - h * 0.55, w, h),
-          QRectF(cx + rr * 0.55, cy + rr - h * 0.45, w, h),
-          QRectF(cx - rr * 0.55 - w, cy + rr - h * 0.45, w, h),
-      };
-      QRectF pill = candidates[0];
-      for (const QRectF& c : candidates) {
-        bool clash = false;
-        for (size_t j = 0; j < nPts && !clash; ++j) {
-          clash = j != i && showLabel[j] && c.intersects(labelRect[j]);
-        }
-        for (const QRectF& placed : placedPills) {
-          clash = clash || c.intersects(placed);
-        }
-        if (!clash) {
-          pill = c;
-          break;
-        }
+      const double h = placed.rect.height();
+      QRectF pill = placed.rect;
+      if (w > pill.width()) {
+        pill.setWidth(w);
+        pill.moveLeft(std::clamp(pill.left(), a.left() + 2.0, std::max(a.left() + 2.0, a.right() - w - 2.0)));
       }
-      placedPills.push_back(pill);
-      occupied.push_back(pill);
       p.setPen(QPen(pal.surface, 1.0));
       p.setBrush(alpha(pal.text, hoveredIdx_ >= 0 && static_cast<int>(i) != hoveredIdx_ ? 0.45 : 0.78));
       p.drawRoundedRect(pill, h / 2.0, h / 2.0);

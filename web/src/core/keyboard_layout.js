@@ -206,8 +206,26 @@ export function classifyError(text, pos, typed, layoutId = 'qwerty') {
   return ['unknown', 'samekey', 'space'].includes(kind) ? 'other' : kind;
 }
 
+const RELATION_TIE_ORDER = ['samefinger', 'adjacent', 'samehand', 'crosshand', 'samekey', 'space', 'unknown'];
+
 export function relationKind(target, typed, meta, layoutId = 'qwerty') {
-  const primary = relation(target, typed, layoutId);
+  let primary = relation(target, typed, layoutId);
+  if (meta?.relations && typeof meta.relations === 'object') {
+    let bestCount = -1;
+    for (const relKey of RELATION_TIE_ORDER) {
+      const cnt = meta.relations[relKey];
+      if (typeof cnt === 'number' && cnt > bestCount) {
+        bestCount = cnt;
+        primary = relKey;
+      }
+    }
+    for (const [relKey, cnt] of Object.entries(meta.relations)) {
+      if (typeof cnt === 'number' && cnt > bestCount) {
+        bestCount = cnt;
+        primary = relKey;
+      }
+    }
+  }
   const aheadHeavy = Boolean(meta && meta.n > 0 && meta.ahead / meta.n >= 0.5);
   return { primary, aheadHeavy };
 }

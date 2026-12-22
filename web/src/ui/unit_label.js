@@ -29,14 +29,16 @@ export function normalizeFocusState(st) {
   if (typeof st === 'string') {
     if (st === 'done' || st === 'Done') return { state: 'done', label: t('focus.state_mastered') };
     if (st === 'pending_verify' || st === 'review_due' || st === 'PendingVerify' || st === 'ReviewDue' || st === 'rest' || st === 'retest') {
-      return { state: 'retest', label: t('focus.state_retest') };
+      return { state: 'rest', label: t('focus.state_retest') };
     }
-    if (st === 'past') return { state: 'past', label: t('focus.past') };
+    if (st === 'past' || st === 'stale') return { state: 'past', label: t('focus.past') };
     return { state: 'active', label: t('focus.state_practicing') };
   }
+  if (st.flags?.stale) return { state: 'past', label: t('focus.past') };
+  if (st.flags?.resting) return { state: 'rest', label: t('focus.state_retest') };
+  if (st.phase === 'PendingVerify' || st.phase === 'ReviewDue') return { state: 'rest', label: t('focus.state_retest') };
   if (st.phase === 'Done') return { state: 'done', label: t('focus.state_mastered') };
-  if (st.phase === 'PendingVerify' || st.phase === 'ReviewDue') return { state: 'retest', label: t('focus.state_retest') };
-  if (st.flags?.resting) return { state: 'past', label: t('focus.past') };
+  if (st.phase === 'Active' || st.phase === 'Relapsed') return { state: 'active', label: t('focus.state_practicing') };
   if (st.status) return normalizeFocusState(st.status);
   return { state: 'active', label: t('focus.state_practicing') };
 }

@@ -88,6 +88,9 @@ BadgeSpec badgeForFocusState(core::FocusState st) {
 }
 
 BadgeSpec badgeForCapsule(const core::FocusCapsuleVM& cap) {
+  if (cap.flags.stale) {
+    return {};
+  }
   if (cap.flags.resting) {
     return {UnifiedBadgeTone::PendingVerify, L("Pending verify", "待复测")};
   }

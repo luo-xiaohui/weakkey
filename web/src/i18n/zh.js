@@ -538,7 +538,7 @@ export const ZH = {
   'lex.wiz.err_too_large': '输入体积超过 5 MB 上限。',
 
   // v3.0 DataDialog v2 Compat Export
-  'data.v2_compat_btn': '导出 v2 兼容备份（仅含英文基础记录）…',
+  'data.v2_compat_btn': '导出 v2 兼容备份（仅英文）',
   'data.v2_compat_preview': '将包含 {inc} 组英文基础记录；排除 {exc} 组（中文：{zh}，自定义：{custom}，沙盒：{sandbox}，其他：{other}）。',
   'data.v2_compat_confirm': '确认下载 v2 备份',
   'data.v2_compat_cancel': '取消',

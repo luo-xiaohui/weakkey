@@ -217,8 +217,9 @@ export function renderScatterSection(
       return allCleanItems;
     }
     const manualSet = new Set(currentManual);
+    const activeSet = new Set(currentActive);
     const topSet = new Set(allCleanItems.slice(0, maxVisible).map((d) => d.key));
-    return allCleanItems.filter((d) => topSet.has(d.key) || manualSet.has(d.key));
+    return allCleanItems.filter((d) => topSet.has(d.key) || manualSet.has(d.key) || activeSet.has(d.key));
   };
 
   const q = (arr, p) => {

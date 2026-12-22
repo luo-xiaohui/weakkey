@@ -207,6 +207,10 @@ this.scopeTrack = null;
 this.scopeScheme = null;
 this.scopeLayout = 'all';
 this.scopeDeck = 'standard';
+this._lastPracticeTrack = null;
+this._lastPracticeScheme = null;
+this._userPinnedTrack = false;
+this._userPinnedScheme = false;
 this.weaknessSubTab = null;
 this.activeReplayTimer = null;
 this.activeDisposers = [];
@@ -296,6 +300,29 @@ for (const [key, chip] of this.activeFocusChips.entries()) {
 chip.classList.toggle('on', manualSet.has(key));
 }
 }
+syncPracticeScope(prevTrack, prevScheme, nextTrack, nextScheme) {
+const pt = prevTrack || this._lastPracticeTrack;
+const ps = prevScheme || this._lastPracticeScheme;
+const nt = nextTrack || 'en';
+const ns = nextScheme || defaultSchemeForTrack(nt);
+if (pt && nt !== pt) {
+  if (!this._userPinnedTrack || this.scopeTrack === pt) {
+    this.scopeTrack = null;
+    this.scopeScheme = null;
+    this.scopeLayout = 'all';
+    this._userPinnedTrack = false;
+    this._userPinnedScheme = false;
+  }
+} else if (ps && ns !== ps) {
+  if (!this._userPinnedScheme || this.scopeScheme === ps) {
+    this.scopeScheme = null;
+    this.scopeLayout = 'all';
+    this._userPinnedScheme = false;
+  }
+}
+this._lastPracticeTrack = nt;
+this._lastPracticeScheme = ns;
+}
 render() {
 this._disposeActive();
 this.activeScatterMode = null;
@@ -338,12 +365,41 @@ const id = bankKey(d);
 if (!deckMap.has(id)) deckMap.set(id, { id, base: id, partitionId: d.sandbox ? d.hash || d.id : '', name: d.name || d.id, sandbox: !!d.sandbox });
 }
 const presentTracks = ['en', 'zh-quanpin', 'zh-shuangpin', 'code'].filter((tr) => trackSet.has(tr));
-const presentLayouts = [...layoutSet];
 const curTrack = settings.track || 'en';
-const defaultTrack = trackSet.has(curTrack) ? curTrack : 'all';
-if (this.scopeTrack === null || (this.scopePending && trackSet.size)) this.scopeTrack = defaultTrack;
+const curScheme = settings.schemeId || defaultSchemeForTrack(curTrack);
+if (this._lastPracticeTrack !== null && this._lastPracticeTrack !== curTrack) {
+  if (!this._userPinnedTrack || this.scopeTrack === this._lastPracticeTrack) {
+    this.scopeTrack = null;
+    this.scopeScheme = null;
+    this.scopeLayout = 'all';
+    this._userPinnedTrack = false;
+    this._userPinnedScheme = false;
+  }
+} else if (this._lastPracticeScheme !== null && this._lastPracticeScheme !== curScheme) {
+  if (!this._userPinnedScheme || this.scopeScheme === this._lastPracticeScheme) {
+    this.scopeScheme = null;
+    this.scopeLayout = 'all';
+    this._userPinnedScheme = false;
+  }
+}
+this._lastPracticeTrack = curTrack;
+this._lastPracticeScheme = curScheme;
+const defaultTrack = trackSet.has(curTrack)
+  ? curTrack
+  : (presentTracks.length === 1 ? presentTracks[0] : 'all');
+if (this.scopeTrack === null || (this.scopePending && trackSet.size)) {
+  this.scopeTrack = defaultTrack;
+  this._userPinnedTrack = false;
+}
 this.scopePending = !trackSet.size;
-if (this.scopeTrack !== 'all' && trackSet.size && !trackSet.has(this.scopeTrack)) this.scopeTrack = defaultTrack;
+if (presentTracks.length === 1) {
+  this.scopeTrack = presentTracks[0];
+} else if (this.scopeTrack !== 'all' && trackSet.size && !trackSet.has(this.scopeTrack)) {
+  this.scopeTrack = defaultTrack;
+}
+const resolvedTrack = this.scopeTrack !== 'all'
+  ? this.scopeTrack
+  : (presentTracks.length === 1 ? presentTracks[0] : 'all');
 if (this.scopeDeck !== 'standard' && this.scopeDeck !== 'builtin' && !deckMap.has(this.scopeDeck)) {
 this.scopeDeck = 'standard';
 }
@@ -354,15 +410,15 @@ if (this.scopeDeck === 'standard') return !recordScope(s).partitionId;
 if (this.scopeDeck === 'builtin') return !recordScope(s).partitionId && !s.bankId;
 return bankKey({ id: s.bankId, hash: s.bankHash }) === selectedDeckMeta.base && recordScope(s).partitionId === selectedDeckMeta.partitionId;
 };
-const trackDeckPool = allSessions.filter((s) => (this.scopeTrack === 'all' || (s.track || 'en') === this.scopeTrack) && matchDeck(s));
-const isSchemeTrack = this.scopeTrack === 'zh-shuangpin' || this.scopeTrack === 'code';
+const trackDeckPool = allSessions.filter((s) => (resolvedTrack === 'all' || (s.track || 'en') === resolvedTrack) && matchDeck(s));
+const isSchemeTrack = resolvedTrack === 'zh-shuangpin' || resolvedTrack === 'code';
 const presentSchemes = isSchemeTrack
-  ? [...new Set(trackDeckPool.map((s) => s.schemeId || defaultSchemeForTrack(this.scopeTrack)))]
+  ? [...new Set(trackDeckPool.map((s) => s.schemeId || defaultSchemeForTrack(resolvedTrack)))]
   : [];
 const defaultScheme = isSchemeTrack
-  ? (settings.track === this.scopeTrack && presentSchemes.includes(settings.schemeId)
-      ? settings.schemeId
-      : (trackDeckPool.at(-1)?.schemeId || presentSchemes[0] || defaultSchemeForTrack(this.scopeTrack)))
+  ? (curTrack === resolvedTrack && presentSchemes.includes(curScheme)
+      ? curScheme
+      : (trackDeckPool.at(-1)?.schemeId || presentSchemes[0] || defaultSchemeForTrack(resolvedTrack)))
   : null;
 if (isSchemeTrack) {
   if (!this.scopeScheme || (presentSchemes.length && !presentSchemes.includes(this.scopeScheme))) {
@@ -371,36 +427,40 @@ if (isSchemeTrack) {
 } else {
   this.scopeScheme = null;
 }
-const showSchemeSel = isSchemeTrack && (presentSchemes.length >= 2 || (presentSchemes.length === 1 && settings.track === this.scopeTrack && presentSchemes[0] !== settings.schemeId));
-const isNonEnSingle = this.scopeTrack !== 'all' && this.scopeTrack !== 'en';
-const scopeLayouts = [...new Set(trackDeckPool.map((s) => s.layout || 'qwerty'))];
-const lockNonEnLayout = isNonEnSingle && scopeLayouts.length >= 2;
+const showSchemeSel = isSchemeTrack && (presentSchemes.length >= 2 || (presentSchemes.length === 1 && curTrack === resolvedTrack && presentSchemes[0] !== curScheme));
+const schemePool = (isSchemeTrack && this.scopeScheme)
+  ? trackDeckPool.filter((s) => (s.schemeId || defaultSchemeForTrack(resolvedTrack)) === this.scopeScheme)
+  : trackDeckPool;
+const isNonEnSingle = resolvedTrack !== 'all' && resolvedTrack !== 'en';
+const scopeLayouts = [...new Set(schemePool.map((s) => s.layout || 'qwerty'))];
+const lockNonEnLayout = isNonEnSingle && scopeLayouts.length >= 1;
+const defaultLayout = lockNonEnLayout
+  ? (scopeLayouts.length === 1
+      ? scopeLayouts[0]
+      : (scopeLayouts.includes(settings.layout) ? settings.layout : (schemePool.at(-1)?.layout || scopeLayouts[0])))
+  : 'all';
 if (lockNonEnLayout) {
   if (this.scopeLayout === 'all' || !scopeLayouts.includes(this.scopeLayout)) {
-    this.scopeLayout = scopeLayouts.includes(settings.layout)
-      ? settings.layout
-      : (trackDeckPool.at(-1)?.layout || scopeLayouts[0]);
+    this.scopeLayout = defaultLayout;
   }
-} else if (this.scopeLayout !== 'all' && !layoutSet.has(this.scopeLayout)) {
+} else if (this.scopeLayout !== 'all' && !scopeLayouts.includes(this.scopeLayout)) {
   this.scopeLayout = 'all';
 }
-const defaultLayout = lockNonEnLayout
-  ? (scopeLayouts.includes(settings.layout) ? settings.layout : (trackDeckPool.at(-1)?.layout || scopeLayouts[0]))
-  : 'all';
-const scopedAll = trackDeckPool.filter((s) => {
+const scopedAll = schemePool.filter((s) => {
 const ly = s.layout || 'qwerty';
 if (this.scopeLayout !== 'all' && ly !== this.scopeLayout) return false;
-if (isSchemeTrack && this.scopeScheme) {
-  const sc = s.schemeId || defaultSchemeForTrack(this.scopeTrack);
-  if (sc !== this.scopeScheme) return false;
-}
 return true;
 });
-const scoped = filterSessions(scopedAll, settings.statsRange, 'all');
+const scoped = filterSessions(scopedAll, settings.statsRange || 'all', 'all');
 const filteredTracks = [...new Set(scoped.map((s) => s.track || 'en'))];
-const effectiveTrack = this.scopeTrack !== 'all'
-? this.scopeTrack
-: filteredTracks.length === 1
+const singleNonEnMultiScope =
+  resolvedTrack === 'all' &&
+  filteredTracks.length === 1 &&
+  filteredTracks[0] !== 'en' &&
+  new Set(scoped.map((s) => `${s.schemeId || defaultSchemeForTrack(filteredTracks[0])}|${s.layout || 'qwerty'}`)).size > 1;
+const effectiveTrack = resolvedTrack !== 'all'
+? resolvedTrack
+: (filteredTracks.length === 1 && !singleNonEnMultiScope)
 ? filteredTracks[0]
 : 'multi';
 const localFiltered =
@@ -473,7 +533,10 @@ trackSel.appendChild(opt);
 trackSel.addEventListener('change', () => {
 resetZoom();
 this.scopeTrack = trackSel.value;
+this._userPinnedTrack = true;
+this._userPinnedScheme = false;
 this.scopeScheme = null;
+this.scopeLayout = 'all';
 this.weaknessSubTab = null;
 this.render();
 });
@@ -494,18 +557,20 @@ schemeSel.appendChild(opt);
 schemeSel.addEventListener('change', () => {
 resetZoom();
 this.scopeScheme = schemeSel.value;
+this._userPinnedScheme = true;
+this.scopeLayout = 'all';
 this.render();
 });
 filterBar.appendChild(schemeSel);
 }
-if (lockNonEnLayout || presentLayouts.length >= 1) {
+if (scopeLayouts.length >= 1) {
 const layoutSel = document.createElement('select');
 layoutSel.className = 'sel-sm';
 layoutSel.dataset.scope = 'layout';
 layoutSel.setAttribute('aria-label', t('filter.layout_label'));
 const layoutOpts = lockNonEnLayout
   ? scopeLayouts.map((ly) => [ly, t(`layout.${ly.replace('-', '_')}`)])
-  : [['all', t('filter.layout_all')], ...presentLayouts.map((ly) => [ly, t(`layout.${ly.replace('-', '_')}`)])];
+  : [['all', t('filter.layout_all')], ...scopeLayouts.map((ly) => [ly, t(`layout.${ly.replace('-', '_')}`)])];
 for (const [val, lbl] of layoutOpts) {
 const opt = document.createElement('option');
 opt.value = val;
@@ -540,6 +605,7 @@ deckSel.addEventListener('change', () => {
 resetZoom();
 this.scopeDeck = deckSel.value;
 this.scopeScheme = null;
+this.scopeLayout = 'all';
 this.render();
 });
 filterBar.appendChild(deckSel);
@@ -570,13 +636,18 @@ const countEl = document.createElement('span');
 countEl.className = 'sub tnum sfilter-count';
 countEl.textContent = t('stats.filter_matched', { n: localFiltered.length, total: scopedAll.length });
 filterBar.appendChild(countEl);
+const curRange = settings.statsRange || 'all';
+const curMode = settings.statsMode || 'all';
+const isLayoutFiltered = lockNonEnLayout
+  ? this.scopeLayout !== defaultLayout
+  : (this.scopeLayout !== 'all' && !(scopeLayouts.length === 1 && this.scopeLayout === scopeLayouts[0]));
 const isFiltered =
 this.scopeTrack !== defaultTrack ||
 (isSchemeTrack && this.scopeScheme !== defaultScheme) ||
-this.scopeLayout !== defaultLayout ||
+isLayoutFiltered ||
 this.scopeDeck !== 'standard' ||
-settings.statsRange !== 'all' ||
-settings.statsMode !== 'all';
+curRange !== 'all' ||
+curMode !== 'all';
 if (isFiltered && scopedAll.length > 0) {
 const resetBtn = document.createElement('button');
 resetBtn.type = 'button';
@@ -584,6 +655,8 @@ resetBtn.className = 'btn btn-sm';
 resetBtn.textContent = t('stats.filter_reset');
 resetBtn.addEventListener('click', () => {
 resetZoom();
+this._userPinnedTrack = false;
+this._userPinnedScheme = false;
 this.scopeTrack = defaultTrack;
 this.scopeScheme = null;
 this.scopeLayout = defaultLayout;
@@ -686,6 +759,10 @@ const scope = {
   partitionId: selectedDeckMeta?.partitionId || '',
 };
 const detailSnapshot = { sessions: scoped, impact: imp, track: scope.track, scope };
+if (singleNonEnMultiScope && activeTab !== 'records') {
+  this._renderScopeChooser(panel, filteredTracks);
+  return;
+}
 if (activeTab === 'overview') {
 this._renderOverview(panel, scoped, summaries, agg, imp, detailSnapshot, effectiveTrack, filteredTracks, scopedAll, allSessions, presentTracks);
 } else if (activeTab === 'trend') {
@@ -719,7 +796,7 @@ this.activeDisposers.push(trendCtrl.destroy);
 } else if (activeTab === 'weakness') {
 this._renderWeakness(panel, scoped, agg, imp, detailSnapshot, effectiveTrack, filteredTracks, scopedAll);
 } else if (activeTab === 'errors') {
-this._renderErrors(panel, agg, detailSnapshot, scoped, effectiveTrack);
+this._renderErrors(panel, agg, detailSnapshot, scoped, effectiveTrack, scopedAll);
 } else if (activeTab === 'records') {
 this._renderRecords(panel, localFiltered, summaries);
 }
@@ -847,7 +924,10 @@ btn.className = 'btn btn-sm';
 btn.textContent = `${t(`track.${tr}`)} (${cnt})`;
 btn.addEventListener('click', () => {
 this.scopeTrack = tr;
+this._userPinnedTrack = true;
+this._userPinnedScheme = false;
 this.scopeScheme = null;
+this.scopeLayout = 'all';
 this.weaknessSubTab = null;
 this.render();
 });
@@ -952,7 +1032,7 @@ fh.textContent = t('overview.focus_status');
 focusBox.appendChild(fh);
 const fGrid = document.createElement('div');
 fGrid.className = 'focus-status-grid';
-const STATES_ORDER = ['active', 'done', 'retest', 'past'];
+const STATES_ORDER = ['active', 'done', 'rest', 'past'];
 const appendBreakthroughColumn = (colTitleText, entries, onChipClick) => {
 const col = document.createElement('div');
 col.className = 'focus-status-col';
@@ -1049,7 +1129,7 @@ const startEx = fullV3Eng?.startExcess?.[uid] ?? st.startExcess;
 const curEx = u?.hasSamples ? unitExcess(u) : (Number.isFinite(st.lastExcess) ? st.lastExcess : 0);
 const entry = {
 key: uid,
-label: formatShortV3Label(uid, effectiveTrack),
+label: formatV3UnitLabel(uid, effectiveTrack),
 state: norm.state,
 startExcess: Number.isFinite(startEx) ? startEx : null,
 excess: Number.isFinite(curEx) ? curEx : 0,
@@ -1078,7 +1158,7 @@ appendBreakthroughColumn(leftTitle, leftEntries, openV3Focus);
 appendBreakthroughColumn(rightTitle, rightEntries, openV3Focus);
 v3Eng = this.getV3Engine ? this.getV3Engine(fullScope, sessions) : null;
 v3Impact = v3Eng ? v3Eng.metrics.impact() : { units: {} };
-v3States = v3Eng ? v3Eng.states : {};
+v3States = fullV3States;
 }
 focusBox.appendChild(fGrid);
 container.appendChild(focusBox);
@@ -1150,7 +1230,7 @@ const signedLat = item.exLatSigned != null && Number.isFinite(item.exLatSigned)
 : 0;
 const tdLat = document.createElement('td');
 tdLat.className = 'tnum';
-tdLat.textContent = `${signedLat >= 0 ? '+' : ''}${Math.round(signedLat)}ms`;
+tdLat.textContent = `${signedLat >= 0 ? '+' : ''}${Math.round(signedLat)} ms`;
 const tdErr = document.createElement('td');
 tdErr.className = 'tnum sub';
 tdErr.textContent = `${(errRate * 100).toFixed(1)}%`;
@@ -1251,7 +1331,7 @@ tdKey.appendChild(pill);
 const tdLat = document.createElement('td');
 tdLat.className = 'tnum';
 const ex = Math.round(item.u.latencyDeltaMs || 0);
-tdLat.textContent = `${ex >= 0 ? '+' : ''}${ex}ms`;
+tdLat.textContent = `${ex >= 0 ? '+' : ''}${ex} ms`;
 const tdSav = document.createElement('td');
 tdSav.className = 'tnum sub';
 tdSav.style.textAlign = 'right';
@@ -1450,7 +1530,10 @@ btn.dataset.switchTrack = tr;
 btn.textContent = `${t(`track.${tr}`)} ${t('overview.track_sessions_short', { n: trSessions.length })} \u00b7 ${avgSpd} ${unitLbl} \u2192`;
 btn.addEventListener('click', () => {
 this.scopeTrack = tr;
+this._userPinnedTrack = true;
+this._userPinnedScheme = false;
 this.scopeScheme = null;
+this.scopeLayout = 'all';
 this.weaknessSubTab = null;
 this.render();
 });
@@ -1460,8 +1543,7 @@ container.appendChild(bar);
 }
 }
 }
-_renderWeakness(container, sessions, agg, imp, detailSnapshot, effectiveTrack, filteredTracks, scopedAll = sessions) {
-if (effectiveTrack === 'multi' && filteredTracks.length >= 2) {
+_renderScopeChooser(container, filteredTracks) {
 const box = document.createElement('div');
 box.className = 'box';
 const p = document.createElement('p');
@@ -1477,7 +1559,10 @@ btn.className = 'btn btn-sm';
 btn.textContent = t(`track.${tr}`);
 btn.addEventListener('click', () => {
 this.scopeTrack = tr;
+this._userPinnedTrack = true;
+this._userPinnedScheme = false;
 this.scopeScheme = null;
+this.scopeLayout = 'all';
 this.weaknessSubTab = null;
 this.render();
 });
@@ -1485,6 +1570,10 @@ row.appendChild(btn);
 }
 box.appendChild(row);
 container.appendChild(box);
+}
+_renderWeakness(container, sessions, agg, imp, detailSnapshot, effectiveTrack, filteredTracks, scopedAll = sessions) {
+if (effectiveTrack === 'multi' && filteredTracks.length >= 1) {
+this._renderScopeChooser(container, filteredTracks);
 return;
 }
 const track = effectiveTrack === 'multi' ? (filteredTracks[0] || 'en') : effectiveTrack;
@@ -1758,7 +1847,7 @@ for (const uid of autoFocusAll) {
 const chip = document.createElement('button');
 chip.type = 'button';
 chip.className = 'focus-chip';
-chip.textContent = formatShortV3Label(uid, track);
+chip.textContent = formatV3UnitLabel(uid, track);
 chip.addEventListener('click', () => this.onOpenDetail(true, uid, {
 ...v3SnapBase,
 v3Unit: v3Impact.units?.[uid] || fullV3Impact.units?.[uid] || null,
@@ -1779,7 +1868,7 @@ for (const uid of curManual) {
 const chip = document.createElement('button');
 chip.type = 'button';
 chip.className = 'focus-chip on';
-chip.textContent = `${formatShortV3Label(uid, track)} \u00d7`;
+chip.textContent = `${formatV3UnitLabel(uid, track)} \u00d7`;
 chip.addEventListener('click', () => this.onTogglePin(focusMode, uid, scope));
 manGrp.appendChild(chip);
 }
@@ -1841,9 +1930,10 @@ this.render();
 });
 headerExtraEl = toggleBtn;
 }
+const scatterRows = [...allRows].sort((a, b) => compareImpact(a.u, a.id, b.u, b.id));
 this.activeScatterCtrl = renderScatterSection(container, {
 title: t(`stats.sub_${subTab}`),
-items: allRows,
+items: scatterRows,
 maxVisible: isDense && !scatterShowAll ? BIGRAM_SCATTER_TOP : Infinity,
 manualList,
 activeFocusList,
@@ -1851,7 +1941,7 @@ maxPins: MAX_MANUAL_FOCUS,
 headerExtraEl,
 unitSuffix: track === 'code' ? t('metric.saved_per_1k_code') : t('metric.saved_per_1k_chars'),
 impactIsSeconds: true,
-canPin: true,
+canPin: (k) => validFocus(track, focusMode, k),
 hideHeadRight: true,
 formatLabel: (k) => formatV3UnitLabel(k, track),
 onTogglePin: (key) => this.onTogglePin(focusMode, key, scope),
@@ -1908,7 +1998,7 @@ if (!this.v3TableSort[subKey]) {
 this.v3TableSort[subKey] = { col: 'impact', dir: -1 };
 }
 const sortState = this.v3TableSort[subKey];
-const STATE_RANK = { active: 4, retest: 3, done: 2, past: 1 };
+const STATE_RANK = { active: 4, rest: 3, done: 2, past: 1 };
 const sortedRows = [...filteredRows].sort((a, b) => {
 const dir = sortState.dir;
 const col = sortState.col;
@@ -1985,7 +2075,7 @@ this.activeFocusChips.set(r.id, chip);
 tdName.appendChild(chip);
 if (r.st?.flags?.limitedCoverage) {
 const lim = document.createElement('span');
-lim.className = 'ov-status-pill retest';
+lim.className = 'ov-status-pill rest';
 lim.textContent = t('stats.limited_coverage');
 tdName.appendChild(lim);
 }
@@ -2021,6 +2111,7 @@ tdSt.className = 'sub';
 tdSt.textContent = '\u2014';
 }
 const tdFocus = document.createElement('td');
+if (validFocus(track, focusMode, r.id)) {
 const pinBtn = document.createElement('button');
 pinBtn.type = 'button';
 pinBtn.className = `weak-pin-btn${isOn ? ' on' : ''}`;
@@ -2032,6 +2123,10 @@ this.onTogglePin(focusMode, r.id, scope);
 });
 this.activeFocusButtons.set(r.id, pinBtn);
 tdFocus.appendChild(pinBtn);
+} else {
+tdFocus.className = 'sub';
+tdFocus.textContent = '\u2014';
+}
 tr.append(tdName, tdN, tdLat, tdEx, tdErr, tdImp, tdSt, tdFocus);
 tbody.appendChild(tr);
 }
@@ -2303,7 +2398,7 @@ tblBox.appendChild(moreBar);
 }
 container.appendChild(tblBox);
 }
-_renderErrors(container, agg, detailSnapshot, sessions = [], effectiveTrack = 'en') {
+_renderErrors(container, agg, detailSnapshot, sessions = [], effectiveTrack = 'en', scopedAll = sessions) {
 const kinds = agg.errorKinds || {};
 const totalErrs = Object.values(kinds).reduce((a, b) => a + b, 0);
 const isZh = capabilities(effectiveTrack).isChinese;
@@ -2570,8 +2665,16 @@ return { pair, expected, typed, count };
 .filter((x) => x.count > 0)
 .sort((a, b) => b.count - a.count);
 const v3ErrEng = (isZh || isCode) && this.getV3Engine ? this.getV3Engine(detailSnapshot.scope, sessions) : null;
+const v3ErrFullEng = (isZh || isCode) && this.getV3Engine ? this.getV3Engine(detailSnapshot.scope, scopedAll) : null;
 const v3ErrImp = v3ErrEng ? v3ErrEng.metrics.impact() : null;
+const canOpenConf = (ch) => {
+if (!ch || ch.length !== 1) return false;
+if (isCode) return validFocus('code', 'letter', `sym:${ch}`);
+if (isZh) return /^[a-z;]$/.test(ch);
+return /^[a-z]$/.test(ch);
+};
 const openConfDetail = (ch) => {
+if (!canOpenConf(ch)) return;
 if (isCode) {
 const uid = `sym:${ch}`;
 this.onOpenDetail(true, uid, {
@@ -2580,7 +2683,7 @@ sessions,
 track: effectiveTrack,
 v3Engine: v3ErrEng,
 v3Unit: v3ErrImp?.units?.[uid] || null,
-v3State: v3ErrEng?.states?.[uid] || null,
+v3State: v3ErrFullEng?.states?.[uid] ?? v3ErrEng?.states?.[uid] ?? null,
 });
 } else if (isZh) {
 this.onOpenDetail(true, ch, {
@@ -2589,17 +2692,11 @@ sessions,
 track: effectiveTrack,
 v3Engine: v3ErrEng,
 v3Unit: v3ErrImp?.units?.[ch] || null,
-v3State: v3ErrEng?.states?.[ch] || null,
+v3State: v3ErrFullEng?.states?.[ch] ?? v3ErrEng?.states?.[ch] ?? null,
 });
 } else {
 this.onOpenDetail(true, ch, detailSnapshot);
 }
-};
-const canOpenConf = (ch) => {
-if (!ch || ch.length !== 1) return false;
-if (isCode) return true;
-if (isZh) return /^[a-z;]$/.test(ch);
-return /^[a-z]$/.test(ch);
 };
 if (allConfs.length) {
 const lang = getLang();
@@ -2652,6 +2749,7 @@ tbl.className = 'conf-matrix';
 const thead = document.createElement('thead');
 const htr = document.createElement('tr');
 const corner = document.createElement('th');
+corner.className = 'cm-corner';
 corner.textContent = t('errors.matrix_axis');
 htr.appendChild(corner);
 for (const col of topCols) {
@@ -2720,7 +2818,7 @@ cBox.className = 'box';
 const ch = document.createElement('h4');
 ch.textContent = t('detail.common_errors');
 cBox.appendChild(ch);
-const layoutId = this.getSettings().layout || 'qwerty';
+const layoutId = detailSnapshot?.scope?.layout || this.getSettings().layout || 'qwerty';
 const cTbl = document.createElement('table');
 cTbl.className = 'tbl';
 const cHead = document.createElement('thead');
