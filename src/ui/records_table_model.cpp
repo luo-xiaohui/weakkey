@@ -20,14 +20,14 @@ void RecordsTableModel::setSessions(const std::vector<core::SessionRecord>& sess
     const auto found = summaries.find(it->id);
     const auto& summary = found == summaries.end() ? empty : found->second;
     QStringList focus;
-    for (const auto& key : it->focus) focus.append(QString::fromStdString(key));
+    for (const auto& key : it->focus) focus.append(fmt::v3UnitLabel(key));
     Tag tag = Tag::None;
     if (it->drill) tag = Tag::Drill;
     else if (it->cold) tag = Tag::Calibration;
     else if (it->manual) tag = Tag::Manual;
     else if (it->mode == core::Mode::Custom) tag = Tag::Custom;
     rows_.push_back({QString::fromStdString(it->id), it->track.empty() ? std::string("en") : it->track,
-                     it->mode, it->startedAtMs, focus.join(QLatin1Char(' ')),
+                     it->mode, it->startedAtMs, focus.join(QStringLiteral(" · ")),
                      summary.speed, summary.acc, summary.rhythmIqr, summary.hesitations, tag});
   }
   endResetModel();

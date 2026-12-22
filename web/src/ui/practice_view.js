@@ -5,6 +5,7 @@ import { computeSummary, extractDrillWords, roundStats, sameHandShift } from '..
 import { generateDrillV3 } from '../core/session_gen.js';
 import { TypingMotion } from './typing_motion.js';
 import { getLang, t } from '../i18n/index.js';
+import { formatV3UnitLabel } from './unit_label.js';
 
 const REPLAY_SPEEDS = [0.5, 1, 2, 4];
 const SHIFTED_CHARS = '~!@#$%^&*()_+{}|:"<>?ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -374,12 +375,13 @@ export class PracticeView {
         const chip = document.createElement('button');
         chip.type = 'button';
         chip.className = 'focus-chip';
-        chip.textContent = fk;
+        const label = formatV3UnitLabel(fk);
+        chip.textContent = label;
         const why = gen.why?.[fk]?.text ?? gen.why?.[fk] ?? '';
         chip.addEventListener('click', () => this.onOpenDetail(isLetter, fk));
         if (why) {
-          chip.addEventListener('mouseenter', (ev) => this.showTip(ev, `${fk}: ${why}`));
-          chip.addEventListener('mousemove', (ev) => this.showTip(ev, `${fk}: ${why}`));
+          chip.addEventListener('mouseenter', (ev) => this.showTip(ev, `${label}: ${why}`));
+          chip.addEventListener('mousemove', (ev) => this.showTip(ev, `${label}: ${why}`));
           chip.addEventListener('mouseleave', () => this.hideTip());
         }
         left.appendChild(chip);
@@ -1049,7 +1051,7 @@ export class PracticeView {
         const latTxt = st && st.latN > 0 ? `${Math.round(st.latSum / st.latN)}ms` : '\u2014';
         const errTxt = st && st.n > 0 ? `${((st.err / st.n) * 100).toFixed(0)}%` : '0%';
         return {
-          left: fk,
+          left: formatV3UnitLabel(fk),
           right: `${latTxt} \u00b7 ${errTxt}`,
           onClick: () => this.onOpenDetail(isLetter, fk),
         };

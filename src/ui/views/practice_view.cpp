@@ -2457,7 +2457,8 @@ void PracticeView::renderStatusBanner() {
     const bool isLetter = (gen.mode == core::Mode::Letter);
     for (const auto& f : gen.focus) {
       const QString fq = QString::fromStdString(f);
-      auto* pill = new QPushButton(fq, focusChipBar_);
+      const QString label = fmt::v3UnitLabel(f);
+      auto* pill = new QPushButton(label, focusChipBar_);
       pill->setCursor(Qt::PointingHandCursor);
       pill->setFocusPolicy(Qt::NoFocus);
       pill->setMaximumHeight(24);
@@ -2466,7 +2467,7 @@ void PracticeView::renderStatusBanner() {
       repolishWidget(pill);
       if (auto wit = gen.why.find(f); wit != gen.why.end()) {
         const QString why = fmt::focusExplanation(wit->second);
-        pill->setToolTip(why.isEmpty() ? QString() : QStringLiteral("%1 — %2").arg(fq, why));
+        pill->setToolTip(why.isEmpty() ? QString() : QStringLiteral("%1 — %2").arg(label, why));
       }
       connect(pill, &QPushButton::clicked, this, [this, isLetter, fq]() {
         emit openDetailRequested(isLetter, fq);
@@ -2481,12 +2482,12 @@ void PracticeView::renderStatusBanner() {
       const QString sep = L(", ", "、");
       if (!gen.idle->done.empty()) {
         QStringList d;
-        for (const auto& x : gen.idle->done) d.push_back(QString::fromStdString(x));
+        for (const auto& x : gen.idle->done) d.push_back(fmt::v3UnitLabel(x));
         idleParts.push_back(L("%1 just graduated", "%1 刚攻破").arg(d.join(sep)));
       }
       if (!gen.idle->rest.empty()) {
         QStringList r;
-        for (const auto& x : gen.idle->rest) r.push_back(QString::fromStdString(x));
+        for (const auto& x : gen.idle->rest) r.push_back(fmt::v3UnitLabel(x));
         idleParts.push_back(L("%1 resting", "%1 在休息").arg(r.join(sep)));
       }
     }
@@ -2822,9 +2823,10 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                   .arg(std::round(it->second.excess), 0, 'f', 0)
                   .arg(focusStatePill(it->second.status, pal, pal.surface));
       }
-      rows += QStringLiteral("<tr><td><a href='detail:%1:%2' style=\"font-family:%5;font-weight:700;color:%3;text-decoration:none;\">%2</a></td>"
+      const QString fkLabel = fmt::v3UnitLabel(fk);
+      rows += QStringLiteral("<tr><td><a href='detail:%1:%2' style=\"font-family:%5;font-weight:700;color:%3;text-decoration:none;\">%6</a></td>"
                              "<td align='right'>%4</td></tr>")
-                  .arg(linkType, htmlEsc(fkQ), pal.text.name(), val, ThemeManager::monoCss());
+                  .arg(linkType, htmlEsc(fkQ), pal.text.name(), val, ThemeManager::monoCss(), htmlEsc(fkLabel));
     }
     focusSection = QStringLiteral("<td valign='top' width='25%'><h4>%2</h4><table width='100%' class='mini-tbl'>%1</table></td>")
                        .arg(rows, L("Focus progress", "本组重点进度"));

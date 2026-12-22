@@ -495,7 +495,9 @@ void DetailDialog::loadKey() {
   const bool isZh = v3Ctx_ && v3::capabilities(v3Ctx_->track).isChinese;
   const bool isCode = v3Ctx_ && v3Ctx_->track == v3::Track::Code;
   const bool isV3Unit = isZh || isCode || (keyStd.find(':') != std::string::npos);
-  const QString displayTitle = (v3Ctx_ && !v3Ctx_->displayLabel.isEmpty()) ? v3Ctx_->displayLabel : key;
+  const QString displayTitle = (v3Ctx_ && !v3Ctx_->displayLabel.isEmpty())
+                                   ? v3Ctx_->displayLabel
+                                   : (isV3Unit ? fmt::v3UnitLabel(keyStd) : key);
   setWindowTitle(isV3Unit
                      ? L("Weakness · %1", "弱点详情 · %1").arg(displayTitle)
                      : (isLetter_ ? L("Letter · %1", "字母详情 · %1") : L("Bigram · %1", "组合详情 · %1")).arg(key));

@@ -20,6 +20,7 @@ import { getLang, t } from '../i18n/index.js';
 import { renderTrendView } from './trend_chart.js';
 import { renderScatterSection } from './scatter_plot.js';
 import { schemeLabel } from './deck_picker.js';
+import { formatV3UnitLabel } from './unit_label.js';
 const TABS = ['overview', 'trend', 'weakness', 'errors', 'records'];
 const CODE_ERROR_KEYS = ['shift_missed', 'shift_extra', 'bracket_mismatch', 'same_hand_shift'];
 function friendlyFocusLabel(st) {
@@ -38,25 +39,6 @@ Done: 'done',
 ReviewDue: 'review_due',
 Relapsed: 'relapsed',
 };
-const ZH_INITIALS = ['b','p','m','f','d','t','n','l','g','k','h','j','q','x','zh','ch','sh','r','z','c','s','y','w','∅'];
-const ZH_FINALS = ['a','o','e','i','u','v','ai','ei','ui','ao','ou','iu','ie','ve','er','an','en','in','un','vn','ang','eng','ing','ong','ia','iao','ian','iang','iong','ua','uo','uai','uan','uang'];
-function formatV3UnitLabel(id) {
-if (id.startsWith('dim:')) {
-const idx = Number(id.slice(4));
-if (idx >= 0 && idx < ZH_INITIALS.length) return `${t('zh.diag.initial')}: ${ZH_INITIALS[idx]}`;
-const fi = idx - ZH_INITIALS.length;
-if (fi >= 0 && fi < ZH_FINALS.length) return `${t('zh.diag.final')}: ${ZH_FINALS[fi]}`;
-return id;
-}
-if (id.startsWith('syl:')) return id.slice(4);
-if (id.startsWith('final:')) {
-const parts = id.split(':');
-return `${(parts[1] || '').toUpperCase()} (${parts[2] || ''})`;
-}
-if (id.startsWith('in_syllable:')) return id.slice(12);
-if (id.startsWith('cross_syllable:')) return id.slice(15);
-return id;
-}
 function matchSubTabUnit(subTab, id) {
 if(subTab==='symbols') return id.startsWith('sym:');
 if(subTab==='operators') return id.startsWith('cpair:');
@@ -2183,7 +2165,7 @@ tr.className = `rec-vrow${s.id === this.selectedRecordId ? ' sel' : ''}`;
 tr.dataset.id = s.id;
 const trTrack = s.track || 'en';
 const rowUnit = capabilities(trTrack).speedUnit;
-const focusText = Array.isArray(s.focus) && s.focus.length ? s.focus.join(' ') : '\u2014';
+const focusText = Array.isArray(s.focus) && s.focus.length ? s.focus.map(formatV3UnitLabel).join(' · ') : '\u2014';
 let speedText = '\u2014';
 if (rowUnit === 'CpmHanzi') {
 const cpm = sum?.speed;

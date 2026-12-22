@@ -256,24 +256,37 @@ QString v3UnitLabel(const std::string& unitKey) {
   if (unitKey.rfind("dim:", 0) == 0) {
     const int idx = std::atoi(unitKey.c_str() + 4);
     if (idx >= 0 && static_cast<std::size_t>(idx) < v3::kInitialCount) {
-      return QStringLiteral("%1 (%2)")
-          .arg(QString::fromLatin1(v3::kInitials23[static_cast<std::size_t>(idx)].data(),
-                                   static_cast<qsizetype>(v3::kInitials23[static_cast<std::size_t>(idx)].size())),
-               T("zh.diag.initial"));
+      return QStringLiteral("%1 %2")
+          .arg(T("zh.diag.initial"),
+               QString::fromLatin1(v3::kInitials23[static_cast<std::size_t>(idx)].data(),
+                                   static_cast<qsizetype>(v3::kInitials23[static_cast<std::size_t>(idx)].size())));
     }
     if (idx == static_cast<int>(v3::kZeroInitialId)) {
       return T("zh.diag.zero_initial");
     }
     const int fIdx = idx - static_cast<int>(v3::kInitialCount) - 1;
     if (fIdx >= 0 && static_cast<std::size_t>(fIdx) < v3::kFinalCount) {
-      return QStringLiteral("%1 (%2)")
-          .arg(QString::fromLatin1(v3::kFinals34[static_cast<std::size_t>(fIdx)].data(),
-                                   static_cast<qsizetype>(v3::kFinals34[static_cast<std::size_t>(fIdx)].size())),
-               T("zh.diag.final"));
+      return QStringLiteral("%1 %2")
+          .arg(T("zh.diag.final"),
+               QString::fromLatin1(v3::kFinals34[static_cast<std::size_t>(fIdx)].data(),
+                                   static_cast<qsizetype>(v3::kFinals34[static_cast<std::size_t>(fIdx)].size())));
     }
   }
   if (unitKey.rfind("syl:", 0) == 0) {
     return QString::fromStdString(unitKey.substr(4));
+  }
+  if (unitKey.rfind("sym:", 0) == 0) {
+    return QString::fromStdString(unitKey.substr(4));
+  }
+  if (unitKey.rfind("cpair:", 0) == 0) {
+    return QString::fromStdString(unitKey.substr(6));
+  }
+  if (unitKey.rfind("shift:", 0) == 0) {
+    const std::string side = unitKey.substr(6);
+    if (side == "L") return L("L-Shift", "左 Shift");
+    if (side == "R") return L("R-Shift", "右 Shift");
+    if (side == "same_hand") return L("Same-hand Shift", "同手 Shift");
+    return QString::fromStdString(side);
   }
   if (unitKey.rfind("final:", 0) == 0) {
     const std::string rest = unitKey.substr(6);

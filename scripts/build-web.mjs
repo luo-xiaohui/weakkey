@@ -43,6 +43,7 @@ const JS_MODULES = [
   'i18n/en.js',
   'i18n/zh.js',
   'i18n/index.js',
+  'ui/unit_label.js',
   'ui/keyboard_widget.js',
   'ui/trend_chart.js',
   'ui/scatter_plot.js',

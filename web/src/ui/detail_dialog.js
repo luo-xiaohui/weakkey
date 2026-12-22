@@ -4,6 +4,7 @@ import { buildItemDetail, EngineV3 } from '../core/metrics_engine.js';
 import { computeFocusStatus } from '../core/adaptive_engine.js';
 import { fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
 import { getLang, t } from '../i18n/index.js';
+import { formatV3UnitLabel } from './unit_label.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -322,7 +323,7 @@ export class DetailDialog {
     keyBadge.className = 'focus-chip';
     keyBadge.style.fontSize = '18px';
     keyBadge.style.padding = '2px 10px';
-    keyBadge.textContent = key;
+    keyBadge.textContent = formatV3UnitLabel(key);
     left.appendChild(keyBadge);
 
     const badges = document.createElement('div');

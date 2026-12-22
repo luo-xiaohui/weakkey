@@ -3308,9 +3308,9 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
       QStringList focusList;
       focusList.reserve(static_cast<qsizetype>(s.focus.size()));
       for (const auto& f : s.focus) {
-        focusList.push_back(QString::fromStdString(f));
+        focusList.push_back(fmt::v3UnitLabel(f));
       }
-      tp.focusSummary = focusList.join(QLatin1Char(' '));
+      tp.focusSummary = focusList.join(QStringLiteral(" · "));
     }
     tp.paceWpm = s.pace;
     tp.modeLabel = fmt::modeForTrack(s.mode, tr);
