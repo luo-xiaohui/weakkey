@@ -29,7 +29,7 @@ export const recordsPage = {
     vscroll.className = 'rec-vscroll';
     const tbl = document.createElement('table');
     tbl.className = 'rec-tbl';
-    const colWidths = ['12%', '16%', '20%', '13%', '9%', '13%', '17%'];
+    const colWidths = ['13%', '17%', '20%', '11%', '9%', '14%', '16%'];
     const colgroup = document.createElement('colgroup');
     for (const w of colWidths) {
       const col = document.createElement('col');
@@ -206,6 +206,7 @@ export const recordsPage = {
         } else if (sum) {
           speedText = `${sum.wpm.toFixed(1)} WPM`;
         }
+        if (speedUnits.size === 1) speedText = speedText.split(' ')[0]; // The header names the unit.
         const accText = sum ? `${(sum.acc * 100).toFixed(1)}%` : '\u2014';
         const iqrPct = sum && sum.rhythmIqr > 0 ? `${Math.round(sum.rhythmIqr * 100)}%` : '\u2014';
         const hesText = sum ? String(sum.hesitations) : '0';

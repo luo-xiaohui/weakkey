@@ -166,6 +166,72 @@ await flow('Every track finishes a round, and code keeps its random line', async
   }
 });
 
+// Text a reader should never see: missing numbers and names of translation keys.
+const BROKEN = /NaN|undefined|\[object|[—-] ?ms\b|(?:^|\s)(?:result|stats|overview|errors|metric|detail|scatter|trend|filter|col|err|track|layout|focus|practice|weakness|records|zh)\.[a-z_]{3,}/;
+const TRACKS = [['en'], ['zh-quanpin', 'quanpin'], ['zh-shuangpin', 'xiaohe'], ['code', 'code_cpp']];
+
+for (const lang of ['zh', 'en']) {
+  await flow(`Results and statistics are complete on every track (${lang})`, async ({ run, load }) => {
+    await run(`__app._updateSettings({ lang: '${lang}' })`);
+    await load();
+    for (const [track, scheme = ''] of TRACKS) {
+      const result = await run(`(async () => {
+        pickTrack('${track}', '${scheme}');
+        for (let i = 0; i < 5; i++) { __app.startNewSession(); typeRound({ miss: 9, slow: { '(': 300, h: 150, e: 60 } }); await new Promise(r => setTimeout(r, 20)); }
+        const panel = __app.dom.resultPanel;
+        const empty = [...panel.querySelectorAll('.res-advice-body, h4, h4 + *')].filter(el => !el.textContent.trim()).length;
+        return { text: panel.innerText, empty };
+      })()`);
+      assert.ok(result.text.length > 80, `${track}: result shown`);
+      assert.equal(result.text.match(BROKEN)?.[0], undefined, `${track} result`);
+      assert.equal(result.empty, 0, `${track}: empty result section`);
+      for (const tab of ['overview', 'trend', 'weakness', 'errors', 'records']) {
+        const text = await run(`__app._updateSettings({ statsTab: '${tab}' }); __app.setView('stats'); document.querySelector('.spanel').innerText`);
+        assert.ok(text.length > 20, `${track} ${tab}`);
+        assert.equal(text.match(BROKEN)?.[0], undefined, `${track} ${tab}`);
+      }
+      await run(`__app.setView('practice')`);
+    }
+    const overview = `__app._updateSettings({ statsTab: 'overview' }); __app.setView('stats'); document.querySelector('.spanel').innerText`;
+    const before = await run(overview);
+    await load();
+    assert.equal(await run(overview), before, 'statistics after a reload');
+  });
+}
+
+await flow('The first weak keys are revealed once, with the round that found them', async ({ run }) => {
+  const seen = await run(`(async () => {
+    const seen = [];
+    for (let i = 0; i < 5; i++) {
+      __app.startNewSession();
+      typeRound({ miss: 9, slow: { r: 300, th: 200 } });
+      await new Promise(r => setTimeout(r, 50));
+      seen.push(__app.dom.coldRevealCard.offsetHeight > 0);
+    }
+    return seen;
+  })()`);
+  assert.equal(seen.filter(Boolean).length, 1, seen.join());
+  assert.equal(seen.at(-1), false);
+});
+
+await flow('Keystroke and summary exports match the history', async ({ run }) => {
+  const [[csvName, csv], [jsonName, json], rounds] = await run(`(async () => {
+    typeRound(); __app.startNewSession(); typeRound({ miss: 12 });
+    pickTrack('zh-quanpin'); __app.startNewSession(); typeRound();
+    await new Promise(r => setTimeout(r, 50));
+    document.getElementById('bData').click();
+    __files.length = 0;
+    for (const b of document.querySelectorAll('#dataDialog .btn.primary ~ .btn')) b.click();
+    return [...await Promise.all(__files.map(async f => [f.fileName, await f.text()])),
+      __app.realSessions.map(s => [s.id, s.events.length])];
+  })()`);
+  assert.match(csvName, /keystrokes.*\.csv$/);
+  assert.match(jsonName, /summary.*\.json$/);
+  assert.equal(rounds.length, 3);
+  assert.equal(csv.trim().split('\n').length - 1, rounds.reduce((n, r) => n + r[1], 0), 'one CSV line per keystroke');
+  JSON.parse(json);
+});
+
 await flow('Backup buttons produce files that restore the same history', async ({ run, reset }) => {
   await run(`pickTrack('zh-quanpin'); typeRound(); __app.selectTrack('en'); typeRound(); __app._updateSettings({ paceLock: 85, highlightFocus: false });
     document.getElementById('bData').click();`);

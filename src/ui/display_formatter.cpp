@@ -236,6 +236,7 @@ QString backupError(storage::BackupErrorCode code, const QString& param) {
 
 QString visibleChar(char32_t c) {
   if (c == U' ') return L("Space", "空格");
+  if (c == U'\n') return L("Enter", "回车");
   if (c == U'\b') return QStringLiteral("⌫");
   if (c == 0) return {};
   if (!core::isUnicodeScalar(c)) return QStringLiteral("?");

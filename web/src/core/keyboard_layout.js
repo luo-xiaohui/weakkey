@@ -238,6 +238,7 @@ export function encodeChar(ch) {
 
 export function visibleChar(ch, lang = 'zh') {
   if (ch === ' ') return lang === 'en' ? 'Space' : '空格';
+  if (ch === '\n') return lang === 'en' ? 'Enter' : '回车';
   if (ch === '\b') return lang === 'en' ? 'Backspace' : '回删';
   return ch || '';
 }

@@ -451,9 +451,9 @@ test('6c. Built web/dist artifacts are self-contained, valid JS, zero external C
   // Everything the share card and the installed app point at is really published
   const site = 'https://luo-xiaohui.github.io/weakkey/';
   const cover = html.match(/og:image" content="([^"]+)"/)[1];
-  assert.ok(cover.startsWith(site) && fs.existsSync(path.join(DIST_DIR, cover.slice(site.length))));
-  for (const icon of JSON.parse(fs.readFileSync(path.join(DIST_DIR, 'manifest.webmanifest'))).icons)
-    assert.ok(fs.existsSync(path.join(DIST_DIR, icon.src)), icon.src);
+  assert.ok(cover.startsWith(site) && fs.existsSync(path.join(path.join(ROOT, 'web/dist'), cover.slice(site.length))));
+  for (const icon of JSON.parse(fs.readFileSync(path.join(path.join(ROOT, 'web/dist'), 'manifest.webmanifest'))).icons)
+    assert.ok(fs.existsSync(path.join(path.join(ROOT, 'web/dist'), icon.src)), icon.src);
 
   // No static <link rel="manifest"> in built offline HTML (must be dynamically injected only on http/https)
   assert.equal(/<link[^>]+rel=["']manifest["']/i.test(offlineHtml), false, 'Offline HTML must not contain static manifest link');

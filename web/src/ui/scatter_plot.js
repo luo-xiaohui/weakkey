@@ -561,7 +561,9 @@ export function renderScatterSection(
       g.appendChild(txt);
 
       // Edge-clamped outlier direction indicator
-      if (isOutlier) {
+      const labelCovered = !outTop && leaders.some((p) => p.item !== item && Math.abs(p.cy - cy) < r + 6 &&
+        (outRight ? cx - p.cx : p.cx - cx) > 0 && Math.abs(p.cx - cx) < r * 2 + 44);
+      if (isOutlier && !labelCovered) {
         const outTxt = outTop
           ? `\u2191 ${Math.round(item.y)}%`
           : outRight
