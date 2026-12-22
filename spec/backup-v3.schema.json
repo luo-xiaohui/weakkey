@@ -94,6 +94,13 @@
         "hintMode": {"$ref": "#/$defs/hintMode"},
         "statsTab": {"$ref": "#/$defs/statsTab"},
         "activeBankHash": {"type":"string"},
+        "highlightFocus": {"type": "boolean"},
+        "lookahead": {"type": "boolean"},
+        "wrongCharHint": {"type": "boolean"},
+        "paceCaret": {"type": "boolean"},
+        "paceLock": {"type": ["integer", "null"]},
+        "theme": {"enum": ["auto", "light", "dark"]},
+        "kbMode": {"enum": ["show", "dim", "hide"]},
         "activeBankId": {"type": "string"}
       }
     },

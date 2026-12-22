@@ -29,6 +29,37 @@ inline json::Value trackSettingsJson(const core::AppSettings& s) {
   }
   return V::Object{{"activeBankHash",s.activeBankHash},{"trackPrefs",prefs},{"manualFocusByScope",manual}};
 }
+// Preferences shared by every track, under the names the Web Edition writes.
+inline json::Value portableSettingsJson(const core::AppSettings& s) {
+  auto out=*trackSettingsJson(s).object();
+  out["highlightFocus"]=s.highlightFocus;
+  out["lookahead"]=s.lookahead;
+  out["wrongCharHint"]=s.wrongCharHint;
+  out["paceCaret"]=s.paceCaret;
+  out["paceLock"]=s.paceLock?json::Value(*s.paceLock):json::Value{};
+  out["theme"]=s.theme==core::ThemeMode::Light?"light":s.theme==core::ThemeMode::Dark?"dark":"auto";
+  out["kbMode"]=s.kbMode==core::KeyboardDisplayMode::Hide?"hide":s.keyboardDimmed?"dim":"show";
+  return out;
+}
+inline void readPortableSettings(core::AppSettings& s,const json::Value& root) {
+  const auto flag=[&](const char* key,bool& dst){auto v=root.find(key);if(v && v->boolean()) dst=*v->boolean();};
+  const auto text=[&](const char* key){auto v=root.find(key);return v && v->string()?*v->string():std::string{};};
+  flag("highlightFocus",s.highlightFocus);flag("lookahead",s.lookahead);
+  flag("wrongCharHint",s.wrongCharHint);flag("paceCaret",s.paceCaret);
+  if(auto v=root.find("paceLock")) {
+    if(v->isNull()) s.paceLock.reset();
+    else if(v->integer() && *v->integer()>=15 && *v->integer()<=300) s.paceLock=static_cast<int>(*v->integer());
+  }
+  const auto theme=text("theme");
+  if(theme=="light") s.theme=core::ThemeMode::Light;
+  if(theme=="dark") s.theme=core::ThemeMode::Dark;
+  if(theme=="auto") s.theme=core::ThemeMode::Auto;
+  const auto keyboard=text("kbMode");
+  if(keyboard=="hide" || keyboard=="show" || keyboard=="dim") {
+    s.kbMode=keyboard=="hide"?core::KeyboardDisplayMode::Hide:core::KeyboardDisplayMode::Show;
+    s.keyboardDimmed=keyboard=="dim";
+  }
+}
 inline void readTrackSettings(core::AppSettings& s,const json::Value& root) {
   if(auto v=root.find("activeBankHash");v && v->string()) s.activeBankHash=*v->string();
   if(auto m=root.find("manualFocusByScope");m && m->object()) {

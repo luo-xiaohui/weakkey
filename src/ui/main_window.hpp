@@ -46,7 +46,11 @@ class MainWindow : public QMainWindow {
   void setDatabaseOpenFailure(const QString& error);
   void switchToStatsTab(int tabIndex);
   void switchToPracticeView();
-  bool importBackupFile(const QString& filePath, QString* messageOut = nullptr);
+  bool importBackupFile(const QString& filePath, QString* messageOut = nullptr) {
+    return importBackupFiles({filePath}, messageOut);
+  }
+  // Volumes of one split backup are read completely before the first write.
+  bool importBackupFiles(const QStringList& paths, QString* messageOut = nullptr);
   void openDetailDialogFor(bool isLetter, const QString& key, const QStringList& nearby = {});
   void openV3DetailDialogFor(const QString& unitKey, const DetailDialog::V3Context& ctx);
   void openLexiconManager();

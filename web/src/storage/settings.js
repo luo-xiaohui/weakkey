@@ -127,6 +127,26 @@ export function migrateSettings(raw) {
   return merged;
 }
 
+// Device-local bookkeeping stays out of a restore. Lengths and pins use their own wire names.
+const LOCAL_ONLY = new Set(['backupDirty', 'backupTs', 'coldRevealShown', 'customSaveHistory',
+  'len', 'manualLetter', 'manualBigram']);
+const RESTORED_KEYS = [...Object.keys(DEFAULT_SETTINGS).filter(k => !LOCAL_ONLY.has(k)), 'spMasteryResets'];
+
+// Copy every current preference found in a backup, ignoring values of the wrong type.
+export function restorablePreferences(raw, current) {
+  const patch = {};
+  for (const k of RESTORED_KEYS) {
+    if (raw[k] === undefined) continue;
+    if (typeof DEFAULT_SETTINGS[k] === 'boolean' && typeof raw[k] !== 'boolean') continue;
+    patch[k] = raw[k];
+  }
+  // Pasted text is private to a page view, so its mode cannot be resumed.
+  if (patch.mode === 'custom') delete patch.mode;
+  const clean = migrateSettings({ ...current, ...patch });
+  for (const k of Object.keys(patch)) if (k in clean) patch[k] = clean[k];
+  return patch;
+}
+
 export function loadSettings() {
   try {
     if (typeof localStorage === 'undefined') return { ...DEFAULT_SETTINGS };

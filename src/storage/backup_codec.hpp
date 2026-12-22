@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace weakkey::storage {
@@ -67,7 +68,25 @@ class BackupCodec {
   static constexpr std::size_t kMaxEventsPerSession = 25000;
   static constexpr std::size_t kMaxEvents = 500000;
 
+  struct VolumeLimits {
+    std::size_t sessions = kMaxSessions, events = kMaxEvents, bytes = kMaxFileBytes;
+  };
+
   static ImportResult parseBackupJson(std::string_view jsonText);
+
+  // Half-open index ranges that each fit one ordinary backup file. Short histories need one
+  // range. Export every range with the same preferences and extras: volumes then restore in any
+  // order and merge by session ID.
+  static std::vector<std::pair<std::size_t, std::size_t>> planVolumes(
+      const std::vector<core::SessionRecord>& sessions,
+      const std::optional<BackupPreferences>& preferences,
+      const BackupExtras& extras, const VolumeLimits& limits);
+  static std::vector<std::pair<std::size_t, std::size_t>> planVolumes(
+      const std::vector<core::SessionRecord>& sessions,
+      const std::optional<BackupPreferences>& preferences = std::nullopt,
+      const BackupExtras& extras = {}) {
+    return planVolumes(sessions, preferences, extras, VolumeLimits());
+  }
 
   static std::string exportBackupJson(
       const std::vector<core::SessionRecord>& sessions,

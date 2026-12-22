@@ -290,7 +290,8 @@ MainWindow::MainWindow(std::unique_ptr<storage::ISessionRepository> repo,
   practiceView_->setHistoryCache(&historyCache_);
   statsView_->setHistoryCache(&historyCache_);
   pushWordBanksToViews();
-  practiceView_->setKeyboardDimmed(keyboardVisual() == 1);
+  settings_.keyboardDimmed = keyboardVisual() == 1;
+  practiceView_->setKeyboardDimmed(settings_.keyboardDimmed);
 
   syncToolbarControls();
   updatePracticeControlsVisibility();
@@ -1536,48 +1537,81 @@ void MainWindow::switchToPracticeView() {
   practiceView_->focusTypingArea();
 }
 
-bool MainWindow::importBackupFile(const QString& filePath, QString* messageOut) {
+bool MainWindow::importBackupFiles(const QStringList& paths, QString* messageOut) {
   const auto fail = [&](const QString& message) {
     if (messageOut) *messageOut = message;
     return false;
   };
-  const QFileInfo info(filePath);
-  if (!info.isFile()) return fail(fmt::backupError(storage::BackupErrorCode::FileReadFailure));
-  if (static_cast<std::size_t>(info.size()) > storage::BackupCodec::kMaxFileBytes) {
-    return fail(fmt::backupError(storage::BackupErrorCode::FileTooLarge,
-                                 QString::number(storage::BackupCodec::kMaxFileBytes)));
-  }
-  QFile file(filePath);
-  if (!file.open(QIODevice::ReadOnly)) return fail(fmt::backupError(storage::BackupErrorCode::FileReadFailure));
-  const QByteArray raw = file.readAll();
-  file.close();
-
-  auto parsed = storage::BackupCodec::parseBackupJson(std::string_view(raw.constData(), static_cast<std::size_t>(raw.size())));
-  if (!parsed.ok()) {
-    return fail(fmt::backupError(parsed.errorCode, QString::fromStdString(parsed.errorParam)));
-  }
-  if (parsed.sessions.empty() && parsed.wordBanks.empty()) {
-    QString msg = fmt::backupError(storage::BackupErrorCode::NoValidSessions);
-    if (parsed.invalidSkipped > 0) {
-      msg += L(" (%1 malformed entries skipped)", "（%1 条记录格式异常已跳过）").arg(parsed.invalidSkipped);
+  std::vector<storage::ImportResult> batch;
+  int invalidSkipped = 0;
+  for (const auto& path : paths) {
+    const QFileInfo info(path);
+    const auto reject = [&](const QString& message) {
+      return fail(paths.size() > 1 ? info.fileName() + L(": ", "：") + message : message);
+    };
+    if (!info.isFile()) return reject(fmt::backupError(storage::BackupErrorCode::FileReadFailure));
+    if (static_cast<std::size_t>(info.size()) > storage::BackupCodec::kMaxFileBytes) {
+      return reject(fmt::backupError(storage::BackupErrorCode::FileTooLarge,
+                                     QString::number(storage::BackupCodec::kMaxFileBytes)));
     }
-    return fail(msg);
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return reject(fmt::backupError(storage::BackupErrorCode::FileReadFailure));
+    const QByteArray raw = file.readAll();
+    file.close();
+
+    auto parsed = storage::BackupCodec::parseBackupJson(std::string_view(raw.constData(), static_cast<std::size_t>(raw.size())));
+    if (!parsed.ok()) {
+      return reject(fmt::backupError(parsed.errorCode, QString::fromStdString(parsed.errorParam)));
+    }
+    if (parsed.sessions.empty() && parsed.wordBanks.empty()) {
+      QString msg = fmt::backupError(storage::BackupErrorCode::NoValidSessions);
+      if (parsed.invalidSkipped > 0) {
+        msg += L(" (%1 malformed entries skipped)", "（%1 条记录格式异常已跳过）").arg(parsed.invalidSkipped);
+      }
+      return reject(msg);
+    }
+    invalidSkipped += parsed.invalidSkipped;
+    batch.push_back(std::move(parsed));
   }
-  const std::vector<core::SessionRecord> incoming = parsed.sessions;
-  const auto preferences = parsed.preferences;
-  const int invalidSkipped = parsed.invalidSkipped;
+  if (batch.empty()) return fail(fmt::backupError(storage::BackupErrorCode::FileReadFailure));
+  const auto preferences = batch.front().preferences;
   const bool wasEmpty = sessions_.empty();
 
   auto* repo = activeRepo();
   if (!repo) return fail(fmt::backupError(storage::BackupErrorCode::StorageFailure, QStringLiteral("no repository")));
-  const auto report = storage::ImportService::importParsed(*repo, std::move(parsed));
-  if (!report.ok()) {
-    const QString msg = fmt::backupError(report.errorCode, QString::fromStdString(report.errorParam));
-    setStorageWarning([code = report.errorCode, param = QString::fromStdString(report.errorParam)] {
-      return fmt::backupError(code, param);
-    });
-    return fail(msg);
+  std::unordered_set<std::string> have;
+  have.reserve(sessions_.size());
+  for (const auto& s : sessions_) have.insert(s.id);
+  std::unordered_set<std::string> fileIds;
+  int64_t fileMaxTs = 0;
+  int added = 0, identicalSkipped = 0, conflicts = 0;
+  std::size_t committed = 0;
+  QString failure;
+  for (auto& parsed : batch) {
+    const std::vector<core::SessionRecord> incoming = parsed.sessions;
+    const auto report = storage::ImportService::importParsed(*repo, std::move(parsed));
+    if (!report.ok()) {
+      failure = fmt::backupError(report.errorCode, QString::fromStdString(report.errorParam));
+      setStorageWarning([code = report.errorCode, param = QString::fromStdString(report.errorParam)] {
+        return fmt::backupError(code, param);
+      });
+      break;
+    }
+    ++committed;
+    identicalSkipped += report.identicalSkipped;
+    conflicts += report.conflicts;
+    const std::unordered_set<std::string> inserted(report.insertedIds.begin(), report.insertedIds.end());
+    for (const auto& s : incoming) {
+      fileIds.insert(s.id);
+      fileMaxTs = std::max(fileMaxTs, s.startedAtMs);
+      if (inserted.contains(s.id) && have.insert(s.id).second) {
+        sessions_.push_back(s);
+        ++added;
+      }
+    }
   }
+  // Volumes committed before a failure stay visible. Selecting all files again resumes.
+  if (committed == 0) return fail(failure);
 
   try {
     auto extras=repo->loadBackupExtras();
@@ -1587,22 +1621,6 @@ bool MainWindow::importBackupFile(const QString& filePath, QString* messageOut) 
   }
   pushWordBanksToViews();
   updateDeckCapsuleLabel();
-
-  std::unordered_set<std::string> have;
-  have.reserve(sessions_.size());
-  for (const auto& s : sessions_) have.insert(s.id);
-  const std::unordered_set<std::string> inserted(report.insertedIds.begin(), report.insertedIds.end());
-  std::unordered_set<std::string> fileIds;
-  int64_t fileMaxTs = 0;
-  int added = 0;
-  for (const auto& s : incoming) {
-    fileIds.insert(s.id);
-    fileMaxTs = std::max(fileMaxTs, s.startedAtMs);
-    if (inserted.contains(s.id) && have.insert(s.id).second) {
-      sessions_.push_back(s);
-      ++added;
-    }
-  }
   sortByStart(sessions_);
 
   // Everything up to the newest imported round is backed up, unless an older local round is
@@ -1632,17 +1650,24 @@ bool MainWindow::importBackupFile(const QString& filePath, QString* messageOut) 
       if (!compatible) settings_.clearBank();
     }
     ThemeManager::instance().setThemeMode(settings_.theme);
+    if (auto* app = qobject_cast<QApplication*>(QApplication::instance())) {
+      ThemeManager::instance().applyToApplication(app);
+    }
     retranslateUi();
     updateDeckCapsuleLabel();
     syncToolbarControls();
-    practiceView_->refreshSettings(settings_);
+    setKeyboardVisual(settings_.kbMode == core::KeyboardDisplayMode::Hide ? 2 : settings_.keyboardDimmed ? 1 : 0);
   }
   saveSettingsOrWarn();
   pushHistoryToViews();
+  if (!failure.isEmpty()) {
+    return fail(L("%1 of %2 files imported, then: %3", "已导入 %1 / %2 个文件，随后出错：%3")
+                    .arg(committed).arg(batch.size()).arg(failure));
+  }
 
   if (messageOut) {
-    QString msg = L("Imported %1 (%2 already here", "已导入 %1（%2 已存在").arg(sessionsText(added)).arg(report.identicalSkipped);
-    if (report.conflicts > 0) msg += L(", %1 conflicting IDs kept as local", "，%1 条 ID 冲突保留本地").arg(report.conflicts);
+    QString msg = L("Imported %1 (%2 already here", "已导入 %1（%2 已存在").arg(sessionsText(added)).arg(identicalSkipped);
+    if (conflicts > 0) msg += L(", %1 conflicting IDs kept as local", "，%1 条 ID 冲突保留本地").arg(conflicts);
     if (invalidSkipped > 0) msg += L(", %1 malformed skipped", "，格式异常跳过 %1 条").arg(invalidSkipped);
     msg += L(").", "）。");
     *messageOut = msg;
@@ -2110,6 +2135,7 @@ void MainWindow::setKeyboardVisual(int visual) {
   } else {
     QSettings().setValue(QString::fromLatin1(kKeyboardDimKey), visual == 1);
   }
+  settings_.keyboardDimmed = visual == 1;
   practiceView_->setKeyboardDimmed(visual == 1);
   saveSettingsOrWarn();
   practiceView_->refreshSettings(settings_);
@@ -2583,9 +2609,10 @@ void MainWindow::openDataDialog() {
     showNotice([] { return L("Exit the demo to export or import your own data.", "请先退出演示，再导出或导入你自己的数据。"); });
     return;
   }
+  settings_.keyboardDimmed = keyboardVisual() == 1;
   DataDialog dlg(settings_, memoryOnly_ ? QString() : dbPath_, this);
   activeDataDialog_ = &dlg;
-  dlg.setImporter([this](const QString& path, QString* message) { return importBackupFile(path, message); });
+  dlg.setImporter([this](const QStringList& paths, QString* message) { return importBackupFiles(paths, message); });
   dlg.setClearDataHandler([this](QString* message) -> bool {
     const auto removedSessions = static_cast<long long>(sessions_.size());
     const auto removedBanks = static_cast<long long>(wordBanks_.size());

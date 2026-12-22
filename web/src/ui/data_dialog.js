@@ -1,6 +1,6 @@
 import {
   encodeV2CompatBackup,
-  exportBackupJson,
+  exportBackupVolumes,
   exportKeystrokesCsv,
   exportSummaryJson,
   parseBackupJson,
@@ -25,6 +25,16 @@ function dateStamp() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+// Returns the number of files, so the caller can explain a split backup.
+export function downloadBackup(sessions, settings, version, extras) {
+  const volumes = exportBackupVolumes(sessions, settings, version, extras);
+  volumes.forEach((json, i) => {
+    const part = volumes.length > 1 ? `-${i + 1}of${volumes.length}` : '';
+    triggerDownload(`weakkey-backup-${dateStamp()}${part}.json`, json, 'application/json');
+  });
+  return volumes.length;
+}
+
 export class DataDialog {
   constructor(dialogEl, callbacks) {
     this.el = dialogEl;
@@ -44,27 +54,36 @@ export class DataDialog {
   get reportText() { return this.statusMsg; }
   get reportError() { return this.statusError; }
 
-  async _handleFile(file) {
+  _handleFile(file) { return this._handleFiles(file ? [file] : []); }
+
+  // Read every file before the first write: a damaged volume must not leave a partial restore.
+  async _handleFiles(files) {
     const { demoMode } = this.getState();
-    if (!file || demoMode) return;
+    if (!files.length || demoMode) return;
     try {
-      if(file.size>64*1024*1024)throw Error('Backup exceeds 64 MiB');
-      const parsed = parseBackupJson(file.arrayBuffer?await file.arrayBuffer():await file.text());
-      if (!parsed.ok) {
-        this.statusMsg = parsed.errorMessage || t('data.invalid');
-        this.statusError = true;
-        this.render();
-        return;
+      const batch = [];
+      for (const file of files) {
+        const fail = msg => Error(files.length > 1 && file.name ? `${file.name}: ${msg}` : msg);
+        if(file.size>64*1024*1024)throw fail('Backup exceeds 64 MiB');
+        const one = parseBackupJson(file.arrayBuffer?await file.arrayBuffer():await file.text());
+        if (!one.ok) throw fail(one.errorMessage || t('data.invalid'));
+        batch.push(one);
       }
-      const res = await this.onImportAtomic(parsed.sessions, parsed.preferences, {
-        wordBanks: parsed.wordBanks || [],
-        extensions: parsed.extensions || {},
-        clockWatermarks: parsed.clockWatermarks || {},
-      });
-      const added = Array.isArray(res?.inserted) ? res.inserted.length : (res?.added || 0);
-      const dup = (res?.skippedDuplicate || 0)+parsed.duplicatesInFile;
-      const conflicts=(res?.conflicts||0)+parsed.conflictsInFile;
-      const banksImported = res?.banksAdded ?? (parsed.wordBanks || []).length;
+      const parsed = { invalidSkipped: 0, unknownTracksSkipped: 0 };
+      let added = 0, dup = 0, conflicts = 0, banksImported = 0;
+      for (const one of batch) {
+        const res = await this.onImportAtomic(one.sessions, one.preferences, {
+          wordBanks: one.wordBanks || [],
+          extensions: one.extensions || {},
+          clockWatermarks: one.clockWatermarks || {},
+        });
+        added += Array.isArray(res?.inserted) ? res.inserted.length : (res?.added || 0);
+        dup += (res?.skippedDuplicate || 0) + one.duplicatesInFile;
+        conflicts += (res?.conflicts || 0) + one.conflictsInFile;
+        banksImported += res?.banksAdded ?? (one.wordBanks || []).length;
+        parsed.invalidSkipped += one.invalidSkipped || 0;
+        parsed.unknownTracksSkipped += one.unknownTracksSkipped || 0;
+      }
       if (added === 0 && banksImported > 0) {
         this.statusMsg = t('data.import_decks', { banks: banksImported });
       } else if (banksImported > 0) {
@@ -138,12 +157,11 @@ export class DataDialog {
     bBackup.textContent = t('data.export_backup');
     bBackup.disabled = sCount === 0 && dCount === 0;
     bBackup.addEventListener('click', () => {
-      let json;
-      try {json=exportBackupJson(sessions,settings,version,extras);}
+      let count;
+      try {count=downloadBackup(sessions,settings,version,extras);}
       catch(e){this.statusMsg=e.message;this.statusError=true;this.render();return;}
-      triggerDownload(`weakkey-backup-${dateStamp()}.json`, json, 'application/json');
       this.onMarkBackedUp();
-      this.statusMsg = t('data.export_started');
+      this.statusMsg = count > 1 ? t('data.export_volumes', { n: count }) : t('data.export_started');
       this.statusError = false;
       this.render();
     });
@@ -205,7 +223,7 @@ export class DataDialog {
         bGo.className = 'btn btn-sm primary';
         bGo.textContent = t('data.v2_compat_confirm');
         bGo.addEventListener('click', () => {
-          const { payload } = encodeV2CompatBackup(sessions, settings);
+          const { payload } = encodeV2CompatBackup(sessions, version);
           triggerDownload(`weakkey-v2-compat-${dateStamp()}.json`, payload, 'application/json');
           this.v2PreviewOpen = false;
           this.statusMsg = t('data.v2_compat_done');
@@ -236,14 +254,15 @@ export class DataDialog {
     drop.textContent = demoMode ? t('data.demo_import_disabled') : t('data.import_drop');
     const fileInput = document.createElement('input');
     fileInput.type = 'file';
+    fileInput.multiple = true;
     fileInput.accept = '.json,application/json';
     fileInput.hidden = true;
     if (!demoMode) {
       drop.addEventListener('click', () => fileInput.click());
       drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
       drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-      drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); this._handleFile(e.dataTransfer?.files?.[0]); });
-      fileInput.addEventListener('change', () => { this._handleFile(fileInput.files?.[0]); fileInput.value = ''; });
+      drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); this._handleFiles([...(e.dataTransfer?.files || [])]); });
+      fileInput.addEventListener('change', () => { this._handleFiles([...(fileInput.files || [])]); fileInput.value = ''; });
     }
     frag.append(drop, fileInput);
 

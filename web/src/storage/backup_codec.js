@@ -725,6 +725,34 @@ export function exportBackupJson(sessions, settings = null, appVersion = '3.0.0'
   return text;
 }
 
+// Cut a long history into ordinary backups that each satisfy the import budgets.
+// Every volume carries the decks, settings and clocks, so any subset restores on
+// its own and importing them in any order merges by session ID.
+export function exportBackupVolumes(sessions, settings = null, appVersion = '3.0.0', extras = backupExtras(sessions),
+  limits = { sessions: MAX_SESSIONS, events: MAX_EVENTS, bytes: MAX_FILE_BYTES }) {
+  const base = bytes(exportBackupJson([], settings, appVersion, extras));
+  const volumes = [];
+  let rows = [], events = 0, units = 0, size = base;
+  for (const s of sessions) {
+    const e = s.events?.length ?? 0;
+    const u = (s.units?.length ?? 0) + (s.probePlan?.length ?? 0);
+    const b = bytes(JSON.stringify(v3Session(s))) + 1;
+    if (rows.length && (rows.length >= limits.sessions || events + e > limits.events ||
+        units + u > limits.events || size + b > limits.bytes)) {
+      volumes.push(rows);
+      rows = [];
+      events = units = 0;
+      size = base;
+    }
+    rows.push(s);
+    events += e;
+    units += u;
+    size += b;
+  }
+  volumes.push(rows);
+  return volumes.map(v => exportBackupJson(v, settings, appVersion, extras));
+}
+
 export function encodeV2CompatBackup(sessions, appVersion = '3.0.0') {
   const result = { included: 0, excluded: 0, excludedZh: 0, excludedCustom: 0,
     excludedSandbox: 0, excludedOther: 0 };

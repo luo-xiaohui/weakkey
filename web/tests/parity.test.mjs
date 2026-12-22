@@ -1679,9 +1679,9 @@ console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
 if (failed > 0) process.exit(1);
 
 // S1 is deliberately appended after the v2 suite's summary and exit check.
-import { encodeV2CompatBackup, previewV2CompatExport } from '../src/storage/backup_codec.js';
+import { encodeV2CompatBackup, exportBackupVolumes, previewV2CompatExport } from '../src/storage/backup_codec.js';
 import { DB_VERSION, IdbRepo, upgradeDatabase } from '../src/storage/idb_repo.js';
-import { migrateSettings } from '../src/storage/settings.js';
+import { migrateSettings, restorablePreferences } from '../src/storage/settings.js';
 
 const v3Text = fs.readFileSync(path.join(ROOT, 'tests/fixtures/golden_v3_backup.json'), 'utf8');
 const goldenV3 = JSON.parse(v3Text);
@@ -4128,6 +4128,102 @@ await uiTest('Wave 3B-Final (P1-03/07/08 & P2): All+Today multi-scheme guard, fu
     assert.ok(sdRow, 'Multi-layout EN errors must show s → d');
     assert.ok(!collectText(sdRow).includes(EN['err.adjacent']), `Multi-layout Dvorak s → d must NOT become Adjacent Key, got: ${collectText(sdRow)}`);
   }
+});
+
+// v3.0.1 regressions. Each drives the control a user touches, not the helper behind it.
+const typeRound = (app, key) => {
+  const { record } = app.engine;
+  for (const ch of record.text) {
+    app.engine.lastEventTime -= 120;
+    app.engine.lastOkTime -= 120;
+    key(ch === '\n' ? 'Enter' : ch);
+  }
+};
+
+await uiTest('3.0.1 English rounds keep the summaries of every other track', async ({ app, key }) => {
+  app.repo.saveSession = async () => true;
+  const zh = Array.from({ length: 4 }, (_, i) => ({
+    id: 'zh-' + i, track: 'zh-quanpin', schemeId: 'quanpin', layout: 'qwerty', mode: 'letter', source: 'builtin',
+    startedAt: 1_700_000_000_000 + i, text: 'zhong', displayText: '中', parts: 'ppppp', pos: 5,
+    units: [{ start: 0, length: 5, end: 5, word: 0, syllable: 'zhong' }], probePlan: [],
+    events: Array.from('zhong', (t, p) => ({ p, t, k: t, ok: 1, ft: 1, bs: 0, dt: p ? 150 : null, lat: p ? 150 : null, ts: p * 150 })),
+  }));
+  app.realSessions = zh;
+  app._rebuildCaches();
+  app.startNewSession();
+  for (let i = 0; i < 4; i++) { typeRound(app, key); app.startNewSession(); }
+  assert.equal(app.realSessions.length, 8);
+  assert.equal(app.summaries.size, 8, 'starting an English round must not evict other tracks');
+  app.setView('stats');
+  app.statsView.scopeTrack = 'zh-quanpin';
+  app.statsView._userPinnedTrack = true;
+  app.statsView.render();
+  assert.ok(collectText(app.dom.statsView).includes(' 100.0 '), 'Chinese overview must show one character per 600 ms');
+});
+
+test('3.0.1 split backups stay ordinary v3 files and restore completely in any order', () => {
+  const row = goldenV3.sessions[0];
+  const rows = Array.from({ length: 7 }, (_, i) => ({ ...row, id: 'r' + i, startedAt: 1000 + i }));
+  const extras = { wordBanks: goldenV3.word_banks, extensions: {}, clockWatermarks: goldenV3.clockWatermarks };
+  assert.equal(exportBackupVolumes(rows, { track: 'en' }, '3.0.1', extras).length, 1);
+  assert.equal(exportBackupVolumes([], { track: 'en' }, '3.0.1', extras).length, 1, 'deck-only backup');
+  const limits = { sessions: 10000, events: row.events.length * 3, bytes: 64 * 1024 * 1024 };
+  const parts = exportBackupVolumes(rows, { track: 'en' }, '3.0.1', extras, limits).map(parseBackupJson);
+  assert.deepEqual(parts.map(p => [p.ok, p.sessions.length]), [[true, 3], [true, 3], [true, 1]]);
+  assert.deepEqual(parts.flatMap(p => p.sessions.map(s => s.id)), rows.map(s => s.id));
+  for (const p of parts) assert.deepEqual([p.wordBanks.length, p.preferences.track], [goldenV3.word_banks.length, 'en']);
+  const small = exportBackupVolumes(rows, null, '3.0.1', extras, { ...limits, events: 500000,
+    bytes: Buffer.byteLength(exportBackupJson(rows.slice(0, 2), null, '3.0.1', extras)) + 8 });
+  assert.equal(small.length, 4, 'byte budget');
+  const long = { ...row, events: Array.from({ length: 24990 }, (_, i) => ({ ...row.events[0], ts: i })) };
+  const big = Array.from({ length: 21 }, (_, i) => ({ ...long, id: 'big' + i, startedAt: i }));
+  assert.throws(() => exportBackupJson(big), /500000/);
+  assert.deepEqual(exportBackupVolumes(big).map(v => JSON.parse(v).sessions.length), [20, 1]);
+});
+
+await uiTest('3.0.1 Data dialog: v2 file reimports, and a damaged volume imports nothing', async ({ app }) => {
+  const files = [];
+  const NativeBlob = globalThis.Blob;
+  const { createObjectURL } = URL;
+  URL.createObjectURL = blob => { files.push(blob); return 'blob:x'; };
+  document.createElement = (create => tag => Object.assign(create(tag), tag === 'a' ? { click() {} } : {}))(document.createElement);
+  document.body = document.createElement('body');
+  try {
+    const text = 'the cat';
+    app.realSessions = [{ id: 'en-1', mode: 'letter', layout: 'qwerty', startedAt: 1_700_000_000_000, text,
+      parts: 'ppppppp', focus: [], cold: true, manual: false, drill: false, pace: null, paceKeep: null, pos: 7,
+      events: Array.from(text, (t, p) => ({ p, t, k: t, ok: 1, ft: 1, bs: 0, dt: p ? 120 : null, lat: p ? 120 : null, ts: p * 120 })) }];
+    app._rebuildCaches();
+    app.dataDialog.open();
+    const button = label => findAll(app.dom.dataDialog, el => el.tagName === 'BUTTON' && el.textContent === label)[0];
+    button(EN['data.v2_compat_btn']).onclick();
+    button(EN['data.v2_compat_confirm']).onclick();
+    const v2 = await files.pop().text();
+    assert.equal(typeof JSON.parse(v2).app_version, 'string');
+    assert.ok(!v2.includes('trackPrefs'), 'settings stay out of the v2 file');
+    assert.equal(parseBackupJson(v2).ok, true);
+
+    let writes = 0;
+    app.dataDialog.onImportAtomic = async rows => { writes++; return { inserted: rows, skippedDuplicate: 0, banksAdded: 0 }; };
+    const good = { name: 'a-1of2.json', text: async () => v2 }, bad = { name: 'a-2of2.json', text: async () => '{' };
+    await app.dataDialog._handleFiles([good, bad]);
+    assert.deepEqual([writes, app.dataDialog.reportError], [0, true]);
+    assert.match(app.dataDialog.reportText, /a-2of2\.json/);
+    await app.dataDialog._handleFiles([good, good]);
+    assert.deepEqual([writes, app.dataDialog.reportError], [2, false]);
+    assert.match(app.dataDialog.reportText, /2 new/);
+  } finally { URL.createObjectURL = createObjectURL; globalThis.Blob = NativeBlob; }
+});
+
+test('3.0.1 a restore brings back every preference and rejects foreign values', () => {
+  const saved = { highlightFocus: false, lookahead: false, paceCaret: true, paceLock: 85, focusFade: false,
+    wrongCharHint: false, customKeepCase: false, theme: 'dark', kbMode: 'dim', codeShiftGuide: false };
+  const backup = parseBackupJson(exportBackupJson([], { ...migrateSettings({}), ...saved, backupTs: 5 })).preferences;
+  const patch = restorablePreferences(backup, migrateSettings({}));
+  for (const [k, v] of Object.entries(saved)) assert.equal(patch[k], v, k);
+  assert.ok(!('backupTs' in patch) && !('coldRevealShown' in patch), 'device bookkeeping');
+  const odd = restorablePreferences({ highlightFocus: 'yes', theme: 'neon', mode: 'custom', paceLock: 'x' }, migrateSettings({}));
+  assert.deepEqual(odd, { theme: 'auto', paceLock: null });
 });
 
 console.log('Including S5+S6+B2B: '+passed+' passed, '+failed+' failed.');

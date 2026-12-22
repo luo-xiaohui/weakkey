@@ -508,6 +508,8 @@ void compatibility() {
   rows.front().events.resize(25000);
   rows.resize(21, rows.front());
   require(exportRejected(rows, "500000"), "export total event count");
+  require(BackupCodec::planVolumes(rows) ==
+          std::vector<std::pair<std::size_t, std::size_t>>({{0,20},{20,21}}), "event budget opens a second volume");
   rows.clear();
   rows.emplace_back().displayText.assign(BackupCodec::kMaxFileBytes, 'x');
   require(exportRejected(rows, "64 MiB"), "export byte count");

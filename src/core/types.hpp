@@ -490,6 +490,7 @@ struct AppSettings {
   int targetAcc = 96;
   bool highlightFocus = true;
   KeyboardDisplayMode kbMode = KeyboardDisplayMode::Show;
+  bool keyboardDimmed = false;     // Owned by the window. Kept here only for backups.
   HeatmapMode heatMode = HeatmapMode::Off;
   std::vector<std::string> manualLetter;
   std::vector<std::string> manualBigram;

@@ -401,16 +401,16 @@ void DataDialog::showStatus(Status status, std::function<QString()> message, con
 
 void DataDialog::onImportBackup() {
   const QString startDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-  const QString path = QFileDialog::getOpenFileName(this, L("Choose a WeakKey backup", "选择 WeakKey 完整备份 JSON"),
-                                                    startDir, L("JSON files (*.json);;All files (*)",
-                                                                "JSON 文件 (*.json);;所有文件 (*)"));
-  if (path.isEmpty()) return;
+  const QStringList paths = QFileDialog::getOpenFileNames(
+      this, L("Choose a WeakKey backup (select every part of a split one)", "选择 WeakKey 完整备份 JSON（分卷备份请全部选中）"),
+      startDir, L("JSON files (*.json);;All files (*)", "JSON 文件 (*.json);;所有文件 (*)"));
+  if (paths.isEmpty()) return;
   if (!importer_) {
     showStatus(Status::Error, [] { return L("Import isn't available right now.", "当前无法导入。"); });
     return;
   }
   QString message;
-  const bool ok = importer_(path, &message);
+  const bool ok = importer_(paths, &message);
   showStatus(ok ? Status::Ok : Status::Error, [message] { return message; });
   refreshInfo();
 }
@@ -421,20 +421,47 @@ void DataDialog::onExportBackup() {
                                                     L("JSON files (*.json)", "JSON 文件 (*.json)"));
   if (path.isEmpty()) return;
 
-  std::string payload;
+  exportBackupTo(path);
+}
+
+bool DataDialog::exportBackupTo(const QString& path) {
+  const auto preferences = storage::BackupPreferences::fromSettings(settings_);
+  QStringList written;
+  // A backup is all or nothing: never leave some volumes behind as if they were complete.
+  const auto abort = [&](std::function<QString()> message) {
+    for (const auto& file : written) QFile::remove(file);
+    showStatus(Status::Error, std::move(message));
+    return false;
+  };
   try {
-    payload = storage::BackupCodec::exportBackupJson(sessions_, storage::BackupPreferences::fromSettings(settings_),
-                                                     extras_);
+    const auto volumes = storage::BackupCodec::planVolumes(sessions_, preferences, extras_);
+    const auto volumePath = [&](std::size_t i) {
+      if (volumes.size() == 1) return path;
+      const QFileInfo info(path);
+      const QString suffix = info.suffix().isEmpty() ? QStringLiteral("json") : info.suffix();
+      return info.dir().filePath(QStringLiteral("%1-%2of%3.%4").arg(info.completeBaseName()).arg(i + 1)
+                                     .arg(volumes.size()).arg(suffix));
+    };
+    // The save dialog only confirmed replacing `path` itself.
+    for (std::size_t i = 0; volumes.size() > 1 && i < volumes.size(); ++i) {
+      if (const QString file = volumePath(i); QFileInfo::exists(file)) {
+        const QString shown = QDir::toNativeSeparators(file);
+        return abort([shown] { return L("%1 already exists — choose another name.", "%1 已存在，请换一个文件名。").arg(shown); });
+      }
+    }
+    for (std::size_t i = 0; i < volumes.size(); ++i) {
+      const auto begin = sessions_.begin() + static_cast<std::ptrdiff_t>(volumes[i].first);
+      const auto end = sessions_.begin() + static_cast<std::ptrdiff_t>(volumes[i].second);
+      const QString file = volumePath(i);
+      QString err;
+      if (!writeUtf8FileAtomic(file, storage::BackupCodec::exportBackupJson({begin, end}, preferences, extras_), &err)) {
+        return abort([err] { return L("Export failed: %1", "导出失败：%1").arg(err); });
+      }
+      written.push_back(file);
+    }
   } catch (const std::exception& ex) {
     const QString err = QString::fromUtf8(ex.what());
-    showStatus(Status::Error, [err] { return L("Couldn't build the backup: %1", "序列化备份失败：%1").arg(err); });
-    return;
-  }
-
-  QString err;
-  if (!writeUtf8FileAtomic(path, payload, &err)) {
-    showStatus(Status::Error, [err] { return L("Export failed: %1", "导出失败：%1").arg(err); });
-    return;
+    return abort([err] { return L("Couldn't build the backup: %1", "序列化备份失败：%1").arg(err); });
   }
 
   int64_t maxTs = settings_.backupTsMs;
@@ -443,9 +470,15 @@ void DataDialog::onExportBackup() {
   wordBanksDirty_ = false;
   const auto exportedIds = std::exchange(unbackedPendingIds_, {});
   refreshInfo();
-  const QString shown = QDir::toNativeSeparators(path);
-  showStatus(Status::Ok, [shown] { return L("Full backup saved to %1", "已导出完整备份到：%1").arg(shown); }, path);
+  const QString shown = QDir::toNativeSeparators(written.front());
+  const auto parts = written.size();
+  showStatus(Status::Ok, [shown, parts] {
+    return parts > 1 ? L("Large history: saved as %1 files starting at %2. Keep all of them and select them together to restore.",
+                         "记录较多，已分成 %1 个文件保存，从 %2 开始。请全部保留，恢复时一次选中所有文件。").arg(parts).arg(shown)
+                     : L("Full backup saved to %1", "已导出完整备份到：%1").arg(shown);
+  }, written.front());
   emit backupExported(maxTs, exportedIds);
+  return true;
 }
 
 void DataDialog::onToggleV2CompatPreview() {

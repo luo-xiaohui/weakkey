@@ -33,14 +33,14 @@ import {
 import { TypingEngine } from '../core/typing_engine.js';
 import { IdbRepo } from '../storage/idb_repo.js';
 import { formatV3UnitLabel, modeLabelForTrack } from './unit_label.js';
-import { loadSettings, saveSettings,updateTrackSettings,bankKey,clockKey,focusScope } from '../storage/settings.js';
-import { exportBackupJson, parseBackupJson } from '../storage/backup_codec.js';
+import { loadSettings, restorablePreferences, saveSettings,updateTrackSettings,bankKey,clockKey,focusScope } from '../storage/settings.js';
+import { parseBackupJson } from '../storage/backup_codec.js';
 import { getLang, setLanguage, t } from '../i18n/index.js';
 import { KeyboardWidget } from './keyboard_widget.js';
 import { PracticeView } from './practice_view.js';
 import { StatsView } from './stats_view.js';
 import { DetailDialog } from './detail_dialog.js';
-import { DataDialog } from './data_dialog.js';
+import { DataDialog, downloadBackup } from './data_dialog.js';
 import { CustomTextDialog } from './custom_text_dialog.js';
 import { DeckPicker } from './deck_picker.js';
 import { LexiconDialog } from './lexicon_dialog.js';
@@ -132,16 +132,7 @@ export class WeakKeyApp {
 
         let prefsApplied = false;
         if (wasEmpty && preferences && typeof preferences === 'object') {
-          const patch = {};
-          const copyKeys = [
-            'mode', 'lang', 'theme', 'layout', 'track', 'schemeId', 'activeBankId', 'activeBankHash',
-            'basis', 'kbMode', 'paceOn', 'paceMode', 'paceWpm', 'targetAcc',
-            'rubyLayout', 'hintMode', 'focusHighlight', 'showLive', 'soundOn',
-            'manualFocusByScope','trackPrefs','statsRange', 'statsMode', 'statsTab', 'minBigramN', 'spMasteryResets',
-          ];
-          for (const k of copyKeys) {
-            if (preferences[k] !== undefined) patch[k] = preferences[k];
-          }
+          const patch = restorablePreferences(preferences, this.settings);
           if (Number.isFinite(preferences.sessionLen)) patch.len = preferences.sessionLen;
           else if (Number.isFinite(preferences.len)) patch.len = preferences.len;
           if (preferences.manual && typeof preferences.manual === 'object') {
@@ -1267,8 +1258,10 @@ export class WeakKeyApp {
     } else if (mode === 'test') {
       gen = generateStandardTest();
     } else {
+      // Pass the full history: the shared cache is keyed by it, and a filtered
+      // list would evict the summaries of every other track.
       gen = generatePractice(mode, {
-        sessions: scopeSessions,
+        sessions,
         settings: this.settings,
         aggregate: this.aggCache,
         cache: this.historyCache,
@@ -1576,28 +1569,18 @@ export class WeakKeyApp {
   _exportQuickBackup() {
     const sessions = this.activeSessions();
     if (!sessions.length&&!this.customDecks.length) return;
-    let json;
-    try {json = exportBackupJson(
-      sessions,
-      this.settings,
-      window.__WEAKKEY_VERSION__ || '3.0.0',
-      this._getBackupExtras()
-    );}catch(e){this._showToast(e.message);return;}
-    const dateStr = new Date().toISOString().slice(0, 10);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `weakkey-backup-${dateStr}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    let count;
+    try {
+      count = downloadBackup(sessions, this.settings, window.__WEAKKEY_VERSION__ || '3.0.0', this._getBackupExtras());
+    } catch (e) {
+      this._showToast(e.message);
+      return;
+    }
     if (!this.demoMode) {
-      this._updateSettings({ backupTs: Date.now() });
+      this._updateSettings({ backupTs: Date.now(), backupDirty: false });
       this._refreshChrome();
     }
-    this._showToast(t('data.backup_started'));
+    this._showToast(count > 1 ? t('data.export_volumes', { n: count }) : t('data.backup_started'));
   }
 
   _renderStorageBanner(pendingCount) {

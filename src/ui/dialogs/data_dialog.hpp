@@ -5,6 +5,7 @@
 
 #include <QDialog>
 #include <QString>
+#include <QStringList>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -25,13 +26,15 @@ class DataDialog : public QDialog {
  public:
   // Runs an import through the owner (ImportService on the active repository). Returns success
   // and a user-facing message.
-  using Importer = std::function<bool(const QString& path, QString* message)>;
+  using Importer = std::function<bool(const QStringList& paths, QString* message)>;
   using ClearDataHandler = std::function<bool(QString* message)>;
 
   // dbPath: database file, or empty for an in-memory session (the path is then never shown).
   DataDialog(const core::AppSettings& settings, const QString& dbPath, QWidget* parent = nullptr);
   void setImporter(Importer importer) { importer_ = std::move(importer); }
   void setClearDataHandler(ClearDataHandler handler) { clearDataHandler_ = std::move(handler); }
+  // Writes one file, or `name-1ofN.json` volumes when the history exceeds a single backup.
+  bool exportBackupTo(const QString& path);
   void refreshSessions(const std::vector<core::SessionRecord>& sessions,
                        const std::unordered_map<std::string, core::SessionSummary>& summaries,
                        const core::AggregateStats& agg, const core::ImpactModel& impact,

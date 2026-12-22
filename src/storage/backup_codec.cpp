@@ -711,7 +711,8 @@ BackupPreferences BackupPreferences::fromSettings(const AppSettings& settings) {
   return {settings.targetAcc, settings.len, settings.paceOn, settings.layout, settings.statsRange,
           settings.manualLetter, settings.manualBigram, settings.track, settings.schemeId,
           settings.activeBankId, settings.freqMode, settings.rubyLayout, settings.hintMode,
-          oneOf(settings.statsTab, {"letters","bigrams"}) ? "weakness" : settings.statsTab, json::stringify(trackSettingsJson(settings))};
+          oneOf(settings.statsTab, {"letters","bigrams"}) ? "weakness" : settings.statsTab,
+          json::stringify(portableSettingsJson(settings))};
 }
 
 void BackupPreferences::applyTo(AppSettings& settings) const {
@@ -733,6 +734,8 @@ void BackupPreferences::applyTo(AppSettings& settings) const {
     auto extra=json::parse(extraJson);
     readTrackSettings(settings,extra);
     if(extra.find("trackPrefs") && settings.trackPrefs.contains(settings.family())) settings.restoreTrack();
+    // The shared fields describe the active track and win over its remembered preferences.
+    readPortableSettings(settings,extra);
   }
 }
 
@@ -896,6 +899,31 @@ std::string BackupCodec::exportBackupJson(const std::vector<SessionRecord>& sess
   const auto checked=parseBackupJson(payload);
   if(!checked.ok() || checked.unknownTracksSkipped) throw std::runtime_error("Backup failed restore validation");
   return payload;
+}
+
+std::vector<std::pair<std::size_t, std::size_t>> BackupCodec::planVolumes(
+    const std::vector<SessionRecord>& sessions, const std::optional<BackupPreferences>& preferences,
+    const BackupExtras& extras, const VolumeLimits& limits) {
+  const std::size_t base = exportBackupJson({}, preferences, extras).size();
+  std::vector<std::pair<std::size_t, std::size_t>> volumes;
+  std::size_t first = 0, events = 0, units = 0, bytes = base;
+  for (std::size_t i = 0; i < sessions.size(); ++i) {
+    const auto& s = sessions[i];
+    const std::size_t e = s.events.size(), u = s.units.size() + s.probePlan.size();
+    const std::size_t b = json::stringify(sessionJson(s)).size() + 1;
+    if (i > first && (i - first >= limits.sessions || events + e > limits.events ||
+                      units + u > limits.events || bytes + b > limits.bytes)) {
+      volumes.emplace_back(first, i);
+      first = i;
+      events = units = 0;
+      bytes = base;
+    }
+    events += e;
+    units += u;
+    bytes += b;
+  }
+  volumes.emplace_back(first, sessions.size());
+  return volumes;
 }
 
 V2CompatExport BackupCodec::encodeV2CompatBackup(const std::vector<SessionRecord>& sessions) {
