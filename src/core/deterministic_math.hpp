@@ -61,6 +61,15 @@ double logLatency(double ms) noexcept;
 double expBounded(double x) noexcept;
 double expm1Bounded(double x) noexcept;
 
+// Neighbouring LCG seeds share their first draws. Avalanche the seed so that the
+// probe, exploration and target streams of one round start independently.
+constexpr std::uint32_t mixSeed(std::uint32_t seed, std::uint32_t stream) noexcept {
+  std::uint32_t h = seed ^ (stream * 0x9e3779b9u);
+  h = (h ^ (h >> 16)) * 0x85ebca6bu;
+  h = (h ^ (h >> 13)) * 0xc2b2ae35u;
+  return h ^ (h >> 16);
+}
+
 class Lcg32 {
  public:
   explicit constexpr Lcg32(std::uint32_t seed = 0u) noexcept : state_(seed) {}

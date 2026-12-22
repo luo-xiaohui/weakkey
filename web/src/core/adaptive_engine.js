@@ -8,6 +8,7 @@ import {
   isLowerLetter,
 } from './constants.js';
 import { HistoryCache } from './metrics_engine.js';
+import { FINALS_34, INITIALS_23, ZERO_INITIAL_ID } from './pinyin_tables.js';
 import { wordsForBigram, wordsForLetter } from './word_bank.js';
 
 function findFocus(mode, impact, key) {
@@ -283,14 +284,28 @@ export function validFocus(track,mode,k) {
   if(track==='zh-quanpin') return k.startsWith(single?'dim:':'syl:');
   return track==='zh-shuangpin'&&(single?k.startsWith('final:'):/^(in_syllable|cross_syllable):/.test(k));
 }
+// "Key h" and "Initial h" are one keystroke. Automatic focus should not spend two slots on it.
+export function focusKeyOf(track,k) {
+  if(k.length===1) return k;
+  if(track==='zh-quanpin'&&k.startsWith('dim:')) {
+    const id=Number(k.slice(4)),name=id<ZERO_INITIAL_ID?INITIALS_23[id]:FINALS_34[id-ZERO_INITIAL_ID-1];
+    return name?.length===1?name:'';
+  }
+  return track==='zh-shuangpin'&&k.startsWith('final:')?k[6]:'';
+}
 export function selectFocusV3(impact,mode='letter',states={}) {
   return selectFocusV3Filtered(impact,states,mode);
 }
 export function selectFocusV3Filtered({units,health,scope},states={},mode='letter') {
   const len=mode==='letter'?1:2, cap=len+2;
+  const seen=new Set();
   const keys=Object.keys(units).filter(k=>validFocus(scope?.track??'en',mode,k) && units[k].tier==='train' &&
     (!states[k]||(!states[k].flags?.resting&&['Active','Relapsed'].includes(states[k].phase))))
-    .sort((a,b)=>compareImpact(units[a],a,units[b],b));
+    .sort((a,b)=>compareImpact(units[a],a,units[b],b))
+    .filter(k=>{
+      const key=focusKeyOf(scope?.track??'en',k);
+      return !key||(!seen.has(key)&&seen.add(key));
+    });
   if(keys.length>cap) {
     const best=keys.slice(cap-1).reduce((a,b)=>units[a].latencyDeltaMs>=units[b].latencyDeltaMs?a:b);
     if(units[best].latencyDeltaMs>=2*Math.max(8,.04*health.medIn)) keys[cap-1]=best;

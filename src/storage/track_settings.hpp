@@ -38,6 +38,7 @@ inline json::Value portableSettingsJson(const core::AppSettings& s) {
   out["paceCaret"]=s.paceCaret;
   out["paceLock"]=s.paceLock?json::Value(*s.paceLock):json::Value{};
   out["theme"]=s.theme==core::ThemeMode::Light?"light":s.theme==core::ThemeMode::Dark?"dark":"auto";
+  out["codeLenMigrated"]=s.codeLenMigrated;
   out["kbMode"]=s.kbMode==core::KeyboardDisplayMode::Hide?"hide":s.keyboardDimmed?"dim":"show";
   return out;
 }
@@ -59,6 +60,9 @@ inline void readPortableSettings(core::AppSettings& s,const json::Value& root) {
     s.kbMode=keyboard=="hide"?core::KeyboardDisplayMode::Hide:core::KeyboardDisplayMode::Show;
     s.keyboardDimmed=keyboard=="dim";
   }
+  s.codeLenMigrated=false;
+  flag("codeLenMigrated",s.codeLenMigrated);
+  s.migrateCodeLength();
 }
 inline void readTrackSettings(core::AppSettings& s,const json::Value& root) {
   if(auto v=root.find("activeBankHash");v && v->string()) s.activeBankHash=*v->string();
@@ -74,7 +78,7 @@ inline void readTrackSettings(core::AppSettings& s,const json::Value& root) {
     for(auto id:{"en","zh","code"}) {
       auto row=prefs->find(id);
       if(!row || !row->object()) continue;
-      auto& p=s.trackPrefs[id];
+      auto& p=s.prefs(id);
       auto text=[&](auto key){auto v=row->find(key);return v && v->string()?*v->string():std::string{};};
       auto flag=[&](auto key,bool& dst){auto v=row->find(key);if(v && v->boolean()) dst=*v->boolean();};
       auto number=[&](auto key,int& dst,int lo,int hi){

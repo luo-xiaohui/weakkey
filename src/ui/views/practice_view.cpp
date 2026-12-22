@@ -1772,7 +1772,7 @@ void PracticeView::startFreshSession(bool sameText) {
     gen.mode=core::Mode::Custom;
     gen.scope={gen.layout,genSettings.track,genSettings.schemeId,{}};
     gen.prepared=core::prepareCodeText(customRequest_.text,
-                                       genSettings.trackPrefs["code"].codeAutoSkipIndent);
+                                       genSettings.prefs("code").codeAutoSkipIndent);
     gen.text=gen.prepared->targetKeys;
     gen.parts.assign(gen.text.size(),'c');
   } else if (useV3) {

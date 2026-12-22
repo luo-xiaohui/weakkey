@@ -1980,9 +1980,16 @@ function goldenEngine() {
   return fixture;
 }
 test('S2.4 all layouts and schemes, bit-exact VM statistics',()=>{
-  const expected=JSON.parse(fs.readFileSync(path.join(ROOT,'tests/fixtures/golden_v3_engine.json'),'utf8'));
-  assert.deepEqual(goldenEngine(),expected);
+  checkGolden('golden_v3_engine.json',goldenEngine());
 });
+// Both clients must build the same round from the same seed. Regenerate deliberately with
+// UPDATE_GOLDEN=1 after changing the generator, then run the native tests against the result.
+function checkGolden(name,actual) {
+  const file=path.join(ROOT,'tests/fixtures',name);
+  if(process.env.UPDATE_GOLDEN)fs.writeFileSync(file,JSON.stringify(actual,null,2)+'\n');
+  assert.deepEqual(actual,JSON.parse(fs.readFileSync(file,'utf8')));
+}
+const TECH_WORDS='algorithm mutex pipeline scheduler throughput allocator coroutine serialize template latency cache kernel thread socket buffer pointer vector closure iterator promise register compile linker assembly protocol packet router gateway cluster replica';
 
 import {parseWordlistPreview as parseBankV3} from '../src/core/wordlist_codec.js';
 test('S2.5 soft retry, capped evidence, clock watermark, review and relapse',()=>{
@@ -2231,7 +2238,8 @@ test('Wave A: 60 seconds, partial syllable, true error words, original reading a
   const words=regular.displayText.split(' ');
   assert.ok(words.every((w,i)=>w!==words[i-1] && words.filter(v=>v===w).length<=2));
   const test=generateV3({scope,mode:'test',seed:2,focus:['x']});
-  assert.equal(test.text,generateV3({scope,mode:'test',seed:5,focus:['a']}).text);
+  assert.equal(test.text,generateV3({scope,mode:'test',seed:2,focus:['a']}).text,'focus cannot steer a test');
+  assert.notEqual(test.text,generateV3({scope,mode:'test',seed:5}).text,'each test draws new text');
   assert.ok(!test.focus.length&&/^p+$/.test(test.parts));
   assert.equal(new EngineV3(scope).impact().units['dim:1'].hasSamples,false);
 });
@@ -4224,6 +4232,73 @@ test('3.0.1 a restore brings back every preference and rejects foreign values', 
   assert.ok(!('backupTs' in patch) && !('coldRevealShown' in patch), 'device bookkeeping');
   const odd = restorablePreferences({ highlightFocus: 'yes', theme: 'neon', mode: 'custom', paceLock: 'x' }, migrateSettings({}));
   assert.deepEqual(odd, { theme: 'auto', paceLock: null });
+});
+
+test('3.0.1 rounds are identical on both clients and never repeat a neighbour',()=>{
+  const bank=parseBankV3(TECH_WORDS.replaceAll(' ','\n')).wordBankRecord;
+  const rows={};
+  const add=(name,options)=>{
+    const g=generateV3(options),sep=options.scope.track==='code'?'\n':' ';
+    rows[name]=[g.text,g.parts];
+    const words=(g.displayText||g.text).split(sep),counts={};
+    for(const [i,w] of words.entries()){
+      assert.notEqual(w,words[i-1],name);
+      counts[w]=(counts[w]||0)+1;
+    }
+    if(options.mode!=='test')assert.ok(Math.max(...Object.values(counts))<=2,name+' word cap');
+    return g;
+  };
+  for(const [track,schemeId,focus] of [['zh-quanpin','quanpin','h'],['zh-shuangpin','xiaohe','final:s:ong'],
+      ['zh-shuangpin','microsoft',';'],...['symbols','cpp','python','jsts','java'].map(k=>['code','code_'+k,'sym:('])]) {
+    const scope={track,schemeId};
+    for(let seed=1;seed<=3;seed++) {
+      for(const count of [40,120]) {
+        const plain=add(`${schemeId}/${count}/${seed}`,{scope,seed,count});
+        const aimed=add(`${schemeId}/${count}/${seed}/focus`,{scope,seed,count,focus:[focus]});
+        for(const g of [plain,aimed])assert.ok(g.parts.includes('p')&&(track!=='code'||count<120||g.parts.includes('t')));
+      }
+      add(`${schemeId}/test/${seed}`,{scope,seed,mode:'test'});
+    }
+  }
+  for(let seed=1;seed<=6;seed++)add(`deck/40/${seed}`,{scope:{track:'en',schemeId:'none'},seed,count:40,bank});
+  checkGolden('golden_v3_rounds.json',rows);
+  // Few words: repeat evenly, never back to back.
+  const tiny=parseBankV3('alpha\nbeta\ngamma').wordBankRecord;
+  const words=generateV3({scope:{track:'en',schemeId:'none'},seed:9,count:40,bank:tiny}).text.split(' ');
+  assert.equal(words.length,40);
+  assert.ok(words.every((w,i)=>w!==words[i-1]));
+  const n=['alpha','beta','gamma'].map(w=>words.filter(v=>v===w).length);
+  assert.ok(Math.max(...n)-Math.min(...n)<=2,'even repetition '+n);
+  assert.equal(generateV3({scope:{track:'en',schemeId:'none'},count:12,bank:parseBankV3('alpha').wordBankRecord}).text,
+    Array(12).fill('alpha').join(' '));
+});
+test('3.0.1 code rounds keep feeding the trend after a focus appears',()=>{
+  const scope={track:'code',schemeId:'code_cpp'},eng=new TrainingEngineV3(scope);
+  for(let i=1;i<=12;i++){
+    let now=0;
+    const typing=new TypingEngine(()=>now);
+    typing.startNewSession(nextSessionV3(eng,{seed:i,count:120}));
+    for(const c of typing.record.text){now+=c==='('?420:150;typing.handlePrintableKey(c);}
+    assert.ok(computeSummary(typing.record).hasProbe,'round '+i);
+    eng.append({...typing.record,startedAt:i*100000});
+  }
+  assert.ok(Object.keys(eng.states).length,'a focus was selected');
+});
+test('3.0.1 automatic focus spends one slot per physical key',()=>{
+  const unit=savedSecPerK=>({tier:'train',hasSamples:true,savedSecPerK,excessLowMs:10,latencyDeltaMs:10});
+  const pick=(track,units)=>selectFocusV3Filtered({units,health:{medIn:150},scope:{track}},{},'letter');
+  // dim:10 is the initial h, dim:27 the final i, dim:43 the final eng.
+  assert.deepEqual(pick('zh-quanpin',{h:unit(9),'dim:10':unit(8),i:unit(5),'dim:27':unit(7),'dim:43':unit(1)}),['h','dim:27','dim:43']);
+  assert.deepEqual(pick('zh-shuangpin',{i:unit(9),'final:i:i':unit(8),h:unit(2)}),['i','h']);
+});
+test('3.0.1 the old 40-character code default moves to 120 exactly once',()=>{
+  assert.equal(updateTrackSettings(migrateSettings({}),{track:'code',schemeId:'code_cpp'}).len,120,'new users');
+  const old=migrateSettings({track:'code',schemeId:'code_cpp',len:40,trackPrefs:{code:{wordCount:40}}});
+  assert.deepEqual([old.len,old.trackPrefs.code.wordCount],[120,120]);
+  const chosen=updateTrackSettings(old,{len:40});
+  assert.equal(migrateSettings(JSON.parse(JSON.stringify(chosen))).len,40,'a later choice of 40 stays');
+  assert.equal(migrateSettings({track:'code',schemeId:'code_cpp',len:60}).len,60);
+  assert.equal(migrateSettings({track:'en',len:40}).len,40);
 });
 
 console.log('Including S5+S6+B2B: '+passed+' passed, '+failed+' failed.');

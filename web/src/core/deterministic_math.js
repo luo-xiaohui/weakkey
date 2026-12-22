@@ -166,6 +166,15 @@ export function expm1Bounded(x) {
   return normalizeZero((expR * p2) - 1);
 }
 
+// Neighbouring LCG seeds share their first draws. Avalanche the seed so that the
+// probe, exploration and target streams of one round start independently.
+export function mixSeed(seed, stream) {
+  let h = (seed ^ Math.imul(stream, 0x9e3779b9)) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
 export class Lcg32 {
   constructor(seed = 0) {
     this._state = seed >>> 0;

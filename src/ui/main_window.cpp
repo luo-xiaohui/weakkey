@@ -1399,7 +1399,7 @@ void MainWindow::openCustomTextDialog(bool fromModePicker) {
   if(blockDuringTimedTest()) {syncToolbarControls();return;}
   const bool isZh = v3::capabilities(settings_.track).isChinese;
   CustomTextDialog dlg(customRequest_, this, settings_.track == "code",
-                       settings_.trackPrefs["code"].codeAutoSkipIndent, isZh);
+                       settings_.prefs("code").codeAutoSkipIndent, isZh);
   if (dlg.exec() == QDialog::Accepted) {
     if (isZh) selectTrack(v3::Track::En);
     customRequest_ = dlg.request();
@@ -2319,12 +2319,12 @@ void MainWindow::openDisplayMenu() {
 
   // Mode-specific section: completely independent per track, zero disabled irrelevant options.
   if (isCode) {
-    auto& codePrefs = settings_.trackPrefs["code"];
+    auto& codePrefs = settings_.prefs("code");
     auto* shiftGuideRow = makeRow(
         [] { return L("Opposite-hand Shift guide", "异侧 Shift 双键高亮"); },
         [] { return L("Highlight both the symbol key and opposite Shift", "同时高亮目标符号键与异侧 Shift 键"); });
     auto* shiftGuideSw = makeSwitch(shiftGuideRow, codePrefs.codeShiftGuide, [this, saveAndSync](bool on) {
-      settings_.trackPrefs["code"].codeShiftGuide = on;
+      settings_.prefs("code").codeShiftGuide = on;
       saveAndSync();
     });
     shiftGuideSw->setObjectName(QStringLiteral("codeShiftGuideSwitch"));
@@ -2334,7 +2334,7 @@ void MainWindow::openDisplayMenu() {
         [] { return L("Same-hand Shift reminder", "同手 Shift 指法提醒"); },
         [] { return L("Warn when pressing Shift with the same hand", "同手按 Shift 组合时给出指法提示"); });
     auto* sameHandSw = makeSwitch(sameHandRow, codePrefs.codeSameHandWarn, [this, saveAndSync](bool on) {
-      settings_.trackPrefs["code"].codeSameHandWarn = on;
+      settings_.prefs("code").codeSameHandWarn = on;
       saveAndSync();
     });
     sameHandSw->setObjectName(QStringLiteral("codeSameHandReminderSwitch"));
@@ -2344,7 +2344,7 @@ void MainWindow::openDisplayMenu() {
         [] { return L("Auto-skip leading indent", "自动跳过前导缩进"); },
         [] { return L("Jump past leading spaces after Enter", "换行后自动跳过行首缩进空格"); });
     auto* indentSw = makeSwitch(indentRow, codePrefs.codeAutoSkipIndent, [this, saveAndSync](bool on) {
-      settings_.trackPrefs["code"].codeAutoSkipIndent = on;
+      settings_.prefs("code").codeAutoSkipIndent = on;
       saveAndSync();
     });
     indentSw->setObjectName(QStringLiteral("codeAutoSkipIndentSwitch"));
@@ -2388,7 +2388,7 @@ void MainWindow::openDisplayMenu() {
            {[] { return L("Hide", "隐藏"); }, 2}},
           curSpHint, [this, saveAndSync](int val) {
             const std::string mode = (val == 0) ? "smart_fade" : (val == 2 ? "error_only" : "always");
-            settings_.trackPrefs["zh"].spKeycapHintMode = mode;
+            settings_.prefs("zh").spKeycapHintMode = mode;
             saveAndSync();
           });
       addSep();

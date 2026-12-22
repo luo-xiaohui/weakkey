@@ -502,7 +502,7 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   }
   if(r.mode==Mode::Test) {
     r.focus.clear(); r.drillWords.clear(); r.states.clear(); r.impact=nullptr;
-    r.seed=1; bank=nullptr; r.scope.partitionId.clear();
+    bank=nullptr; r.scope.partitionId.clear();
     r.count=code?2000:zh?600:360;
   }
   r.count=std::clamp(r.count,1,10000);
@@ -555,7 +555,7 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   } else if (zh) words=ZhWordBank::instance().entries();
   else for (auto& w:WordBank::instance().words()) words.push_back({w,{},{},words.size()%5==0});
   if(r.mode==Mode::Test && zh && words.size()>360) words.resize(360);
-  struct Item { const ZhWordEntry* word; double weight; std::size_t length; };
+  struct Item { const ZhWordEntry* word; double weight, bias; std::size_t length; };
   std::vector<Item> pool,held,target,explore,drill,valid;
   std::map<std::string,std::map<std::string,Item>> checks;
   const bool reserve=code || bank;
@@ -575,14 +575,15 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
       else for (std::size_t j=1;j<keys.size();++j) weight+=weightOf(keys.substr(j-1,2));
     }
     std::unordered_set<std::string> ids;
+    double bias=0;
     for(std::size_t j=0;j<keys.size();++j) {
       auto u=prepared.keyToUnit[j];
       for(auto& id:channelsAt(r.scope.track,keys,static_cast<int>(j),u<0?nullptr:&prepared.units[static_cast<std::size_t>(u)])) {
         ids.insert(id);
-        if(code && std::find(g.focus.begin(),g.focus.end(),id)!=g.focus.end()) weight+=1;
+        if(code && std::find(g.focus.begin(),g.focus.end(),id)!=g.focus.end()) bias+=1;
       }
     }
-    const Item item{&w,weight,keys.size()};
+    const Item item{&w,weight,bias,keys.size()};
     auto hit=[&](auto& k) {return ids.contains(k);};
     if (std::any_of(r.drillWords.begin(),r.drillWords.end(),[&](auto& k){return k==keys || k==w.word;}))
       drill.push_back(item);
@@ -656,28 +657,32 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
       {"verifyKey",id},{"availableWords",static_cast<int>(rows.size())}})});
   }
   auto draw=[&](int limit,char part,unsigned salt) {
-    v3::Lcg32 rng(r.seed^salt);
+    v3::Lcg32 rng(v3::mixSeed(r.seed,salt));
     for (int i=0;used<limit;++i) {
       const auto& list=g.drill?drill:part=='p'?pool:part=='t'?(!target.empty()?target:pool):
           i%2==0?pool:!held.empty()?held:!explore.empty()?explore:pool;
-      auto pick=[&](const auto& candidates,bool cap)->const Item* {
+      // Only targeted lines favour the focus. Probes must sample the pack as it is.
+      auto mass=[&](const Item& v){return v.weight+(part=='t'?v.bias:0);};
+      auto pick=[&](const auto& candidates,int cap)->const Item* {
         auto allowed=[&](const Item& v){
-          if(!zh || g.drill) return true;
-          return (!cap || frequency[v.word->word]<kWordCap) &&
+          if(g.drill) return true;
+          return frequency[v.word->word]<cap &&
             (chosen.empty() || chosen.back().word!=v.word->word) &&
-            (used+static_cast<int>(v.word->syllables.size())<=r.count+2);
+            (!zh || used+static_cast<int>(v.word->syllables.size())<=r.count+2);
         };
         double total=0;
-        for(auto& v:candidates) if(allowed(v)) total+=v.weight;
+        for(auto& v:candidates) if(allowed(v)) total+=mass(v);
         if(total<=0) return nullptr;
         double x=rng.nextFloat()*total;
-        for(auto& v:candidates) if(allowed(v) && (x-=v.weight)<0) return &v;
+        for(auto& v:candidates) if(allowed(v) && (x-=mass(v))<0) return &v;
         return nullptr;
       };
-      auto selected=pick(list,true);
-      if(!selected) selected=pick(pool,true);
-      if(!selected) selected=pick(pool,false);
-      if(!selected && used>=r.count-2 && used>0) break;
+      auto selected=pick(list,kWordCap);
+      // A deck too small for the cap repeats evenly instead of favouring a few words.
+      int most=0;
+      for(const auto& [word,n]:frequency) most=std::max(most,n);
+      for(int cap=kWordCap;!selected && cap<=std::max(kWordCap,most+1);++cap) selected=pick(pool,cap);
+      if(!selected && zh && used>=r.count-2 && used>0) break;
       const auto& item=selected?*selected:pool.front();
       ++frequency[item.word->word];
       used+=zh?static_cast<int>(item.word->syllables.size()):code?static_cast<int>(item.length)+!chosen.empty():1;
@@ -692,8 +697,14 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
     }
   };
   int p=g.drill?0:static_cast<int>(std::round(r.count*.2)),e=g.drill?0:static_cast<int>(std::round(r.count*.1));
-  if(code && !g.focus.empty() && r.count<=48) draw(r.count,'t',3);
-  else if(r.mode==Mode::Test) draw(r.count,'p',1);
+  if(code && !g.drill && r.mode!=Mode::Test) {
+    // Lines are long and a verification line may already fill the budget. Every
+    // round still measures one random line and, once a focus exists, trains one.
+    const int verified=used;
+    draw(verified+std::max(1,p),'p',1);
+    if(g.focus.empty() || r.count>48) draw(verified+p+e,'e',2);
+    draw(std::max(r.count,g.focus.empty()?0:used+1),'t',3);
+  } else if(r.mode==Mode::Test) draw(r.count,'p',1);
   else {
     draw(p,'p',1);
     draw(p+e,'e',2);

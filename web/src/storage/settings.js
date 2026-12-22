@@ -5,6 +5,8 @@ import {TRACKS,SCHEME_IDS,capabilities,isValidTrackScheme,defaultSchemeForTrack}
 
 export const SETTINGS_STORAGE_KEY = 'tt.settings.v1';
 
+const DEFAULT_LEN = { en: 40, zh: 40, code: 120 };
+
 export const DEFAULT_SETTINGS = Object.freeze({
   track: 'en',
   manualFocusByScope: {}, trackPrefs: {},
@@ -15,6 +17,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   hintMode: 'always',
   mode: 'letter',
   len: 40,
+  codeLenMigrated: true, // v3.0.0 used 40 characters for code, too short for a random line.
   targetAcc: 96,
   highlightFocus: true,
   kbMode: 'show', // 'show' | 'dim' | 'hide'
@@ -124,6 +127,11 @@ export function migrateSettings(raw) {
   merged.manualLetter=merged.manualLetter.filter(k=>validFocus('en','letter',k)).slice(0,4);
   merged.manualBigram=merged.manualBigram.filter(k=>validFocus('en','bigram',k)).slice(0,4);
   Object.assign(merged,cleanTrackSettings(src));
+  if (src.codeLenMigrated !== true && Object.keys(src).length) {
+    if (merged.trackPrefs.code?.wordCount === 40) merged.trackPrefs.code.wordCount = DEFAULT_LEN.code;
+    if (merged.track === 'code' && merged.len === 40) merged.len = DEFAULT_LEN.code;
+  }
+  merged.codeLenMigrated = true;
   return merged;
 }
 
@@ -142,7 +150,7 @@ export function restorablePreferences(raw, current) {
   }
   // Pasted text is private to a page view, so its mode cannot be resumed.
   if (patch.mode === 'custom') delete patch.mode;
-  const clean = migrateSettings({ ...current, ...patch });
+  const clean = migrateSettings({ ...current, ...patch, codeLenMigrated: raw.codeLenMigrated === true });
   for (const k of Object.keys(patch)) if (k in clean) patch[k] = clean[k];
   return patch;
 }
@@ -176,7 +184,7 @@ export function cleanTrackSettings(s) {
     const row=s.trackPrefs?.[id];
     if(!row||typeof row!=='object') continue;
     const p=trackPrefs[id]={mode:normalizeMode(row.mode),heatMode:['lat','err'].includes(row.heatMode)?row.heatMode:'off'};
-    for(const [k,lo,hi,d] of [['wordCount',10,200,40],['targetAcc',90,99,96]])
+    for(const [k,lo,hi,d] of [['wordCount',10,200,DEFAULT_LEN[id]],['targetAcc',90,99,96]])
       p[k]=Number.isInteger(row[k])&&row[k]>=lo&&row[k]<=hi?row[k]:d;
     for(const k of ['showKeyboard','pacer','codeShiftGuide','codeSameHandWarn','codeAutoSkipIndent','spKeycapHint'])
       p[k]=typeof row[k]==='boolean'?row[k]:k!=='codeAutoSkipIndent';

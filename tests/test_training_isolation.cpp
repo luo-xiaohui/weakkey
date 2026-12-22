@@ -16,6 +16,7 @@
 #include "core/typing_controller.hpp"
 #include "storage/import_service.hpp"
 #include "storage/sqlite_repository.hpp"
+#include "storage/mini_json.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -223,12 +224,9 @@ void testV3() {
   std::ifstream file(std::filesystem::path(__FILE__).parent_path()/"fixtures/golden_v3_engine.json");
   require(file.good(),"open v3 fixture");
   std::map<std::string,std::string> expected;
-  for (std::string line;std::getline(file,line);) {
-    std::istringstream in(line);
-    std::string k,v;
-    char colon;
-    if (in>>std::quoted(k)>>colon>>std::quoted(v)) expected[k]=v;
-  }
+  const std::string raw((std::istreambuf_iterator<char>(file)),{});
+  const auto fixture=weakkey::storage::json::parse(raw);
+  for(const auto& [k,v]:*fixture.object()) expected[k]=*v.string();
   const auto d=weakkey::v3::KeyDomain::shuangpin27();
   for (int i=0;i<4;++i) {
     auto layout=static_cast<KeyboardLayoutId>(i);
@@ -272,6 +270,63 @@ void testV3() {
     }
     require(sha256Hex(snapshot.str())==expected[scheme+"Digest"],("v3 numeric parity "+scheme).c_str());
   }
+}
+
+// Fixture shared with web/tests/parity.test.mjs. Both clients must build the same rounds.
+void sharedRounds() {
+  std::ifstream file(std::filesystem::path(__FILE__).parent_path()/"fixtures/golden_v3_rounds.json");
+  require(file.good(),"open round fixture");
+  const std::string raw((std::istreambuf_iterator<char>(file)),{});
+  const auto root=weakkey::storage::json::parse(raw);
+  const auto bank=parseWordlistPreview("algorithm\nmutex\npipeline\nscheduler\nthroughput\nallocator\ncoroutine\n"
+      "serialize\ntemplate\nlatency\ncache\nkernel\nthread\nsocket\nbuffer\npointer\nvector\nclosure\niterator\n"
+      "promise\nregister\ncompile\nlinker\nassembly\nprotocol\npacket\nrouter\ngateway\ncluster\nreplica").wordBankRecord;
+  std::size_t checked=0;
+  for(const auto& [name,row]:*root.object()) {
+    std::vector<std::string> key;
+    std::istringstream in(name);
+    for(std::string part;std::getline(in,part,'/');) key.push_back(part);
+    GenerationV3 req;
+    const bool deck=key[0]=="deck";
+    req.scope.schemeId=deck?"none":key[0];
+    req.scope.track=deck?"en":key[0]=="quanpin"?"zh-quanpin":key[0].starts_with("code_")?"code":"zh-shuangpin";
+    if(key[1]=="test") req.mode=Mode::Test;
+    else req.count=std::stoi(key[1]);
+    req.seed=static_cast<std::uint32_t>(std::stoi(key[2]));
+    if(key.size()==4) req.focus={key[0]=="quanpin"?"h":key[0]=="xiaohe"?"final:s:ong":key[0]=="microsoft"?";":"sym:("};
+    const auto g=deck?generateV3(req,bank):generateV3(req);
+    require(g.text==*(*row.array())[0].string() && g.parts==*(*row.array())[1].string(),("shared round "+name).c_str());
+    ++checked;
+  }
+  require(checked>100,"round fixture coverage");
+}
+
+void codeLengthDefault() {
+  AppSettings s;
+  s.rememberTrack();
+  s.track="code";s.schemeId="code_cpp";
+  s.restoreTrack();
+  require(s.len==120,"new code default");
+  s.len=40;s.codeLenMigrated=false;s.prefs("code").wordCount=40;
+  s.migrateCodeLength();
+  require(s.len==120 && s.prefs("code").wordCount==120,"old default replaced");
+  s.len=40;s.rememberTrack();s.migrateCodeLength();
+  require(s.len==40 && s.prefs("code").wordCount==40,"a later choice of 40 stays");
+}
+
+void focusSlots() {
+  ImpactV3 impact;
+  impact.scope={KeyboardLayoutId::QwertyUs,"zh-quanpin","quanpin"};
+  const auto unit=[&](const char* id,double saved){
+    auto& u=impact.units[id];
+    u.tier="train";u.hasSamples=true;u.savedSecPerK=saved;u.excessLowMs=u.latencyDeltaMs=10;
+  };
+  unit("h",9);unit("dim:10",8);unit("i",5);unit("dim:27",7);unit("dim:43",1);
+  require(selectFocusV3(impact,Mode::Letter)==std::vector<std::string>({"h","dim:27","dim:43"}),"one slot per key");
+  impact.units.clear();
+  impact.scope={KeyboardLayoutId::QwertyUs,"zh-shuangpin","xiaohe"};
+  unit("i",9);unit("final:i:i",8);unit("h",2);
+  require(selectFocusV3(impact,Mode::Letter)==std::vector<std::string>({"i","h"}),"one slot per slot key");
 }
 
 void releaseCoverage() {
@@ -492,7 +547,9 @@ void waveA() {
   req.mode=Mode::Test;req.focus={"x"};
   auto test=generateV3(req);
   req.seed=5; req.focus={"a"};
-  require(test.focus.empty() && test.text==generateV3(req).text && test.parts.find_first_not_of('p')==test.parts.npos,"independent test");
+  require(test.focus.empty() && test.text!=generateV3(req).text && test.parts.find_first_not_of('p')==test.parts.npos,"fresh test text");
+  req.seed=1;
+  require(test.text==generateV3(req).text,"focus cannot steer a test");
   for(std::string key:{"dim:1","syl:zhong","final:;:ing","in_syllable:l;","cross_syllable:uy","sym:{","cpair:->","cpair:~!"}) {
     const bool code=key.starts_with("sym:") || key.starts_with("cpair:");
     const bool sp=key.starts_with("final:") || key.starts_with("in_syllable:") || key.starts_with("cross_syllable:");
@@ -586,6 +643,9 @@ int main() {
     waveA();
     testV3();
     testV3Performance();
+    sharedRounds();
+    codeLengthDefault();
+    focusSlots();
     releaseCoverage();
     controls();
     isolation();

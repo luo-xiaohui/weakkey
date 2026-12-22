@@ -392,7 +392,7 @@ export function generateCustomSession(rawText, options = {}) {
 
 import {ZH_WORDS} from './zh_word_bank.js';
 import {encodeShuangpin,lookupSyllable} from './pinyin_tables.js';
-import {Lcg32} from './deterministic_math.js';
+import {Lcg32,mixSeed} from './deterministic_math.js';
 import {computeEffectiveFrequencies,exportWordBankTsv} from './wordlist_codec.js';
 import {CODE_PACKS} from "./code_packs.js";
 import {channelsAt} from "./metrics_engine.js";
@@ -471,7 +471,7 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
   const {isChinese:zh,isCode:code}=capabilities(track);
   if(bank && (code||bank.lang!==(zh?'zh':'en'))) {bank=null;scope={...scope,partitionId:''};warning='bank_language';}
   if(mode==='test') {
-    focus=[];drillWords=[];states={};impact=null;bank=null;seed=1;
+    focus=[];drillWords=[];states={};impact=null;bank=null;
     scope={...scope,partitionId:''};count=code?2000:zh?600:360;
   }
   focus=(focus||[]).filter(k=>validFocus(track,mode,k));
@@ -513,11 +513,12 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
       else for(let j=1;j<keys.length;j++) weight+=freq[keys.slice(j-1,j+1)]??.05;
     }
     const ids=new Set();
+    let bias=0;
     for(let j=0;j<keys.length;j++) for(const id of channelsAt(track,keys,j,prepared.units[prepared.keyToUnit[j]])) {
       ids.add(id);
-      if(code&&focus.includes(id)) weight++;
+      if(code&&focus.includes(id)) bias++;
     }
-    const item={w,weight,keys};
+    const item={w,weight,bias,keys};
     const hit=k=>ids.has(k);
     if(drillWords.includes(keys)||drillWords.includes(w.word)) drill.push(item);
     validRows.push(item);
@@ -556,19 +557,24 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
     probePlan.push({start:0,end:parts.length,part:'e',holdout:true,verifyKey:id,availableWords:rows.size});
   }
   function draw(limit,part,salt) {
-    const rng=new Lcg32(seed^salt);
+    const rng=new Lcg32(mixSeed(seed>>>0,salt));
     for(let i=0;used<limit;i++) {
       const list=drill.length?drill:part==='p'?pool:part==='t'?(target.length?target:pool):
         i%2===0?pool:held.length?held:explore.length?explore:pool;
+      // Only targeted lines favour the focus. Probes must sample the pack as it is.
+      const mass=v=>v.weight+(part==='t'?v.bias:0);
       function pick(candidates,cap) {
-        const valid=!zh||drill.length?candidates:candidates.filter(({w})=>
-          (!cap||(frequency.get(w.word)||0)<2)&&chosen.at(-1)?.word!==w.word&&used+w.syllables.length<=count+2);
+        const valid=drill.length?candidates:candidates.filter(({w})=>
+          (frequency.get(w.word)||0)<cap&&chosen.at(-1)?.word!==w.word&&(!zh||used+w.syllables.length<=count+2));
         if(!valid.length) return null;
-        let x=rng.nextFloat()*valid.reduce((sum,v)=>sum+v.weight,0);
-        return valid.find(v=>(x-=v.weight)<0);
+        let x=rng.nextFloat()*valid.reduce((sum,v)=>sum+mass(v),0);
+        return valid.find(v=>(x-=mass(v))<0);
       }
-      const selected=pick(list,true)||pick(pool,true)||pick(pool,false);
-      if(!selected&&used>=count-2&&used>0) break;
+      let selected=pick(list,WORD_CAP);
+      // A deck too small for the cap repeats evenly instead of favouring a few words.
+      const most=Math.max(0,...frequency.values());
+      for(let cap=WORD_CAP;!selected&&cap<=Math.max(WORD_CAP,most+1);cap++)selected=pick(pool,cap);
+      if(!selected&&zh&&used>=count-2&&used>0) break;
       const item=selected||pool[0];
       frequency.set(item.w.word,(frequency.get(item.w.word)||0)+1);
       used+=zh?item.w.syllables.length:code?item.keys.length+Number(!!chosen.length):1;
@@ -580,8 +586,14 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
     }
   }
   const p=drill.length?0:Math.round(count*.2), e=drill.length?0:Math.round(count*.1);
-  if(code&&focus.length&&count<=48) draw(count,'t',3);
-  else if(mode==='test') draw(count,'p',1);
+  if(code&&!drill.length&&mode!=='test') {
+    // Lines are long and a verification line may already fill the budget. Every
+    // round still measures one random line and, once a focus exists, trains one.
+    const verified=used;
+    draw(verified+Math.max(1,p),'p',1);
+    if(!focus.length||count>48) draw(verified+p+e,'e',2);
+    draw(Math.max(count,focus.length?used+1:0),'t',3);
+  } else if(mode==='test') draw(count,'p',1);
   else {draw(p,'p',1);draw(p+e,'e',2);draw(count,'t',3);}
   const prepared=prepareText(chosen,schemeId,autoSkipIndent);
   return {prepared,...prepared,...focusMask(track,prepared,focus),...(limited&&{limitedCoverage:true}),manual,warning,skippedWords,text:prepared.targetKeys,parts,probePlan,focus,layout,mode,track,schemeId,

@@ -1,4 +1,5 @@
 #include "core/keyboard_layout.hpp"
+#include "core/pinyin_tables.hpp"
 #include "core/adaptive_engine.hpp"
 
 #include "core/metrics_engine.hpp"
@@ -306,6 +307,18 @@ bool validFocus(std::string_view track,Mode mode,std::string_view k) {
 std::vector<std::string> selectFocusV3(const ImpactV3& impact, Mode mode) {
   return selectFocusV3Filtered(impact,{},mode);
 }
+// "Key h" and "Initial h" are one keystroke. Automatic focus should not spend two slots on it.
+static char focusKeyOf(std::string_view track,std::string_view k) {
+  if(k.size()==1) return k.front();
+  if(track=="zh-quanpin" && k.starts_with("dim:")) {
+    const auto id=static_cast<std::size_t>(std::stoi(std::string(k.substr(4))));
+    const auto zero=v3::kInitials23.size();
+    if(id==zero || id>zero+v3::kFinals34.size()) return 0;
+    const auto name=id<zero?v3::kInitials23[id]:v3::kFinals34[id-zero-1];
+    return name.size()==1?name.front():'\0';
+  }
+  return track=="zh-shuangpin" && k.starts_with("final:") && k.size()>6?k[6]:'\0';
+}
 std::vector<std::string> selectFocusV3Filtered(const ImpactV3& impact,
     const std::map<std::string,FocusCapsuleVM>& states,Mode mode) {
   std::vector<std::string> keys;
@@ -318,6 +331,14 @@ std::vector<std::string> selectFocusV3Filtered(const ImpactV3& impact,
     }
   std::sort(keys.begin(),keys.end(),[&](auto& a,auto& b){
     return impactBefore(impact.units.at(a),a,impact.units.at(b),b);
+  });
+  std::string seen;
+  std::erase_if(keys,[&](const auto& k){
+    const char key=focusKeyOf(impact.scope.track,k);
+    if(!key) return false;
+    if(seen.find(key)!=seen.npos) return true;
+    seen+=key;
+    return false;
   });
   const std::size_t cap=letter?3:4;
   if (keys.size()>cap) {

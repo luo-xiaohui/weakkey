@@ -510,6 +510,7 @@ struct AppSettings {
   std::string track = "en", schemeId = "none", activeBankId, freqMode = "general";
   std::string rubyLayout = "pinyin_top", hintMode = "always";
   std::string activeBankHash;
+  bool codeLenMigrated = true;
   bool selects(const WordBankRecord& b) const {
     return b.id==activeBankId && (activeBankHash.empty() || b.hash==activeBankHash);
   }
@@ -528,15 +529,28 @@ struct AppSettings {
   std::vector<std::string>& manualFor(Mode m,const std::string& partition={}) {
     return manualFor({layout,track,schemeId,partition},m);
   }
+  static constexpr int kCodeLength = 120; // Several lines, so that one can stay a random probe.
+  TrackPrefs& prefs(const std::string& id) {
+    const auto [it,fresh]=trackPrefs.try_emplace(id);
+    if(fresh && id=="code") it->second.wordCount=kCodeLength;
+    return it->second;
+  }
+  // v3.0.0 used 40 characters for code. Replace that old default once.
+  void migrateCodeLength() {
+    if(codeLenMigrated) return;
+    codeLenMigrated=true;
+    if(auto it=trackPrefs.find("code");it!=trackPrefs.end() && it->second.wordCount==40) it->second.wordCount=kCodeLength;
+    if(track=="code" && len==40) len=kCodeLength;
+  }
   void rememberTrack() {
-    auto& p=trackPrefs[family()];
+    auto& p=prefs(family());
     p.mode=mode; p.wordCount=len; p.targetAcc=targetAcc;
     p.showKeyboard=kbMode==KeyboardDisplayMode::Show;
     p.heatMode=heatMode; p.pacer=paceOn; p.rubyLayout=rubyLayout;
     (track=="zh-shuangpin"?p.spHintMode:p.zhHintMode)=hintMode;
   }
   void restoreTrack() {
-    const auto& p=trackPrefs[family()];
+    const auto& p=prefs(family());
     mode=p.mode; len=p.wordCount; targetAcc=p.targetAcc;
     kbMode=p.showKeyboard?KeyboardDisplayMode::Show:KeyboardDisplayMode::Hide;
     heatMode=p.heatMode; paceOn=p.pacer; rubyLayout=p.rubyLayout;

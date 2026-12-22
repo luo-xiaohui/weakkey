@@ -115,6 +115,8 @@ AppSettings readSettings(const Value& value) {
   if(!v3::isValidTrackScheme(settings.track,settings.schemeId))
     settings.schemeId=v3::toString(v3::defaultSchemeForTrack(*v3::parseTrack(settings.track)));
   readTrackSettings(settings,value);
+  settings.codeLenMigrated = flag("codeLenMigrated", false);
+  settings.migrateCodeLength();
   return settings;
 }
 
@@ -627,7 +629,7 @@ json::Value settingsToJson(const AppSettings& settings) {
       {"wrongCharHint", settings.wrongCharHint},
       {"paceOn", settings.paceOn}, {"paceCaret", settings.paceCaret},
       {"paceLock", settings.paceLock ? Value(*settings.paceLock) : Value{}},
-      {"theme", themeName(settings.theme)}, {"backupTs", settings.backupTsMs}};
+      {"theme", themeName(settings.theme)}, {"codeLenMigrated", settings.codeLenMigrated}, {"backupTs", settings.backupTsMs}};
 }
 
 std::vector<SessionRecord> InMemorySessionRepository::loadAllSessions() {
