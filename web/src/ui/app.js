@@ -40,7 +40,7 @@ import { KeyboardWidget } from './keyboard_widget.js';
 import { PracticeView } from './practice_view.js';
 import { StatsView } from './stats_view.js';
 import { DetailDialog } from './detail_dialog.js';
-import { DataDialog, downloadBackup } from './data_dialog.js';
+import { DataDialog, buildBackup, saveBackupFile } from './data_dialog.js';
 import { CustomTextDialog } from './custom_text_dialog.js';
 import { DeckPicker } from './deck_picker.js';
 import { LexiconDialog } from './lexicon_dialog.js';
@@ -133,8 +133,6 @@ export class WeakKeyApp {
         let prefsApplied = false;
         if (wasEmpty && preferences && typeof preferences === 'object') {
           const patch = restorablePreferences(preferences, this.settings);
-          if (Number.isFinite(preferences.sessionLen)) patch.len = preferences.sessionLen;
-          else if (Number.isFinite(preferences.len)) patch.len = preferences.len;
           if (preferences.manual && typeof preferences.manual === 'object') {
             if (Array.isArray(preferences.manual.letter)) patch.manualLetter = preferences.manual.letter.slice(0, MAX_MANUAL_FOCUS);
             if (Array.isArray(preferences.manual.bigram)) patch.manualBigram = preferences.manual.bigram.slice(0, MAX_MANUAL_FOCUS);
@@ -1570,18 +1568,24 @@ export class WeakKeyApp {
   _exportQuickBackup() {
     const sessions = this.activeSessions();
     if (!sessions.length&&!this.customDecks.length) return;
-    let count;
+    let files;
     try {
-      count = downloadBackup(sessions, this.settings, window.__WEAKKEY_VERSION__ || '3.0.0', this._getBackupExtras());
+      files = buildBackup(sessions, this.settings, window.__WEAKKEY_VERSION__ || '3.0.0', this._getBackupExtras());
     } catch (e) {
       this._showToast(e.message);
       return;
     }
+    if (files.length > 1) {
+      this.dataDialog.open();
+      this.dataDialog.offerVolumes(files);
+      return;
+    }
+    saveBackupFile(files[0]);
     if (!this.demoMode) {
       this._updateSettings({ backupTs: Date.now(), backupDirty: false });
       this._refreshChrome();
     }
-    this._showToast(count > 1 ? t('data.export_volumes', { n: count }) : t('data.backup_started'));
+    this._showToast(t('data.backup_started'));
   }
 
   _renderStorageBanner(pendingCount) {
@@ -1883,6 +1887,7 @@ export class WeakKeyApp {
 
       if (ev.key === 'Tab') {
         ev.preventDefault();
+        if (ev.repeat) return; // A held key is one press.
         // Tab is an indent reflex in code. Do not throw away a running round on one press.
         if (this.engine.state === 'running' && this.engine.record.track === 'code' &&
             this.tabArmedAt !== this.engine.record.events.length) {

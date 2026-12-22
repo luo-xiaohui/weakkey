@@ -299,6 +299,14 @@ void sharedRounds() {
     ++checked;
   }
   require(checked>100,"round fixture coverage");
+  GenerationV3 review;
+  review.count=12;
+  review.states["a"].phase=Phase::ReviewDue;
+  std::istringstream words(generateV3(review,parseWordlistPreview("alpha\nbeta").wordBankRecord).text);
+  std::string last;
+  int count=0;
+  for(std::string w;words>>w;last=w,++count) require(w!=last,"a reserved word leaves two to alternate");
+  require(count==12,"small review deck fills the round");
 }
 
 void codeLengthDefault() {

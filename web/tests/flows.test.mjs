@@ -195,14 +195,17 @@ await flow('A history beyond one file is split and restored from all parts at on
     document.getElementById('bData').click();
     __files.length = 0;
     document.querySelector('#dataDialog .btn.primary').click();
+    const early = __app.settings.backupTs;
+    for (let i = 0; i < 2; i++) document.querySelectorAll('.backup-parts button')[i].click();
     const names = __files.map(f => f.fileName), parts = __files.slice().reverse();
     await __app.repo.clearAll();
     __app.realSessions = [];
     __app.dataDialog.render();
     await drop('#dataDialog input[type=file]', parts);
     for (let i = 0; i < 100 && __app.realSessions.length < 1900; i++) await new Promise(r => setTimeout(r, 100));
-    return { names, restored: __app.realSessions.length, bad: __app.dataDialog.reportError, stored: (await __app.repo.loadAllSessions()).length };
+    return { early, marked: __app.settings.backupTs > 0, names, restored: __app.realSessions.length, bad: __app.dataDialog.reportError, stored: (await __app.repo.loadAllSessions()).length };
   })()`);
+  assert.deepEqual([result.early, result.marked], [0, true], 'backed up only after every part');
   assert.deepEqual(result.names.map(n => n.match(/-\dof\d\.json$/)?.[0]), ['-1of2.json', '-2of2.json']);
   assert.deepEqual([result.restored, result.stored, result.bad], [1900, 1900, false]);
 });

@@ -5,6 +5,8 @@ import {TRACKS,SCHEME_IDS,capabilities,isValidTrackScheme,defaultSchemeForTrack}
 
 export const SETTINGS_STORAGE_KEY = 'tt.settings.v1';
 
+// Both clients restore a lock between 15 and 200 WPM, the widest range their controls offer.
+const validPaceLock = v => Number(v) >= 15 && Number(v) <= 200;
 const DEFAULT_LEN = { en: 40, zh: 40, code: 120 };
 
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -120,7 +122,7 @@ export function migrateSettings(raw) {
   merged.paceCaret = Boolean(merged.paceCaret);
   merged.wrongCharHint = src.wrongCharHint === undefined ? true : Boolean(src.wrongCharHint);
   merged.paceLock =
-    merged.paceLock != null && Number(merged.paceLock) > 0 ? Math.round(Number(merged.paceLock)) : null;
+    merged.paceLock != null && validPaceLock(merged.paceLock) ? Math.round(Number(merged.paceLock)) : null;
   merged.backupTs = Number(merged.backupTs) > 0 ? Number(merged.backupTs) : 0;
 
   if(!isValidTrackScheme(merged.track,merged.schemeId)) merged.schemeId=defaultSchemeForTrack(merged.track);
@@ -148,6 +150,9 @@ export function restorablePreferences(raw, current) {
     if (typeof DEFAULT_SETTINGS[k] === 'boolean' && typeof raw[k] !== 'boolean') continue;
     patch[k] = raw[k];
   }
+  const len = Number.isFinite(raw.sessionLen) ? raw.sessionLen : raw.len;
+  if (Number.isFinite(len)) patch.len = len;
+  if (patch.paceLock != null && !validPaceLock(patch.paceLock)) delete patch.paceLock;
   // Pasted text is private to a page view, so its mode cannot be resumed.
   if (patch.mode === 'custom') delete patch.mode;
   const clean = migrateSettings({ ...current, ...patch, codeLenMigrated: raw.codeLenMigrated === true });
