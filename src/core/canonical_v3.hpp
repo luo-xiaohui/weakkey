@@ -11,17 +11,18 @@
 namespace weakkey::v3 {
 
 inline constexpr std::string_view kCanonicalVersion = "3.0.0";
-inline constexpr std::string_view kCanonicalSpecHash = "aa87529db0109620";
+inline constexpr std::string_view kCanonicalSpecHash = "31352b1748d9aa1a";
 
 enum class Track : std::uint8_t {
   En = 0,
   ZhQuanpin = 1,
   ZhShuangpin = 2,
-  Code = 3
+  Code = 3,
+  Keys = 4
 };
 
-inline constexpr std::array<Track, 4> kAllTracks = {
-  Track::En, Track::ZhQuanpin, Track::ZhShuangpin, Track::Code
+inline constexpr std::array<Track, 5> kAllTracks = {
+  Track::En, Track::ZhQuanpin, Track::ZhShuangpin, Track::Code, Track::Keys
 };
 
 constexpr std::string_view toString(Track value) noexcept {
@@ -30,6 +31,7 @@ constexpr std::string_view toString(Track value) noexcept {
     case Track::ZhQuanpin: return "zh-quanpin";
     case Track::ZhShuangpin: return "zh-shuangpin";
     case Track::Code: return "code";
+    case Track::Keys: return "keys";
   }
   return "";
 }
@@ -39,6 +41,7 @@ constexpr std::optional<Track> parseTrack(std::string_view raw) noexcept {
   if (raw == "zh-quanpin") return Track::ZhQuanpin;
   if (raw == "zh-shuangpin") return Track::ZhShuangpin;
   if (raw == "code") return Track::Code;
+  if (raw == "keys") return Track::Keys;
   return std::nullopt;
 }
 
@@ -54,11 +57,13 @@ enum class SchemeId : std::uint8_t {
   CodeCpp = 8,
   CodePython = 9,
   CodeJsts = 10,
-  CodeJava = 11
+  CodeJava = 11,
+  KeysRandom = 12,
+  KeysSmooth = 13
 };
 
-inline constexpr std::array<SchemeId, 12> kAllSchemeIds = {
-  SchemeId::None, SchemeId::Quanpin, SchemeId::Xiaohe, SchemeId::Ziranma, SchemeId::Microsoft, SchemeId::Sogou, SchemeId::Abc, SchemeId::CodeSymbols, SchemeId::CodeCpp, SchemeId::CodePython, SchemeId::CodeJsts, SchemeId::CodeJava
+inline constexpr std::array<SchemeId, 14> kAllSchemeIds = {
+  SchemeId::None, SchemeId::Quanpin, SchemeId::Xiaohe, SchemeId::Ziranma, SchemeId::Microsoft, SchemeId::Sogou, SchemeId::Abc, SchemeId::CodeSymbols, SchemeId::CodeCpp, SchemeId::CodePython, SchemeId::CodeJsts, SchemeId::CodeJava, SchemeId::KeysRandom, SchemeId::KeysSmooth
 };
 
 constexpr std::string_view toString(SchemeId value) noexcept {
@@ -75,6 +80,8 @@ constexpr std::string_view toString(SchemeId value) noexcept {
     case SchemeId::CodePython: return "code_python";
     case SchemeId::CodeJsts: return "code_jsts";
     case SchemeId::CodeJava: return "code_java";
+    case SchemeId::KeysRandom: return "keys_random";
+    case SchemeId::KeysSmooth: return "keys_smooth";
   }
   return "";
 }
@@ -92,6 +99,8 @@ constexpr std::optional<SchemeId> parseSchemeId(std::string_view raw) noexcept {
   if (raw == "code_python") return SchemeId::CodePython;
   if (raw == "code_jsts") return SchemeId::CodeJsts;
   if (raw == "code_java") return SchemeId::CodeJava;
+  if (raw == "keys_random") return SchemeId::KeysRandom;
+  if (raw == "keys_smooth") return SchemeId::KeysSmooth;
   return std::nullopt;
 }
 
@@ -354,6 +363,7 @@ constexpr TrackCapabilities capabilities(Track track) noexcept {
     case Track::ZhQuanpin: return {true, false, true, false, true, SpeedUnit::CpmHanzi, LengthUnit::Hanzi, KeyDomainId::En26};
     case Track::ZhShuangpin: return {true, false, true, false, true, SpeedUnit::CpmHanzi, LengthUnit::Hanzi, KeyDomainId::Sp27};
     case Track::Code: return {false, true, false, true, false, SpeedUnit::CpmChars, LengthUnit::Chars, KeyDomainId::CodeAscii95};
+    case Track::Keys: return {false, false, false, false, false, SpeedUnit::Wpm, LengthUnit::Words, KeyDomainId::En26};
   }
   return {};
 }
@@ -371,6 +381,7 @@ constexpr bool isValidTrackScheme(Track track, SchemeId scheme) noexcept {
     case Track::ZhQuanpin: return scheme == SchemeId::Quanpin;
     case Track::ZhShuangpin: return scheme == SchemeId::Xiaohe || scheme == SchemeId::Ziranma || scheme == SchemeId::Microsoft || scheme == SchemeId::Sogou || scheme == SchemeId::Abc;
     case Track::Code: return scheme == SchemeId::CodeSymbols || scheme == SchemeId::CodeCpp || scheme == SchemeId::CodePython || scheme == SchemeId::CodeJsts || scheme == SchemeId::CodeJava;
+    case Track::Keys: return scheme == SchemeId::KeysRandom || scheme == SchemeId::KeysSmooth;
   }
   return false;
 }
@@ -387,6 +398,7 @@ constexpr SchemeId defaultSchemeForTrack(Track track) noexcept {
     case Track::ZhQuanpin: return SchemeId::Quanpin;
     case Track::ZhShuangpin: return SchemeId::Xiaohe;
     case Track::Code: return SchemeId::CodeSymbols;
+    case Track::Keys: return SchemeId::KeysRandom;
   }
   return SchemeId::None;
 }
@@ -403,6 +415,9 @@ inline constexpr std::array<WeaknessSubTab, 3> kWeaknessSubTabsZhShuangpin = {
 inline constexpr std::array<WeaknessSubTab, 3> kWeaknessSubTabsCode = {
   WeaknessSubTab::Symbols, WeaknessSubTab::Operators, WeaknessSubTab::Shift
 };
+inline constexpr std::array<WeaknessSubTab, 1> kWeaknessSubTabsKeys = {
+  WeaknessSubTab::Keys
+};
 
 constexpr std::span<const WeaknessSubTab> weaknessSubTabsForTrack(Track track) noexcept {
   switch (track) {
@@ -410,6 +425,7 @@ constexpr std::span<const WeaknessSubTab> weaknessSubTabsForTrack(Track track) n
     case Track::ZhQuanpin: return kWeaknessSubTabsZhQuanpin;
     case Track::ZhShuangpin: return kWeaknessSubTabsZhShuangpin;
     case Track::Code: return kWeaknessSubTabsCode;
+    case Track::Keys: return kWeaknessSubTabsKeys;
   }
   return {};
 }

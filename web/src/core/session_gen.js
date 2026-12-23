@@ -437,6 +437,7 @@ export function prepareText(words,schemeId='none',autoSkipIndent=false) {
   if(!Array.isArray(words)) words=[];
   if(isValidTrackScheme('code',schemeId)) return prepareCodeText(words.map(w=>w?.word??'').join('\n'),autoSkipIndent);
   const p={displayText:'',targetKeys:'',units:[],keyToUnit:[],unitToWord:[],skippedWords:0};
+  if(isValidTrackScheme('keys',schemeId)) schemeId='none';
   let i=0;
   for(const row of words) {
     const {word,syllables}=row||{};
@@ -474,6 +475,7 @@ function focusMask(track,prepared,focus) {
 export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',focus,states={},drillWords=[],autoSkipIndent=false,strength='standard'}={}) {
   const track=isTrack(scope.track)?scope.track:'en',layout=scope.layout??'qwerty';
   const schemeId=isValidTrackScheme(track,scope.schemeId)?scope.schemeId:defaultSchemeForTrack(track);
+  if(track==='keys') return generateKeys({scope:{...scope,track,schemeId,partitionId:''},seed,count,impact,mode,focus,states,drillWords,strength});
   let warning=scope.schemeId&&scope.schemeId!==schemeId?'default_scheme':'',skippedWords=0;
   count=Number.isSafeInteger(count)?Math.max(1,Math.min(count,10000)):40;
   const {isChinese:zh,isCode:code}=capabilities(track);
@@ -628,6 +630,128 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
     source:bank?.sandbox||scope.partitionId?'sandbox':bank?'installed':'builtin',bankId:bank?.id,
     bankHash:bank?.sandbox?bank.hash:scope.partitionId||bank?.hash,
     partitionId:bank?.sandbox?bank.hash:scope.partitionId||''};
+}
+
+// Letter groups. `keys_random` deals every key evenly and nothing can be guessed from habit.
+// `keys_smooth` follows the letter sequences of the word bank.
+const LETTER_GROUP_BLOCK=/fuck|shit|cunt|nig|fag|rape|dick|cock|slut|whor|twat|jizz|porn|nazi|kike|cum|tits|anus|piss/;
+let _chain=null;
+function letterChain() {
+  if(_chain) return _chain;
+  const start=new Float64Array(676),next=new Float64Array(17576);
+  WORDS.forEach((w,i)=>{
+    const at=j=>w.charCodeAt(j)-97,f=wordFreqWeight(i);
+    if(w.length>1) start[at(0)*26+at(1)]+=f;
+    for(let j=2;j<w.length;j++) next[(at(j-2)*26+at(j-1))*26+at(j)]+=f;
+  });
+  return _chain={start,next,words:new Set(WORDS)};
+}
+function generateKeys({scope,seed=1,count=40,impact,mode='letter',focus,states={},drillWords=[],strength}) {
+  const track='keys',{schemeId}=scope,smooth=schemeId==='keys_smooth',test=mode==='test',plan=focusPlan(strength);
+  mode=test?'test':'letter';
+  count=test?360:Number.isSafeInteger(count)?Math.max(1,Math.min(count,10000)):40;
+  focus=test?[]:(focus||[]).filter(k=>validFocus(track,mode,k));
+  const manual=focus.length>0;
+  if(test) drillWords=[];
+  if(!manual&&impact&&!test) focus=selectFocusV3Filtered(impact,states,mode);
+  const mine=k=>validFocus(track,'letter',k);
+  let idle=null;
+  if(!focus.length&&impact&&!test) {
+    idle={done:[],rest:[]};
+    for(const k of Object.keys(states).sort()) {
+      if(!mine(k)) continue;
+      const bucket=states[k].flags?.resting?idle.rest:states[k].phase==='Done'?idle.done:null;
+      if(bucket&&bucket.length<4) bucket.push(k);
+    }
+  }
+  const due=test||drillWords.length?[]:Object.keys(states).sort().filter(k=>mine(k)&&!states[k].flags?.resting&&
+    ['ReviewDue','PendingVerify'].includes(states[k].phase));
+  const rng=new Lcg32(mixSeed(seed>>>0,7)),{start,next,words}=letterChain();
+  const codes=focus.map(k=>k.charCodeAt(0)-97),alphabet=Array.from({length:26},(_,i)=>i);
+  const all=[],aimed=[];
+  // Shuffled decks give every key its turn. The same key never comes twice in a row.
+  function deal(deck,letters,last) {
+    for(let round=0;round<2;round++) {
+      for(let i=deck.length-1;i>=0;i--) if(deck[i]!==last) return deck.splice(i,1)[0];
+      deck.unshift(...rng.shuffle(letters.slice()));
+    }
+    return -1;
+  }
+  function randomGroup(share,must) {
+    const size=4+rng.nextInt(2),at=must<0?-1:rng.nextInt(size),out=[];
+    let placed=must<0;
+    for(let i=0;i<size;i++) {
+      const last=out.length?out[i-1]:-1;
+      let c=-1;
+      if(!placed&&i>=at&&last!==must) {c=must;placed=true;}
+      if(c<0&&share>0&&rng.nextFloat()<share) c=deal(aimed,codes,last);
+      out.push(c<0?deal(all,alphabet,last):c);
+    }
+    return out;
+  }
+  function weighted(size,mass) {
+    let total=0,last=-1;
+    for(let i=0;i<size;i++) total+=mass(i);
+    if(!(total>0)) return -1;
+    let x=rng.nextFloat()*total;
+    for(let i=0;i<size;i++) {
+      const w=mass(i);
+      if(!(w>0)) continue;
+      last=i;
+      if((x-=w)<0) return i;
+    }
+    return last;
+  }
+  function smoothGroup(boost,must) {
+    const gain=c=>codes.includes(c)?boost:1;
+    for(let attempt=0;attempt<60;attempt++) {
+      const size=4+rng.nextInt(2);
+      const pair=weighted(676,i=>start[i]*gain(Math.floor(i/26))*gain(i%26));
+      const out=[Math.floor(pair/26),pair%26];
+      while(out.length<size) {
+        const a=out.at(-2),b=out.at(-1),row=(a*26+b)*26;
+        const c=weighted(26,i=>a===b&&i===b?0:next[row+i]*gain(i));
+        if(c<0) break;
+        out.push(c);
+      }
+      if(out.length===size&&(must<0||out.includes(must))&&out.some(c=>[0,4,8,14,20,24].includes(c))) return out;
+    }
+    return randomGroup(must<0&&boost>1?plan.keys:0,must);
+  }
+  const used=new Set();
+  function group(aim,must=-1) {
+    let text='';
+    for(let attempt=0;attempt<20;attempt++) {
+      const out=smooth?smoothGroup(aim?plan.boost:1,must):randomGroup(aim?plan.keys:0,must);
+      text=String.fromCharCode(...out.map(c=>c+97));
+      if(!used.has(text)&&!words.has(text)&&!LETTER_GROUP_BLOCK.test(text)) break;
+    }
+    used.add(text);
+    return text;
+  }
+  const rows=[];
+  if(drillWords.length) for(let i=0;i<count;i++) rows.push({word:drillWords[i%drillWords.length],part:'t'});
+  else {
+    const extra=test?0:Math.round(count*.1),checks=due.length?Math.max(1,extra):0;
+    const probes=focus.length?Math.min(count-checks,Math.round(count*plan.probe)+(due.length?0:extra)):count-checks;
+    for(let i=0;i<probes;i++) rows.push({word:group(false),part:'p'});
+    for(let i=0;i<checks;i++) {
+      const id=due[((seed>>>0)+i)%due.length];
+      rows.push({word:group(false,id.charCodeAt(0)-97),part:'e',verifyKey:id});
+    }
+    while(rows.length<count) rows.push({word:group(true),part:'t'});
+    rng.shuffle(rows);
+  }
+  const prepared=prepareText(rows,schemeId),probePlan=[];
+  let parts='';
+  for(const row of rows) {
+    const start=parts.length+(parts?1:0);
+    parts+=(parts?row.part:'')+row.part.repeat(row.word.length);
+    probePlan.push({start,end:parts.length,part:row.part,availableWords:3,holdout:!!row.verifyKey,...(row.verifyKey&&{verifyKey:row.verifyKey})});
+  }
+  return {prepared,...prepared,...focusMask(track,prepared,focus),manual,warning:'',skippedWords:0,text:prepared.targetKeys,parts,probePlan,
+    focus,idle,layout:scope.layout??'qwerty',mode,track,schemeId,drillWords,drill:!!drillWords.length,seed:seed>>>0,policyVersion:3,probeVersion:3,
+    source:'builtin',partitionId:''};
 }
 
 export function nextSessionV3(engine,options={}) {

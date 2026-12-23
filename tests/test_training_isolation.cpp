@@ -289,12 +289,12 @@ void sharedRounds() {
     GenerationV3 req;
     const bool deck=key[0]=="deck";
     req.scope.schemeId=deck?"none":key[0];
-    req.scope.track=deck?"en":key[0]=="quanpin"?"zh-quanpin":key[0].starts_with("code_")?"code":"zh-shuangpin";
+    req.scope.track=deck?"en":key[0]=="quanpin"?"zh-quanpin":key[0].starts_with("code_")?"code":key[0].starts_with("keys_")?"keys":"zh-shuangpin";
     if(key[1]=="test") req.mode=Mode::Test;
     else req.count=std::stoi(key[1]);
     req.seed=static_cast<std::uint32_t>(std::stoi(key[2]));
     if(key.size()==5) req.strength=key[4];
-    if(key.size()>=4) req.focus={key[0]=="quanpin"?"h":key[0]=="xiaohe"?"final:s:ong":key[0]=="microsoft"?";":"sym:("};
+    if(key.size()>=4) req.focus={key[0]=="quanpin"?"h":key[0]=="xiaohe"?"final:s:ong":key[0]=="microsoft"?";":key[0].starts_with("keys_")?"s":"sym:("};
     const auto g=deck?generateV3(req,bank):generateV3(req);
     require(g.text==*(*row.array())[0].string() && g.parts==*(*row.array())[1].string(),("shared round "+name).c_str());
     ++checked;

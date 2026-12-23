@@ -30,8 +30,8 @@
     "extensions": {"type": "object", "not": {"required": ["custom_sessions"]}}
   },
   "$defs": {
-    "track": {"enum": ["en", "zh-quanpin", "zh-shuangpin", "code"]},
-    "schemeId": {"enum": ["none", "quanpin", "xiaohe", "ziranma", "microsoft", "sogou", "abc", "code_symbols", "code_cpp", "code_python", "code_jsts", "code_java"]},
+    "track": {"enum": ["en", "zh-quanpin", "zh-shuangpin", "code", "keys"]},
+    "schemeId": {"enum": ["none", "quanpin", "xiaohe", "ziranma", "microsoft", "sogou", "abc", "code_symbols", "code_cpp", "code_python", "code_jsts", "code_java", "keys_random", "keys_smooth"]},
     "source": {"enum": ["builtin", "installed", "sandbox", "temporary", "legacy"]},
     "freqMode": {"enum": ["general", "auto", "bank_only"]},
     "lexiconKind": {"enum": ["list", "corpus"]},
@@ -160,7 +160,8 @@
         {"properties": {"track": {"const": "en"}, "schemeId": {"enum": ["none"]}}},
         {"properties": {"track": {"const": "zh-quanpin"}, "schemeId": {"enum": ["quanpin"]}}},
         {"properties": {"track": {"const": "zh-shuangpin"}, "schemeId": {"enum": ["xiaohe", "ziranma", "microsoft", "sogou", "abc"]}}},
-        {"properties": {"track": {"const": "code"}, "schemeId": {"enum": ["code_symbols", "code_cpp", "code_python", "code_jsts", "code_java"]}}}
+        {"properties": {"track": {"const": "code"}, "schemeId": {"enum": ["code_symbols", "code_cpp", "code_python", "code_jsts", "code_java"]}}},
+        {"properties": {"track": {"const": "keys"}, "schemeId": {"enum": ["keys_random", "keys_smooth"]}}}
       ],
       "required": [
         "id",

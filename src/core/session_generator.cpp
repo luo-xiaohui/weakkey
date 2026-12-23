@@ -438,6 +438,7 @@ PreparedText prepareText(std::span<const ZhWordEntry> words,std::string_view sch
   PreparedText p;
   auto scheme=v3::parseSchemeId(schemeId);
   if (!scheme) {p.skippedWords=static_cast<int>(words.size());return p;}
+  if(v3::isValidTrackScheme(v3::Track::Keys,*scheme)) {schemeId="none";scheme=v3::SchemeId::None;}
   if(v3::isValidTrackScheme(v3::Track::Code,*scheme)) {
     std::string text;
     for(auto& w:words) {if(!text.empty()) text+='\n'; text+=w.word;}
@@ -491,6 +492,183 @@ static void markFocus(GeneratedSession& g) {
   }
   g.limitedCoverage=found.size()<g.focus.size();
 }
+
+namespace {
+// Letter groups. `keys_random` deals every key evenly and nothing can be guessed from habit.
+// `keys_smooth` follows the letter sequences of the word bank. session_gen.js builds the same groups.
+struct LetterChain {
+  std::vector<double> start=std::vector<double>(676),next=std::vector<double>(17576);
+  std::unordered_set<std::string> words;
+  LetterChain() {
+    const auto& bank=WordBank::instance();
+    for(std::size_t i=0;i<bank.words().size();++i) {
+      const auto& w=bank.words()[i];
+      const auto at=[&](std::size_t j){return static_cast<std::size_t>(w[j]-'a');};
+      const double f=bank.wordFreqWeight(static_cast<int>(i));
+      if(w.size()>1) start[at(0)*26+at(1)]+=f;
+      for(std::size_t j=2;j<w.size();++j) next[(at(j-2)*26+at(j-1))*26+at(j)]+=f;
+      words.insert(w);
+    }
+  }
+};
+bool blockedGroup(const std::string& text) {
+  for(const std::string_view bad:{"fuck","shit","cunt","nig","fag","rape","dick","cock","slut","whor","twat","jizz",
+                                  "porn","nazi","kike","cum","tits","anus","piss"})
+    if(text.find(bad)!=text.npos) return true;
+  return false;
+}
+class LetterGroups {
+ public:
+  LetterGroups(std::uint32_t seed,bool smooth,const std::vector<std::string>& focus,FocusPlan plan)
+      : rng_(v3::mixSeed(seed,7)),smooth_(smooth),plan_(plan) {
+    for(int i=0;i<26;++i) alphabet_.push_back(i);
+    for(const auto& k:focus) codes_.push_back(k[0]-'a');
+  }
+  std::string group(bool aim,int must=-1) {
+    const auto& words=chain().words;
+    std::string text;
+    for(int attempt=0;attempt<20;++attempt) {
+      text.clear();
+      for(int c:smooth_?smoothGroup(aim?plan_.boost:1,must):randomGroup(aim?plan_.keys:0,must)) text+=static_cast<char>('a'+c);
+      if(!used_.contains(text) && !words.contains(text) && !blockedGroup(text)) break;
+    }
+    used_.insert(text);
+    return text;
+  }
+  template <class T> void shuffle(std::vector<T>& rows) {rng_.shuffleRange(rows.begin(),rows.end());}
+
+ private:
+  static const LetterChain& chain() {static const LetterChain value;return value;}
+  // Shuffled decks give every key its turn. The same key never comes twice in a row.
+  int deal(std::vector<int>& deck,const std::vector<int>& letters,int last) {
+    for(int round=0;round<2;++round) {
+      for(auto i=deck.size();i-->0;) if(deck[i]!=last) {
+        const int c=deck[i];
+        deck.erase(deck.begin()+static_cast<std::ptrdiff_t>(i));
+        return c;
+      }
+      auto fresh=letters;
+      shuffle(fresh);
+      deck.insert(deck.begin(),fresh.begin(),fresh.end());
+    }
+    return -1;
+  }
+  std::vector<int> randomGroup(double share,int must) {
+    const int size=4+rng_.nextInt(2),at=must<0?-1:rng_.nextInt(size);
+    std::vector<int> out;
+    bool placed=must<0;
+    for(int i=0;i<size;++i) {
+      const int last=out.empty()?-1:out.back();
+      int c=-1;
+      if(!placed && i>=at && last!=must) {c=must;placed=true;}
+      if(c<0 && share>0 && rng_.nextFloat()<share) c=deal(aimed_,codes_,last);
+      out.push_back(c<0?deal(all_,alphabet_,last):c);
+    }
+    return out;
+  }
+  template <class Mass> int weighted(int size,Mass mass) {
+    double total=0;
+    int last=-1;
+    for(int i=0;i<size;++i) total+=mass(i);
+    if(!(total>0)) return -1;
+    double x=rng_.nextFloat()*total;
+    for(int i=0;i<size;++i) {
+      const double w=mass(i);
+      if(!(w>0)) continue;
+      last=i;
+      if((x-=w)<0) return i;
+    }
+    return last;
+  }
+  std::vector<int> smoothGroup(int boost,int must) {
+    const auto& [start,next,words]=chain();
+    const auto gain=[&](int c){return std::find(codes_.begin(),codes_.end(),c)!=codes_.end()?boost:1;};
+    const auto has=[](const std::vector<int>& list,int c){return std::find(list.begin(),list.end(),c)!=list.end();};
+    for(int attempt=0;attempt<60;++attempt) {
+      const auto size=static_cast<std::size_t>(4+rng_.nextInt(2));
+      const int pair=weighted(676,[&](int i){return start[static_cast<std::size_t>(i)]*gain(i/26)*gain(i%26);});
+      std::vector<int> out{pair/26,pair%26};
+      while(out.size()<size) {
+        const int a=out[out.size()-2],b=out.back(),row=(a*26+b)*26;
+        const int c=weighted(26,[&](int i){return a==b && i==b?0.:next[static_cast<std::size_t>(row+i)]*gain(i);});
+        if(c<0) break;
+        out.push_back(c);
+      }
+      if(out.size()==size && (must<0 || has(out,must)) &&
+         std::any_of(out.begin(),out.end(),[](int c){return c==0 || c==4 || c==8 || c==14 || c==20 || c==24;})) return out;
+    }
+    return randomGroup(must<0 && boost>1?plan_.keys:0,must);
+  }
+
+  v3::Lcg32 rng_;
+  bool smooth_;
+  FocusPlan plan_;
+  std::vector<int> codes_,alphabet_,all_,aimed_;
+  std::unordered_set<std::string> used_;
+};
+GeneratedSession generateKeys(GenerationV3 r) {
+  const bool test=r.mode==Mode::Test;
+  r.mode=test?Mode::Test:Mode::Letter;
+  r.count=test?360:std::clamp(r.count,1,10000);
+  if(test) {r.focus.clear();r.impact=nullptr;r.states.clear();r.drillWords.clear();}
+  std::erase_if(r.focus,[](const auto& k){return !validFocus("keys",Mode::Letter,k);});
+  GeneratedSession g;
+  g.scope=r.scope;
+  g.mode=r.mode;
+  g.layout=r.scope.layout;
+  g.seed=r.seed;
+  g.manual=!r.focus.empty();
+  g.focus=r.focus;
+  if(!g.manual && r.impact) g.focus=selectFocusV3Filtered(*r.impact,r.states,r.mode);
+  if(g.focus.empty() && r.impact) g.idle.emplace();
+  std::vector<std::string> due;
+  for(const auto& [k,state]:r.states) {
+    if(!validFocus("keys",Mode::Letter,k)) continue;
+    if(g.idle) {
+      auto* bucket=state.flags.resting?&g.idle->rest:state.phase==Phase::Done?&g.idle->done:nullptr;
+      if(bucket && bucket->size()<4) bucket->push_back(k);
+    }
+    if(r.drillWords.empty() && !state.flags.resting && (state.phase==Phase::ReviewDue || state.phase==Phase::PendingVerify))
+      due.push_back(k);
+  }
+  const auto plan=focusPlan(r.strength);
+  LetterGroups groups(r.seed,r.scope.schemeId=="keys_smooth",g.focus,plan);
+  struct Row { std::string word; char part; std::string verifyKey; };
+  std::vector<Row> rows;
+  if(!r.drillWords.empty()) {
+    g.drill=true;
+    g.drillWords=r.drillWords;
+    for(int i=0;i<r.count;++i) rows.push_back({r.drillWords[static_cast<std::size_t>(i)%r.drillWords.size()],'t',{}});
+  } else {
+    const int extra=test?0:static_cast<int>(std::round(r.count*.1)),checks=due.empty()?0:std::max(1,extra);
+    const int probes=g.focus.empty()?r.count-checks:
+        std::min(r.count-checks,static_cast<int>(std::round(r.count*plan.probe))+(due.empty()?extra:0));
+    for(int i=0;i<probes;++i) rows.push_back({groups.group(false),'p',{}});
+    for(int i=0;i<checks;++i) {
+      const auto& id=due[(static_cast<std::size_t>(r.seed)+static_cast<std::size_t>(i))%due.size()];
+      rows.push_back({groups.group(false,id[0]-'a'),'e',id});
+    }
+    while(static_cast<int>(rows.size())<r.count) rows.push_back({groups.group(true),'t',{}});
+    groups.shuffle(rows);
+  }
+  std::vector<ZhWordEntry> words;
+  for(const auto& row:rows) {
+    if(!g.parts.empty()) g.parts+=row.part;
+    const auto start=g.parts.size();
+    g.parts.append(row.word.size(),row.part);
+    storage::json::Value::Object entry{{"start",static_cast<int>(start)},{"end",static_cast<int>(g.parts.size())},
+        {"part",std::string(1,row.part)},{"availableWords",3},{"holdout",!row.verifyKey.empty()}};
+    if(!row.verifyKey.empty()) entry["verifyKey"]=row.verifyKey;
+    g.probePlan.push_back({storage::json::stringify(std::move(entry))});
+    words.push_back({row.word,{},{},false});
+  }
+  g.prepared=prepareText(words,r.scope.schemeId);
+  g.text=g.prepared->targetKeys;
+  markFocus(g);
+  return g;
+}
+}
+
 GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) {
   auto r=request;
   GeneratedSession g;
@@ -499,6 +677,11 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
     r.scope.track=v3::toString(track);
     r.scope.schemeId=v3::toString(v3::defaultSchemeForTrack(track));
     g.warning="default_scheme";
+  }
+  if(track==v3::Track::Keys) {
+    r.scope.track="keys";
+    r.scope.partitionId.clear();
+    return generateKeys(r);
   }
   const auto caps=v3::capabilities(track);
   bool zh=caps.isChinese,code=caps.isCode;

@@ -16,6 +16,8 @@ const CODE_SCHEMES = [
   ['code_java', 'deck.code_java'],
 ];
 
+const KEY_SCHEMES = [['keys_random', 'scheme.keys_random'], ['keys_smooth', 'scheme.keys_smooth']];
+
 function svgIcon(w, h, d, strokeWidth = 1.6) {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('width', String(w));
@@ -35,7 +37,7 @@ function svgIcon(w, h, d, strokeWidth = 1.6) {
 
 export function schemeLabel(schemeId) {
   if (schemeId === 'quanpin') return t('scheme.quanpin');
-  const codePair = CODE_SCHEMES.find(([id]) => id === schemeId);
+  const codePair = [...CODE_SCHEMES, ...KEY_SCHEMES].find(([id]) => id === schemeId);
   if (codePair) return t(codePair[1]);
   if (SCHEME_ORDER.includes(schemeId)) return t(`scheme.${schemeId}`);
   return schemeId || '';
@@ -54,7 +56,7 @@ export class DeckPicker {
       track: 'en', schemeId: 'none', activeBankId: '', customDecks: [], demoMode: false,
     };
     this.getState = cfg.getState || (() => this._state);
-    this._cat = null; // 'en' | 'zh' | 'code'
+    this._cat = null; // 'en' | 'zh' | 'code' | 'keys'
     this._outsideBound = false;
     this._onDocClick = (e) => {
       if (!this.isOpen()) return;
@@ -90,7 +92,7 @@ export class DeckPicker {
   isOpen() { return Boolean(this.menu && !this.menu.hidden); }
 
   _catOf(track) {
-    if (track === 'code') return 'code';
+    if (track === 'code' || track === 'keys') return track;
     return capabilities(track).isChinese ? 'zh' : 'en';
   }
 
@@ -143,6 +145,8 @@ export class DeckPicker {
     let label = t('deck.builtin_en');
     if (track === 'code') {
       label = `${t('track.code')} · ${schemeLabel(schemeId || 'code_symbols')}`;
+    } else if (track === 'keys') {
+      label = `${t('track.keys')} · ${schemeLabel(schemeId || 'keys_random')}`;
     } else if (track === 'zh-quanpin') {
       label = deck ? `${t('track.zh-quanpin')} · ${deck.name}` : t('track.zh-quanpin');
     } else if (track === 'zh-shuangpin') {
@@ -171,10 +175,10 @@ export class DeckPicker {
     const cat = this._cat || this._catOf(track || 'en');
     const frag = document.createDocumentFragment();
 
-    // 1. Equal-width 3-segment switcher: English | Chinese | Code
+    // 1. Equal-width switcher: English | Chinese | Code | Letter groups
     const seg = document.createElement('div');
     seg.className = 'btns deck-seg';
-    for (const [id, key] of [['en', 'deck.cat_en'], ['zh', 'deck.cat_zh'], ['code', 'deck.cat_code']]) {
+    for (const [id, key] of [['en', 'deck.cat_en'], ['zh', 'deck.cat_zh'], ['code', 'deck.cat_code'], ['keys', 'deck.cat_keys']]) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `btn${cat === id ? ' on' : ''}`;
@@ -185,7 +189,7 @@ export class DeckPicker {
         this._cat = id;
         if (id === 'en' && track !== 'en') this.onSelectTrack('en');
         else if (id === 'zh' && !capabilities(track).isChinese) this.onSelectTrack('zh-quanpin');
-        else if (id === 'code' && track !== 'code') this.onSelectTrack('code');
+        else if ((id === 'code' || id === 'keys') && track !== id) this.onSelectTrack(id);
         this.renderMenu();
       });
       seg.appendChild(b);
@@ -217,11 +221,11 @@ export class DeckPicker {
         grid.appendChild(b);
       }
       frag.appendChild(grid);
-    } else if (cat === 'code') {
+    } else if (cat === 'code' || cat === 'keys') {
       const grid = document.createElement('div');
-      grid.className = 'deck-chips deck-chips-code';
-      for (const [id, key] of CODE_SCHEMES) {
-        const active = track === 'code' && (schemeId || 'code_symbols') === id;
+      grid.className = `deck-chips deck-chips-${cat}`;
+      for (const [id, key] of cat === 'code' ? CODE_SCHEMES : KEY_SCHEMES) {
+        const active = track === cat && schemeId === id;
         const b = document.createElement('button');
         b.type = 'button';
         b.className = `btn deck-chip${active ? ' on' : ''}`;
@@ -229,13 +233,23 @@ export class DeckPicker {
         b.textContent = t(key);
         b.addEventListener('click', (e) => {
           e.stopPropagation();
-          if (track !== 'code') this.onSelectTrack('code');
+          if (track !== cat) this.onSelectTrack(cat);
           this.onSelectScheme(id);
           this.close();
         });
         grid.appendChild(b);
       }
       frag.appendChild(grid);
+    }
+
+    // Letter groups are generated, so there is no deck to list, import or manage.
+    if (cat === 'keys') {
+      const note = document.createElement('p');
+      note.className = 'sub deck-note';
+      note.textContent = t(schemeId === 'keys_smooth' ? 'deck.keys_smooth_desc' : 'deck.keys_random_desc');
+      frag.appendChild(note);
+      this.menu.replaceChildren(frag);
+      return;
     }
 
     // 3. Deck rows

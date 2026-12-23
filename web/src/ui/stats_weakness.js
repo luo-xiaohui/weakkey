@@ -9,7 +9,7 @@ import { isAdaptiveSession, MAX_MANUAL_FOCUS } from '../core/constants.js';
 import { selectFocusV3Filtered, validFocus } from '../core/adaptive_engine.js';
 import { t } from '../i18n/index.js';
 import { renderScatterSection } from './scatter_plot.js';
-import { formatV3UnitLabel, formatShortV3Label, formatSavedSec, normalizeFocusState } from './unit_label.js';
+import { formatV3UnitLabel, formatShortV3Label, formatSavedSec, normalizeFocusState, savedUnitKey } from './unit_label.js';
 import { makeInlineBarCell, tableRows } from './stats_shared.js';
 
 const LETTER_MIN_N = 10;
@@ -58,7 +58,7 @@ export const weaknessPage = {
       });
       subBar.appendChild(b);
     }
-    container.appendChild(subBar);
+    if (subTabs.length > 1) container.appendChild(subBar);
     const settings = this.getSettings();
     if (track === 'en') {
       this.activeFocusBtnKind = 'en';
@@ -422,7 +422,7 @@ export const weaknessPage = {
       activeFocusList,
       maxPins: MAX_MANUAL_FOCUS,
       headerExtraEl,
-      unitSuffix: track === 'code' ? t('metric.saved_per_1k_code') : t('metric.saved_per_1k_chars'),
+      unitSuffix: t(savedUnitKey(track)),
       impactIsSeconds: true,
       canPin: (k) => validFocus(track, focusMode, k),
       hideHeadRight: true,
@@ -510,7 +510,7 @@ export const weaknessPage = {
       { id: 'lat', label: t('metric.avg_lat'), sortable: true },
       { id: 'x', label: t('weakness.col_vs_base'), sortable: true },
       { id: 'y', label: t('metric.err_rate'), sortable: true },
-      { id: 'impact', label: t(track === 'code' ? 'metric.saved_per_1k_code' : 'col.sec_per_1k_chars'), sortable: true },
+      { id: 'impact', label: t(savedUnitKey(track)), sortable: true },
       { id: 'status', label: t('col.status'), sortable: true },
       { id: 'focus', label: t('col.focus_btn'), sortable: false },
     ];

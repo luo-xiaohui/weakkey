@@ -76,9 +76,10 @@ export const overviewPage = {
     const totalMin = Math.max(1, Math.round(totalDurMs / 60000));
     const avgHes = n ? (totalHes / n).toFixed(1) : '0.0';
     const baseStats = effectiveTrack === 'en' ? null : computeTrackBaseStats(sessions);
-    const keyMean = effectiveTrack === 'en' ? agg.meanLat : (baseStats?.meanKeyLatMs || 0);
+    const plain = effectiveTrack === 'en' || effectiveTrack === 'keys';
+    const keyMean = plain ? agg.meanLat : (baseStats?.meanKeyLatMs || 0);
     const meanLatText = keyMean > 0 ? `${Math.round(keyMean)} ms` : '\u2014';
-    const startDeltaText = effectiveTrack === 'en'
+    const startDeltaText = plain
       ? (agg && agg.startLat > 0 && agg.meanLat > 0
           ? t('overview.word_start_delta', { ms: Math.max(0, Math.round(agg.startLat - agg.meanLat)) })
           : '')
@@ -237,7 +238,8 @@ export const overviewPage = {
       progBox.append(h, row, note);
       container.appendChild(progBox);
     }
-    const isV3Track = isZh || isCode;
+    const isKeys = effectiveTrack === 'keys';
+    const isV3Track = isZh || isCode || isKeys;
     const fullScope = detailSnapshot.scope;
     const focusBox = document.createElement('div');
     focusBox.className = 'box';
@@ -357,7 +359,7 @@ export const overviewPage = {
         ? t('overview.focus_qp_left')
         : effectiveTrack === 'zh-shuangpin'
         ? t('overview.focus_sp_left')
-        : t('overview.focus_code_left');
+        : isKeys ? t('stats.map_letters') : t('overview.focus_code_left');
       const rightTitle = effectiveTrack === 'zh-quanpin'
         ? t('overview.focus_qp_right')
         : effectiveTrack === 'zh-shuangpin'
@@ -369,7 +371,7 @@ export const overviewPage = {
         v3State: item.st || null,
       });
       appendBreakthroughColumn(leftTitle, leftEntries, openV3Focus);
-      appendBreakthroughColumn(rightTitle, rightEntries, openV3Focus);
+      if (!isKeys) appendBreakthroughColumn(rightTitle, rightEntries, openV3Focus);
       v3Eng = this.getV3Engine ? this.getV3Engine(fullScope, sessions) : null;
       v3Impact = v3Eng ? v3Eng.metrics.impact() : { units: {} };
       v3States = fullV3States;
@@ -393,6 +395,44 @@ export const overviewPage = {
       });
       foot.appendChild(lnk);
       box.appendChild(foot);
+    };
+    const buildTopErrorsBox = () => {
+      const box = document.createElement('div');
+      box.className = 'box';
+      const h = document.createElement('h4');
+      h.textContent = t('overview.top_errors');
+      box.appendChild(h);
+      const kinds = agg.errorKinds || {};
+      const totalErrs = Object.values(kinds).reduce((a, b) => a + b, 0);
+      const sorted = ERROR_KINDS.map((k) => ({ kind: k, count: kinds[k] || 0 }))
+        .filter((x) => x.count > 0)
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 5);
+      if (!sorted.length || !totalErrs) {
+        const empty = document.createElement('div');
+        empty.className = 'sub';
+        empty.textContent = t('detail.no_data');
+        box.appendChild(empty);
+        appendJumpFooter(box, 'overview.all_errors', 'errors');
+        return box;
+      }
+      const tbl = document.createElement('table');
+      tbl.className = 'tbl';
+      for (const item of sorted) {
+        const tr = document.createElement('tr');
+        const tdName = document.createElement('td');
+        tdName.textContent = t(`err.${item.kind}`);
+        const tdStat = document.createElement('td');
+        tdStat.className = 'tnum sub';
+        tdStat.style.textAlign = 'right';
+        tdStat.textContent = `${item.count} \u00b7 ${((item.count / totalErrs) * 100).toFixed(0)}%`;
+        tr.appendChild(tdName);
+        tr.appendChild(tdStat);
+        tbl.appendChild(tr);
+      }
+      box.appendChild(tbl);
+      appendJumpFooter(box, 'overview.all_errors', 'errors');
+      return box;
     };
     if (!isV3Track) {
       const buildTopBox = (titleKey, isLetter, map, rawMap, focusMap, jumpKey, targetTab, subTab = null) => {
@@ -457,50 +497,49 @@ export const overviewPage = {
         appendJumpFooter(box, jumpKey, targetTab, subTab);
         return box;
       };
-      const buildTopErrorsBox = () => {
-        const box = document.createElement('div');
-        box.className = 'box';
-        const h = document.createElement('h4');
-        h.textContent = t('overview.top_errors');
-        box.appendChild(h);
-        const kinds = agg.errorKinds || {};
-        const totalErrs = Object.values(kinds).reduce((a, b) => a + b, 0);
-        const sorted = ERROR_KINDS.map((k) => ({ kind: k, count: kinds[k] || 0 }))
-          .filter((x) => x.count > 0)
-          .sort((a, b) => b.count - a.count)
-          .slice(0, 5);
-        if (!sorted.length || !totalErrs) {
-          const empty = document.createElement('div');
-          empty.className = 'sub';
-          empty.textContent = t('detail.no_data');
-          box.appendChild(empty);
-          appendJumpFooter(box, 'overview.all_errors', 'errors');
-          return box;
-        }
-        const tbl = document.createElement('table');
-        tbl.className = 'tbl';
-        for (const item of sorted) {
-          const tr = document.createElement('tr');
-          const tdName = document.createElement('td');
-          tdName.textContent = t(`err.${item.kind}`);
-          const tdStat = document.createElement('td');
-          tdStat.className = 'tnum sub';
-          tdStat.style.textAlign = 'right';
-          tdStat.textContent = `${item.count} \u00b7 ${((item.count / totalErrs) * 100).toFixed(0)}%`;
-          tr.appendChild(tdName);
-          tr.appendChild(tdStat);
-          tbl.appendChild(tr);
-        }
-        box.appendChild(tbl);
-        appendJumpFooter(box, 'overview.all_errors', 'errors');
-        return box;
-      };
       grid.appendChild(buildTopBox('overview.weakest_letters', true, imp.letters, agg.letters, enFocusMaps.letter, 'overview.all_letters', 'weakness', 'letters'));
       grid.appendChild(buildTopBox('overview.weakest_bigrams', false, imp.bigrams, agg.bigrams, enFocusMaps.bigram, 'overview.all_bigrams', 'weakness', 'bigrams'));
       grid.appendChild(buildTopErrorsBox());
     } else {
       const lang = getLang();
       const v3SnapBase = { ...detailSnapshot, sessions, track: effectiveTrack, scope: fullScope, v3Engine: v3Eng };
+      const buildConfusionsBox = (unitOf) => {
+        const col3 = document.createElement('div');
+        col3.className = 'box';
+        const h3 = document.createElement('h4');
+        h3.textContent = t(isKeys ? 'result.col_wrong' : 'overview.code_confusions');
+        col3.appendChild(h3);
+        const codeConfs = flattenBaseConfusions(baseStats?.confusions).slice(0, 5);
+        if (!codeConfs.length) {
+          const empty = document.createElement('div');
+          empty.className = 'sub';
+          empty.textContent = t('detail.no_data');
+          col3.appendChild(empty);
+        } else {
+          const tbl = document.createElement('table');
+          tbl.className = 'tbl';
+          for (const c of codeConfs) {
+            const tr = document.createElement('tr');
+            if (c.expected && c.expected.length === 1) {
+              tr.className = 'click';
+              const uid = unitOf(c.expected);
+              tr.addEventListener('click', () => this.onOpenDetail(true, uid, { ...v3SnapBase, v3Unit: v3Impact.units?.[uid] || null, v3State: v3States[uid] || null }));
+            }
+            const tdL = document.createElement('td');
+            tdL.className = 'mono';
+            tdL.textContent = `${visibleChar(c.expected, lang)} \u2192 ${visibleChar(c.typed, lang)}`;
+            const tdC = document.createElement('td');
+            tdC.className = 'tnum sub';
+            tdC.style.textAlign = 'right';
+            tdC.textContent = `${c.count}\u00d7`;
+            tr.append(tdL, tdC);
+            tbl.appendChild(tr);
+          }
+          col3.appendChild(tbl);
+        }
+        appendJumpFooter(col3, 'overview.all_errors', 'errors');
+        return col3;
+      };
       const unitRx = isCode ? /^(sym:|cpair:)/ : /^(syl:|dim:|final:|in_syllable:|cross_syllable:)/;
       const seenLbl = new Set();
       const topUnits = [];
@@ -640,6 +679,8 @@ export const overviewPage = {
         }
         appendJumpFooter(col3, 'overview.all_errors', 'errors');
         grid.appendChild(col3);
+      } else if (isKeys) {
+        grid.append(buildConfusionsBox((ch) => ch), buildTopErrorsBox());
       } else {
         const col2 = document.createElement('div');
         col2.className = 'box';
@@ -675,41 +716,7 @@ export const overviewPage = {
         }
         appendJumpFooter(col2, 'overview.all_shift', 'weakness', 'shift');
         grid.appendChild(col2);
-        const col3 = document.createElement('div');
-        col3.className = 'box';
-        const h3 = document.createElement('h4');
-        h3.textContent = t('overview.code_confusions');
-        col3.appendChild(h3);
-        const codeConfs = flattenBaseConfusions(baseStats?.confusions).slice(0, 5);
-        if (!codeConfs.length) {
-          const empty = document.createElement('div');
-          empty.className = 'sub';
-          empty.textContent = t('detail.no_data');
-          col3.appendChild(empty);
-        } else {
-          const tbl = document.createElement('table');
-          tbl.className = 'tbl';
-          for (const c of codeConfs) {
-            const tr = document.createElement('tr');
-            if (c.expected && c.expected.length === 1) {
-              tr.className = 'click';
-              const uid = `sym:${c.expected}`;
-              tr.addEventListener('click', () => this.onOpenDetail(true, uid, { ...v3SnapBase, v3Unit: v3Impact.units?.[uid] || null, v3State: v3States[uid] || null }));
-            }
-            const tdL = document.createElement('td');
-            tdL.className = 'mono';
-            tdL.textContent = `${visibleChar(c.expected, lang)} \u2192 ${visibleChar(c.typed, lang)}`;
-            const tdC = document.createElement('td');
-            tdC.className = 'tnum sub';
-            tdC.style.textAlign = 'right';
-            tdC.textContent = `${c.count}\u00d7`;
-            tr.append(tdL, tdC);
-            tbl.appendChild(tr);
-          }
-          col3.appendChild(tbl);
-        }
-        appendJumpFooter(col3, 'overview.all_errors', 'errors');
-        grid.appendChild(col3);
+        grid.appendChild(buildConfusionsBox((ch) => `sym:${ch}`));
       }
     }
     container.appendChild(grid);
@@ -729,14 +736,14 @@ export const overviewPage = {
           for (const s of trSessions) {
             const sm = summaries.get(s.id);
             if (!sm) continue;
-            const val = tr === 'en' ? sm.wpm : sm.speed;
+            const val = sm.speed;
             if (Number.isFinite(val)) {
               spdSum += val;
               spdN++;
             }
           }
           const avgSpd = spdN ? (spdSum / spdN).toFixed(1) : '\u2014';
-          const unitLbl = tr === 'en' ? 'WPM' : tr === 'code' ? t('metric.cpm_chars') : t('metric.cpm');
+          const unitLbl = { Wpm: 'WPM', CpmChars: t('metric.cpm_chars') }[capabilities(tr).speedUnit] || t('metric.cpm');
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'ov-cross-btn';

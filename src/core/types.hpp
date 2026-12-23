@@ -20,11 +20,13 @@ constexpr int kTestDurationMs = 60000;
 constexpr int kColdSessions = 3;
 // How hard automatic rounds push the focus. `target` and `probe` are shares of the round. `power` favours
 // words where the focus is dense. A long word with one common letter hardly trains it.
-struct FocusPlan { double target=0.7, probe=0.2; int power=0; };
+// Letter groups are built key by key: `keys` is the chance that a key is a focus key, `boost` its weight
+// among the likely next letters.
+struct FocusPlan { double target=0.7, probe=0.2; int power=0; double keys=0.35; int boost=3; };
 constexpr bool isFocusStrength(std::string_view s) {return s=="standard" || s=="strong" || s=="max";}
 constexpr FocusPlan focusPlan(std::string_view strength) {
-  if(strength=="strong") return {0.8,0.1,3};
-  if(strength=="max") return {0.8,0.1,5};
+  if(strength=="strong") return {0.8,0.1,3,0.5,6};
+  if(strength=="max") return {0.8,0.1,5,0.65,12};
   return {};
 }
 // Repeated multiplication keeps C++ and JavaScript bit-identical.

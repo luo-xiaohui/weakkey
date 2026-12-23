@@ -214,7 +214,7 @@ LiveMetrics TypingController::liveMetrics() const {
   if (state_ == SessionState::Running && record_.pace) metrics.paceDeltaChars = pos_ - paceTargetPos();
   metrics.elapsedMs=hasStart_?std::max(0.,milliseconds((state_==SessionState::Done?doneAt_:nowFn_())-t0_)):0;
   if(record_.mode==Mode::Test) metrics.elapsedMs=state_==SessionState::Done?kTestDurationMs:std::min(60000.,metrics.elapsedMs);
-  if(generated_.prepared && record_.track!="en") {
+  if(generated_.prepared && record_.track!="en" && record_.track!="keys") {
     const auto& units=generated_.prepared->units;
     metrics.completedUnits=static_cast<int>(std::upper_bound(units.begin(),units.end(),pos_,
         [](int pos,const PreparedUnit& u){return pos<u.start+u.length;})-units.begin());

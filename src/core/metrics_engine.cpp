@@ -897,7 +897,7 @@ std::vector<PreparedUnit> decodedUnits(const SessionRecord& s) {
   return result;
 }
 int completedUnits(const SessionRecord& s) {
-  if(s.track=="en" || (s.track=="code" && s.units.empty())) return std::clamp(s.pos,0,static_cast<int>(s.text.size()));
+  if(s.track=="en" || s.track=="keys" || (s.track=="code" && s.units.empty())) return std::clamp(s.pos,0,static_cast<int>(s.text.size()));
   int count=0;
   for(auto& raw:s.units) {
     const auto u=decodeUnit(raw);
@@ -949,6 +949,7 @@ bool matchesWeaknessSubTab(std::string_view tr,int idx,std::string_view k) {
   if(idx<0 || idx>2) return false;
   const bool key=k.size()==1 && k!=" ";
   if(tr=="en") return idx==0?key:idx==1 && k.size()==2 && k.find(' ')==k.npos;
+  if(tr=="keys") return idx==0 && key;
   if(tr=="zh-quanpin") return idx==0?key:k.starts_with(idx==1?"dim:":"syl:");
   if(tr=="zh-shuangpin") return idx==0?(key||k.starts_with("final:")):
       k.starts_with(idx==1?"in_syllable:":"cross_syllable:");
@@ -1121,7 +1122,7 @@ bool EngineV3::append(const SessionRecord& s) {
   h.maxObservedDay=std::max(h.maxObservedDay,static_cast<int>((s.startedAtMs+60000LL*s.utcOffsetMin)/86400000));
   if (!s.drill) ++h.regularSeq;
   const auto d=domainOf(s);
-  if(s.track=="en") {
+  if(s.track=="en" || s.track=="keys") {
     for(int j=0;j<std::min(s.pos,static_cast<int>(s.text.size()));++j)
       if(charAt(s.text,j)!=' ' && (j+1==static_cast<int>(s.text.size()) || charAt(s.text,j+1)==' ')) ++completed_;
   } else completed_+=completedUnits(s);

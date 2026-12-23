@@ -105,7 +105,7 @@ export class LexiconDialog {
 
   _isActiveItem(id, st) {
     if (id === '__builtin_en') return !st.activeBankId && st.track === 'en';
-    if (id === '__builtin_zh') return !st.activeBankId && st.track !== 'en' && st.track !== 'code';
+    if (id === '__builtin_zh') return !st.activeBankId && String(st.track).startsWith('zh');
     return st.activeBankId === id;
   }
 

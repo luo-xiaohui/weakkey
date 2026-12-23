@@ -2761,7 +2761,7 @@ function collectText(node) {
   return out;
 }
 
-await uiTest('B2B.1. DeckPicker 3-segment switcher, SVG trigger & P0-18 Esc closes popover without restarting session', ({ app, key }) => {
+await uiTest('B2B.1. DeckPicker 4-segment switcher, SVG trigger & P0-18 Esc closes popover without restarting session', ({ app, key }) => {
   app._refreshChrome();
   app.startNewSession();
   const chev = findAll(app.dom.bDeck, (el) => el.classList?.contains('deck-btn-chev'));
@@ -2771,7 +2771,7 @@ await uiTest('B2B.1. DeckPicker 3-segment switcher, SVG trigger & P0-18 Esc clos
   app.deckPicker.open();
   assert.equal(app.deckPicker.isOpen(), true);
   const segs = findAll(app.dom.deckMenu, (el) => Boolean(el.dataset?.trackCat));
-  assert.equal(segs.length, 3, 'DeckPicker must render 3-segment EN/ZH/Code switcher');
+  assert.equal(segs.length, 4, 'DeckPicker must render EN, ZH, Code and letter group segments');
 
   // Switch to Code segment and verify 5 language chips
   segs[2].onclick({ stopPropagation() {} });
@@ -4339,6 +4339,35 @@ test('3.0.1 a restore brings back every preference and rejects foreign values', 
   assert.equal(newCode.len, 40);
 });
 
+test('letter groups train every key, pack the focus and never repeat a key',()=>{
+  for(const schemeId of ['keys_random','keys_smooth']) {
+    const share={};
+    for(const strength of ['standard','strong','max']) {
+      let hits=0,keys=0;
+      const seen={};
+      for(let seed=1;seed<=30;seed++) {
+        const g=generateV3({scope:{track:'keys',schemeId},seed,count:25,focus:['t','s','b'],strength});
+        const list=g.text.split(' ');
+        assert.equal(list.length,25);
+        assert.equal(new Set(list).size,25,'no group repeats within a round');
+        for(const w of list) {
+          assert.match(w,/^[a-z]{4,5}$/);
+          if(schemeId==='keys_random')assert.doesNotMatch(w,/(.)\1/,'the same key never comes twice in a row');
+          for(const c of w) {keys++;seen[c]=(seen[c]||0)+1;if('tsb'.includes(c))hits++;}
+        }
+      }
+      share[strength]=hits/keys;
+      if(schemeId==='keys_random')for(const c of 'abcdefghijklmnopqrstuvwxyz')assert.ok(seen[c]>=30,`${c} keeps appearing`);
+    }
+    if(process.env.SHOW_SHARES)console.log('keys',schemeId,share);
+    assert.ok(share.strong>share.standard*1.15&&share.max>share.strong*1.08&&share.max>.45);
+  }
+  const g=generateV3({scope:{track:'keys',schemeId:'keys_random'},seed:4,count:20,focus:['a'],
+    states:{q:{phase:'ReviewDue',flags:{},words:{}}}});
+  const checks=g.probePlan.filter(e=>e.holdout);
+  assert.ok(checks.length>=2&&checks.every(e=>e.verifyKey==='q'&&g.text.slice(e.start,e.end).includes('q')),'due keys are rechecked');
+});
+
 test('focus strength packs the focus into each round without running out of words',()=>{
   const share=(focusStrength,focus,mode)=>{
     const ctx={rng:makeSeededRng(5),sessions:[],aggregate:{},impact:{letters:{},bigrams:{}},
@@ -4388,6 +4417,12 @@ test('3.0.1 rounds are identical on both clients and never repeat a neighbour',(
       }
       add(`${schemeId}/test/${seed}`,{scope,seed,mode:'test'});
     }
+  }
+  for(const schemeId of ['keys_random','keys_smooth']) for(let seed=1;seed<=3;seed++) {
+    const scope={track:'keys',schemeId};
+    add(`${schemeId}/25/${seed}`,{scope,seed,count:25});
+    add(`${schemeId}/test/${seed}`,{scope,seed,mode:'test'});
+    for(const strength of ['standard','strong','max']) add(`${schemeId}/40/${seed}/focus/${strength}`,{scope,seed,count:40,focus:['s'],strength});
   }
   for(let seed=1;seed<=6;seed++)add(`deck/40/${seed}`,{scope:{track:'en',schemeId:'none'},seed,count:40,bank});
   checkGolden('golden_v3_rounds.json',rows);

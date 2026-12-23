@@ -109,10 +109,15 @@ function makeRawStat() {
   return { n: 0, err: 0, latSum: 0, latN: 0, sLatSum: 0, sLatN: 0 };
 }
 
+// Letter groups are typed like English words, so the same error classes apply. Only their own pages may
+// read them this way: the English model must never see them.
+export const asPlainRound = (record) => ({ ...record, track: 'en', schemeId: 'none' });
+
 // Inspect a custom round in isolation, without feeding it into adaptive history.
 export function roundStats(record) {
   if(capabilities(record.track).isChinese || capabilities(record.track).isCode)
     return {letters:heatmapV3([record],{...record,partitionId:record.partitionId??(record.source==='sandbox'?record.bankHash??record.bankId??'sandbox':'')})};
+  if (record.track === 'keys') record = asPlainRound(record);
   if (record.mode !== 'custom') return aggregate([record]);
   const letters = Object.create(null);
   for (const ev of record.events) {
@@ -1127,7 +1132,7 @@ function finished(s,u) {
   return u.start>=0 && n>0 && u.start+n<=s.pos && u.start+n<=s.text.length;
 }
 export function completedUnits(s) {
-  if(!s.track || s.track==='en'||(s.track==='code'&&!s.units?.length)) return Math.max(0,Math.min(s.pos||0,s.text.length));
+  if(!s.track || s.track==='en'||s.track==='keys'||(s.track==='code'&&!s.units?.length)) return Math.max(0,Math.min(s.pos||0,s.text.length));
   return (s.units||[]).filter(u=>finished(s,u)).length;
 }
 export function channelsAt(track,text,p,u) {
@@ -1176,6 +1181,7 @@ export function matchesWeaknessSubTab(track,i,k) {
   if(!Number.isInteger(i)||i<0||i>2) return false;
   const key=k.length===1&&k!==' ';
   if(track==='en')return i===0?key:i===1&&k.length===2&&!k.includes(' ');
+  if(track==='keys')return i===0&&key;
   if(track==='zh-quanpin')return i===0?key:k.startsWith(i===1?'dim:':'syl:');
   if(track==='zh-shuangpin')return i===0?key||k.startsWith('final:'):k.startsWith(i===1?'in_syllable:':'cross_syllable:');
   return track==='code'&&k.startsWith(['sym:','cpair:','shift:'][i]);
@@ -1317,7 +1323,7 @@ export class EngineV3 {
     h.maxObservedDay=Math.max(h.maxObservedDay,Math.floor((ts+(s.utcOffsetMin||0)*60000)/86400000));
     if(!s.drill) h.regularSeq++;
     const index=new Int32Array(s.text.length).fill(-1);
-    if(track==='en') {
+    if(track==='en'||track==='keys') {
       for(let j=0;j<Math.min(s.pos,s.text.length);j++)
         if(s.text[j]!==' ' && (!s.text[j+1]||s.text[j+1]===' ')) this.completed++;
     } else this.completed+=completedUnits(s);

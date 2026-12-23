@@ -5,7 +5,7 @@ import { completedUnits, computeSummary, computeTrackBaseStats, extractDrillWord
 import { generateDrillV3 } from '../core/session_gen.js';
 import { TypingMotion } from './typing_motion.js';
 import { getLang, t } from '../i18n/index.js';
-import { formatV3UnitLabel } from './unit_label.js';
+import { drillLabelKey, formatV3UnitLabel } from './unit_label.js';
 
 const REPLAY_SPEEDS = [0.5, 1, 2, 4];
 
@@ -865,6 +865,7 @@ export class PracticeView {
     const cap = capabilities(record.track || 'en');
     const isZh = Boolean(cap.isChinese && Array.isArray(record.units) && record.units.length > 0);
     const isCode = Boolean(cap.isCode);
+    const isKeys = record.track === 'keys';
     if (isZh) {
       const cpm = summary.speed || 0;
       const kpc = summary.keysPerUnit || 0;
@@ -1057,6 +1058,16 @@ export class PracticeView {
         left: t(key), plain: true,
         right: key === 'weakness.shift_same_hand' ? `${n}/${codeShiftN}` : `${n}\u00d7`,
       })), t('result.none_shift'));
+    } else if (isKeys) {
+      buildMiniCol(t('result.col_slow_keys'), Object.entries(agg.letters)
+        .filter(([, it]) => it.latN > 0)
+        .sort((a, b) => b[1].latSum / b[1].latN - a[1].latSum / a[1].latN || (a[0] < b[0] ? -1 : 1))
+        .slice(0, 5)
+        .map(([key, it]) => ({
+          left: key,
+          right: t('result.lat_times', { ms: Math.round(it.latSum / it.latN), n: it.latN }),
+          onClick: () => this.onOpenDetail(true, key, record),
+        })), t('result.none_data'));
     } else {
       buildMiniCol(t('result.col_bigrams'), slowBigrams);
     }
@@ -1100,7 +1111,7 @@ export class PracticeView {
     if (hasFocus) {
       const isLetter = record.mode === 'letter';
       const src = isLetter ? agg.letters : agg.bigrams;
-      const eng=(isZh||isCode)?this.getProgress?.(record):null;
+      const eng=(isZh||isCode||isKeys)?this.getProgress?.(record):null;
       const units=eng?.metrics.impact().units;
       const focusRows = record.focus.slice(0, 5).map((fk) => {
         const unit=units?.[fk];
@@ -1149,7 +1160,7 @@ export class PracticeView {
       const drillBtn = document.createElement('button');
       drillBtn.type = 'button';
       drillBtn.className = 'btn';
-      drillBtn.textContent = t(isCode ? 'result.drill_lines' : 'result.drill_btn', { n: drillWords.length });
+      drillBtn.textContent = t(drillLabelKey(record.track), { n: drillWords.length });
       drillBtn.addEventListener('click', () => this.onStartDrill(record, summary));
       actions.appendChild(drillBtn);
     }

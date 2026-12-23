@@ -694,13 +694,15 @@ dialog.dlg p {
 @media (max-width: 719px) { .deck-btn { max-width: 100%; min-width: 0; } }
 
 .deck-popover { width: min(var(--deck-popover-w, 296px), calc(100vw - 16px)); display: flex; flex-direction: column; gap: 7px; }
-.deck-seg { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; height: 28px; background: var(--soft); padding: 2px; gap: 2px; }
+.deck-seg { display: grid; grid-template-columns: repeat(4, 1fr); width: 100%; height: 28px; background: var(--soft); padding: 2px; gap: 2px; }
 .deck-seg .btn { border: 0; border-radius: 6px; height: 24px; padding: 0 6px; background: transparent; color: var(--text2); font-size: 12px; }
 .deck-seg .btn + .btn { border-left: 0; }
 .deck-seg .btn.on { background: var(--nav-selected); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
 .deck-chips { display: grid; gap: 5px; }
 .deck-chips-zh { grid-template-columns: repeat(3, 1fr); }
 .deck-chips-code { grid-template-columns: repeat(3, 1fr); }
+.deck-chips-keys { grid-template-columns: repeat(2, 1fr); }
+.deck-note { margin: 0; padding: 2px 2px 4px; line-height: 1.6; }
 .deck-chip { height: 26px; padding: 0 6px; font-size: 12px; border-radius: var(--radius-chip, 6px); }
 .deck-chip.on { background: var(--pill); color: var(--text); border-color: var(--key-border); font-weight: 600; }
 .deck-list { display: flex; flex-direction: column; gap: 2px; max-height: 180px; overflow-y: auto; }

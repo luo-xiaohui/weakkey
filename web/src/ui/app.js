@@ -5,9 +5,10 @@ import {
   FOCUS_STRENGTHS,
   isAdaptiveSession,
   isEnBaselineSession,
+  modesForTrack,
 } from '../core/constants.js';
 import {
-  capabilities,isTrack,defaultSchemeForTrack,
+  TRACKS,capabilities,isTrack,defaultSchemeForTrack,
   isValidTrackScheme,
   isShuangpinSchemeId,
 } from '../core/canonical_v3.js';
@@ -461,7 +462,7 @@ export class WeakKeyApp {
   _getActiveBank() {
     const id = this.settings.activeBankId;
     const cap=capabilities(this.settings.track);
-    if(!id||cap.isCode)return null;
+    if(!id||!cap.supportsWordBank)return null;
     const deck=this._findBank(id,this.settings.activeBankHash);
     return deck?.lang===(cap.isChinese?'zh':'en')?deck:null;
   }
@@ -623,7 +624,7 @@ export class WeakKeyApp {
   }
 
   selectScheme(schemeId) {
-    const track = isValidTrackScheme('code',schemeId)?'code':isShuangpinSchemeId(schemeId) ? 'zh-shuangpin' : schemeId === 'quanpin' ? 'zh-quanpin' : 'en';
+    const track = TRACKS.find((tr) => isValidTrackScheme(tr, schemeId)) || 'en';
     if (!isValidTrackScheme(track, schemeId)) return;
     const prevTrack = this.settings.track || 'en';
     const prevScheme = this.settings.schemeId || defaultSchemeForTrack(prevTrack);
@@ -743,7 +744,7 @@ export class WeakKeyApp {
     // Mode select
     const sel = this.dom.selMode;
     sel.replaceChildren();
-    for (const m of ['letter', 'bigram', 'test', 'custom']) {
+    for (const m of modesForTrack(this.settings.track)) {
       const opt = document.createElement('option');
       opt.value = m;
       opt.textContent = modeLabelForTrack(m, this.settings.track);
@@ -763,7 +764,8 @@ export class WeakKeyApp {
         unitEl.className = 'sub len-unit';
         this.dom.wrapLen.appendChild(unitEl);
       }
-      unitEl.textContent = t(track === 'en' ? 'toolbar.unit_words' : track === 'code' ? 'toolbar.unit_code_chars' : 'toolbar.unit_chars');
+      unitEl.textContent = t(track === 'en' ? 'toolbar.unit_words' : track === 'code' ? 'toolbar.unit_code_chars'
+        : track === 'keys' ? 'toolbar.unit_groups' : 'toolbar.unit_chars');
     }
     if (this.deckPicker) {
       this.deckPicker.updateState({

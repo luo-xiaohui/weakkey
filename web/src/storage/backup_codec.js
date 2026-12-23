@@ -759,7 +759,7 @@ export function encodeV2CompatBackup(sessions, appVersion = '3.0.0') {
   const rows = [];
   for (const input of sessions) {
     const s = upgradeSession(input);
-    if (s.track === 'code') result.excludedOther++;
+    if (['code','keys'].includes(s.track)) result.excludedOther++;
     else if (['zh-quanpin','zh-shuangpin'].includes(s.track)) result.excludedZh++;
     else if (s.source === 'sandbox') result.excludedSandbox++;
     else if (s.mode === 'custom' || s.source === 'temporary') result.excludedCustom++;

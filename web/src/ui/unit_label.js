@@ -1,10 +1,21 @@
 import { getLang, t } from '../i18n/index.js';
 
+import { capabilities } from '../core/canonical_v3.js';
 import { INITIALS_23, FINALS_34, ZERO_INITIAL_ID } from '../core/pinyin_tables.js';
 
 export function secondsPerThousand(val, unit = 'Wpm') {
   const name = unit === 'CpmChars' ? 'metric.saved_per_1k_code' : unit === 'CpmHanzi' ? 'metric.saved_per_1k_chars' : 'metric.saved_per_1k';
   return val.toFixed(1) + ' ' + t(name);
+}
+
+export const drillLabelKey = (track) =>
+  (track === 'code' ? 'result.drill_lines' : track === 'keys' ? 'result.drill_groups' : 'result.drill_btn');
+
+// Time saved is counted per thousand words, characters or letter groups.
+export function savedUnitKey(track = 'en') {
+  const cap = capabilities(track);
+  return track === 'keys' ? 'metric.saved_per_1k_keys' : cap.isCode ? 'metric.saved_per_1k_code'
+    : cap.isChinese ? 'metric.saved_per_1k_chars' : 'metric.saved_per_1k';
 }
 
 export function formatSavedSec(val) {
@@ -21,6 +32,7 @@ export function modeLabelForTrack(mode, track = 'en') {
   if (track === 'zh-quanpin') return t(mode === 'bigram' ? 'mode.qp_bigram' : 'mode.qp_letter');
   if (track === 'zh-shuangpin') return t(mode === 'bigram' ? 'mode.sp_bigram' : 'mode.sp_letter');
   if (track === 'code') return t(mode === 'bigram' ? 'mode.code_bigram' : 'mode.code_letter');
+  if (track === 'keys') return t('mode.keys_letter');
   return t(`mode.${mode}`);
 }
 

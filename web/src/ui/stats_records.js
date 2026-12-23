@@ -3,7 +3,7 @@ import { capabilities, defaultSchemeForTrack } from '../core/canonical_v3.js';
 import { generateDrillV3 } from '../core/session_gen.js';
 import { t } from '../i18n/index.js';
 import { schemeLabel } from './deck_picker.js';
-import { formatV3UnitLabel, modeLabelForTrack } from './unit_label.js';
+import { drillLabelKey, formatV3UnitLabel, modeLabelForTrack } from './unit_label.js';
 
 const REPLAY_SPEEDS = [0.5, 1, 2, 4];
 const RECORD_OVERSCAN = 8;
@@ -108,7 +108,7 @@ export const recordsPage = {
           : extractDrillWords(sel, sum);
         if (words.length > 0) {
           drillBtn.hidden = false;
-          drillBtn.textContent = t(sel.track === 'code' ? 'result.drill_lines' : 'result.drill_btn', { n: words.length });
+          drillBtn.textContent = t(drillLabelKey(sel.track), { n: words.length });
         } else {
           drillBtn.hidden = true;
         }
@@ -215,8 +215,8 @@ export const recordsPage = {
         else if (trTrack === 'zh-shuangpin') {
           tagParts.push(t('track.zh-shuangpin'));
           tagParts.push(schemeLabel(s.schemeId || defaultSchemeForTrack(trTrack)));
-        } else if (trTrack === 'code') {
-          tagParts.push(t('track.code'));
+        } else if (trTrack === 'code' || trTrack === 'keys') {
+          tagParts.push(t(`track.${trTrack}`));
           tagParts.push(schemeLabel(s.schemeId || defaultSchemeForTrack(trTrack)));
         } else tagParts.push(t('track.en'));
         if (s.source === 'sandbox') tagParts.push(t('badge.sandbox'));

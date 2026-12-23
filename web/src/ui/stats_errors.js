@@ -277,8 +277,9 @@ export const errorsPage = {
     })
       .filter((x) => x.count > 0)
       .sort((a, b) => b.count - a.count);
-    const v3ErrEng = (isZh || isCode) && this.getV3Engine ? this.getV3Engine(detailSnapshot.scope, sessions) : null;
-    const v3ErrFullEng = (isZh || isCode) && this.getV3Engine ? this.getV3Engine(detailSnapshot.scope, scopedAll) : null;
+    const ownScope = isZh || isCode || effectiveTrack === 'keys';
+    const v3ErrEng = ownScope && this.getV3Engine ? this.getV3Engine(detailSnapshot.scope, sessions) : null;
+    const v3ErrFullEng = ownScope && this.getV3Engine ? this.getV3Engine(detailSnapshot.scope, scopedAll) : null;
     const v3ErrImp = v3ErrEng ? v3ErrEng.metrics.impact() : null;
     const canOpenConf = (ch) => {
       if (!ch || ch.length !== 1) return false;
@@ -298,7 +299,7 @@ export const errorsPage = {
           v3Unit: v3ErrImp?.units?.[uid] || null,
           v3State: v3ErrFullEng?.states?.[uid] ?? v3ErrEng?.states?.[uid] ?? null,
         });
-      } else if (isZh) {
+      } else if (ownScope) {
         this.onOpenDetail(true, ch, {
           ...detailSnapshot,
           sessions,

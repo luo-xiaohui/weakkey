@@ -3,10 +3,12 @@ export const TEST_DURATION_MS = 60000;
 export const COLD_SESSIONS = 3;
 // How hard automatic rounds push the focus. `target` and `probe` are shares of the round. `power` favours
 // words where the focus is dense. A long word with one common letter hardly trains it.
+// Letter groups are built key by key: `keys` is the chance that a key is a focus key, `boost` its weight
+// among the likely next letters.
 export const FOCUS_STRENGTHS = Object.freeze({
-  standard: Object.freeze({ target: 0.7, probe: 0.2, power: 0 }),
-  strong: Object.freeze({ target: 0.8, probe: 0.1, power: 3 }),
-  max: Object.freeze({ target: 0.8, probe: 0.1, power: 5 }),
+  standard: Object.freeze({ target: 0.7, probe: 0.2, power: 0, keys: 0.35, boost: 3 }),
+  strong: Object.freeze({ target: 0.8, probe: 0.1, power: 3, keys: 0.5, boost: 6 }),
+  max: Object.freeze({ target: 0.8, probe: 0.1, power: 5, keys: 0.65, boost: 12 }),
 });
 export const focusPlan = (strength) => FOCUS_STRENGTHS[strength] ?? FOCUS_STRENGTHS.standard;
 // Repeated multiplication keeps C++ and JavaScript bit-identical.
@@ -33,6 +35,8 @@ export const DONE_GUARD_MS = 500;
 export const MAX_MANUAL_FOCUS = 4;
 
 export const MODES = Object.freeze(['letter', 'bigram', 'test', 'custom']);
+// Letter groups train single keys. Pairs and pasted text belong to the other tracks.
+export const modesForTrack = (track) => (track === 'keys' ? ['letter', 'test'] : MODES);
 export const ADAPTIVE_MODES = Object.freeze(['letter', 'bigram', 'test']);
 export const LAYOUT_IDS = Object.freeze(['qwerty', 'colemak', 'colemak-dh', 'dvorak']);
 export const BIGRAM_CATEGORIES = Object.freeze(['same', 'finger', 'hand', 'alt']);

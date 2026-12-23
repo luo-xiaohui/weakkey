@@ -1,7 +1,7 @@
 import { bankKey } from '../storage/settings.js';
-import { recordScope, aggregate, computeImpact, filterSessions } from '../core/metrics_engine.js';
-import { defaultSchemeForTrack } from '../core/canonical_v3.js';
-import { STATS_RANGES } from '../core/constants.js';
+import { recordScope, aggregate, asPlainRound, computeImpact, filterSessions } from '../core/metrics_engine.js';
+import { TRACKS, VALID_TRACK_SCHEMES, defaultSchemeForTrack } from '../core/canonical_v3.js';
+import { STATS_RANGES, modesForTrack } from '../core/constants.js';
 import { t } from '../i18n/index.js';
 import { renderTrendView } from './trend_chart.js';
 import { schemeLabel } from './deck_picker.js';
@@ -277,7 +277,7 @@ export class StatsView {
       const id = bankKey(d);
       if (!deckMap.has(id)) deckMap.set(id, { id, base: id, partitionId: d.sandbox ? d.hash || d.id : '', name: d.name || d.id, sandbox: !!d.sandbox });
     }
-    const presentTracks = ['en', 'zh-quanpin', 'zh-shuangpin', 'code'].filter((tr) => trackSet.has(tr));
+    const presentTracks = TRACKS.filter((tr) => trackSet.has(tr));
     const curTrack = settings.track || 'en';
     const curScheme = settings.schemeId || defaultSchemeForTrack(curTrack);
     if (this._lastPracticeTrack !== null && this._lastPracticeTrack !== curTrack) {
@@ -324,7 +324,7 @@ export class StatsView {
       return bankKey({ id: s.bankId, hash: s.bankHash }) === selectedDeckMeta.base && recordScope(s).partitionId === selectedDeckMeta.partitionId;
     };
     const trackDeckPool = allSessions.filter((s) => (resolvedTrack === 'all' || (s.track || 'en') === resolvedTrack) && matchDeck(s));
-    const isSchemeTrack = resolvedTrack === 'zh-shuangpin' || resolvedTrack === 'code';
+    const isSchemeTrack = VALID_TRACK_SCHEMES[resolvedTrack]?.length > 1;
     const presentSchemes = isSchemeTrack
       ? [...new Set(trackDeckPool.map((s) => s.schemeId || defaultSchemeForTrack(resolvedTrack)))]
       : [];
@@ -521,7 +521,7 @@ export class StatsView {
       this.scopeLayout = 'all';
       this.render();
     });
-    filterBar.appendChild(deckSel);
+    if (resolvedTrack !== 'keys' || this.scopeDeck !== 'standard') filterBar.appendChild(deckSel);
     if (isSandboxView) {
       const sbPill = document.createElement('span');
       sbPill.className = 'sandbox-pill';
@@ -591,7 +591,7 @@ export class StatsView {
       modeSel.dataset.scope = 'source';
       modeSel.setAttribute('aria-label', t('filter.source_label'));
       const modeTrack = effectiveTrack === 'multi' ? 'en' : effectiveTrack;
-      for (const m of MODE_FILTERS) {
+      for (const m of modeTrack === 'keys' ? ['all', ...modesForTrack('keys')] : MODE_FILTERS) {
         const opt = document.createElement('option');
         opt.value = m;
         opt.textContent = modeLabelForTrack(m, modeTrack);
@@ -661,7 +661,7 @@ export class StatsView {
     }
     const cache = scoped.length === allSessions.length && effectiveTrack === 'en' ? this.historyCache : null;
     const imp = computeImpact(scoped, cache);
-    const agg = cache ? cache.aggregate() : aggregate(scoped);
+    const agg = cache ? cache.aggregate() : aggregate(effectiveTrack === 'keys' ? scoped.map(asPlainRound) : scoped);
     const sampleRec = localFiltered.at(-1) || scopedAll.at(-1);
     const scope = {
       track: effectiveTrack === 'multi' ? 'en' : effectiveTrack,

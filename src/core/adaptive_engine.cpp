@@ -298,6 +298,7 @@ bool validFocus(std::string_view track,Mode mode,std::string_view k) {
     if(single) return k.starts_with("sym:") && k.size()==5 && isCodeSymbolChar(k[4]);
     return k.starts_with("cpair:") && k.size()==8 && isCodeSymbolChar(k[6]) && isCodeSymbolChar(k[7]);
   }
+  if(track=="keys") return single && k.size()==1 && isLowerLetter(k[0]);
   if(track=="en") return k.size()==(single?1u:2u) && std::all_of(k.begin(),k.end(),isLowerLetter);
   if(single && k.size()==1) return (track=="zh-quanpin" || track=="zh-shuangpin") &&
       (isLowerLetter(k[0]) || (track=="zh-shuangpin" && k==";"));

@@ -7,7 +7,7 @@ export const SETTINGS_STORAGE_KEY = 'tt.settings.v1';
 
 // Both clients restore a lock between 15 and 200 WPM, the widest range their controls offer.
 const validPaceLock = v => Number(v) >= 15 && Number(v) <= 200;
-const DEFAULT_LEN = { en: 40, zh: 40, code: 120 };
+const DEFAULT_LEN = { en: 40, zh: 40, code: 120, keys: 30 };
 
 export const DEFAULT_SETTINGS = Object.freeze({
   track: 'en',
@@ -135,6 +135,7 @@ export function migrateSettings(raw) {
     if (merged.track === 'code' && merged.len === 40) merged.len = DEFAULT_LEN.code;
   }
   merged.codeLenMigrated = true;
+  if (merged.track === 'keys' && merged.mode !== 'test') merged.mode = 'letter';
   return merged;
 }
 
@@ -186,10 +187,10 @@ export function cleanTrackSettings(s) {
   for(const [k,v] of Object.entries(s.manualFocusByScope||{}))
     if(k.includes('|')&&k.length<=512&&Array.isArray(v))
       manualFocusByScope[k]=v.filter(x=>validFocus(k.split('|')[0],k.split('|').at(-1),x)&&x.length<=64).slice(0,4);
-  for(const id of ['en','zh','code']) {
+  for(const id of ['en','zh','code','keys']) {
     const row=s.trackPrefs?.[id];
     if(!row||typeof row!=='object') continue;
-    const p=trackPrefs[id]={mode:normalizeMode(row.mode),heatMode:['lat','err'].includes(row.heatMode)?row.heatMode:'off'};
+    const p=trackPrefs[id]={mode:id==='keys'&&row.mode!=='test'?'letter':normalizeMode(row.mode),heatMode:['lat','err'].includes(row.heatMode)?row.heatMode:'off'};
     for(const [k,lo,hi,d] of [['wordCount',10,200,DEFAULT_LEN[id]],['targetAcc',90,99,96]])
       p[k]=Number.isInteger(row[k])&&row[k]>=lo&&row[k]<=hi?row[k]:d;
     for(const k of ['showKeyboard','pacer','codeShiftGuide','codeSameHandWarn','codeAutoSkipIndent','spKeycapHint'])

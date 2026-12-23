@@ -6,7 +6,8 @@
       "en",
       "zh-quanpin",
       "zh-shuangpin",
-      "code"
+      "code",
+      "keys"
     ],
     "schemeId": [
       "none",
@@ -20,7 +21,9 @@
       "code_cpp",
       "code_python",
       "code_jsts",
-      "code_java"
+      "code_java",
+      "keys_random",
+      "keys_smooth"
     ],
     "source": [
       "builtin",
@@ -81,6 +84,9 @@
       "symbols",
       "operators",
       "shift"
+    ],
+    "keys": [
+      "keys"
     ]
   },
   "validTrackSchemes": {
@@ -103,13 +109,18 @@
       "code_python",
       "code_jsts",
       "code_java"
+    ],
+    "keys": [
+      "keys_random",
+      "keys_smooth"
     ]
   },
   "defaultSchemeByTrack": {
     "en": "none",
     "zh-quanpin": "quanpin",
     "zh-shuangpin": "xiaohe",
-    "code": "code_symbols"
+    "code": "code_symbols",
+    "keys": "keys_random"
   },
   "capabilities": {
     "en": {
@@ -151,6 +162,16 @@
       "speedUnit": "CpmChars",
       "lengthUnit": "Chars",
       "keyDomain": "CodeAscii95"
+    },
+    "keys": {
+      "usesRuby": false,
+      "usesShift": false,
+      "isChinese": false,
+      "isCode": false,
+      "supportsWordBank": false,
+      "speedUnit": "Wpm",
+      "lengthUnit": "Words",
+      "keyDomain": "En26"
     }
   }
 }

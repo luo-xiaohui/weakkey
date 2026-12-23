@@ -152,7 +152,8 @@ await flow('English practice leaves Chinese statistics intact', async ({ run }) 
 });
 
 await flow('Every track finishes a round, and code keeps its random line', async ({ run }) => {
-  for (const [track, scheme] of [['en'], ['zh-quanpin', 'quanpin'], ['zh-shuangpin', 'microsoft'], ['code', 'code_cpp'], ['code', 'code_symbols']]) {
+  for (const [track, scheme] of [['en'], ['zh-quanpin', 'quanpin'], ['zh-shuangpin', 'microsoft'], ['code', 'code_cpp'], ['code', 'code_symbols'],
+      ['keys', 'keys_random'], ['keys', 'keys_smooth']]) {
     await run(`pickTrack('${track}', ${JSON.stringify(scheme ?? '')}); for (let i = 0; i < 5; i++) { __app.startNewSession(); typeRound({ miss: 11, slow: { '(': 300, h: 150 } }); }`);
     const rounds = await run(`__app.realSessions.filter(s => (s.track || 'en') === '${track}' && (!'${scheme ?? ''}' || s.schemeId === '${scheme}'))
       .map(s => [s.text, __app.summaries.get(s.id).hasProbe])`);
@@ -166,9 +167,26 @@ await flow('Every track finishes a round, and code keeps its random line', async
   }
 });
 
+await flow('Letter groups are a mode of their own', async ({ run, load }) => {
+  await run(`__app._updateSettings({ mode: 'bigram' }); document.getElementById('bDeck').click();
+    document.querySelector('[data-track-cat=keys]').click()`);
+  const look = await run(`({ track: __app.settings.track, scheme: __app.settings.schemeId, mode: __app.settings.mode,
+    modes: [...document.getElementById('selMode').options].map(o => o.value), text: __app.engine.record.text })`);
+  assert.deepEqual([look.track, look.scheme, look.mode, look.modes], ['keys', 'keys_random', 'letter', ['letter', 'test']]);
+  assert.match(look.text, /^([a-z]{4,5} )+[a-z]{4,5}$/);
+  await run(`for (let i = 0; i < 3; i++) { __app.startNewSession(); typeRound({ slow: { q: 400 }, miss: 13 }); }`);
+  const [english, focus] = await run(`[Object.keys(__app.aggCache.letters).length, __app.startNewSession() ?? __app.engine.record.focus]`);
+  assert.equal(english, 0, 'English statistics stay untouched');
+  assert.ok(focus.includes('q'), `slow key becomes the focus: ${focus}`);
+  await load();
+  assert.equal(await run(`__app.settings.track + __app.realSessions.length`), 'keys3');
+  await run(`document.getElementById('bDeck').click(); document.querySelector('[data-track-cat=en]').click()`);
+  assert.equal(await run(`__app.settings.mode`), 'bigram', 'English keeps its own mode');
+});
+
 // Text a reader should never see: missing numbers and names of translation keys.
 const BROKEN = /NaN|undefined|\[object|[—-] ?ms\b|(?:^|\s)(?:result|stats|overview|errors|metric|detail|scatter|trend|filter|col|err|track|layout|focus|practice|weakness|records|zh)\.[a-z_]{3,}/;
-const TRACKS = [['en'], ['zh-quanpin', 'quanpin'], ['zh-shuangpin', 'xiaohe'], ['code', 'code_cpp']];
+const TRACKS = [['en'], ['zh-quanpin', 'quanpin'], ['zh-shuangpin', 'xiaohe'], ['code', 'code_cpp'], ['keys', 'keys_random']];
 
 for (const lang of ['zh', 'en']) {
   await flow(`Results and statistics are complete on every track (${lang})`, async ({ run, load }) => {

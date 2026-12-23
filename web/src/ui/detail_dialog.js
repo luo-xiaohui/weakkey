@@ -4,7 +4,7 @@ import { buildItemDetail } from '../core/metrics_engine.js';
 import { computeFocusStatus,validFocus } from '../core/adaptive_engine.js';
 import { fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
 import { getLang, t } from '../i18n/index.js';
-import { formatV3UnitLabel, normalizeFocusState } from './unit_label.js';
+import { formatV3UnitLabel, normalizeFocusState, savedUnitKey } from './unit_label.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -248,7 +248,7 @@ export class DetailDialog {
       track,schemeId:(this.getTrack()===track&&this.getSchemeId())||defaultSchemeForTrack(track),
       layout:this.getLayout()||'qwerty',partitionId:''};
     const isZhTrack=capabilities(track).isChinese;
-    const isV3=isZhTrack||capabilities(track).isCode||!!scope.partitionId;
+    const isV3=track!=='en'||!!scope.partitionId;
     const isLetter=isV3?validFocus(track,'letter',key):current.isLetter;
     const rawSessions=this.snapshot?.sessions||this.getSessions();
     const sessions=isV3?filterScopeSessions(rawSessions,scope):rawSessions;
@@ -393,7 +393,7 @@ export class DetailDialog {
     // Metric cards including category expected baseline
     const grid = document.createElement('div');
     grid.className = 'dmetrics';
-    const unitSavedKey = capabilities(track).isCode?'metric.saved_per_1k_code':isZhTrack ? 'metric.saved_per_1k_chars' : 'metric.saved_per_1k';
+    const unitSavedKey = savedUnitKey(track);
     const latVal = isV3?detail.meanLat:impItem?.lat;
     const baseVal = v3Unit ? v3Unit.baseline : impItem?.exp;
     const exVal = v3Unit ? v3Unit.latencyDeltaMs : impItem?.exLatSigned;

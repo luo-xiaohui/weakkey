@@ -279,6 +279,7 @@ export function validFocus(track,mode,k) {
     if(single) return k.length===5 && k.startsWith('sym:') && isCodeSymbolChar(k[4]);
     return k.length===8 && k.startsWith('cpair:') && isCodeSymbolChar(k[6]) && isCodeSymbolChar(k[7]);
   }
+  if(track==='keys') return single&&isLowerLetter(k);
   if(track==='en') return k.length===(single?1:2)&&/^[a-z]+$/.test(k);
   if(single&&k.length===1)return track==='zh-quanpin'?isLowerLetter(k):track==='zh-shuangpin'&&(isLowerLetter(k)||k===';');
   if(track==='zh-quanpin') return k.startsWith(single?'dim:':'syl:');

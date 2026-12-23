@@ -1,10 +1,10 @@
 // AUTO-GENERATED from spec/canonical-v3.json via scripts/generate-canonical.mjs — DO NOT EDIT DIRECTLY
 
 export const CANONICAL_VERSION = "3.0.0";
-export const CANONICAL_SPEC_HASH = "aa87529db0109620";
+export const CANONICAL_SPEC_HASH = "31352b1748d9aa1a";
 
-export const TRACKS = Object.freeze(["en","zh-quanpin","zh-shuangpin","code"]);
-export const SCHEME_IDS = Object.freeze(["none","quanpin","xiaohe","ziranma","microsoft","sogou","abc","code_symbols","code_cpp","code_python","code_jsts","code_java"]);
+export const TRACKS = Object.freeze(["en","zh-quanpin","zh-shuangpin","code","keys"]);
+export const SCHEME_IDS = Object.freeze(["none","quanpin","xiaohe","ziranma","microsoft","sogou","abc","code_symbols","code_cpp","code_python","code_jsts","code_java","keys_random","keys_smooth"]);
 export const SHUANGPIN_SCHEME_IDS = Object.freeze(["xiaohe","ziranma","microsoft","sogou","abc"]);
 export const SOURCES = Object.freeze(["builtin","installed","sandbox","temporary","legacy"]);
 export const FOCUS_STATES = Object.freeze(["active","pending_verify","done","review_due","relapsed"]);
@@ -20,6 +20,7 @@ export const VALID_TRACK_SCHEMES = Object.freeze({
   "zh-quanpin": Object.freeze(["quanpin"]),
   "zh-shuangpin": Object.freeze(["xiaohe","ziranma","microsoft","sogou","abc"]),
   "code": Object.freeze(["code_symbols","code_cpp","code_python","code_jsts","code_java"]),
+  "keys": Object.freeze(["keys_random","keys_smooth"]),
 });
 
 export const DEFAULT_SCHEME_BY_TRACK = Object.freeze({
@@ -27,6 +28,7 @@ export const DEFAULT_SCHEME_BY_TRACK = Object.freeze({
   "zh-quanpin": "quanpin",
   "zh-shuangpin": "xiaohe",
   "code": "code_symbols",
+  "keys": "keys_random",
 });
 
 export const WEAKNESS_SUB_TABS_BY_TRACK = Object.freeze({
@@ -34,6 +36,7 @@ export const WEAKNESS_SUB_TABS_BY_TRACK = Object.freeze({
   "zh-quanpin": Object.freeze(["keys","initials_finals","syllables"]),
   "zh-shuangpin": Object.freeze(["key_slots","sp_pairs","cross_char"]),
   "code": Object.freeze(["symbols","operators","shift"]),
+  "keys": Object.freeze(["keys"]),
 });
 
 const _TRACK_SET = new Set(TRACKS);
@@ -124,7 +127,7 @@ export function parseWeaknessSubTab(value) {
   return isWeaknessSubTab(value) ? value : null;
 }
 
-const trackCaps = {"en":{"usesRuby":false,"usesShift":false,"isChinese":false,"isCode":false,"supportsWordBank":true,"speedUnit":"Wpm","lengthUnit":"Words","keyDomain":"En26"},"zh-quanpin":{"usesRuby":true,"usesShift":false,"isChinese":true,"isCode":false,"supportsWordBank":true,"speedUnit":"CpmHanzi","lengthUnit":"Hanzi","keyDomain":"En26"},"zh-shuangpin":{"usesRuby":true,"usesShift":false,"isChinese":true,"isCode":false,"supportsWordBank":true,"speedUnit":"CpmHanzi","lengthUnit":"Hanzi","keyDomain":"Sp27"},"code":{"usesRuby":false,"usesShift":true,"isChinese":false,"isCode":true,"supportsWordBank":false,"speedUnit":"CpmChars","lengthUnit":"Chars","keyDomain":"CodeAscii95"}};
+const trackCaps = {"en":{"usesRuby":false,"usesShift":false,"isChinese":false,"isCode":false,"supportsWordBank":true,"speedUnit":"Wpm","lengthUnit":"Words","keyDomain":"En26"},"zh-quanpin":{"usesRuby":true,"usesShift":false,"isChinese":true,"isCode":false,"supportsWordBank":true,"speedUnit":"CpmHanzi","lengthUnit":"Hanzi","keyDomain":"En26"},"zh-shuangpin":{"usesRuby":true,"usesShift":false,"isChinese":true,"isCode":false,"supportsWordBank":true,"speedUnit":"CpmHanzi","lengthUnit":"Hanzi","keyDomain":"Sp27"},"code":{"usesRuby":false,"usesShift":true,"isChinese":false,"isCode":true,"supportsWordBank":false,"speedUnit":"CpmChars","lengthUnit":"Chars","keyDomain":"CodeAscii95"},"keys":{"usesRuby":false,"usesShift":false,"isChinese":false,"isCode":false,"supportsWordBank":false,"speedUnit":"Wpm","lengthUnit":"Words","keyDomain":"En26"}};
 for (const c of Object.values(trackCaps)) Object.freeze(c);
 export function capabilities(track) { return isTrack(track) ? trackCaps[track] : {}; }
 export function isValidTrackScheme(track, schemeId) {
