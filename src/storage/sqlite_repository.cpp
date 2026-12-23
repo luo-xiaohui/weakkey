@@ -118,6 +118,7 @@ AppSettings readSettings(const Value& value) {
   readTrackSettings(settings,value);
   settings.codeLenMigrated = flag("codeLenMigrated", false);
   settings.migrateCodeLength();
+  if(!settings.allowsMode(settings.mode)) settings.mode=Mode::Letter;
   return settings;
 }
 

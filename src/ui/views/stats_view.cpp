@@ -142,8 +142,13 @@ QIcon makeNavIcon(int tabIndex, const QColor& color) {
   return icon;
 }
 
+// Tracks whose schemes keep separate statistics.
+bool hasSchemes(v3::Track tr) {
+  return tr == v3::Track::ZhShuangpin || tr == v3::Track::Code || tr == v3::Track::Keys;
+}
+
 bool sessionMatchesSchemeFilter(v3::Track tr, const std::string& scopeScheme, const core::SessionRecord& s) {
-  if ((tr != v3::Track::ZhShuangpin && tr != v3::Track::Code) || scopeScheme.empty()) return true;
+  if (!hasSchemes(tr) || scopeScheme.empty()) return true;
   const auto sc = v3::parseSchemeId(s.schemeId);
   return sc && v3::isValidTrackScheme(tr, *sc) && v3::toString(*sc) == scopeScheme;
 }
@@ -777,9 +782,7 @@ void StatsView::syncScopeCombos() {
   {
     const QSignalBlocker blk(trackCombo_);
     trackCombo_->clear();
-    const std::array<v3::Track, 4> kOrder = {
-        v3::Track::En, v3::Track::ZhQuanpin, v3::Track::ZhShuangpin, v3::Track::Code};
-    for (v3::Track tr : kOrder) {
+    for (v3::Track tr : v3::kAllTracks) {
       const QString id = QString::fromUtf8(v3::toString(tr).data(), static_cast<qsizetype>(v3::toString(tr).size()));
       trackCombo_->addItem(trackLabel(tr), id);
     }
@@ -805,6 +808,7 @@ void StatsView::syncScopeCombos() {
       const QString label = info.second ? QStringLiteral("%1 (%2)").arg(info.first, T("sandbox.badge")) : info.first;
       bankCombo_->addItem(label, QString::fromStdString(bid));
     }
+    if (scopeTrack_ == "keys") scopeBank_ = "default";  // Letter groups never use a lexicon.
     int idx = bankCombo_->findData(QString::fromStdString(scopeBank_));
     if (idx < 0) {
       scopeBank_ = "default";
@@ -814,7 +818,7 @@ void StatsView::syncScopeCombos() {
     bankPartition_.clear();
     if(bankScopes_.contains(scopeBank_))std::tie(bankBase_,bankPartition_)=bankScopes_.at(scopeBank_);
     bankCombo_->setCurrentIndex(idx);
-    bankCombo_->setVisible(!banks.empty());
+    bankCombo_->setVisible(!banks.empty() && scopeTrack_ != "keys");
     if (scopeBank_ != "default") {
       if (auto it = banks.find(scopeBank_); it != banks.end() && it->second.second) {
         viewingSandbox = true;
@@ -836,7 +840,7 @@ void StatsView::syncScopeCombos() {
   if (schemeCombo_) {
     const QSignalBlocker blk(schemeCombo_);
     schemeCombo_->clear();
-    if (curTrack == v3::Track::ZhShuangpin || curTrack == v3::Track::Code) {
+    if (hasSchemes(curTrack)) {
       std::set<v3::SchemeId> historySchemes;
       std::optional<v3::SchemeId> latestHistoryScheme;
       for (const auto& s : allSessions_) {
@@ -873,6 +877,7 @@ void StatsView::syncScopeCombos() {
         schemeCombo_->setCurrentIndex(idx);
         scopeScheme_ = schemeCombo_->itemData(idx).toString().toStdString();
         schemeCombo_->setToolTip(curTrack == v3::Track::Code ? L("Code language pack", "编程练习包")
+                                 : curTrack == v3::Track::Keys ? L("Letter group style", "字母组方式")
                                                              : L("Shuangpin scheme", "双拼方案"));
         schemeCombo_->setVisible(true);
       } else {
@@ -891,7 +896,7 @@ void StatsView::syncScopeCombos() {
     layoutCombo_->clear();
     if (curTrack != v3::Track::En) {
       const bool filterByScheme =
-          (curTrack == v3::Track::ZhShuangpin || curTrack == v3::Track::Code) && !scopeScheme_.empty();
+          hasSchemes(curTrack) && !scopeScheme_.empty();
       std::set<core::KeyboardLayoutId> trackLayouts;
       std::optional<core::KeyboardLayoutId> latestTrackLayout;
       for (const auto& s : allSessions_) {
@@ -1027,7 +1032,7 @@ std::vector<core::SessionRecord> StatsView::activeFilteredSessions() const {
 std::vector<core::SessionRecord> StatsView::filterSessionsForScope(bool applyRange) const {
   const v3::Track curTrack = effectiveStatsTrack();
   const bool filterByScheme =
-      (scopeTrack_ == "zh-shuangpin" || scopeTrack_ == "code") && !scopeScheme_.empty();
+      scopeTrack_ != "all" && hasSchemes(curTrack) && !scopeScheme_.empty();
   std::vector<core::SessionRecord> scoped;
   scoped.reserve(allSessions_.size());
   for (const auto& s : allSessions_) {
@@ -1075,7 +1080,8 @@ void StatsView::rebuildFilteredViews() {
   cachedScopeTotal_ = scopeAll.size();
   auto filtered = filterSessionsForScope(true);
   const bool isUnfiltered = (filtered.size() == allSessions_.size());
-  cachedAgg_ = isUnfiltered ? globalAgg_ : core::MetricsEngine::aggregate(filtered);
+  cachedAgg_ = effectiveStatsTrack() == v3::Track::Keys ? core::MetricsEngine::aggregate(core::asPlainRounds(filtered))
+               : isUnfiltered ? globalAgg_ : core::MetricsEngine::aggregate(filtered);
   cachedImp_ = isUnfiltered ? globalImpact_ : core::MetricsEngine::computeImpact(filtered);
   cachedEngine_.reset();
   cachedFullEngine_.reset();

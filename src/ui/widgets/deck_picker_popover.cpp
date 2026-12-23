@@ -53,6 +53,8 @@ constexpr std::array<v3::SchemeId, 5> kCodeSchemes = {
     v3::SchemeId::CodeJava,
 };
 
+constexpr std::array<v3::SchemeId, 2> kKeysSchemes = {v3::SchemeId::KeysRandom, v3::SchemeId::KeysSmooth};
+
 QString zhSchemeChipName(v3::SchemeId scheme) {
   switch (scheme) {
     case v3::SchemeId::Quanpin: return L("Quanpin", "全拼");
@@ -312,7 +314,7 @@ void DeckPickerPopover::setupUi() {
   root->setSpacing(6);
   root->setSizeConstraint(QLayout::SetMinimumSize);
 
-  // 1) Top 3-segment mode switcher: English | Chinese | Code (matches navSeg 1:1)
+  // 1) Top mode switcher: English | Chinese | Code | Letter groups (matches navSeg 1:1)
   auto* segFrame = new QFrame(card_);
   segFrame->setObjectName(QStringLiteral("deckTrackSeg"));
   segFrame->setFixedHeight(tokens::kControlHeight);
@@ -320,7 +322,7 @@ void DeckPickerPopover::setupUi() {
   auto* segLayout = new QHBoxLayout(segFrame);
   segLayout->setContentsMargins(2, 2, 2, 2);
   segLayout->setSpacing(2);
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < 4; ++i) {
     auto* btn = new QPushButton(segFrame);
     btn->setCheckable(true);
     btn->setAutoDefault(false);
@@ -334,7 +336,7 @@ void DeckPickerPopover::setupUi() {
       } else if (i == 1) {
         targetTrack = v3::capabilities(track_).isChinese ? track_ : v3::Track::ZhQuanpin;
       } else {
-        targetTrack = v3::Track::Code;
+        targetTrack = i == 2 ? v3::Track::Code : v3::Track::Keys;
       }
       if (track_ == targetTrack) {
         updateTrackSelection();
@@ -347,8 +349,8 @@ void DeckPickerPopover::setupUi() {
         scheme_ = v3::SchemeId::Quanpin;
       } else if (track_ == v3::Track::ZhShuangpin && !v3::isShuangpinScheme(scheme_)) {
         scheme_ = v3::SchemeId::Xiaohe;
-      } else if (track_ == v3::Track::Code && !v3::isValidTrackScheme(v3::Track::Code, scheme_)) {
-        scheme_ = v3::SchemeId::CodeSymbols;
+      } else if (!v3::isValidTrackScheme(track_, scheme_)) {
+        scheme_ = v3::defaultSchemeForTrack(track_);
       }
       updateTrackSelection();
       updateSchemeSelection();
@@ -445,6 +447,43 @@ void DeckPickerPopover::setupUi() {
   }
   for (int col = 0; col < 3; ++col) codeGrid->setColumnStretch(col, 1);
   root->addWidget(codeSchemeSection_);
+
+  // 2c) Letter groups are generated, so this panel has two styles and no lexicons.
+  keysSchemeSection_ = new QWidget(card_);
+  auto* keysLayout = new QVBoxLayout(keysSchemeSection_);
+  keysLayout->setContentsMargins(0, 0, 0, 0);
+  keysLayout->setSpacing(6);
+  auto* keysRow = new QHBoxLayout();
+  keysRow->setSpacing(6);
+  for (std::size_t i = 0; i < kKeysSchemes.size(); ++i) {
+    auto* chip = new QPushButton(keysSchemeSection_);
+    chip->setCheckable(true);
+    chip->setAutoDefault(false);
+    chip->setCursor(Qt::PointingHandCursor);
+    chip->setFixedHeight(26);
+    const v3::SchemeId sc = kKeysSchemes[i];
+    connect(chip, &QPushButton::clicked, this, [this, sc]() {
+      if (track_ == v3::Track::Keys && scheme_ == sc) {
+        updateSchemeSelection();
+        return;
+      }
+      track_ = v3::Track::Keys;
+      scheme_ = sc;
+      updateTrackSelection();
+      updateSchemeSelection();
+      rebuildDynamicSections();
+      emit schemeSelected(sc);
+    });
+    keysRow->addWidget(chip, 1);
+    keysSchemeBtns_[i] = chip;
+  }
+  keysLayout->addLayout(keysRow);
+  keysNoteLabel_ = new QLabel(keysSchemeSection_);
+  keysNoteLabel_->setWordWrap(true);
+  keysNoteLabel_->setTextFormat(Qt::PlainText);
+  keysNoteLabel_->setFixedWidth(tokens::kDeckPopoverWidth - 20);
+  keysLayout->addWidget(keysNoteLabel_);
+  root->addWidget(keysSchemeSection_);
 
   // 3) Built-in deck group
   builtinHeaderLabel_ = new QLabel(card_);
@@ -551,6 +590,7 @@ void DeckPickerPopover::retranslateUi() {
   modeBtns_[0]->setText(L("English", "英文"));
   modeBtns_[1]->setText(L("Chinese", "中文"));
   modeBtns_[2]->setText(L("Code", "编程"));
+  modeBtns_[3]->setText(L("Letters", "字母组"));
 
   for (std::size_t i = 0; i < kZhSchemes.size(); ++i) {
     zhSchemeBtns_[i]->setText(zhSchemeChipName(kZhSchemes[i]));
@@ -558,6 +598,8 @@ void DeckPickerPopover::retranslateUi() {
   for (std::size_t i = 0; i < kCodeSchemes.size(); ++i) {
     codeSchemeBtns_[i]->setText(codeSchemeChipName(kCodeSchemes[i]));
   }
+
+  for (std::size_t i = 0; i < kKeysSchemes.size(); ++i) keysSchemeBtns_[i]->setText(schemeLabel(kKeysSchemes[i]));
 
   builtinHeaderLabel_->setText(L("Built-in Lexicon", "内置词库"));
   customHeaderLabel_->setText(L("My Lexicons", "我的词库"));
@@ -573,9 +615,16 @@ void DeckPickerPopover::updateTrackSelection() {
   modeBtns_[0]->setChecked(track_ == v3::Track::En);
   modeBtns_[1]->setChecked(isZh);
   modeBtns_[2]->setChecked(isCode);
+  const bool isKeys = track_ == v3::Track::Keys;
+  modeBtns_[3]->setChecked(isKeys);
 
   zhSchemeSection_->setVisible(isZh);
   codeSchemeSection_->setVisible(isCode);
+  keysSchemeSection_->setVisible(isKeys);
+  for (QWidget* w : {static_cast<QWidget*>(builtinHeaderLabel_), static_cast<QWidget*>(builtinRow_),
+                     static_cast<QWidget*>(customHeaderLabel_), static_cast<QWidget*>(customScroll_),
+                     static_cast<QWidget*>(manageBtn_)}) w->setVisible(!isKeys);
+  if (auto* div = card_->findChild<QFrame*>(QStringLiteral("deckPopoverDivider"))) div->setVisible(!isKeys);
 }
 
 void DeckPickerPopover::updateSchemeSelection() {
@@ -598,6 +647,15 @@ void DeckPickerPopover::updateSchemeSelection() {
   for (std::size_t i = 0; i < kCodeSchemes.size(); ++i) {
     codeSchemeBtns_[i]->setChecked(isCode && scheme_ == kCodeSchemes[i]);
   }
+  for (std::size_t i = 0; i < kKeysSchemes.size(); ++i) {
+    keysSchemeBtns_[i]->setChecked(track_ == v3::Track::Keys && scheme_ == kKeysSchemes[i]);
+  }
+  keysNoteLabel_->setText(scheme_ == v3::SchemeId::KeysSmooth
+      ? L("Built from letter sequences that are common in English, so they flow. Focus keys come up more.",
+          "按英文里常见的字母连接拼成，更顺手，重点键加量。")
+      : L("Groups of 4–5 random letters. All 26 keys take turns and focus keys come up more. "
+          "With no familiar spelling to lean on, every key counts.",
+          "每串 4～5 个随机字母，26 个键轮流出现，重点键加量。没有熟悉的拼法可依靠，专练单个键。"));
 
   const bool showNonQwertyHint =
       track_ == v3::Track::ZhShuangpin &&
@@ -742,6 +800,9 @@ void DeckPickerPopover::applyThemeStyles() {
                pal.surfaceAlt.name(), pal.borderStrong.name(), pal.text.name());
   for (auto* chip : zhSchemeBtns_) chip->setStyleSheet(chipStyle);
   for (auto* chip : codeSchemeBtns_) chip->setStyleSheet(chipStyle);
+  for (auto* chip : keysSchemeBtns_) chip->setStyleSheet(chipStyle);
+  keysNoteLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; font-size: 12px; padding: 2px 4px 4px 4px; }")
+                                    .arg(pal.textMuted.name()));
 
   layoutHintBanner_->setStyleSheet(
       QStringLiteral("QLabel { background: %1; color: %2; border-radius: 6px; "

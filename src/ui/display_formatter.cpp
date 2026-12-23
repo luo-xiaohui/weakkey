@@ -20,6 +20,7 @@ QString mode(core::Mode m) {
 }
 
 QString modeForTrack(core::Mode m, v3::Track track) {
+  if (track == v3::Track::Keys && m == core::Mode::Letter) return L("Single keys", "单键练习");
   if (track == v3::Track::Code) {
     switch (m) {
       case core::Mode::Letter: return L("Symbols Drill", "符号专项");
@@ -263,10 +264,10 @@ QString capsuleState(const core::FocusCapsuleVM& capsule) {
   return L("Active", "进行中");
 }
 
-QString secondsPerThousand(double seconds,v3::SpeedUnit unit) {
-  if(unit==v3::SpeedUnit::CpmChars)
-    return QString::number(seconds,'f',1)+L(" s / 1k chars"," 秒 / 千字符");
-  return secondsPerThousand(seconds,unit==v3::SpeedUnit::CpmHanzi);
+QString secondsPerThousand(double seconds,v3::Track track) {
+  if(track==v3::Track::Keys) return QString::number(seconds,'f',1)+L(" s / 1k groups"," 秒 / 千串");
+  if(track==v3::Track::Code) return QString::number(seconds,'f',1)+L(" s / 1k chars"," 秒 / 千字符");
+  return secondsPerThousand(seconds,v3::capabilities(track).isChinese);
 }
 
 // Keep arbitrary ASCII symbols out of URL delimiters and HTML attributes.

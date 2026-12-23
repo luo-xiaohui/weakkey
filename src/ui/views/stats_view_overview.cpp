@@ -586,7 +586,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     ta.sumSpeed += sp;
     ta.bestSpeed = std::max(ta.bestSpeed, sp);
   }
-  const bool hasEn = byTrack.count("en") > 0;
+  const bool hasEn = byTrack.count("en") > 0 || byTrack.count("keys") > 0;  // Both speeds are in WPM.
   const bool hasZh = byTrack.count("code") > 0 || byTrack.count("zh-quanpin") > 0 || byTrack.count("zh-shuangpin") > 0;
   const bool mixedUnits = (hasEn && hasZh) || (byTrack.contains("code") && byTrack.size()>1);
 
@@ -678,6 +678,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   std::map<std::string, core::FocusItemStatus> fsb;
 
   focusTitle_->parentWidget()->setVisible(!mixedUnits && bankPartition_.empty());
+  if (focusBigramWidget_) focusBigramWidget_->setVisible(effTr != v3::Track::Keys);
   if (effTr == v3::Track::En) {
     if (scopeAllSessions.size() == allSessions_.size()) {
       fsl = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, allSessions_, globalImpact_, historyCache_);
@@ -743,6 +744,8 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       } else if (effTr == v3::Track::Code) {
         if (k.rfind("sym:", 0) == 0) leftEntries.push_back(std::move(entry));
         else if (k.rfind("cpair:", 0) == 0) rightEntries.push_back(std::move(entry));
+      } else if (isSingleKey) {
+        leftEntries.push_back(std::move(entry));
       }
     };
 
@@ -765,13 +768,17 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     } else if (effTr == v3::Track::ZhShuangpin) {
       leftTitle = L("Scheme keys", "方案键位");
       rightTitle = L("In- & Cross-char", "字内与跨字");
+    } else if (effTr == v3::Track::Keys) {
+      leftTitle = L("Single keys", "单键练习");
     } else {
       leftTitle = L("Symbols", "符号");
       rightTitle = L("Symbol pairs", "符号组合");
     }
     const auto openV3Focus = [this](const QString& key) { openScopedDetail(key); };
     if (focusLetterWidget_) focusLetterWidget_->setEntries(leftTitle, leftEntries, openV3Focus);
-    if (focusBigramWidget_) focusBigramWidget_->setEntries(rightTitle, rightEntries, openV3Focus);
+    if (focusBigramWidget_) {
+      focusBigramWidget_->setEntries(rightTitle, rightEntries, openV3Focus);
+    }
   }
 
   // Top bottlenecks
@@ -823,6 +830,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     errHtml += QStringLiteral("</table>");
   }
 
+  const bool isKeys = effTr == v3::Track::Keys;
   const bool isSingleCode = (byTrack.size() == 1 && byTrack.count("code") > 0);
   const bool isSingleZh = !mixedUnits && hasZh && !hasEn && !isSingleCode;
   const QString singleUnit = isSingleZh ? L("CPM", "字/分")
@@ -860,8 +868,9 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
             .arg(fmtPct(a0), fmtPct(a1),
                  delta(da, L("%1%2 pts", "%1%2 个百分点").arg(da >= 0 ? QStringLiteral("+") : QString()).arg(da, 0, 'f', 1)),
                  singleUnit));
-    progressNote_->setText(L("First %1 vs latest %1 probe rounds (random common words only)",
-                             "最早 %1 组 vs 最近 %1 组探针（只算随机常用词部分）").arg(k));
+    progressNote_->setText((isKeys ? L("First %1 vs latest %1 rounds (only the part without the focus)", "最早 %1 组 vs 最近 %1 组（只算不加重点的部分）")
+                                   : L("First %1 vs latest %1 probe rounds (random common words only)",
+                                       "最早 %1 组 vs 最近 %1 组探针（只算随机常用词部分）")).arg(k));
     progressCard_->show();
   } else {
     progressCard_->hide();
@@ -897,7 +906,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   overviewTiles_[3]->setValue(rhyCount > 0 ? QStringLiteral("%1%").arg(std::round(avgRhy * 100.0), 0, 'f', 0)
                                            : QStringLiteral("—"));
   overviewTiles_[3]->setSubtitle(L("%1 hesitations / round", "平均卡顿 %1 处/组").arg(avgHes, 0, 'f', 1));
-  const auto overviewBase = (isSingleZh || isSingleCode) ? core::computeTrackBaseStats(filtered) : core::TrackBaseStats{};
+  const auto overviewBase = (isSingleZh || isSingleCode || isKeys) ? core::computeTrackBaseStats(filtered) : core::TrackBaseStats{};
   if (isSingleZh || isSingleCode) {
     overviewTiles_[4]->setTitle(L("Avg keystroke", "平均击键间隔"),
                                 L("Average interval between valid keystrokes", "有效击键之间的平均耗时"));
@@ -936,7 +945,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   } else {
     overviewTiles_[4]->setValue(agg.meanLat > 0.0 ? QStringLiteral("%1 ms").arg(std::round(agg.meanLat), 0, 'f', 0)
                                                   : QStringLiteral("—"));
-    overviewTiles_[4]->setSubtitle(L("word start %1", "词首多停 %1").arg(startGapStr));
+    overviewTiles_[4]->setSubtitle((isKeys ? L("group start %1", "串首多停 %1") : L("word start %1", "词首多停 %1")).arg(startGapStr));
   }
 
   // Native rounded cards; rich text only inside them (no nested text browsers / scroll bars).
@@ -953,7 +962,21 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   };
   // Focus progress widgets already populated above.
 
-  if (isSingleZh || isSingleCode) {
+  const auto confusionsHtml = [&](const QString& none) {
+    if (overviewBase.confusions.empty()) return QStringLiteral("<div class='muted'>%1</div>").arg(none);
+    std::vector<std::pair<core::ConfusionKey, int>> pairs(overviewBase.confusions.begin(), overviewBase.confusions.end());
+    std::stable_sort(pairs.begin(), pairs.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    QString rows = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
+    for (std::size_t i = 0; i < std::min<std::size_t>(5, pairs.size()); ++i) {
+      const auto& [k, n] = pairs[i];
+      rows += QStringLiteral("<tr><td><span style=\"font-family:%4;font-weight:600;\">%1 → %2</span></td><td align='right'>%3</td></tr>")
+                  .arg(htmlEsc(fmt::visibleChar(static_cast<unsigned char>(k.target))),
+                       htmlEsc(fmt::visibleChar(k.typed)), timesText(n), ThemeManager::monoCss());
+    }
+    return rows + QStringLiteral("</table>");
+  };
+
+  if (isSingleZh || isSingleCode || isKeys) {
     const auto& eng = filteredEngine(effScope);
     const auto v3Imp = eng.metrics.impact();
     std::vector<std::pair<std::string, core::CausalReasonVM>> v3Ranked(v3Imp.units.begin(), v3Imp.units.end());
@@ -997,7 +1020,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
           }
         }
         // Put font styling inside <a> (not on <td>) so table.mini td border-top hairline stays unbroken.
-        QString savedCompact = fmt::secondsPerThousand(vm.savedSecPerK, v3::capabilities(effTr).speedUnit);
+        QString savedCompact = fmt::secondsPerThousand(vm.savedSecPerK, effTr);
         savedCompact.replace(QStringLiteral(" / "), QStringLiteral("/"));
         v3Html += QStringLiteral("<tr><td><a href='%5' style=\"font-family:%1;font-weight:700;color:%2;text-decoration:none;\">%3</a>%6</td>"
                                  "<td align='right' style='white-space:nowrap;'>%4</td></tr>")
@@ -1054,22 +1077,18 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
         }
         errHtml += QStringLiteral("</table>");
       } else if (!overviewBase.confusions.empty()) {
-        std::vector<std::pair<core::ConfusionKey, int>> pairs(overviewBase.confusions.begin(), overviewBase.confusions.end());
-        std::stable_sort(pairs.begin(), pairs.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-        errHtml = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
-        for (std::size_t i = 0; i < std::min<std::size_t>(5, pairs.size()); ++i) {
-          const auto& [k, n] = pairs[i];
-          errHtml += QStringLiteral("<tr><td><span style=\"font-family:%4;font-weight:600;\">%1 → %2</span></td><td align='right'>%3</td></tr>")
-                         .arg(htmlEsc(fmt::visibleChar(static_cast<unsigned char>(k.target))),
-                              htmlEsc(fmt::visibleChar(k.typed)), timesText(n), ThemeManager::monoCss());
-        }
-        errHtml += QStringLiteral("</table>");
+        errHtml = confusionsHtml({});
       } else if (!zhVec.empty()) {
         errHtml = QStringLiteral("<div class='muted'>%1</div>")
                       .arg(L("Missed words did not map to a specific phonetic axis", "错词未归类到特定声韵混淆轴"));
       } else {
         errHtml = QStringLiteral("<div class='muted'>%1</div>").arg(L("No misses recorded", "没有错误记录"));
       }
+    } else if (isKeys) {
+      bnBigramTitle_->setText(L("Wrong keys", "常见错键"));
+      bnBigramBody_->setText(css + confusionsHtml(L("No misses recorded", "没有错误记录")));
+      bnBigramLink_->setText(linkHtml(QStringLiteral("tab:errors"), L("Error types →", "看错误类型 →")));
+      errMixTitle_->setText(L("Error mix", "最近错误分布"));
     } else {
       bnBigramTitle_->setText(L("Shift & bracket slips", "Shift 与括号痛点"));
       const auto& codeStats = overviewBase;
@@ -1097,20 +1116,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       bnBigramLink_->setText(linkHtml(QStringLiteral("tab:errors"), L("Code error analysis →", "看编程错误分析 →")));
 
       errMixTitle_->setText(L("Top symbol slips", "高频误击符号对"));
-      if (!overviewBase.confusions.empty()) {
-        std::vector<std::pair<core::ConfusionKey, int>> pairs(overviewBase.confusions.begin(), overviewBase.confusions.end());
-        std::stable_sort(pairs.begin(), pairs.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-        errHtml = QStringLiteral("<table class='mini' width='100%' cellspacing='0'>");
-        for (std::size_t i = 0; i < std::min<std::size_t>(5, pairs.size()); ++i) {
-          const auto& [k, n] = pairs[i];
-          errHtml += QStringLiteral("<tr><td><span style=\"font-family:%4;font-weight:600;\">%1 → %2</span></td><td align='right'>%3</td></tr>")
-                         .arg(htmlEsc(fmt::visibleChar(static_cast<unsigned char>(k.target))),
-                              htmlEsc(fmt::visibleChar(k.typed)), timesText(n), ThemeManager::monoCss());
-        }
-        errHtml += QStringLiteral("</table>");
-      } else {
-        errHtml = QStringLiteral("<div class='muted'>%1</div>").arg(L("No symbol slips recorded", "暂无误击符号对"));
-      }
+      errHtml = confusionsHtml(L("No symbol slips recorded", "暂无误击符号对"));
     }
   } else {
     bnLetterTitle_->setText(L("Letters to work on", "最该练的字母"));

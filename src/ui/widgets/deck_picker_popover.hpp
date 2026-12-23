@@ -66,12 +66,16 @@ class DeckPickerPopover : public QFrame {
   std::vector<DeckItem> customDecks_;
 
   QWidget* card_ = nullptr;
-  std::array<QPushButton*, 3> modeBtns_{};       // En | Zh | Code
+  std::array<QPushButton*, 4> modeBtns_{};       // En | Zh | Code | Letter groups
   QWidget* zhSchemeSection_ = nullptr;
   std::array<QPushButton*, 6> zhSchemeBtns_{};   // Quanpin + 5 Shuangpin (3+3)
   QLabel* layoutHintBanner_ = nullptr;
   QWidget* codeSchemeSection_ = nullptr;
   std::array<QPushButton*, 5> codeSchemeBtns_{}; // 5 Code packs (3+2)
+
+  QWidget* keysSchemeSection_ = nullptr;
+  std::array<QPushButton*, 2> keysSchemeBtns_{}; // Random | Natural
+  QLabel* keysNoteLabel_ = nullptr;
 
   QLabel* builtinHeaderLabel_ = nullptr;
   DeckRowWidget* builtinRow_ = nullptr;

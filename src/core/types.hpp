@@ -546,10 +546,12 @@ struct AppSettings {
   std::vector<std::string>& manualFor(Mode m,const std::string& partition={}) {
     return manualFor({layout,track,schemeId,partition},m);
   }
+  static constexpr int kKeysLength = 30;
   static constexpr int kCodeLength = 120; // Several lines, so that one can stay a random probe.
   TrackPrefs& prefs(const std::string& id) {
     const auto [it,fresh]=trackPrefs.try_emplace(id);
     if(fresh && id=="code") it->second.wordCount=kCodeLength;
+    if(fresh && id=="keys") it->second.wordCount=kKeysLength;
     return it->second;
   }
   // v3.0.0 used 40 characters for code. Replace that old default once.
@@ -566,9 +568,11 @@ struct AppSettings {
     p.heatMode=heatMode; p.pacer=paceOn; p.rubyLayout=rubyLayout;
     (track=="zh-shuangpin"?p.spHintMode:p.zhHintMode)=hintMode;
   }
+  // Letter groups train single keys. Pairs and pasted text belong to the other tracks.
+  bool allowsMode(Mode m) const {return track!="keys" || m==Mode::Letter || m==Mode::Test;}
   void restoreTrack() {
     const auto& p=prefs(family());
-    mode=p.mode; len=p.wordCount; targetAcc=p.targetAcc;
+    mode=allowsMode(p.mode)?p.mode:Mode::Letter; len=p.wordCount; targetAcc=p.targetAcc;
     kbMode=p.showKeyboard?KeyboardDisplayMode::Show:KeyboardDisplayMode::Hide;
     heatMode=p.heatMode; paceOn=p.pacer; rubyLayout=p.rubyLayout;
     hintMode=track=="zh-shuangpin"?p.spHintMode:p.zhHintMode;

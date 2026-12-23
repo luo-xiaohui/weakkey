@@ -340,7 +340,8 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
   const bool isLetterSub = v3SubTabIsLetter(track, subTab);
   const core::Mode subMode = isLetterSub ? core::Mode::Letter : core::Mode::Bigram;
   const bool isZh = v3::capabilities(track).isChinese;
-  const QString unitSuffix = isZh ? T("metric.saved_per_1k_zh") : L("s / 1k chars", "秒 / 千字符");
+  const QString unitSuffix = isZh ? T("metric.saved_per_1k_zh")
+                             : track == v3::Track::Keys ? L("s / 1k groups", "秒 / 千串") : L("s / 1k chars", "秒 / 千字符");
 
   // Full-history engine drives mastery status, auto-focus recommendations, and manual focus state.
   const auto& fullEng = fullHistoryEngine(scope);

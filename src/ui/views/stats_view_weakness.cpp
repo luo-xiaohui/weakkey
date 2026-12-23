@@ -410,7 +410,11 @@ QWidget* StatsView::buildBigramsPage() {
 void StatsView::updateWeaknessSubTabs() {
   if (!weaknessSubGroup_) return;
   const v3::Track tr = effectiveStatsTrack();
-  if (tr == v3::Track::En) {
+  // Letter groups have a single page, so there is nothing to switch.
+  weaknessSegFrame_->setVisible(tr != v3::Track::Keys);
+  if (tr == v3::Track::Keys) {
+    weaknessSubIdx_ = 0;
+  } else if (tr == v3::Track::En) {
     weaknessSubBtns_[0]->setText(L("Letters", "字母"));
     weaknessSubBtns_[1]->setText(L("Bigrams", "组合"));
     weaknessSubBtns_[2]->hide();

@@ -48,6 +48,7 @@ class PracticeView : public QWidget {
                              const core::ImpactModel& impact);
   void startFreshSession(bool sameText = false);
   const std::string& currentRoundId() const { return controller_.currentRecord().id; }
+  const std::string& currentRoundText() const { return controller_.currentRecord().text; }
   // Shared with MainWindow; synced against the same history snapshot passed to refreshHistoryContext().
   void setHistoryCache(core::HistoryCache* cache) { historyCache_ = cache; }
   // Text for Mode::Custom (memory only). Applies from the next round.
@@ -181,6 +182,7 @@ class PracticeView : public QWidget {
   QFrame* revealCard_ = nullptr;
   QLabel* revealTitle_ = nullptr;
   QLabel* revealBody_ = nullptr;
+  QWidget* revealKeys_ = nullptr;
   QPushButton* revealStartBtn_ = nullptr;
   QPushButton* revealWhyBtn_ = nullptr;
   QPushButton* saveCustomBtn_ = nullptr;

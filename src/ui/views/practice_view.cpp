@@ -690,8 +690,11 @@ void PracticeView::setupUi() {
   revealTitle_->setObjectName(QStringLiteral("revealTitle"));
   revealBody_ = new QLabel(revealCard_);
   revealBody_->setObjectName(QStringLiteral("revealBody"));
-  revealBody_->setTextFormat(Qt::RichText);
   revealBody_->setWordWrap(true);
+  revealKeys_ = new QWidget(revealCard_);
+  auto* revealKeysRow = new QHBoxLayout(revealKeys_);
+  revealKeysRow->setContentsMargins(0, 0, 0, 0);
+  revealKeysRow->setSpacing(8);
   auto* revealBtns = new QHBoxLayout();
   revealBtns->setSpacing(10);
   revealStartBtn_ = new QPushButton(revealCard_);
@@ -704,9 +707,10 @@ void PracticeView::setupUi() {
   revealWhyBtn_->setCursor(Qt::PointingHandCursor);
   repolishWidget(revealStartBtn_);
   repolishWidget(revealWhyBtn_);
-  revealBtns->addWidget(revealStartBtn_);
-  revealBtns->addWidget(revealWhyBtn_);
+  revealBtns->addWidget(revealKeys_);
   revealBtns->addStretch(1);
+  revealBtns->addWidget(revealWhyBtn_);
+  revealBtns->addWidget(revealStartBtn_);
   revealLay->addWidget(revealTitle_);
   revealLay->addWidget(revealBody_);
   revealLay->addLayout(revealBtns);
@@ -1028,7 +1032,6 @@ void PracticeView::setupUi() {
     }
   };
   connect(summaryBrowser, &QTextBrowser::anchorClicked, this, onAnchor);
-  connect(revealBody_, &QLabel::linkActivated, this, [onAnchor](const QString& link) { onAnchor(QUrl(link)); });
 }
 
 void PracticeView::applyThemeStyles() {
@@ -1080,9 +1083,15 @@ void PracticeView::applyThemeStyles() {
   if (revealCard_) {
     revealCard_->setStyleSheet(
         QStringLiteral("QFrame#revealCard { background: %1; border: none; border-radius: 10px; }"
-                       "QLabel#revealTitle { color: %2; font-size: 15px; font-weight: 700; background: transparent; }"
-                       "QLabel#revealBody { color: %2; font-size: 13px; background: transparent; }")
-            .arg(pal.surfaceAlt.name(), pal.text.name()));
+                       "QLabel#revealTitle { color: %2; font-size: 14px; font-weight: 600; background: transparent; }"
+                       "QLabel#revealBody { color: %3; font-size: 12px; background: transparent; }"
+                       "QLabel#revealCost { color: %4; font-size: 13px; background: transparent; padding-right: 14px; }"
+                       "QPushButton#revealKey { background: %5; color: %2; border: 1px solid %6; border-radius: 7px; "
+                       "font-family: %8; font-size: 15px; font-weight: 600; min-width: 14px; min-height: 30px; "
+                       "max-height: 30px; padding: 0 8px; }"
+                       "QPushButton#revealKey:hover { border-color: %7; }")
+            .arg(pal.surfaceAlt.name(), pal.text.name(), pal.textMuted.name(), pal.text2.name(), pal.surface.name(),
+                 pal.borderStrong.name(), pal.accent.name(), ThemeManager::monoCss()));
   }
   if (heatmapHintLabel_) {
     heatmapHintLabel_->setStyleSheet(
@@ -1681,10 +1690,10 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
       });
     } else if (lenChanged && gen.mode != core::Mode::Test && gen.mode != core::Mode::Custom) {
       const int len = settings_.len;
-      const bool zh = v3::capabilities(settings_.track).isChinese;
-      showPendingSettingsHint([len, zh] {
+      const bool zh = v3::capabilities(settings_.track).isChinese, keys = settings_.track == "keys";
+      showPendingSettingsHint([len, zh, keys] {
         return L("Round length set to %1 — starts with the next round", "每组长度已改为 %1，将从下一组生效")
-            .arg(zh ? charsText(len) : wordsText(len));
+            .arg(zh ? charsText(len) : keys ? groupsText(len) : wordsText(len));
       });
     } else if (layoutChanged) {
       const auto id = settings_.layout;
@@ -2527,7 +2536,8 @@ void PracticeView::renderStatusBanner() {
   } else if (gen.drill) {
     const QString detail = gen.drillWords.empty()
                                ? L("weak-spot boost", "弱点强化")
-                               : L("%1 missed or slow words", "含 %1 个错慢词").arg(gen.drillWords.size());
+                               : (genTrack == v3::Track::Keys ? L("%1 missed or slow groups", "含 %1 串错慢字母")
+                                                              : L("%1 missed or slow words", "含 %1 个错慢词")).arg(gen.drillWords.size());
     statusLabel_->setText(QStringLiteral("<b>%1</b> · %2").arg(T("mode.drill"), detail));
     setStatusPill(L("not in baseline", "不计入基线对比"), true);
   } else if (gen.mode == core::Mode::Test) {
@@ -2535,6 +2545,7 @@ void PracticeView::renderStatusBanner() {
                               .arg(modeName,
                                    genTrack == v3::Track::Code ? L("Code benchmark", "编程标准测试")
                                    : genTrack == v3::Track::En ? L("360 most common words", "最常用 360 词")
+                                   : genTrack == v3::Track::Keys ? L("all keys in turn", "26 个键轮流出现")
                                                                : L("Standard Chinese benchmark", "中文常用词标准测试")));
     if (isSandbox) setStatusPill(T("sandbox.badge"), false);
   } else if (gen.cold) {
@@ -2548,6 +2559,8 @@ void PracticeView::renderStatusBanner() {
     const QString coldDesc =
         (genTrack == v3::Track::Code)
             ? L("common code snippets to learn your hands", "先用高频代码片段了解你的手感")
+        : genTrack == v3::Track::Keys
+            ? L("all 26 keys in turn to learn your hands", "先把 26 个键轮流打一遍")
             : L("common words to learn your hands", "先用常用词了解你的手感");
     statusLabel_->setText(QStringLiteral("<b>%1</b> · %2").arg(L("Calibrating", "校准中"), coldDesc));
     if (isSandbox) setStatusPill(T("sandbox.badge"), false);
@@ -2603,11 +2616,14 @@ void PracticeView::renderStatusBanner() {
     }
     if (!idleParts.isEmpty()) {
       statusLabel_->setText(QStringLiteral("<b>%1</b> · %2")
-                                .arg(modeName, L("no focus this round (%1) — common words only", "本组没有重点（%1），全是常用词")
+                                .arg(modeName, (genTrack == v3::Track::Keys
+                                                   ? L("no focus this round (%1) — all keys in turn", "本组没有重点（%1），26 个键轮流练")
+                                                   : L("no focus this round (%1) — common words only", "本组没有重点（%1），全是常用词"))
                                                    .arg(idleParts.join(L("; ", "，")))));
     } else {
       statusLabel_->setText(QStringLiteral("<b>%1</b> · %2").arg(
-          modeName, gen.mode == core::Mode::Letter ? L("no clear weak letter yet — common words", "还没找到明显的弱字母，这组用常用词")
+          modeName, genTrack == v3::Track::Keys ? L("no clear weak key yet — all keys in turn", "还没找到明显的弱键，这组 26 个键轮流练")
+          : gen.mode == core::Mode::Letter ? L("no clear weak letter yet — common words", "还没找到明显的弱字母，这组用常用词")
                                                    : L("no clear weak bigram yet — common words", "还没找到明显的弱组合，这组用常用词")));
     }
   }
@@ -2623,46 +2639,55 @@ void PracticeView::renderRevealCard(const core::SessionRecord& rec) {
     revealCard_->hide();
     return;
   }
-  const auto& pal = ThemeManager::instance().palette();
-  if(rec.track!="en" || rec.source=="sandbox") {
-    core::TrainingEngineV3 eng(core::trainingScope(rec));
-    for(const auto& s:sessions_)eng.append(s);
-    const auto impact=eng.metrics.impact();
-    const auto mode=rec.mode==core::Mode::Bigram?rec.mode:core::Mode::Letter;
-    const auto keys=core::selectFocusV3Filtered(impact,eng.capsules(),mode);
-    const auto tr=v3::parseTrack(rec.track).value_or(v3::Track::En);
-    QStringList items;
-    for(const auto& k:keys) {
-      const auto& u=impact.units.at(k);
-      items << QStringLiteral("<a href='%1'>%2</a> %3").arg(
-          fmt::detailHref(mode==core::Mode::Letter,QString::fromStdString(k)),
-          htmlEsc(fmt::v3UnitLabel(k,tr)),fmt::secondsPerThousand(u.savedSecPerK,v3::capabilities(tr).speedUnit));
-      if(items.size()==3)break;
+  struct Item { std::string key; double excess; };
+  std::vector<Item> items;
+  const auto scope = core::trainingScope(rec);
+  const bool own = rec.track != "en" || rec.source == "sandbox";
+  const bool letters = own ? rec.mode != core::Mode::Bigram : true;
+  if (own) {
+    core::TrainingEngineV3 eng(scope);
+    for (const auto& s : sessions_) eng.append(s);
+    const auto impact = eng.metrics.impact();
+    for (const auto& k : core::selectFocusV3Filtered(impact, eng.capsules(), letters ? core::Mode::Letter : core::Mode::Bigram)) {
+      const auto& u = impact.units.at(k);
+      items.push_back({k, std::max(0.0, u.latencyDeltaMs) + u.errorCostMs});
     }
-    revealTitle_->setText(L("Calibration complete","校准完成"));
-    revealBody_->setText(items.empty()?L("Collecting more samples","正在积累更多样本"):items.join(QStringLiteral(" · ")));
-    revealCard_->show();
-    return;
-  }
-  const auto ranked = core::AdaptiveEngine::rankImpact(core::Mode::Letter, impact_);
-  revealTitle_->setText(L("Calibration done — here's what slows you down", "校准完成——这些按键最拖慢你"));
-  QStringList rows;
-  for (std::size_t i = 0; i < std::min<std::size_t>(3, ranked.size()); ++i) {
-    const auto key = QString::fromStdString(ranked[i].key);
-    rows << QStringLiteral("<a href='detail:letter:%1' style=\"text-decoration:none;color:%2;font-family:%3;"
-                           "font-weight:700;font-size:16px;\">%1</a>&nbsp;<span style='color:%4;'>%5</span>")
-                .arg(key.toHtmlEscaped(), pal.accentText.name(), ThemeManager::monoCss(), pal.textMuted.name(),
-                     fmt::secondsPerThousand(ranked[i].impact / 1000.0));
-  }
-  if (rows.isEmpty()) {
-    revealBody_->setText(L("No clear weak key stood out yet — keep going and WeakKey will keep looking.",
-                           "暂时没有明显的弱键——继续练，WeakKey 会持续寻找。"));
   } else {
-    revealBody_->setText(rows.join(QStringLiteral(" &nbsp;&nbsp;·&nbsp;&nbsp; ")) +
-                         QStringLiteral("<div style='color:%1;font-size:12px;margin-top:4px;'>%2</div>")
-                             .arg(pal.textMuted.name(), L("Seconds lost per 1,000 words typed, from timing and errors.",
-                                                          "按每打 1000 词多花的秒数估算（含耗时与出错）。")));
+    for (const auto& r : core::AdaptiveEngine::rankImpact(core::Mode::Letter, impact_)) items.push_back({r.key, r.excess});
   }
+  if (items.size() > 3) items.resize(3);
+
+  auto* row = static_cast<QHBoxLayout*>(revealKeys_->layout());
+  while (QLayoutItem* old = row->takeAt(0)) {
+    if (QWidget* w = old->widget()) {
+      w->hide();
+      w->deleteLater();
+    }
+    delete old;
+  }
+  for (const auto& item : items) {
+    const QString key = QString::fromStdString(item.key);
+    auto* cap = new QPushButton(fmt::v3UnitLabel(item.key, v3::parseTrack(scope.track).value_or(v3::Track::En)), revealKeys_);
+    cap->setObjectName(QStringLiteral("revealKey"));
+    cap->setCursor(Qt::PointingHandCursor);
+    cap->setFocusPolicy(Qt::NoFocus);
+    connect(cap, &QPushButton::clicked, this, [this, key, scope, own, letters]() {
+      if (own) emit openUnitRequested(key, scope);
+      else emit openDetailRequested(letters, key);
+    });
+    auto* cost = new QLabel(QStringLiteral("+%1 ms").arg(std::round(item.excess), 0, 'f', 0), revealKeys_);
+    cost->setObjectName(QStringLiteral("revealCost"));
+    row->addWidget(cap);
+    row->addWidget(cost);
+  }
+  revealKeys_->setVisible(!items.empty());
+  revealTitle_->setText(items.empty() ? L("Calibration done", "校准完成")
+                                      : L("Calibration done. Start with these", "校准完成，先练这几个"));
+  revealBody_->setText(items.empty()
+      ? L("No clear weak key stood out yet. Keep going and WeakKey will keep looking.",
+          "暂时没有明显的弱键。继续练，WeakKey 会接着找。")
+      : L("How much slower they are than your similar keys, errors included. The next round focuses on them.",
+          "数字表示比你打同类按键慢多少，出错也折算在内。下一组会重点练它们。"));
   revealCard_->show();
 }
 
@@ -2670,7 +2695,8 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                                      const core::SessionSummary& sum,
                                      bool preserveReplay) {
   const auto& pal = ThemeManager::instance().palette();
-  auto one = core::MetricsEngine::aggregate({rec});
+  const bool isKeysTrack = rec.track == "keys";
+  auto one = core::MetricsEngine::aggregate(isKeysTrack ? core::asPlainRounds(std::span(&rec, 1)) : std::vector{rec});
   const auto base=rec.track=="code"?core::computeTrackBaseStats(std::span(&rec,1)):core::TrackBaseStats{};
   if(rec.track=="code")one.confusions=base.confusions;
   const auto layoutId = rec.layout;
@@ -2888,12 +2914,14 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
     if (sum.startLat && sum.inLat && sum.startN >= 10) {
       const double gap = *sum.startLat - *sum.inLat;
       advice.push_back(
-          {T("metric.word_initial"),
+          {isKeysTrack ? L("Group starts", "串首停顿") : T("metric.word_initial"),
            gap > 40.0 ? QStringLiteral("+%1 ms").arg(std::round(gap), 0, 'f', 0) : L("Not noticeable", "不明显"),
-           L("Word starts %1 ms, in-word %2 ms. %3", "词首字母 %1 ms，词内 %2 ms。%3")
+           (isKeysTrack ? L("Group starts %1 ms, inside %2 ms. %3", "串首字母 %1 ms，串内 %2 ms。%3")
+                        : L("Word starts %1 ms, in-word %2 ms. %3", "词首字母 %1 ms，词内 %2 ms。%3"))
                .arg(std::round(*sum.startLat), 0, 'f', 0)
                .arg(std::round(*sum.inLat), 0, 'f', 0)
-               .arg(gap > 40.0 ? L("Read the next word while finishing this one.", "打当前词时，眼睛先看下一个词")
+               .arg(gap > 40.0 ? (isKeysTrack ? L("Read the next group while finishing this one.", "打当前串时，眼睛先看下一串")
+                                                      : L("Read the next word while finishing this one.", "打当前词时，眼睛先看下一个词"))
                                : L("Keep it up", "保持住"))});
     }
   }
@@ -2905,7 +2933,8 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       subs.push_back(L("≈%1 WPM excluding pauses", "剔除停顿净击键约 %1 WPM").arg(std::round(sum.activeWpm), 0, 'f', 0));
     }
     if (!rec.cold && !rec.drill && !rec.focus.empty() && sum.probeWpm && sum.probeAcc) {
-      subs.push_back(L("Random common words only: %1 WPM · accuracy %2", "只算随机常用词部分：%1 WPM · 准确率 %2")
+      subs.push_back((isKeysTrack ? L("Without the focus: %1 WPM · accuracy %2", "只算不加重点的部分：%1 WPM · 准确率 %2")
+                                  : L("Random common words only: %1 WPM · accuracy %2", "只算随机常用词部分：%1 WPM · 准确率 %2"))
                          .arg(std::round(*sum.probeWpm), 0, 'f', 0)
                          .arg(pctStr(*sum.probeAcc)));
     }
@@ -3102,7 +3131,37 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   QString col3Title = L("Error-prone pairs", "最易错组合");
   QString col3Rows = errBgRows;
 
-  if (isZhTrack) {
+  if (isKeysTrack) {
+    // This track is about single keys, so the pairs make way for the keys themselves.
+    col1Title = L("Slowest keys", "最慢的键");
+    col3Title = L("Error-prone keys", "最易错的键");
+    std::vector<std::pair<char, core::RawKeyStat>> slow, missed;
+    for (const auto& [k, st] : one.letters) {
+      if (!core::isLowerLetter(k)) continue;
+      if (st.latN > 0) slow.emplace_back(k, st);
+      if (st.err > 0) missed.emplace_back(k, st);
+    }
+    std::stable_sort(slow.begin(), slow.end(), [](const auto& a, const auto& b) {
+      return a.second.latSum / a.second.latN > b.second.latSum / b.second.latN;
+    });
+    std::stable_sort(missed.begin(), missed.end(), [](const auto& a, const auto& b) { return a.second.err > b.second.err; });
+    const auto row = [&pal](char k, const QString& value) {
+      const QString key(QChar::fromLatin1(k));
+      return QStringLiteral("<tr><td class='mono'><a href='%1' style='color:%4;text-decoration:none;'>%2</a></td>"
+                            "<td align='right'>%3</td></tr>").arg(fmt::detailHref(true, key), key, value, pal.text.name());
+    };
+    if (!slow.empty()) col1Rows.clear();
+    for (std::size_t i = 0; i < std::min<std::size_t>(5, slow.size()); ++i) {
+      const auto& [k, st] = slow[i];
+      col1Rows += row(k, QStringLiteral("%1 ms · %2").arg(std::round(st.latSum / st.latN), 0, 'f', 0).arg(timesText(st.latN)));
+    }
+    if (missed.empty()) col3Rows = QStringLiteral("<tr><td class='muted'>%1</td></tr>").arg(L("No wrong keys", "没有错键"));
+    else col3Rows.clear();
+    for (std::size_t i = 0; i < std::min<std::size_t>(5, missed.size()); ++i) {
+      const auto& [k, st] = missed[i];
+      col3Rows += row(k, QStringLiteral("%1 / %2").arg(st.err).arg(timesText(st.n)));
+    }
+  } else if (isZhTrack) {
     col1Title = L("Slowest syllables", "本组最慢音节");
     col2Title = L("Missed Words", "本组错词");
     col3Title = L("Code length & pauses", "码长与停顿");

@@ -72,6 +72,7 @@ QString sessionsText(long long n);              // "1 session" / "12 sessions" /
 QString timesText(long long n);                 // "1 time" / "3 times" / "3 次"
 QString keysText(long long n);                  // "1 keystroke" / "N keystrokes" / "N 次击键"
 QString wordsText(long long n);                 // "1 word" / "40 words" / "40 词"
+QString groupsText(long long n);                // "1 group" / "N groups" / "N 串"
 QString charsText(long long n);                 // "1 character" / "N characters" / "N 字"
 // Locale-aware thousands separator ("10,000").
 QString groupedNumber(long long n);

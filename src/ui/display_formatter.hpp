@@ -46,7 +46,8 @@ QString capsuleState(const core::FocusCapsuleVM& capsule);
 QString v3UnitLabel(const std::string& unitKey,v3::Track track=v3::Track::En);
 // Compact dot label for scatter plots (e.g. "s", "zh", "ing", "∅"); tooltips still use v3UnitLabel.
 QString v3ShortLabel(const std::string& unitKey,v3::Track track=v3::Track::En);
-QString secondsPerThousand(double seconds,v3::SpeedUnit unit);
+// Counted per thousand words, characters or letter groups.
+QString secondsPerThousand(double seconds,v3::Track track);
 QString detailHref(bool letter,const QString& key);
 std::optional<std::pair<bool,QString>> parseDetailPath(const QString& path);
 // Phonetic confusion axis label.

@@ -497,7 +497,8 @@ void DetailDialog::loadKey() {
   const auto layoutId = v3Ctx_?v3Ctx_->scope.layout:settings_.layout;
   const bool isZh = v3Ctx_ && v3::capabilities(v3Ctx_->track).isChinese;
   const bool isCode = v3Ctx_ && v3Ctx_->track == v3::Track::Code;
-  const bool isV3Unit = isZh || isCode || (keyStd.find(':') != std::string::npos);
+  const bool isKeys = v3Ctx_ && v3Ctx_->track == v3::Track::Keys;
+  const bool isV3Unit = isZh || isCode || isKeys || (keyStd.find(':') != std::string::npos);
   const QString displayTitle = (v3Ctx_ && !v3Ctx_->displayLabel.isEmpty())
                                    ? v3Ctx_->displayLabel
                                    : (isV3Unit ? fmt::v3UnitLabel(keyStd) : key);
@@ -508,7 +509,9 @@ void DetailDialog::loadKey() {
   // Metadata badge
   QString metaBadge;
   if (isV3Unit) {
-    if (keyStd.rfind("final:", 0) == 0 && keyStd.size() > 6) {
+    if (isKeys && !keyStd.empty()) {
+      metaBadge = fmt::fingerForKey(static_cast<unsigned char>(keyStd[0]), layoutId);
+    } else if (keyStd.rfind("final:", 0) == 0 && keyStd.size() > 6) {
       metaBadge = fmt::fingerForKey(static_cast<unsigned char>(keyStd[6]), layoutId);
     }
   } else if (isLetter_ && !keyStd.empty()) {
@@ -609,7 +612,7 @@ void DetailDialog::loadKey() {
       const auto* s=*it;
       const auto m=core::computeUnitRoundStats(*s,keyStd);
       if(!m.attempts) continue;
-      if(isCode) {
+      if(isCode || isKeys) {
         for(auto& [pair,count]:m.confusions)codeMisses[pair]+=count;
         for(auto& [line,count]:m.fragments)codeFragments[line]+=count;
       }
@@ -680,6 +683,7 @@ void DetailDialog::loadKey() {
                L("Samples", "样本次数"), L("Avg in-word time", "平均耗时"))
           .arg(L("vs similar (smoothed)", "比同类耗时（平滑）"), L("Error rate", "出错率"),
                isZh ? L("Saved / 1k chars", "每千字可省")
+                    : isKeys ? L("Saved / 1k groups", "每千串可省")
                     : (isCode ? L("Saved / 1k chars", "每千字符可省") : L("Saved / 1k words", "每千词可省"))));
 
   // Build rich HTML breakdown
@@ -725,7 +729,7 @@ void DetailDialog::loadKey() {
       if (c.errorCostMs >= 1.0) {
         parts << L("Error penalty +%1 ms", "错误折合 +%1 ms").arg(std::round(c.errorCostMs), 0, 'f', 0);
       }
-      parts << fmt::secondsPerThousand(c.savedSecPerK,v3::capabilities(v3Ctx_->track).speedUnit);
+      parts << fmt::secondsPerThousand(c.savedSecPerK,v3Ctx_->track);
       if (v3Ctx_->capsule) {
         parts << L("State: %1", "当前状态：%1").arg(badgeSpec.text.isEmpty() ? fmt::capsuleState(*v3Ctx_->capsule) : badgeSpec.text);
       }
@@ -755,7 +759,7 @@ void DetailDialog::loadKey() {
       }
     }
 
-    if(isCode) {
+    if(isCode || isKeys) {
       const auto ranked=[](const auto& counts) {
         using Map=std::decay_t<decltype(counts)>;
         std::vector<std::pair<typename Map::key_type,int>> rows(counts.begin(),counts.end());

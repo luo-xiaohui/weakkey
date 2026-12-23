@@ -359,7 +359,7 @@ export const overviewPage = {
         ? t('overview.focus_qp_left')
         : effectiveTrack === 'zh-shuangpin'
         ? t('overview.focus_sp_left')
-        : isKeys ? t('stats.map_letters') : t('overview.focus_code_left');
+        : isKeys ? t('mode.keys_letter') : t('overview.focus_code_left');
       const rightTitle = effectiveTrack === 'zh-quanpin'
         ? t('overview.focus_qp_right')
         : effectiveTrack === 'zh-shuangpin'

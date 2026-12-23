@@ -284,13 +284,13 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
       const v3::Track tr = v3::parseTrack(s.track).value_or(v3::Track::En);
       if (!v3::capabilities(tr).isChinese) allZh = false;
       if (tr != v3::Track::Code) allCode = false;
-      if (tr != v3::Track::En) allEn = false;
+      if (v3::capabilities(tr).speedUnit != v3::SpeedUnit::Wpm) allEn = false;
     }
   } else {
     const v3::Track eff = effectiveStatsTrack();
     allZh = v3::capabilities(eff).isChinese;
     allCode = (eff == v3::Track::Code);
-    allEn = (eff == v3::Track::En);
+    allEn = v3::capabilities(eff).speedUnit == v3::SpeedUnit::Wpm;
   }
   const QString speedUnit = allZh ? L("CPM", "字/分")
                           : allCode ? L("CPM", "字符/分")
@@ -351,7 +351,9 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
     tp.modeLabel = fmt::modeForTrack(s.mode, tr);
     QStringList ctxParts;
     ctxParts << trackLabel(tr);
-    if (tr == v3::Track::ZhShuangpin && !s.schemeId.empty()) {
+    if (tr == v3::Track::Keys) {
+      ctxParts << schemeLabel(v3::parseSchemeId(s.schemeId).value_or(v3::SchemeId::KeysRandom));
+    } else if (tr == v3::Track::ZhShuangpin && !s.schemeId.empty()) {
       ctxParts << QString::fromStdString(s.schemeId);
     }
     if (const QString bn = bankDisplayName(s); !bn.isEmpty()) {

@@ -187,7 +187,9 @@ QWidget* StatsView::buildErrorsPage() {
   const auto openExpected = [this](const QTableWidgetItem* item) {
     if (!item) return;
     const QString key = item->data(kKeyIdRole).toString();
-    if (!key.isEmpty()) emit openDetailRequested(true, key, {});
+    if (key.isEmpty()) return;
+    if (effectiveStatsTrack() == v3::Track::Keys) openScopedDetail(key);
+    else emit openDetailRequested(true, key, {});
   };
   connect(expectedHeader, &QHeaderView::sectionClicked, this, [this, openExpected](int row) {
     openExpected(confusionMatrixTable_->verticalHeaderItem(row));

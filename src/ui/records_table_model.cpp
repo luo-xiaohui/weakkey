@@ -85,11 +85,8 @@ QVariant RecordsTableModel::data(const QModelIndex& index, int role) const {
         if (const auto sc = v3::parseSchemeId(row.schemeId); sc && v3::isShuangpinScheme(*sc)) {
           return QStringLiteral("%1 · %2").arg(modeText, schemeLabel(*sc));
         }
-      } else if (tr == v3::Track::Code && !row.schemeId.empty()) {
-        if (const auto sc = v3::parseSchemeId(row.schemeId);
-            sc && (*sc == v3::SchemeId::CodeSymbols || *sc == v3::SchemeId::CodeCpp ||
-                   *sc == v3::SchemeId::CodePython || *sc == v3::SchemeId::CodeJsts ||
-                   *sc == v3::SchemeId::CodeJava)) {
+      } else if (tr == v3::Track::Code || tr == v3::Track::Keys) {
+        if (const auto sc = v3::parseSchemeId(row.schemeId); sc && v3::isValidTrackScheme(tr, *sc)) {
           return QStringLiteral("%1 · %2").arg(modeText, schemeLabel(*sc));
         }
       }

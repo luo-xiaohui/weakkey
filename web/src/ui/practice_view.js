@@ -277,50 +277,41 @@ export class PracticeView {
     card.hidden = false;
     card.replaceChildren();
 
-    const head = document.createElement('div');
-    head.className = 'row2';
-    head.style.justifyContent = 'space-between';
-
+    const { letters = [], bigrams = [], record } = this.coldRevealData;
     const title = document.createElement('strong');
+    title.className = 'cold-reveal-title';
     title.textContent = t('focus.cold_reveal_title');
-    head.appendChild(title);
 
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
-    dismiss.className = 'btn btn-sm';
+    dismiss.className = 'cold-reveal-close';
     dismiss.textContent = '×';
+    dismiss.setAttribute('aria-label', t('dlg.close'));
     dismiss.addEventListener('click', () => {
       this.coldRevealData = null;
       card.hidden = true;
     });
-    head.appendChild(dismiss);
-    card.appendChild(head);
 
     const desc = document.createElement('div');
     desc.className = 'sub';
-    desc.style.margin = '4px 0 8px';
     desc.textContent = t('focus.cold_reveal_desc');
-    card.appendChild(desc);
 
-    const chips = document.createElement('div');
-    chips.className = 'row2';
-    for (const item of this.coldRevealData.letters || []) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'focus-chip';
-      chip.textContent = `${formatV3UnitLabel(item.key,this.coldRevealData.record?.track)} (+${Math.round(item.excess)}ms)`;
-      chip.addEventListener('click', () => this.onOpenDetail(true,item.key,this.coldRevealData.record));
-      chips.appendChild(chip);
+    const keys = document.createElement('div');
+    keys.className = 'cold-reveal-keys';
+    for (const item of [...letters, ...bigrams]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cold-reveal-key';
+      const cap = document.createElement('kbd');
+      cap.textContent = formatV3UnitLabel(item.key, record?.track);
+      const cost = document.createElement('span');
+      cost.className = 'tnum';
+      cost.textContent = `+${Math.round(item.excess)} ms`;
+      btn.append(cap, cost);
+      btn.addEventListener('click', () => this.onOpenDetail(letters.includes(item), item.key, record));
+      keys.appendChild(btn);
     }
-    for (const item of this.coldRevealData.bigrams || []) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'focus-chip';
-      chip.textContent = `${formatV3UnitLabel(item.key,this.coldRevealData.record?.track)} (+${Math.round(item.excess)}ms)`;
-      chip.addEventListener('click', () => this.onOpenDetail(false,item.key,this.coldRevealData.record));
-      chips.appendChild(chip);
-    }
-    card.appendChild(chips);
+    card.append(title, dismiss, desc, keys);
   }
 
   renderSession() {

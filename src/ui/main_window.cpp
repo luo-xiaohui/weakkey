@@ -945,6 +945,16 @@ void MainWindow::setupActionsAndMenus() {
 #endif
 }
 
+namespace {
+QString lengthSuffix(v3::Track track, bool compact) {
+  const auto caps = v3::capabilities(track);
+  if (track == v3::Track::Keys) return compact ? L("g", "串") : L(" groups", " 串");
+  if (caps.isCode) return compact ? L("c", "字") : L(" chars", " 字符");
+  if (caps.isChinese) return compact ? L("c", "字") : L(" chars", " 字");
+  return compact ? L("w", "词") : L(" words", " 词");
+}
+}  // namespace
+
 void MainWindow::retranslateUi() {
   const v3::Track curTrack = v3::parseTrack(settings_.track).value_or(v3::Track::En);
   const auto caps = v3::capabilities(curTrack);
@@ -956,27 +966,19 @@ void MainWindow::retranslateUi() {
   {
     const QSignalBlocker b(modeCombo_);
     modeCombo_->clear();
-    if (zhTrack) {
-      for (core::Mode m : {core::Mode::Letter, core::Mode::Bigram, core::Mode::Test}) {
-        modeCombo_->addItem(modeText(m), static_cast<int>(m));
-      }
-    } else {
-      for (core::Mode m : {core::Mode::Letter, core::Mode::Bigram, core::Mode::Test, core::Mode::Custom}) {
-        modeCombo_->addItem(modeText(m), static_cast<int>(m));
-      }
+    for (core::Mode m : {core::Mode::Letter, core::Mode::Bigram, core::Mode::Test, core::Mode::Custom}) {
+      if (!settings_.allowsMode(m) || (zhTrack && m == core::Mode::Custom)) continue;
+      modeCombo_->addItem(modeText(m), static_cast<int>(m));
     }
     const int mIdx = modeCombo_->findData(static_cast<int>(settings_.mode));
     modeCombo_->setCurrentIndex(mIdx >= 0 ? mIdx : 0);
   }
   modeCombo_->setToolTip(L("Practice mode", "练习模式"));
-  lenSpin_->setSuffix(codeTrack
-                          ? (I18n::instance().isChinese() ? QStringLiteral(" 字符") : QStringLiteral(" chars"))
-                          : zhTrack
-                                ? (I18n::instance().isChinese() ? QStringLiteral(" 字") : QStringLiteral(" chars"))
-                                : (I18n::instance().isChinese() ? QStringLiteral(" 词") : QStringLiteral(" words")));
+  lenSpin_->setSuffix(lengthSuffix(curTrack, false));
   lenSpin_->setToolTip(codeTrack ? L("Characters per round", "每组字符数")
-                                 : zhTrack ? L("Characters per round", "每组字数")
-                                           : L("Words per round", "每组词数"));
+                       : zhTrack ? L("Characters per round", "每组字数")
+                       : curTrack == v3::Track::Keys ? L("Letter groups per round", "每组多少串")
+                                                     : L("Words per round", "每组词数"));
   updateDeckCapsuleLabel();
   targetAccCombo_->setToolTip(L("Target accuracy — the pacer and advice adapt to it", "目标准确率：领跑和建议会据此调整"));
   retryTbBtn_->setToolTip(L("Restart this round (Esc)", "重来本组（Esc）"));
@@ -1188,17 +1190,7 @@ void MainWindow::updateCompactToolbar() {
   }
   if (lenSpin_) {
     const v3::Track curTrack = v3::parseTrack(settings_.track).value_or(v3::Track::En);
-    const auto caps = v3::capabilities(curTrack);
-    const bool zhTrack = caps.isChinese;
-    const bool codeTrack = caps.isCode;
-    const bool compactLen = practice && w <= 940;
-    const QString wantSuffix =
-        compactLen
-            ? (codeTrack || zhTrack ? (I18n::instance().isChinese() ? QStringLiteral("字") : QStringLiteral("c"))
-                                    : (I18n::instance().isChinese() ? QStringLiteral("词") : QStringLiteral("w")))
-            : (codeTrack ? (I18n::instance().isChinese() ? QStringLiteral(" 字符") : QStringLiteral(" chars"))
-                         : zhTrack ? (I18n::instance().isChinese() ? QStringLiteral(" 字") : QStringLiteral(" chars"))
-                                   : (I18n::instance().isChinese() ? QStringLiteral(" 词") : QStringLiteral(" words")));
+    const QString wantSuffix = lengthSuffix(curTrack, practice && w <= 940);
     if (lenSpin_->suffix() != wantSuffix) {
       lenSpin_->setSuffix(wantSuffix);
       fitSpinBoxWidth(lenSpin_, QString::number(lenSpin_->maximum()), tokens::kControlHeight);
@@ -1371,7 +1363,10 @@ void MainWindow::syncToolbarControls() {
     }
     targetAccCombo_->setCurrentIndex(aIdx);
   }
-  for (QAction* a : modeActs_) a->setChecked(a->data().toInt() == static_cast<int>(settings_.mode));
+  for (QAction* a : modeActs_) {
+    a->setChecked(a->data().toInt() == static_cast<int>(settings_.mode));
+    a->setVisible(settings_.allowsMode(static_cast<core::Mode>(a->data().toInt())));
+  }
   if (customEditAct_) customEditAct_->setEnabled(settings_.mode == core::Mode::Custom);
   if (backToAutoAct_) {
     backToAutoAct_->setEnabled((settings_.mode == core::Mode::Letter && !scopedManual(true).empty()) ||
@@ -1380,6 +1375,7 @@ void MainWindow::syncToolbarControls() {
 }
 
 void MainWindow::selectMode(core::Mode mode) {
+  if (!settings_.allowsMode(mode)) return;
   const auto cpIt = settings_.trackPrefs.find("code");
   const bool skipIndent = (cpIt != settings_.trackPrefs.end()) ? cpIt->second.codeAutoSkipIndent : false;
   if (mode == core::Mode::Custom &&
@@ -1828,6 +1824,9 @@ void MainWindow::updateDeckCapsuleLabel() {
       prefix = spShort;
       suffix = customName;
     }
+  } else if (track == v3::Track::Keys) {
+    prefix = trackLabel(track);
+    suffix = schemeLabel(scheme);
   } else {
     prefix = L("Code", "编程");
     suffix = customName.isEmpty() ? shortSchemeName(scheme) : customName;
@@ -1859,7 +1858,7 @@ void MainWindow::updateDeckCapsuleLabel() {
   QString tip = L("Mode: %1", "模式：%1").arg(trackLabel(track));
   if (track == v3::Track::ZhShuangpin && v3::isShuangpinScheme(scheme)) {
     tip += QStringLiteral(" · ") + shortSchemeName(scheme);
-  } else if (track == v3::Track::Code) {
+  } else if (track == v3::Track::Code || track == v3::Track::Keys) {
     tip += QStringLiteral(" · ") + shortSchemeName(scheme);
   }
   if (!customName.isEmpty()) {
@@ -1950,7 +1949,10 @@ void MainWindow::selectScheme(v3::SchemeId scheme) {
   const auto previous=settings_.track;
   letterUndo_={}; bigramUndo_={};
   settings_.schemeId = std::string(v3::toString(scheme));
-  if(v3::isValidTrackScheme(v3::Track::Code,scheme)) {settings_.track="code";settings_.clearBank();}
+  for(const auto track:{v3::Track::Code,v3::Track::Keys}) if(v3::isValidTrackScheme(track,scheme)) {
+    settings_.track=v3::toString(track);
+    settings_.clearBank();
+  }
   if (v3::isShuangpinScheme(scheme) && v3::parseTrack(settings_.track).value_or(v3::Track::En) != v3::Track::ZhShuangpin) {
     settings_.track = std::string(v3::toString(v3::Track::ZhShuangpin));
   }

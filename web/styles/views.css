@@ -99,21 +99,75 @@ main.practice-wrap {
 }
 
 .cold-reveal {
+  position: relative;
   margin-top: 10px;
-  padding: 12px 16px;
+  padding: 14px 16px;
   border-radius: 10px;
-  background: var(--focus-soft);
-  border: 1px solid color-mix(in srgb,var(--accent) 35%,transparent);
+  background: var(--soft);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .cold-reveal-title {
+  padding-right: 32px;
   font-weight: 600;
   font-size: 14px;
   color: var(--text);
 }
+
+.cold-reveal-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.cold-reveal-close:hover { background: var(--pill); color: var(--text); }
+
+.cold-reveal-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  margin-top: 8px;
+}
+
+.cold-reveal-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text2);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.cold-reveal-key kbd {
+  min-width: 32px;
+  height: 32px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--key-border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: 600 15px "SF Mono", ui-monospace, Menlo, monospace;
+}
+
+.cold-reveal-key:hover { color: var(--text); }
+.cold-reveal-key:hover kbd { border-color: var(--accent); }
 
 .live-metrics {
   font-variant-numeric: tabular-nums;

@@ -143,6 +143,9 @@ int completedUnits(const SessionRecord&);
 std::vector<PreparedUnit> decodedUnits(const SessionRecord&);
 std::vector<std::string> channelsAt(std::string_view track,std::string_view text,int pos,const PreparedUnit* unit);
 std::vector<std::vector<std::string>> sessionChannels(const SessionRecord&);
+// Letter groups are typed like English words, so the same error classes apply. Only their own pages may
+// read them this way: the English model must never see them.
+std::vector<SessionRecord> asPlainRounds(std::span<const SessionRecord> sessions);
 std::map<char,RawKeyStat> heatmapV3(std::span<const SessionRecord>,const ScopeKey&);
 std::map<std::string,int> zhErrorCounts(std::span<const SessionRecord>,std::string_view,std::optional<ScopeKey> scope={});
 std::vector<std::string> extractZhErrorWords(std::span<const SessionRecord>,std::string_view unitKey);

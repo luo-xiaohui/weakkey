@@ -931,7 +931,7 @@ V2CompatExport BackupCodec::encodeV2CompatBackup(const std::vector<SessionRecord
   Array records;
   for (const auto& s : sessions) {
     if (v3::capabilities(s.track).isChinese) ++result.excludedZh;
-    else if (s.track=="code") ++result.excludedOther;
+    else if (s.track=="code" || s.track=="keys") ++result.excludedOther;
     else if (s.source == "sandbox") ++result.excludedSandbox;
     else if (s.mode == Mode::Custom || s.source == "temporary") ++result.excludedCustom;
     else if (s.schemeId != "none" || !oneOf(s.source, {"builtin","legacy"}) ||

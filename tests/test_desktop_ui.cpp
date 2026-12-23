@@ -1478,6 +1478,90 @@ void checkUiPolishRegressions() {
   I18n::instance().setLanguage(Language::English, false);
 }
 
+// Letter groups are a mode of their own: random keys, own settings, own statistics.
+void checkLetterGroups() {
+  using weakkey::core::Mode;
+  I18n::instance().setLanguage(Language::Chinese, false);
+  auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+  auto& storage = *repo;
+  MainWindow win(std::move(repo), {});
+  win.resize(1240, 820);
+  win.show();
+  settle();
+  const auto dir = qEnvironmentVariable("WEAKKEY_TEST_SHOTS");
+  const auto shot = [&](const char* name) {
+    settle();
+    if (!dir.isEmpty()) win.grab().save(dir + QStringLiteral("/keys_%1.png").arg(QLatin1String(name)));
+  };
+  auto* modes = win.findChild<QComboBox*>(QStringLiteral("modeCombo"));
+  auto* length = win.findChild<QSpinBox*>(QStringLiteral("lenSpin"));
+  require(modes && length, "toolbar");
+  modes->setCurrentIndex(modes->findData(static_cast<int>(Mode::Bigram)));
+  emit modes->activated(modes->currentIndex());
+  settle();
+  require(storage.loadSettings().mode == Mode::Bigram, "English starts from pairs");
+  auto* popover = win.openDeckPickerForAutomation();
+  settle();
+  QPushButton* entry = nullptr;
+  for (auto* b : popover->findChildren<QPushButton*>()) if (b->isVisible() && b->text() == QStringLiteral("字母组")) entry = b;
+  require(entry, "letter groups are listed next to the other modes");
+  entry->click();
+  settle();
+  if (!dir.isEmpty()) popover->grab().save(dir + QStringLiteral("/keys_picker.png"));
+  for (auto* b : popover->findChildren<QPushButton*>())
+    require(!b->isVisible() || !b->text().contains(QStringLiteral("词库")), "letter groups have no lexicon");
+  popover->close();
+  settle();
+  const auto saved = storage.loadSettings();
+  require(saved.track == "keys" && saved.schemeId == "keys_random" && saved.mode == Mode::Letter && saved.len == 30,
+          "letter groups open with their own defaults");
+  require(modes->count() == 2 && modes->itemText(0) == QStringLiteral("单键练习") && length->suffix().contains(QStringLiteral("串")),
+          "only single keys and the timed test are offered");
+  auto* practice = visibleChild<PracticeView>(win);
+  shot("practice");
+  for (int round = 0; round < 4; ++round) {
+    const std::string text = practice->currentRoundText();
+    require(std::count(text.begin(), text.end(), ' ') == 29, "a round has 30 groups");
+    int i = 0;
+    for (const char c : text) {
+      const auto type = [&](char k) {
+        QKeyEvent press(QEvent::KeyPress, k == ' ' ? int(Qt::Key_Space) : std::toupper(k), Qt::NoModifier, QString(QLatin1Char(k)));
+        QApplication::sendEvent(practice, &press);
+      };
+      if (++i % 19 == 0 || c == 'q' || c == 'p') type(c == 'x' ? 'z' : 'x');
+      type(c);
+    }
+    settle();
+    auto* reveal = win.findChild<QFrame*>(QStringLiteral("revealCard"));
+    require(reveal && reveal->isVisible() == (round == 2), "the first weak keys are shown once, after calibration");
+    if (round == 2) {
+      QStringList keys;
+      for (auto* b : reveal->findChildren<QPushButton*>(QStringLiteral("revealKey"))) if (b->isVisible()) keys << b->text();
+      require(keys.contains(QStringLiteral("q")) && keys.contains(QStringLiteral("p")) && keys.size() <= 3, "missed keys are named");
+      shot("reveal");
+    }
+    if (round == 3) shot("result");
+    QKeyEvent next(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier, QStringLiteral("\t"));
+    QApplication::sendEvent(practice, &next);
+    settle();
+  }
+  const auto rounds = storage.loadAllSessions();
+  require(rounds.size() == 4 && std::all_of(rounds.begin(), rounds.end(), [](const auto& s) {
+    return s.track == "keys" && s.schemeId == "keys_random" && s.mode == Mode::Letter;
+  }), "rounds are stored under their own track");
+  for (int tab = 0; tab < 5; ++tab) {
+    win.switchToStatsTab(tab);
+    shot(("stats" + std::to_string(tab)).c_str());
+    for (auto* label : win.findChildren<QLabel*>())
+      require(!label->isVisible() || !label->text().contains(QStringLiteral("符号")), "no code wording");
+  }
+  win.switchToPracticeView();
+  win.selectTrackForAutomation(weakkey::v3::Track::En);
+  settle();
+  require(storage.loadSettings().mode == Mode::Bigram && modes->count() == 4, "English keeps its own mode");
+  I18n::instance().setLanguage(Language::English, false);
+}
+
 // An open keystroke replay fits on the result page: no scrolling, no empty box, and the keyboard gives
 // only what is missing.
 void checkReplayLayout() {
@@ -2352,6 +2436,10 @@ int main(int argc, char** argv) try {
   I18n::instance().setLanguage(Language::English, false);
   I18n::applyPlatformFont();
   app.setWindowIcon(appIcon());
+  if (app.arguments().contains(QStringLiteral("--keys"))) {
+    checkLetterGroups();
+    return 0;
+  }
   if (app.arguments().contains(QStringLiteral("--replay"))) {
     checkReplayLayout();
     return 0;
@@ -2428,6 +2516,7 @@ int main(int argc, char** argv) try {
   checkWaveB2QtPolishRegressions();
   checkWaveCFixQtRegressions();
   checkReplayLayout();
+  checkLetterGroups();
   checkUiPolishRegressions();
   checkOverviewSchemeFilterAndScopeCount();
   checkV3WeaknessWorkbench();

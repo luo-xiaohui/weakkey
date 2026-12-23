@@ -77,7 +77,7 @@ inline void readTrackSettings(core::AppSettings& s,const json::Value& root) {
   }
   if(auto prefs=root.find("trackPrefs");prefs && prefs->object()) {
     s.trackPrefs.clear();
-    for(auto id:{"en","zh","code"}) {
+    for(auto id:{"en","zh","code","keys"}) {
       auto row=prefs->find(id);
       if(!row || !row->object()) continue;
       auto& p=s.prefs(id);
