@@ -1649,15 +1649,19 @@ export class WeakKeyApp {
   }
 
   _hideImeWarning() {
-    this.dom.imeBanner.hidden = !this.capsLock;
-    if (this.capsLock) this.dom.imeBanner.textContent = t('practice.caps_warn');
+    this.dom.imeBanner.hidden = !this.capsWarning;
+    if (this.capsWarning) this.dom.imeBanner.textContent = t('practice.caps_warn');
   }
 
-  // Browsers report the lock only with an input event, so the banner follows the last key.
+  // Browsers report the lock only with an input event, so it follows the last key. The banner waits
+  // until the lock blocks a key: macOS turns the lock on for a moment when Caps Lock switches the
+  // input source, and warning right away would flash.
   _syncCapsLock(ev) {
     const on = ev.getModifierState?.('CapsLock') === true;
     if (on === Boolean(this.capsLock)) return;
     this.capsLock = on;
+    if (on || !this.capsWarning) return;
+    this.capsWarning = false;
     this._hideImeWarning();
   }
 
@@ -1944,6 +1948,8 @@ export class WeakKeyApp {
       if (ev.key.length === 1 || (codeTrack&&ev.key==='Enter')) {
         // An inverted letter case is the lock, not a typing error.
         if (this.capsLock && /^[a-z ]$/i.test(ev.key)) {
+          this.capsWarning = true;
+          this._hideImeWarning();
           ev.preventDefault();
           return;
         }

@@ -121,6 +121,7 @@ class PracticeView : public QWidget {
   void showPendingSettingsHint(std::function<QString()> message);
   void hidePendingSettingsHint();
   void syncCapsLockFromSystem();
+  void setCapsActive(bool active);
   void showImeWarning();
   void completeSession();
   void fitSummaryBrowser();

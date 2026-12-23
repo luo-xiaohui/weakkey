@@ -960,6 +960,37 @@ void checkWave2Regressions() {
     require(view->currentRoundId() != round, "second press changes the round");
   }
 
+  // 2e. Caps Lock used as an input-source switch reports on, then off: no flash. The warning
+  //     waits until the lock blocks a key.
+  {
+    MainWindow win(std::make_unique<weakkey::storage::InMemorySessionRepository>(), {});
+    win.show();
+    settle();
+    auto* view = win.findChild<PracticeView*>();
+    auto* canvas = win.findChild<TypingCanvasWidget*>();
+    require(view && canvas, "practice view exists");
+    const auto send = [&](QEvent::Type type, int key, const QString& text = {}) {
+      QKeyEvent ev(type, key, Qt::NoModifier, text);
+      QApplication::sendEvent(view, &ev);
+    };
+    send(QEvent::KeyPress, Qt::Key_CapsLock);
+    require(!canvas->capsLockWarning(), "switching input source does not flash the warning");
+    send(QEvent::KeyRelease, Qt::Key_CapsLock);
+    require(!canvas->capsLockWarning(), "no warning after the switch");
+#ifndef Q_OS_WIN  // Windows reads the real toggle state, which synthetic events do not change.
+    send(QEvent::KeyPress, Qt::Key_T, QStringLiteral("t"));  // Space is ignored until the round starts.
+    send(QEvent::KeyPress, Qt::Key_CapsLock);
+    send(QEvent::KeyPress, Qt::Key_Space, QStringLiteral(" "));
+    require(canvas->capsLockWarning(), "a blocked space warns");
+    send(QEvent::KeyRelease, Qt::Key_CapsLock);
+    require(!canvas->capsLockWarning(), "turning the lock off clears the warning");
+    send(QEvent::KeyPress, Qt::Key_T, QStringLiteral("T"));
+    require(canvas->capsLockWarning(), "a blocked letter warns");
+    send(QEvent::KeyPress, Qt::Key_T, QStringLiteral("t"));
+    require(!canvas->capsLockWarning(), "a normal letter clears the warning");
+#endif
+  }
+
   // 3. Empty DB importing golden_v3_backup.json (zh-shuangpin + English activeBankId "mine")
   //    does not crash and clears incompatible activeBankId.
   {

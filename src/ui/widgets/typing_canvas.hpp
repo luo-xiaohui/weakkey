@@ -64,6 +64,7 @@ class TypingCanvasWidget : public QWidget {
   void setCodeMode(bool enabled);
   void snapCaret();
   void setCapsLockWarning(bool active);
+  bool capsLockWarning() const { return capsWarning_; }
   void setImeWarning(const QString& message);
   void triggerErrorShake();
 

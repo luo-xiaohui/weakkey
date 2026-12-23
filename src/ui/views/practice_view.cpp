@@ -1327,12 +1327,14 @@ void PracticeView::focusInEvent(QFocusEvent* event) {
 }
 
 void PracticeView::syncCapsLockFromSystem() {
-  if (const auto caps = systemCapsLockOn()) {
-    setProperty("capsActive", *caps);
-    if (canvas_) {
-      canvas_->setCapsLockWarning(*caps);
-    }
-  }
+  if (const auto caps = systemCapsLockOn()) setCapsActive(*caps);
+}
+
+// Only tracks the lock. The warning waits until the lock blocks a key: macOS turns the lock on for a
+// moment when Caps Lock switches the input source, and warning right away would flash.
+void PracticeView::setCapsActive(bool active) {
+  setProperty("capsActive", active);
+  if (!active && canvas_) canvas_->setCapsLockWarning(false);
 }
 
 void PracticeView::showImeWarning() {
@@ -1841,11 +1843,10 @@ void PracticeView::startFreshSession(bool sameText) {
 
   controller_.startNewSession(gen, paceWpm);
 
-  canvas_->setCapsLockWarning(false);
   canvas_->setImeWarning(bank && !gen.warning.empty() ?
     (gen.bankId?L("Skipped untrainable entries","已跳过无法练习的词条"):
                 L("No usable entries. Using the built-in deck.","词库没有可练习的词条，已使用内置词库。")):QString());
-  setProperty("capsActive", false);
+  setCapsActive(false);
   syncCapsLockFromSystem();
   canvas_->setLookaheadEnabled(settings_.lookahead);
   applyCanvasForSession(gen);
@@ -1886,9 +1887,8 @@ void PracticeView::startDrillForRecord(const core::SessionRecord& record,
 
   if(gen.text.empty())return;
   controller_.startNewSession(gen, std::nullopt);
-  canvas_->setCapsLockWarning(false);
   canvas_->setImeWarning(QString());
-  setProperty("capsActive", false);
+  setCapsActive(false);
   syncCapsLockFromSystem();
   canvas_->setLookaheadEnabled(settings_.lookahead);
   applyCanvasForSession(gen);
@@ -2040,14 +2040,7 @@ void PracticeView::keyPressEvent(QKeyEvent* event) {
   }
 
   if (key == Qt::Key_CapsLock) {
-    if (const auto caps = systemCapsLockOn()) {
-      setProperty("capsActive", *caps);
-      canvas_->setCapsLockWarning(*caps);
-    } else {
-      const bool nextCaps = !property("capsActive").toBool();
-      setProperty("capsActive", nextCaps);
-      canvas_->setCapsLockWarning(nextCaps);
-    }
+    setCapsActive(systemCapsLockOn().value_or(!property("capsActive").toBool()));
     event->accept();
     return;
   }
@@ -2158,18 +2151,16 @@ void PracticeView::keyPressEvent(QKeyEvent* event) {
   const bool shiftHeld = (event->modifiers() & Qt::ShiftModifier) != 0;
   if (const auto caps = systemCapsLockOn()) {
     // Windows: trust the real toggle state instead of inferring it from letter case.
-    if (*caps != property("capsActive").toBool()) {
-      setProperty("capsActive", *caps);
-      canvas_->setCapsLockWarning(*caps);
-    }
+    if (*caps != property("capsActive").toBool()) setCapsActive(*caps);
     if (*caps && ((ch >= 'A' && ch <= 'Z' && !shiftHeld) || ch == ' ' || (ch >= 'a' && ch <= 'z' && shiftHeld))) {
+      canvas_->setCapsLockWarning(true);
       event->accept();
       return;
     }
   } else {
     // Detect CapsLock via uppercase ASCII with Shift NOT pressed
     if (ch >= 'A' && ch <= 'Z' && !shiftHeld) {
-      setProperty("capsActive", true);
+      setCapsActive(true);
       canvas_->setCapsLockWarning(true);
       event->accept();
       return;
@@ -2179,13 +2170,11 @@ void PracticeView::keyPressEvent(QKeyEvent* event) {
     // unshifted lowercase clears CapsLock state.
     if (property("capsActive").toBool()) {
       if (ch == ' ' || (ch >= 'a' && ch <= 'z' && shiftHeld)) {
+        canvas_->setCapsLockWarning(true);
         event->accept();
         return;
       }
-      if (ch >= 'a' && ch <= 'z' && !shiftHeld) {
-        setProperty("capsActive", false);
-        canvas_->setCapsLockWarning(false);
-      }
+      if (ch >= 'a' && ch <= 'z' && !shiftHeld) setCapsActive(false);
     }
   }
 
@@ -2218,18 +2207,8 @@ void PracticeView::keyReleaseEvent(QKeyEvent* event) {
     return;
   }
   if (event->key() == Qt::Key_CapsLock) {
-    if (const auto caps = systemCapsLockOn()) {
-      setProperty("capsActive", *caps);
-      if (canvas_) {
-        canvas_->setCapsLockWarning(*caps);
-      }
-    } else {
-      // macOS delivers press = on, release = off for the Caps Lock toggle.
-      setProperty("capsActive", false);
-      if (canvas_) {
-        canvas_->setCapsLockWarning(false);
-      }
-    }
+    // macOS delivers press = on, release = off for the Caps Lock toggle.
+    setCapsActive(systemCapsLockOn().value_or(false));
   }
   QWidget::keyReleaseEvent(event);
 }

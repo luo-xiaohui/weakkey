@@ -4439,6 +4439,12 @@ test('3.0.1 word lists decode UTF-8, UTF-16 and GBK, and refuse the rest',()=>{
 await uiTest('3.0.1 Caps Lock warns and is not scored; Tab asks twice only in a running code round',({app,key})=>{
   const caps={getModifierState:k=>k==='CapsLock'};
   app._beginSession({mode:'letter',text:'the',parts:'ppp',focus:[]},null);
+  // Switching the input source with Caps Lock reports on, then off: no flash.
+  app._hideImeWarning();
+  key('CapsLock',caps);
+  assert.equal(app.dom.imeBanner.hidden,true);
+  key('Shift',{getModifierState:()=>false});
+  assert.equal(app.dom.imeBanner.hidden,true);
   key('T',caps);
   assert.equal(app.dom.imeBanner.hidden,false);
   assert.equal(app.dom.imeBanner.textContent,EN['practice.caps_warn']);
