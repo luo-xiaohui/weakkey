@@ -47,7 +47,7 @@
     "trackPrefs": {
       "type": "object",
       "properties": {
-        "mode": {"enum": ["letter", "bigram", "test", "custom"]},
+        "mode": {"enum": ["letter", "bigram", "affix", "test", "custom"]},
         "wordCount": {"type": "integer", "minimum": 10, "maximum": 200},
         "targetAcc": {"type": "integer", "minimum": 90, "maximum": 99},
         "showKeyboard": {"type": "boolean"},
@@ -194,7 +194,7 @@
       ],
       "properties": {
         "id": {"type": "string", "minLength": 1},
-        "mode": {"enum": ["letter", "bigram", "test", "custom"]},
+        "mode": {"enum": ["letter", "bigram", "affix", "test", "custom"]},
         "layout": {"$ref": "#/$defs/layoutId"},
         "track": {"$ref": "#/$defs/track"},
         "schemeId": {"$ref": "#/$defs/schemeId"},

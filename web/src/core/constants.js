@@ -34,9 +34,10 @@ export const thresholdMs = (medIn) => Math.max(MIN_EXCESS_MS, 0.04 * medIn);
 export const DONE_GUARD_MS = 500;
 export const MAX_MANUAL_FOCUS = 4;
 
-export const MODES = Object.freeze(['letter', 'bigram', 'test', 'custom']);
-// Letter groups train single keys. Pairs and pasted text belong to the other tracks.
-export const modesForTrack = (track) => (track === 'keys' ? ['letter', 'test'] : MODES);
+export const MODES = Object.freeze(['letter', 'bigram', 'affix', 'test', 'custom']);
+// Letter groups train single keys, and affixes are an English exercise.
+export const modesForTrack = (track) => (track === 'keys' ? ['letter', 'test']
+  : !track || track === 'en' ? MODES : MODES.filter((m) => m !== 'affix'));
 export const ADAPTIVE_MODES = Object.freeze(['letter', 'bigram', 'test']);
 export const LAYOUT_IDS = Object.freeze(['qwerty', 'colemak', 'colemak-dh', 'dvorak']);
 export const BIGRAM_CATEGORIES = Object.freeze(['same', 'finger', 'hand', 'alt']);
@@ -83,7 +84,7 @@ export function isAccOk(acc, targetPercent) {
 export function normalizeMode(raw) {
   if (raw === 'test') return 'test';
   if (raw === 'bigram' || raw === 'practice') return 'bigram';
-  if (raw === 'custom') return 'custom';
+  if (raw === 'custom' || raw === 'affix') return raw;
   return 'letter';
 }
 
@@ -97,7 +98,8 @@ export function isEnBaselineSession(s) {
 }
 
 export function isAdaptiveSession(session) {
-  return Boolean(session) && session.mode !== 'custom';
+  // Pasted text and repeated affixes say little about how someone types ordinary words.
+  return Boolean(session) && session.mode !== 'custom' && session.mode !== 'affix';
 }
 
 export const V3 = Object.freeze({sigma0:.35,latSeScale:1.075,transfer:10,

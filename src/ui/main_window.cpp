@@ -387,7 +387,7 @@ void MainWindow::setupUi() {
   modeCombo_->setObjectName(QStringLiteral("modeCombo"));
   modeCombo_->setFocusPolicy(Qt::NoFocus);
   modeCombo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-  for (core::Mode m : {core::Mode::Letter, core::Mode::Bigram, core::Mode::Test, core::Mode::Custom}) {
+  for (core::Mode m : core::kModeOrder) {
     modeCombo_->addItem(QString(), static_cast<int>(m));
   }
 
@@ -853,7 +853,7 @@ void MainWindow::setupActionsAndMenus() {
                           []() { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kRepoUrl) + QStringLiteral("/issues"))); });
 
   modeActGroup_ = new QActionGroup(this);
-  for (core::Mode m : {core::Mode::Letter, core::Mode::Bigram, core::Mode::Test, core::Mode::Custom}) {
+  for (core::Mode m : core::kModeOrder) {
     QAction* a = makeAction(QKeySequence(), [this, m]() {
       if (m == core::Mode::Custom) openCustomTextDialog(true);
       else selectMode(m);
@@ -966,7 +966,7 @@ void MainWindow::retranslateUi() {
   {
     const QSignalBlocker b(modeCombo_);
     modeCombo_->clear();
-    for (core::Mode m : {core::Mode::Letter, core::Mode::Bigram, core::Mode::Test, core::Mode::Custom}) {
+    for (core::Mode m : core::kModeOrder) {
       if (!settings_.allowsMode(m) || (zhTrack && m == core::Mode::Custom)) continue;
       modeCombo_->addItem(modeText(m), static_cast<int>(m));
     }
@@ -1349,7 +1349,7 @@ void MainWindow::syncToolbarControls() {
   {
     const QSignalBlocker b2(lenSpin_);
     lenSpin_->setValue(std::clamp(settings_.len, 10, 200));
-    lenSpin_->setEnabled(settings_.mode == core::Mode::Letter || settings_.mode == core::Mode::Bigram);
+    lenSpin_->setEnabled(settings_.mode != core::Mode::Test && settings_.mode != core::Mode::Custom);
   }
   {
     const QSignalBlocker b3(targetAccCombo_);
@@ -2000,7 +2000,7 @@ void MainWindow::selectDeck(const QString& bankId) {
     }
   }
   if(previous!=settings_.track) settings_.restoreTrack();
-  if(!settings_.activeBankId.empty() && (settings_.mode==core::Mode::Test || settings_.mode==core::Mode::Custom))
+  if(!settings_.activeBankId.empty() && settings_.mode!=core::Mode::Letter && settings_.mode!=core::Mode::Bigram)
     settings_.mode=core::Mode::Letter;
   saveSettingsOrWarn();
   retranslateUi();

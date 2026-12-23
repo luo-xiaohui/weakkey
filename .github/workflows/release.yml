@@ -21,6 +21,7 @@ jobs:
       - run: node scripts/generate-pinyin-tables.mjs --check
       - run: node scripts/generate-zh-assets.mjs --check
       - run: node scripts/generate-code-packs.mjs --check
+      - run: node scripts/generate-affixes.mjs --check
       - run: node scripts/generate-math-tables.mjs --check
       - run: node scripts/generate-ui-demo.mjs --check
       - run: node scripts/build-web.mjs

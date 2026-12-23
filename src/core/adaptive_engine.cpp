@@ -47,7 +47,7 @@ int paceAsInt(double pace) {
 } // namespace
 
 std::vector<RankedImpact> AdaptiveEngine::rankImpact(Mode mode, const ImpactModel& impact) {
-  if (mode == Mode::Custom) return {};
+  if (mode == Mode::Custom || mode == Mode::Affix) return {};
   const auto& bank = WordBank::instance();
   std::vector<RankedImpact> ranked;
   const auto add = [&](std::string key, const auto& x) {
@@ -74,7 +74,7 @@ std::vector<RankedImpact> AdaptiveEngine::rankImpact(Mode mode, const ImpactMode
 
 std::map<std::string, FocusItemStatus> AdaptiveEngine::computeFocusStatus(
     Mode mode, const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact, HistoryCache* cache) {
-  if (mode == Mode::Custom) return {};
+  if (mode == Mode::Custom || mode == Mode::Affix) return {};
   HistoryCache local;
   if (!cache) cache = &local;
   std::vector<std::size_t> modeSessions;
@@ -176,7 +176,7 @@ std::map<std::string, FocusExplanation> AdaptiveEngine::explainFocus(
     const std::vector<SessionRecord>& sessions, const ImpactModel& currentImpact, HistoryCache* cache, bool drill) {
   const auto statuses = computeFocusStatus(mode, sessions, currentImpact, cache);
   std::map<std::string, FocusExplanation> result;
-  if (mode == Mode::Custom) return result;
+  if (mode == Mode::Custom || mode == Mode::Affix) return result;
   const auto bottleneck = manual || drill ? std::string{} : choose(mode, currentImpact, statuses).bottleneck;
   for (const auto& key : focus) {
     auto& explanation = result[key];
@@ -365,7 +365,7 @@ void TrainingEngineV3::advanceClock(std::int64_t tsMs,int day) {
 }
 
 bool TrainingEngineV3::append(const SessionRecord& s) {
-  if(s.mode==Mode::Custom || trainingScope(s)!=metrics.scope()) return false;
+  if(!trainingPolicy(s).contributesImpact || trainingScope(s)!=metrics.scope()) return false;
   std::optional<ImpactV3> prior;
   if(!s.drill) for(const auto& key:s.focus) {
     if(!validFocus(s.track,s.mode,key) || (runs_.contains(key) && runs_.at(key).rounds)) continue;

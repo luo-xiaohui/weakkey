@@ -2,6 +2,23 @@
 
 The release workflow publishes the section that matches `VERSION`.
 
+## Unreleased
+
+### Added
+
+- **Focus strength.** Standard, Strong or Max decides how densely rounds are packed with your focus. The generator now prefers words where the focus letters are dense, instead of any word that contains one. The default is Strong. 新增“重点强度”：标准、加强、专攻。出题会优先选重点字母更密的词，默认为“加强”。
+- **Letter groups, a mode of its own.** Groups of 4–5 letters train single keys. Random deals all 26 keys in turn, and Natural follows common English letter sequences. Its statistics are separate from English. 新增独立的“字母组”模式：每串 4～5 个字母，专练单个键，可选“随机”或“自然”，统计与英文分开。
+- **Affixes and roots for English.** Each round takes three or four affixes, first alone, then in words, then mixed. Rounds are stored but stay out of the weak-key model. 英文新增“词缀词根”练习：先单独打，再放进单词，最后混合；成绩会保存，但不计入弱点模型。
+
+### Changed
+
+- The card after calibration shows your first weak keys as key caps. 校准后的弱点卡片改为键帽样式。
+
+### Fixed
+
+- An open keystroke replay fits on the result page without scrolling or an empty box. 展开逐键回放后整页不再需要滚动，也没有大片空白。
+- The macOS icon matches the size of other apps in the Dock. macOS 图标大小与其他应用一致。
+
 ## 3.1.1
 
 A small fix for people who switch input sources with Caps Lock. Existing history, settings and backups carry over. 修复用 Caps Lock 切换中英文时的提示闪现，原有记录、设置和备份都可继续使用。

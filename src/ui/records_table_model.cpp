@@ -25,7 +25,7 @@ void RecordsTableModel::setSessions(const std::vector<core::SessionRecord>& sess
     if (it->drill) tag = Tag::Drill;
     else if (it->cold) tag = Tag::Calibration;
     else if (it->manual) tag = Tag::Manual;
-    else if (it->mode == core::Mode::Custom) tag = Tag::Custom;
+    else if (it->mode == core::Mode::Custom || it->mode == core::Mode::Affix) tag = Tag::Custom;
     rows_.push_back({QString::fromStdString(it->id), it->track.empty() ? std::string("en") : it->track,
                      it->schemeId, it->mode, it->startedAtMs, focus.join(QStringLiteral(" · ")),
                      summary.speed, summary.acc, summary.rhythmIqr, summary.hesitations, tag});

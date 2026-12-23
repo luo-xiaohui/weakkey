@@ -12,7 +12,6 @@ import { errorsPage } from './stats_errors.js';
 import { recordsPage } from './stats_records.js';
 
 const TABS = ['overview', 'trend', 'weakness', 'errors', 'records'];
-const MODE_FILTERS = ['all', 'letter', 'bigram', 'test', 'custom'];
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function makeNavIconSvg(tab) {
@@ -378,7 +377,7 @@ export class StatsView {
       : 'multi';
     const localFiltered =
       activeTab === 'trend' || activeTab === 'records'
-      ? filterSessions(scoped, 'all', settings.statsMode || 'all')
+      ? filterSessions(scoped, 'all', modesForTrack(effectiveTrack === 'multi' ? 'en' : effectiveTrack).includes(settings.statsMode) ? settings.statsMode : 'all')
       : scoped;
     this.root.replaceChildren();
     const layout = document.createElement('div');
@@ -591,7 +590,7 @@ export class StatsView {
       modeSel.dataset.scope = 'source';
       modeSel.setAttribute('aria-label', t('filter.source_label'));
       const modeTrack = effectiveTrack === 'multi' ? 'en' : effectiveTrack;
-      for (const m of modeTrack === 'keys' ? ['all', ...modesForTrack('keys')] : MODE_FILTERS) {
+      for (const m of ['all', ...modesForTrack(modeTrack)]) {
         const opt = document.createElement('option');
         opt.value = m;
         opt.textContent = modeLabelForTrack(m, modeTrack);

@@ -2,7 +2,7 @@ import {capabilities} from '../core/canonical_v3.js';
 import { COLD_SESSIONS, LATENCY_CAP_MS, isAccOk } from '../core/constants.js';
 import { visibleChar } from '../core/keyboard_layout.js';
 import { completedUnits, computeSummary, computeTrackBaseStats, extractDrillWords, recordScope, roundStats, unitExcess, zhErrorCounts } from '../core/metrics_engine.js';
-import { generateDrillV3 } from '../core/session_gen.js';
+import { affixStats, generateDrillV3 } from '../core/session_gen.js';
 import { TypingMotion } from './typing_motion.js';
 import { getLang, t } from '../i18n/index.js';
 import { drillLabelKey, formatV3UnitLabel } from './unit_label.js';
@@ -389,7 +389,7 @@ export class PracticeView {
     } else if (gen.focus && gen.focus.length) {
       const tag = document.createElement('span');
       tag.className = 'sub';
-      tag.textContent = gen.manual ? t('focus.manual') : t('focus.auto');
+      tag.textContent = rec.mode === 'affix' ? t('focus.affix') : gen.manual ? t('focus.manual') : t('focus.auto');
       left.appendChild(tag);
 
       const isLetter = rec.mode === 'letter';
@@ -400,7 +400,8 @@ export class PracticeView {
         const label = formatV3UnitLabel(fk,rec.track);
         chip.textContent = label;
         const why = gen.why?.[fk]?.text ?? gen.why?.[fk] ?? '';
-        chip.addEventListener('click', () => this.onOpenDetail(isLetter, fk));
+        if (rec.mode === 'affix') chip.disabled = true; // An affix has no page of its own.
+        else chip.addEventListener('click', () => this.onOpenDetail(isLetter, fk));
         if (why) {
           chip.addEventListener('mouseenter', (ev) => this.showTip(ev, `${label}: ${why}`));
           chip.addEventListener('mousemove', (ev) => this.showTip(ev, `${label}: ${why}`));
@@ -1099,7 +1100,12 @@ export class PracticeView {
       });
     buildMiniCol(t(isZh || isCode ? 'result.col_wrong' : 'result.col_confusions'), confPairs, t('result.none_wrong'));
 
-    if (hasFocus) {
+    if (record.mode === 'affix') {
+      buildMiniCol(t('result.col_affixes'), [...affixStats(record)].map(([id, st]) => ({
+        left: formatV3UnitLabel(id),
+        right: `${st.latN ? `${Math.round(st.latSum / st.latN)} ms` : '\u2014'} \u00b7 ${t('result.affix_errors', { n: st.err })}`,
+      })));
+    } else if (hasFocus) {
       const isLetter = record.mode === 'letter';
       const src = isLetter ? agg.letters : agg.bigrams;
       const eng=(isZh||isCode||isKeys)?this.getProgress?.(record):null;

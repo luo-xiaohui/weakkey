@@ -11,6 +11,10 @@ export const ZH = {
   // Modes
   'mode.letter': '字母练习',
   'mode.bigram': '组合练习',
+  'mode.affix': '词缀词根',
+  'focus.affix': '本组词缀',
+  'result.col_affixes': '本组词缀',
+  'result.affix_errors': '错 {n} 次',
   'mode.test': '标准测试 (60s)',
   'mode.custom': '自定义文本',
   'mode.drill': '错词短训',

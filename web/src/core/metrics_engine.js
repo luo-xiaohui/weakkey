@@ -118,6 +118,7 @@ export function roundStats(record) {
   if(capabilities(record.track).isChinese || capabilities(record.track).isCode)
     return {letters:heatmapV3([record],{...record,partitionId:record.partitionId??(record.source==='sandbox'?record.bankHash??record.bankId??'sandbox':'')})};
   if (record.track === 'keys') record = asPlainRound(record);
+  if (record.mode === 'affix') record = { ...record, mode: 'letter' };
   if (record.mode !== 'custom') return aggregate([record]);
   const letters = Object.create(null);
   for (const ev of record.events) {
@@ -1195,7 +1196,7 @@ export function computeTrackBaseStats(sessions) {
   let first=0,fn=0,sym=0,sn=0,plain=0,pn=0;
   const inc=(obj,key)=>obj[key]=(obj[key]||0)+1;
   for(const s of sessions) {
-    if(s.mode==='custom') continue;
+    if(!isAdaptiveSession(s)) continue;
     const code=s.track==='code',zh=capabilities(s.track).isChinese,units=s.units||[];
     let i=0;
     for(const e of s.events) {
@@ -1240,7 +1241,7 @@ export function computeTrackBaseStats(sessions) {
 
 export function matchesUnitEvent(s,e,key,channels) {
   const t=s.text[e.p];
-  if(!t||e.bs||!e.ft||s.mode==='custom')return false;
+  if(!t||e.bs||!e.ft||!isAdaptiveSession(s))return false;
   if(key.startsWith('shift:'))return s.track==='code'&&physical(t)!==t&&['L','R'].includes(e.sh)&&
     (key==='shift:'+e.sh||(key==='shift:same_hand'&&sameHandShift(t,e.sh,s.layout)));
   return channels[e.p]?.includes(key);
@@ -1261,7 +1262,7 @@ export function heatmapV3(sessions,{layout='qwerty',track='en',schemeId='none',p
 }
 export function zhErrorCounts(sessions,key) {
   const counts=new Map();
-  for(const s of sessions) if(s.mode!=='custom' && capabilities(s.track).isChinese) {
+  for(const s of sessions) if(isAdaptiveSession(s) && capabilities(s.track).isChinese) {
     const channels=sessionChannels(s),words=(s.displayText||"").split(' ');
     for(const e of s.events) if(e.ft&&!e.ok&&!e.bs&&(!key||channels[e.p]?.includes(key))) {
       const u=s.units?.find(v=>v.start<=e.p&&e.p<(v.start+v.length||v.end));
@@ -1314,7 +1315,7 @@ export class EngineV3 {
   }
   append(s) {
     const {layout,track,schemeId,partitionId}=this.scope;
-    if(s.mode==='custom'||(s.layout??'qwerty')!==layout||(s.track??'en')!==track||
+    if(!isAdaptiveSession(s)||(s.layout??'qwerty')!==layout||(s.track??'en')!==track||
       (s.schemeId??'none')!==schemeId||recordScope(s).partitionId!==partitionId) return false;
     this.snapshot=null;
     const h=this.health,d=this.domain;

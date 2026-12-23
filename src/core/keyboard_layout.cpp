@@ -10,7 +10,7 @@ namespace {
 
 using namespace std::literals;
 
-constexpr std::array modes{"letter"sv, "bigram"sv, "test"sv, "custom"sv};
+constexpr std::array modes{"letter"sv, "bigram"sv, "test"sv, "custom"sv, "affix"sv};
 constexpr std::array layouts{"qwerty"sv, "colemak"sv, "colemak-dh"sv, "dvorak"sv};
 constexpr std::array ranges{"all"sv, "today"sv, "last_7_days"sv, "last_30_days"sv,
                             "last_10_sessions"sv, "last_30_sessions"sv};

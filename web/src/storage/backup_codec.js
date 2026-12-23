@@ -21,7 +21,7 @@ const MAX_SESSION_EVENTS = 25000;
 const MAX_DATE_MS = 8640000000000000;
 const MAX_INT32 = 2147483647;
 const MAX_CUSTOM_CHARS = 10000;
-const VALID_MODES = new Set(['letter', 'bigram', 'test', 'custom']);
+const VALID_MODES = new Set(['letter', 'bigram', 'affix', 'test', 'custom']);
 const VALID_LAYOUTS = new Set(['qwerty', 'colemak', 'colemak-dh', 'dvorak']);
 
 function tryParseMode(raw) {
@@ -134,6 +134,7 @@ function readSession(raw, legacy, forceCustom = false, v3 = false) {
   if (
     !mode ||
     (mode === 'custom') !== forceCustom ||
+    (mode === 'affix' && !v3) ||
     !id ||
     !text ||
     parts === null ||

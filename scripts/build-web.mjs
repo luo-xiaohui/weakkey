@@ -24,6 +24,7 @@ const JS_MODULES = [
   'core/constants.js',
   'core/canonical_v3.js',
   'core/code_packs.js',
+  'core/affixes.js',
   'core/keyboard_layout.js',
   'core/key_domain.js',
   'core/deterministic_math.js',

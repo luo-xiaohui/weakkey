@@ -134,5 +134,11 @@ inline GeneratedSession generateV3(const GenerationV3& request,const WordBankRec
 
 namespace weakkey::core {
 class TrainingEngineV3;
+// English affixes and roots: each one alone, then in words, then a mix of all of them.
+GeneratedSession generateAffixRound(std::uint32_t seed,int count,const ImpactModel* impact=nullptr,
+                                    std::span<const SessionRecord> sessions={});
+struct AffixStat { double latSum=0; int latN=0,err=0,n=0; };
+// How the affixes of a round went: time per key and mistakes inside each of them, in practice order.
+std::vector<std::pair<std::string,AffixStat>> affixStats(const SessionRecord& record);
 GeneratedSession nextSessionV3(const TrainingEngineV3&,GenerationV3 request,const BankDataV3* bank=nullptr);
 }

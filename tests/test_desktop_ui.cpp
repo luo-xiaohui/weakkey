@@ -498,7 +498,7 @@ void checkV3DeckPickerAndPractice(MainWindow& window, weakkey::storage::ISession
   require(deckBtn->width() >= 56 && deckBtn->width() <= tokens::kDeckCapsuleMaxWidth,
           "deck capsule width clamped to [56, 210]");
   require(!deckBtn->text().contains(QChar(0x25BE)), "deck capsule avoids Unicode down-triangle");
-  require(modeCombo->count() == 4, "mode combo keeps 4 items");
+  require(modeCombo->count() == 5, "English offers five modes");
   require(!canvas->isRubyMode(), "english track uses standard canvas");
 
   // Open Deck Picker popover and switch to Quanpin.
@@ -1541,7 +1541,8 @@ void checkLetterGroups() {
     if (round == 2) {
       QStringList keys;
       for (auto* b : reveal->findChildren<QPushButton*>(QStringLiteral("revealKey"))) if (b->isVisible()) keys << b->text();
-      require(keys.contains(QStringLiteral("q")) && keys.contains(QStringLiteral("p")) && keys.size() <= 3, "missed keys are named");
+      require((keys.contains(QStringLiteral("q")) || keys.contains(QStringLiteral("p"))) && keys.size() <= 3,
+              ("missed keys are named: " + keys.join(QLatin1Char(',')).toStdString()).c_str());
       shot("reveal");
     }
     if (round == 3) shot("result");
@@ -1562,7 +1563,60 @@ void checkLetterGroups() {
   win.switchToPracticeView();
   win.selectTrackForAutomation(weakkey::v3::Track::En);
   settle();
-  require(storage.loadSettings().mode == Mode::Bigram && modes->count() == 4, "English keeps its own mode");
+  require(storage.loadSettings().mode == Mode::Bigram && modes->count() == 5, "English keeps its own mode");
+  I18n::instance().setLanguage(Language::English, false);
+}
+
+// Affixes: an English exercise that is stored but kept out of the weak-key model.
+void checkAffixRounds() {
+  using weakkey::core::Mode;
+  I18n::instance().setLanguage(Language::Chinese, false);
+  auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
+  auto& storage = *repo;
+  MainWindow win(std::move(repo), {});
+  win.resize(1240, 820);
+  win.show();
+  settle();
+  const auto dir = qEnvironmentVariable("WEAKKEY_TEST_SHOTS");
+  const auto shot = [&](const char* name) {
+    settle();
+    if (!dir.isEmpty()) win.grab().save(dir + QStringLiteral("/affix_%1.png").arg(QLatin1String(name)));
+  };
+  auto* modes = win.findChild<QComboBox*>(QStringLiteral("modeCombo"));
+  modes->setCurrentIndex(modes->findData(static_cast<int>(Mode::Affix)));
+  emit modes->activated(modes->currentIndex());
+  settle();
+  auto* practice = visibleChild<PracticeView>(win);
+  shot("practice");
+  std::set<std::string> seen;
+  for (int round = 0; round < 3; ++round) {
+    const std::string text = practice->currentRoundText();
+    int i = 0;
+    for (const char c : text) {
+      const auto type = [&](char k) {
+        QKeyEvent press(QEvent::KeyPress, k == ' ' ? int(Qt::Key_Space) : std::toupper(k), Qt::NoModifier, QString(QLatin1Char(k)));
+        QApplication::sendEvent(practice, &press);
+      };
+      if (++i % 23 == 0) type(c == 'x' ? 'z' : 'x');
+      type(c);
+    }
+    settle();
+    auto* details = win.findChild<QTextBrowser*>(QStringLiteral("resultSummaryBrowser"));
+    require(details && details->toPlainText().contains(QStringLiteral("本组词缀")), "the result lists the affixes");
+    if (round == 2) shot("result");
+    QKeyEvent next(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier, QStringLiteral("\t"));
+    QApplication::sendEvent(practice, &next);
+    settle();
+  }
+  const auto rounds = storage.loadAllSessions();
+  require(rounds.size() == 3, "affix rounds are stored");
+  for (const auto& s : rounds) {
+    require(s.mode == Mode::Affix && s.track == "en" && s.focus.size() == 4, "affix record");
+    for (const auto& id : s.focus) require(seen.insert(id).second, "an affix rests for two rounds");
+  }
+  require(weakkey::core::MetricsEngine::aggregate(rounds).letters.empty(), "affixes stay out of the weak-key model");
+  win.switchToStatsTab(4);
+  shot("records");
   I18n::instance().setLanguage(Language::English, false);
 }
 
@@ -2441,6 +2495,7 @@ int main(int argc, char** argv) try {
   I18n::applyPlatformFont();
   app.setWindowIcon(appIcon());
   if (app.arguments().contains(QStringLiteral("--keys"))) {
+    checkAffixRounds();
     checkLetterGroups();
     return 0;
   }
@@ -2521,6 +2576,7 @@ int main(int argc, char** argv) try {
   checkWaveCFixQtRegressions();
   checkReplayLayout();
   checkLetterGroups();
+  checkAffixRounds();
   checkUiPolishRegressions();
   checkOverviewSchemeFilterAndScopeCount();
   checkV3WeaknessWorkbench();

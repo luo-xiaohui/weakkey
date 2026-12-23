@@ -324,7 +324,7 @@ std::optional<SessionRecord> readSession(const Value& value, bool legacy, bool c
   const auto timestamp = numberField(value, "startedAt");
   const auto* raw = textField(value, "mode");
   const auto mode = raw ? tryParseMode(*raw) : std::nullopt;
-  if (!mode || (*mode == Mode::Custom) != custom || !id || id->empty() || !text || text->empty() ||
+  if (!mode || (*mode == Mode::Custom) != custom || (*mode == Mode::Affix && !v3) || !id || id->empty() || !text || text->empty() ||
       !parts || ((v3 || !parts->empty()) && parts->size() != keys.size()) ||
       !events || !events->array() || !timestamp || *timestamp != std::trunc(*timestamp) ||
       (!legacy && !v3 && *timestamp < 0) || std::abs(*timestamp) > kMaxDateMs ||

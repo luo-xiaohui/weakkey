@@ -15,6 +15,7 @@ QString mode(core::Mode m) {
     case core::Mode::Bigram: return T("mode.bigram");
     case core::Mode::Test: return T("mode.test");
     case core::Mode::Custom: return T("mode.custom");
+    case core::Mode::Affix: return L("Affixes & roots", "词缀词根");
   }
   return {};
 }
@@ -27,6 +28,7 @@ QString modeForTrack(core::Mode m, v3::Track track) {
       case core::Mode::Bigram: return L("Code Pairs", "代码组合");
       case core::Mode::Test: return T("mode.test");
       case core::Mode::Custom: return L("Paste Code", "粘贴代码");
+      case core::Mode::Affix: break;
     }
   }
   if (v3::capabilities(track).isChinese) {
@@ -35,6 +37,7 @@ QString modeForTrack(core::Mode m, v3::Track track) {
       case core::Mode::Bigram: return L("Syllables", "音节连打");
       case core::Mode::Test: return T("mode.test");
       case core::Mode::Custom: return T("mode.custom");
+      case core::Mode::Affix: break;
     }
   }
   return mode(m);
@@ -287,6 +290,9 @@ std::optional<std::pair<bool,QString>> parseDetailPath(const QString& path) {
 }
 
 QString v3UnitLabel(const std::string& unitKey,v3::Track track) {
+  if(unitKey.starts_with("prefix:")) return QString::fromStdString(unitKey.substr(7))+QLatin1Char('-');
+  if(unitKey.starts_with("suffix:")) return QLatin1Char('-')+QString::fromStdString(unitKey.substr(7));
+  if(unitKey.starts_with("root:")) return QString::fromStdString(unitKey.substr(5));
   if(v3::capabilities(track).isChinese && unitKey.size()==1)
     return L("Key %1","按键 %1").arg(QString::fromStdString(unitKey));
   if (unitKey.rfind("dim:", 0) == 0) {

@@ -1867,7 +1867,7 @@ void PracticeView::startFreshSession(bool sameText) {
   const v3::Track activeTrack = v3::parseTrack(genSettings.track).value_or(v3::Track::En);
   const core::WordBankRecord* bank = activeWordBank();
   const bool useV3 = (activeTrack != v3::Track::En || bank != nullptr) &&
-                     genSettings.mode != core::Mode::Custom;
+                     genSettings.mode != core::Mode::Custom && genSettings.mode != core::Mode::Affix;
 
   if (sameText && !controller_.generated().text.empty() &&
       controller_.generated().mode == genSettings.mode &&
@@ -1875,6 +1875,10 @@ void PracticeView::startFreshSession(bool sameText) {
       controller_.generated().scope.track == genSettings.track &&
       controller_.generated().scope.schemeId == genSettings.schemeId) {
     gen = controller_.generated();
+  } else if (genSettings.mode == core::Mode::Affix) {
+    gen = core::generateAffixRound(static_cast<std::uint32_t>(sharedRng()()), genSettings.len, &impact_, sessions_);
+    gen.layout = genSettings.layout;
+    gen.scope = {gen.layout, genSettings.track, genSettings.schemeId, {}};
   } else if (activeTrack==v3::Track::Code && genSettings.mode==core::Mode::Custom) {
     gen.layout=genSettings.layout;
     gen.mode=core::Mode::Custom;
@@ -1986,7 +1990,7 @@ void PracticeView::startDrillForRecord(const core::SessionRecord& record,
   imeComposing_ = false;
 
   const core::Mode drillMode =
-      (record.mode == core::Mode::Test || record.mode == core::Mode::Custom) ? core::Mode::Letter : record.mode;
+      record.mode == core::Mode::Bigram ? core::Mode::Bigram : core::Mode::Letter;
   core::DrillSessionGenerator drillGen(record, summary, drillMode);
   core::GeneratorContext ctx{settings_, sessions_, agg_, impact_, sharedRng(), historyCache_};
   const auto gen = record.track=="en" && !record.bankId?drillGen.generate(ctx):core::generateDrillV3(record,summary);
@@ -2570,7 +2574,7 @@ void PracticeView::renderStatusBanner() {
   } else if (!gen.focus.empty()) {
     statusLabel_->setText(
         QStringLiteral("<b>%1</b> · %2%3")
-            .arg(modeName, L("focus", "本组重点"),
+            .arg(modeName, gen.mode == core::Mode::Affix ? L("this round", "本组") : L("focus", "本组重点"),
                  gen.manual ? QStringLiteral(" <span style='color:%1;font-size:11px;'>(%2)</span>")
                                   .arg(pal.textMuted.name(), T("focus.manual"))
                             : QString()));
@@ -2591,6 +2595,7 @@ void PracticeView::renderStatusBanner() {
         const QString why = fmt::focusExplanation(wit->second);
         pill->setToolTip(why.isEmpty() ? QString() : QStringLiteral("%1 — %2").arg(label, why));
       }
+      if (gen.mode == core::Mode::Affix) pill->setEnabled(false);  // An affix has no page of its own.
       connect(pill, &QPushButton::clicked, this, [this, isLetter, fq,scope=gen.scope]() {
         if(scope.track!="en" || !scope.partitionId.empty())emit openUnitRequested(fq,scope);
         else emit openDetailRequested(isLetter, fq);
@@ -2696,7 +2701,9 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                                      bool preserveReplay) {
   const auto& pal = ThemeManager::instance().palette();
   const bool isKeysTrack = rec.track == "keys";
-  auto one = core::MetricsEngine::aggregate(isKeysTrack ? core::asPlainRounds(std::span(&rec, 1)) : std::vector{rec});
+  auto plain = isKeysTrack ? core::asPlainRounds(std::span(&rec, 1)) : std::vector{rec};
+  if (rec.mode == core::Mode::Affix) plain.front().mode = core::Mode::Letter;
+  auto one = core::MetricsEngine::aggregate(plain);
   const auto base=rec.track=="code"?core::computeTrackBaseStats(std::span(&rec,1)):core::TrackBaseStats{};
   if(rec.track=="code")one.confusions=base.confusions;
   const auto layoutId = rec.layout;
@@ -2946,7 +2953,9 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                        .arg(pctStr(symAcc)).arg(codeSymOk).arg(codeSymAttempts));
   }
   subs.push_back(L("Longest streak %1", "最长连对 %1").arg(charsText(sum.maxStreak)));
-  if (rec.mode == core::Mode::Custom) {
+  if (rec.mode == core::Mode::Affix) {
+    subs.push_back(L("Affixes are kept out of your weak-key model", "词缀练习不计入弱点模型"));
+  } else if (rec.mode == core::Mode::Custom) {
     subs.push_back(L("Custom text is kept out of your weak-key model", "自定义文本不计入弱点模型"));
   }
 
@@ -2988,6 +2997,17 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
     }
     focusSection = QStringLiteral("<td valign='top' width='25%'><h4>%2</h4><table width='100%' class='mini-tbl'>%1</table></td>")
                        .arg(rows, L("Focus progress", "本组重点进度"));
+  }
+
+  if (rec.mode == core::Mode::Affix) {
+    QString rows;
+    for (const auto& [id, st] : core::affixStats(rec)) {
+      const QString speed = st.latN > 0 ? QStringLiteral("%1 ms").arg(std::round(st.latSum / st.latN), 0, 'f', 0) : QStringLiteral("—");
+      rows += QStringLiteral("<tr><td class='mono'>%1</td><td align='right'>%2 · %3</td></tr>")
+                  .arg(htmlEsc(fmt::v3UnitLabel(id, recTr)), speed, L("%1 missed", "错 %1 次").arg(st.err));
+    }
+    focusSection = QStringLiteral("<td valign='top' width='25%'><h4>%2</h4><table width='100%' class='mini-tbl'>%1</table></td>")
+                       .arg(rows, L("Affixes this round", "本组词缀"));
   }
 
   // Confusions (top 5)

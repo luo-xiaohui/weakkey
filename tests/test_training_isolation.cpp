@@ -286,6 +286,15 @@ void sharedRounds() {
     std::vector<std::string> key;
     std::istringstream in(name);
     for(std::string part;std::getline(in,part,'/');) key.push_back(part);
+    if(key[0]=="affix") {
+      const auto g=generateAffixRound(static_cast<std::uint32_t>(std::stoi(key[2])),std::stoi(key[1]));
+      std::string focus;
+      for(const auto& id:g.focus) focus+=(focus.empty()?"":" ")+id;
+      require(g.text==*(*row.array())[0].string() && focus==*(*row.array())[1].string() && g.highlightMask.size()==g.text.size(),
+              ("shared affix round "+name).c_str());
+      ++checked;
+      continue;
+    }
     GenerationV3 req;
     const bool deck=key[0]=="deck";
     req.scope.schemeId=deck?"none":key[0];

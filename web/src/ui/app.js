@@ -28,6 +28,7 @@ import {
 import {
   generateCustomSession,prepareCodeText,
   generateDrill,generateDrillV3,
+  generateAffixRound,
   generatePractice,
   generateStandardTest,
   nextSessionV3,
@@ -649,7 +650,7 @@ export class WeakKeyApp {
     }
     this._updateSettings(patch);
     // Standard tests and pasted prompts cannot consume an installed deck.
-    if(deck&&['test','custom'].includes(this.settings.mode))this._updateSettings({mode:'letter'});
+    if(deck&&['affix','test','custom'].includes(this.settings.mode))this._updateSettings({mode:'letter'});
     this._syncShuangpinKeyboard();
     this._refreshChrome();
     this._applyNextSettings();
@@ -1262,7 +1263,10 @@ export class WeakKeyApp {
     const useV3 = track !== 'en' || Boolean(activeBank);
 
     let gen;
-    if (useV3) {
+    if (mode === 'affix') {
+      const seed = ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0) || 1;
+      gen = generateAffixRound({ seed, count: this.settings.len, impact: this.impactCache, sessions });
+    } else if (useV3) {
       const v3Eng = this._buildV3Engine({
         track,
         schemeId,

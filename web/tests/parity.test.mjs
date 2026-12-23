@@ -47,6 +47,7 @@ import {
   buildItemDetail,
   computeImpact,
   computeSummary,
+  roundStats,
 } from '../src/core/metrics_engine.js';
 import {
   explainFocus,
@@ -57,6 +58,8 @@ import {
 import {
   buildTextAndParts,
   probeWords,
+  affixStats,
+  generateAffixRound,
   generateCustomSession,
   generateDrill,
   generatePractice,
@@ -4339,6 +4342,35 @@ test('3.0.1 a restore brings back every preference and rejects foreign values', 
   assert.equal(newCode.len, 40);
 });
 
+test('affix rounds go from the affix to words to a mix, and rotate',()=>{
+  const sessions=[],seen=new Set();
+  for(let round=0;round<20;round++) {
+    const g=generateAffixRound({seed:round+1,count:40,sessions,impact:{bigrams:{io:{impactLow:9},ti:{impactLow:9},en:{impactLow:5}}}});
+    const words=g.text.split(' ');
+    assert.equal(words.length,40);
+    assert.equal(new Set(g.focus).size,4);
+    assert.equal(g.highlightMask.length,g.text.length);
+    for(const id of g.focus) {
+      const affix=id.split(':')[1],at=words.indexOf(affix);
+      assert.ok(at>=0&&words[at+1]===affix,`${affix} comes alone twice first`);
+      assert.ok(words.slice(28).some(w=>w.includes(affix)),`${affix} returns in the mix`);
+      assert.ok(!sessions.slice(-2).some(s=>s.focus.includes(id)),'an affix rests for two rounds');
+      seen.add(id);
+    }
+    for(let i=1;i<words.length;i++)assert.ok(words[i]!==words[i-1]||g.focus.some(id=>id.endsWith(':'+words[i])),'only the affix itself repeats');
+    sessions.push({mode:'affix',focus:g.focus});
+  }
+  assert.ok(seen.size>30,'the rest rotates through the list');
+  assert.ok(sessions.filter(s=>s.focus.includes('suffix:tion')).length>=5,'slow letter pairs bring their affix back');
+  const text='tion tion nation';
+  const events=[...text].map((t,p)=>({p,t,k:t,ok:p===3?0:1,ft:1,bs:0,lat:p%2?100:200}));
+  const st=affixStats({text,focus:['suffix:tion'],events}).get('suffix:tion');
+  assert.deepEqual([st.n,st.err],[12,1]);
+  const record={...events,mode:'affix',track:'en',text,parts:'t'.repeat(text.length),focus:['suffix:tion'],events,pos:text.length};
+  assert.equal(Object.keys(aggregate([record]).letters).length,0,'affixes stay out of the weak-key model');
+  assert.ok(Object.keys(roundStats(record).letters).length>0,'the round itself has details');
+});
+
 test('letter groups train every key, pack the focus and never repeat a key',()=>{
   for(const schemeId of ['keys_random','keys_smooth']) {
     const share={};
@@ -4424,6 +4456,7 @@ test('3.0.1 rounds are identical on both clients and never repeat a neighbour',(
     add(`${schemeId}/test/${seed}`,{scope,seed,mode:'test'});
     for(const strength of ['standard','strong','max']) add(`${schemeId}/40/${seed}/focus/${strength}`,{scope,seed,count:40,focus:['s'],strength});
   }
+  for(const count of [10,40,200])for(let seed=1;seed<=4;seed++){const g=generateAffixRound({seed,count});rows[`affix/${count}/${seed}`]=[g.text,g.focus.join(' ')];}
   for(let seed=1;seed<=6;seed++)add(`deck/40/${seed}`,{scope:{track:'en',schemeId:'none'},seed,count:40,bank});
   checkGolden('golden_v3_rounds.json',rows);
   // Few words: repeat evenly, never back to back.

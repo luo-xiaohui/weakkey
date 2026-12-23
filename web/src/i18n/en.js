@@ -11,6 +11,10 @@ export const EN = {
   // Modes
   'mode.letter': 'Letters',
   'mode.bigram': 'Bigrams',
+  'mode.affix': 'Affixes & roots',
+  'focus.affix': 'This round',
+  'result.col_affixes': 'Affixes this round',
+  'result.affix_errors': '{n} missed',
   'mode.test': '60s Test',
   'mode.custom': 'Custom Text',
   'mode.drill': 'Drill misses',

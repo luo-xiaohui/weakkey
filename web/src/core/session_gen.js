@@ -13,6 +13,7 @@ import {
   rankImpact,
   selectAutoFocus,
 } from './adaptive_engine.js';
+import { AFFIXES } from './affixes.js';
 import { computeHesitationThreshold,extractDrillWords } from './metrics_engine.js';
 import { CORE_WORD_COUNT, WORDS, wordFreqWeight, wordsForBigram, wordsForLetter } from './word_bank.js';
 
@@ -317,7 +318,7 @@ export function generateStandardTest(ctx = {}) {
 export function generateDrill(sourceRecord, sourceSummary, drillMode, ctx) {
   const rng = ctx.rng || Math.random;
   const lang = ctx.lang || 'zh';
-  const normalizedMode = drillMode === 'test' || drillMode === 'custom' ? 'letter' : drillMode;
+  const normalizedMode = drillMode === 'bigram' ? 'bigram' : 'letter';
   const drillWords = extractDrillWords(sourceRecord, sourceSummary);
   const pool = drillWords.slice();
 
@@ -630,6 +631,91 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
     source:bank?.sandbox||scope.partitionId?'sandbox':bank?'installed':'builtin',bankId:bank?.id,
     bankHash:bank?.sandbox?bank.hash:scope.partitionId||bank?.hash,
     partitionId:bank?.sandbox?bank.hash:scope.partitionId||''};
+}
+
+export const affixId = (row) => `${row.kind}:${row.affix}`;
+// Position of an affix inside a word that carries it.
+export function affixStart(id, word) {
+  const [kind, affix] = id.split(':');
+  return kind === 'prefix' ? (word.startsWith(affix) ? 0 : -1)
+    : kind === 'suffix' ? (word.endsWith(affix) ? word.length - affix.length : -1) : word.indexOf(affix);
+}
+// English affixes and roots. Each one is typed alone twice, then in words. The round ends with a mix, so
+// the hand has to switch. Slow letter pairs decide half of the choice, the rest rotates.
+export function generateAffixRound({ seed = 1, count = 40, impact, sessions = [] } = {}) {
+  const rng = new Lcg32(mixSeed(seed >>> 0, 9));
+  count = Math.max(10, Math.min(200, Math.round(count) || 40));
+  const many = count < 20 ? 2 : count < 30 ? 3 : 4;
+  const last = new Map(), rounds = sessions.filter((s) => s.mode === 'affix' && !s.drill);
+  rounds.forEach((s, i) => (s.focus || []).forEach((id) => last.set(id, rounds.length - i)));
+  const rows = AFFIXES.map((row) => {
+    let slow = 0;
+    for (let j = 1; j < row.affix.length; j++) slow += Math.max(0, impact?.bigrams?.[row.affix.slice(j - 1, j + 1)]?.impactLow ?? 0);
+    return { ...row, slow: slow / Math.max(1, row.affix.length - 1), words: rng.shuffle(row.words.slice()) };
+  });
+  rng.shuffle(rows);
+  // An affix rests for two rounds. Never practised ones come first among the rotating half.
+  const free = rows.filter((row) => (last.get(affixId(row)) ?? 99) > 2);
+  const chosen = free.filter((row) => row.slow > 0).sort((a, b) => b.slow - a.slow).slice(0, Math.floor(many / 2));
+  const rest = free.filter((row) => !chosen.includes(row))
+    .sort((a, b) => (last.get(affixId(b)) ?? 99) - (last.get(affixId(a)) ?? 99));
+  chosen.push(...rest.slice(0, many - chosen.length));
+  rng.shuffle(chosen);
+
+  const items = [], used = new Set(), block = Math.max(4, Math.floor(count * 0.7 / many));
+  const take = (row, repeat) => {
+    const i = row.words.findIndex((w) => !used.has(w));
+    if (i < 0 && !repeat) return null;
+    const word = i < 0 ? row.words[rng.nextInt(row.words.length)] : row.words.splice(i, 1)[0];
+    if (i >= 0) row.words.push(word);
+    used.add(word);
+    return { word, id: affixId(row) };
+  };
+  for (const row of chosen) {
+    for (let i = 0; i < 2 && items.length < count; i++) items.push({ word: row.affix, id: affixId(row) });
+    for (let i = 2; i < Math.min(block, row.words.length + 2) && items.length < count; i++) items.push(take(row, true));
+  }
+  // The mix never shows the same affix twice in a row.
+  const mix = [];
+  for (let i = 0; items.length + mix.length < count; i++) mix.push(take(chosen[i % chosen.length], true));
+  for (let i = 0; i + chosen.length <= mix.length; i += chosen.length) {
+    const part = rng.shuffle(mix.slice(i, i + chosen.length));
+    if (i && part[0].id === mix[i - 1].id) part.reverse();
+    mix.splice(i, part.length, ...part);
+  }
+  items.push(...mix);
+  const mask = [];
+  for (const { word, id } of items) {
+    if (mask.length) mask.push(false);
+    const at = affixStart(id, word), size = id.length - id.indexOf(':') - 1;
+    for (let j = 0; j < word.length; j++) mask.push(j >= at && j < at + size);
+  }
+  const text = items.map((item) => item.word).join(' ');
+  return { mode: 'affix', text, parts: 't'.repeat(text.length), focus: chosen.map(affixId), highlightMask: mask,
+    cold: false, manual: false, drill: false, idle: null, drillWords: [], why: Object.create(null), seed: seed >>> 0 };
+}
+// How the affixes of a round went: time per key and mistakes inside each of them.
+export function affixStats(record) {
+  const stats = new Map((record.focus || []).map((id) => [id, { latSum: 0, latN: 0, err: 0, n: 0 }]));
+  const owner = [];
+  let start = 0;
+  for (const word of record.text.split(' ')) {
+    for (const id of stats.keys()) {
+      const at = affixStart(id, word);
+      if (at >= 0) for (let j = 0; j < id.length - id.indexOf(':') - 1; j++) (owner[start + at + j] ??= []).push([id, j]);
+    }
+    start += word.length + 1;
+  }
+  for (const e of record.events) {
+    if (!e.ft || e.bs) continue;
+    for (const [id, j] of owner[e.p] || []) {
+      const st = stats.get(id);
+      st.n++;
+      if (!e.ok) st.err++;
+      else if (j > 0 && e.lat > 0 && e.lat < 2000) { st.latSum += e.lat; st.latN++; }
+    }
+  }
+  return stats;
 }
 
 // Letter groups. `keys_random` deals every key evenly and nothing can be guessed from habit.

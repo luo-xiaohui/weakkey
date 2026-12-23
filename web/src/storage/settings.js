@@ -1,5 +1,5 @@
 import { validFocus } from '../core/adaptive_engine.js';
-import { FOCUS_STRENGTHS, STATS_RANGES, normalizeLayout, normalizeMode } from '../core/constants.js';
+import { FOCUS_STRENGTHS, MODES, STATS_RANGES, modesForTrack, normalizeLayout, normalizeMode } from '../core/constants.js';
 
 import {TRACKS,SCHEME_IDS,capabilities,isValidTrackScheme,defaultSchemeForTrack} from '../core/canonical_v3.js';
 
@@ -98,7 +98,7 @@ export function migrateSettings(raw) {
   if (!['auto', 'light', 'dark'].includes(merged.theme)) merged.theme = 'auto';
   if (!['system', 'en', 'zh'].includes(merged.lang)) merged.lang = 'system';
   if (!['probe', 'all'].includes(merged.basis)) merged.basis = 'probe';
-  if (!['all', 'letter', 'bigram', 'test', 'custom'].includes(merged.statsMode)) {
+  if (!['all', ...MODES].includes(merged.statsMode)) {
     merged.statsMode = 'all';
   }
   if (['letters', 'bigrams'].includes(src.statsTab ?? src.tab)) merged.statsTab = 'weakness';
@@ -135,7 +135,7 @@ export function migrateSettings(raw) {
     if (merged.track === 'code' && merged.len === 40) merged.len = DEFAULT_LEN.code;
   }
   merged.codeLenMigrated = true;
-  if (merged.track === 'keys' && merged.mode !== 'test') merged.mode = 'letter';
+  merged.mode = allowedMode(merged.track, merged.mode);
   return merged;
 }
 
@@ -182,6 +182,10 @@ export function saveSettings(settings) {
   }
 }
 
+const allowedMode = (track, raw) => {
+  const mode = normalizeMode(raw);
+  return modesForTrack(track).includes(mode) ? mode : 'letter';
+};
 export function cleanTrackSettings(s) {
   const trackPrefs={},manualFocusByScope={};
   for(const [k,v] of Object.entries(s.manualFocusByScope||{}))
@@ -190,7 +194,7 @@ export function cleanTrackSettings(s) {
   for(const id of ['en','zh','code','keys']) {
     const row=s.trackPrefs?.[id];
     if(!row||typeof row!=='object') continue;
-    const p=trackPrefs[id]={mode:id==='keys'&&row.mode!=='test'?'letter':normalizeMode(row.mode),heatMode:['lat','err'].includes(row.heatMode)?row.heatMode:'off'};
+    const p=trackPrefs[id]={mode:allowedMode(id==='zh'?'zh-quanpin':id,row.mode),heatMode:['lat','err'].includes(row.heatMode)?row.heatMode:'off'};
     for(const [k,lo,hi,d] of [['wordCount',10,200,DEFAULT_LEN[id]],['targetAcc',90,99,96]])
       p[k]=Number.isInteger(row[k])&&row[k]>=lo&&row[k]<=hi?row[k]:d;
     for(const k of ['showKeyboard','pacer','codeShiftGuide','codeSameHandWarn','codeAutoSkipIndent','spKeycapHint'])

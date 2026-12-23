@@ -28,7 +28,7 @@ function paceAsInt(pace) {
 }
 
 export function rankImpact(mode, impact) {
-  if (mode === 'custom') return [];
+  if (mode === 'custom' || mode === 'affix') return [];
   const ranked = [];
   const letter = mode === 'letter';
   for (const [key, item] of Object.entries(letter ? impact.letters : impact.bigrams)) {
@@ -44,7 +44,7 @@ export function rankImpact(mode, impact) {
 }
 
 export function computeFocusStatus(mode, sessions, currentImpact, cache = null) {
-  if (mode === 'custom') return Object.create(null);
+  if (mode === 'custom' || mode === 'affix') return Object.create(null);
   const modeSessions = [];
   const runs = new Map();
 

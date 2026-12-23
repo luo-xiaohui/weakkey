@@ -47,6 +47,7 @@ def check_text(name, text):
 
 def check_repo(check_core):
     subprocess.run(["node", "scripts/generate-code-packs.mjs", "--check"], cwd=ROOT, check=True)
+    subprocess.run(["node", "scripts/generate-affixes.mjs", "--check"], cwd=ROOT, check=True)
     # Include new files in local reviews as well as tracked files in ignored directories.
     names = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT

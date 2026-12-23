@@ -15,7 +15,8 @@ struct TrainingPolicy {
 };
 
 constexpr TrainingPolicy trainingPolicy(Mode mode, bool drill = false) {
-  if (mode == Mode::Custom) return {};
+  // Pasted text and repeated affixes say little about how someone types ordinary words.
+  if (mode == Mode::Custom || mode == Mode::Affix) return {};
   return {true, !drill, !drill, !drill, !drill};
 }
 

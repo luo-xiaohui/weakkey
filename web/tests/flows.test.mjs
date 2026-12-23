@@ -139,6 +139,9 @@ async function flow(name, body) {
   }
 }
 
+// Text a reader should never see: missing numbers and names of translation keys.
+const BROKEN = /NaN|undefined|\[object|[—-] ?ms\b|(?:^|\s)(?:result|stats|overview|errors|metric|detail|scatter|trend|filter|col|err|track|layout|focus|practice|weakness|records|zh)\.[a-z_]{3,}/;
+
 await flow('English practice leaves Chinese statistics intact', async ({ run }) => {
   await run(`pickTrack('zh-quanpin'); for (let i = 0; i < 4; i++) { typeRound({ miss: 15 }); __app.startNewSession(); }`);
   await run(`pickTrack('en'); for (let i = 0; i < 4; i++) { typeRound({ slow: { r: 200 } }); __app.startNewSession(); }`);
@@ -184,8 +187,29 @@ await flow('Letter groups are a mode of their own', async ({ run, load }) => {
   assert.equal(await run(`__app.settings.mode`), 'bigram', 'English keeps its own mode');
 });
 
-// Text a reader should never see: missing numbers and names of translation keys.
-const BROKEN = /NaN|undefined|\[object|[—-] ?ms\b|(?:^|\s)(?:result|stats|overview|errors|metric|detail|scatter|trend|filter|col|err|track|layout|focus|practice|weakness|records|zh)\.[a-z_]{3,}/;
+await flow('Affix rounds are kept in the history but out of the weak-key model', async ({ run, load }) => {
+  await run(`{ const m = document.getElementById('selMode'); m.value = 'affix'; m.dispatchEvent(new Event('change')); }`);
+  const first = await run(`({ focus: __app.engine.record.focus, words: __app.engine.record.text.split(' ') })`);
+  assert.equal(first.focus.length, 4);
+  assert.equal(first.words[0], first.words[1], 'the affix comes alone first');
+  const result = await run(`(async () => {
+    for (let i = 0; i < 3; i++) { typeRound({ miss: 17 }); await new Promise(r => setTimeout(r, 30)); if (i < 2) __app.startNewSession(); }
+    return __app.dom.resultPanel.innerText;
+  })()`);
+  assert.match(result, /Affixes this round/);
+  assert.doesNotMatch(result, /NaN|undefined|prefix:|suffix:|root:/);
+  const [rounds, letters] = await run(`[__app.realSessions.map(s => s.mode), Object.keys(__app.aggCache.letters).length]`);
+  assert.deepEqual([rounds, letters], [['affix', 'affix', 'affix'], 0]);
+  await load();
+  assert.equal(await run(`__app.settings.mode + __app.realSessions.length`), 'affix3', 'mode and rounds survive a reload');
+  for (const tab of ['overview', 'trend', 'weakness', 'errors', 'records']) {
+    const text = await run(`__app._updateSettings({ statsTab: '${tab}' }); __app.setView('stats'); document.querySelector('.spanel').innerText`);
+    assert.equal(text.match(BROKEN)?.[0], undefined, tab);
+  }
+  await run(`__app.setView('practice'); pickTrack('zh-quanpin')`);
+  assert.equal(await run(`[...document.getElementById('selMode').options].some(o => o.value === 'affix')`), false, 'English only');
+});
+
 const TRACKS = [['en'], ['zh-quanpin', 'quanpin'], ['zh-shuangpin', 'xiaohe'], ['code', 'code_cpp'], ['keys', 'keys_random']];
 
 for (const lang of ['zh', 'en']) {

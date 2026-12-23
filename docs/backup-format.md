@@ -63,7 +63,7 @@ Use UTF-8 JSON. The [JSON Schema](../spec/backup-v3.schema.json) describes the v
 - `version` is the integer format major. v3.0 writers emit `3` (and readers accept v1, v2, and v3, rejecting newer majors). `schema_revision` starts at 1. `app_version` identifies the exporting build. `exported_at` is a UTC timestamp.
 - `sessions` is required (may be empty in v3 when `word_banks` is nonempty). v3 stores all modes (`letter`, `bigram`, `test`, `custom`) uniformly in `sessions`, keyed by `(track, schemeId, source, bankId, bankHash)`.
 - `word_banks` carries custom word decks keyed by `(id, hash)`. Content fields (`lang`, `kind`, `normalizerVersion`, `tokenizerVersion`, `entries`) are immutable under `(id, hash)`; mutable presentation fields (`name`, `freqMode`, `sandbox`) merge by highest `revision`.
-- `settings` carries v3 preferences including `track`, `schemeId`, `activeBankId`, `activeBankHash`, `freqMode`, `rubyLayout`, `hintMode`, `statsTab`, `targetAcc` (90–99), `sessionLen` (10–200), `paceOn`, `layout`, `manual.{letter,bigram}`, `statsRange`, and the display fields `highlightFocus`, `lookahead`, `wrongCharHint`, `paceCaret`, `paceLock`, `theme` and `kbMode`. On fresh-install restore, incompatible cross-track `activeBankId` values are cleared automatically.
+- `settings` carries v3 preferences including `track`, `schemeId`, `activeBankId`, `activeBankHash`, `freqMode`, `rubyLayout`, `hintMode`, `statsTab`, `targetAcc` (90–99), `sessionLen` (10–200), `paceOn`, `layout`, `manual.{letter,bigram}`, `statsRange`, and the display fields `focusStrength` (`standard`, `strong` or `max`), `highlightFocus`, `lookahead`, `wrongCharHint`, `paceCaret`, `paceLock`, `theme` and `kbMode`. On fresh-install restore, incompatible cross-track `activeBankId` values are cleared automatically.
 - `clockWatermarks` merges monotonically per scope key (`max`) so older backups never regress clock state. Each scope uses the key `layout|track|schemeId|partitionId` and stores `{maxTs,day}` in Unix milliseconds and local epoch days. A legacy number supplies `maxTs`. A selected deck is identified by both ID and hash. Legacy IDs resolve only when unique.
 - **v2-Compatible Export**: Both clients offer an optional v2-compatible export with an inline preflight preview that exports standard English built-in sessions while counting excluded Chinese, custom, and sandbox sessions.
 
@@ -72,7 +72,7 @@ Use UTF-8 JSON. The [JSON Schema](../spec/backup-v3.schema.json) describes the v
 | Field | Meaning and constraints |
 | --- | --- |
 | `id` | Stable nonempty string, unique across both arrays. Preserve it on export. |
-| `mode` | `letter`, `bigram`, `test` or `custom`. Use the matching array. |
+| `mode` | `letter`, `bigram`, `test` or `custom`. Use the matching array. v3 also has `affix`, whose `focus` holds `prefix:`, `suffix:` and `root:` ids. |
 | `startedAt` | Integer Unix milliseconds between −8,640,000,000,000,000 and +8,640,000,000,000,000 in v3. |
 | `layout` | `qwerty` (default), `colemak`, `colemak-dh` or `dvorak`. This snapshot determines physical error attribution. |
 | `targetKeys` | Nonempty target, indexed by Unicode scalar. Code may contain LF. New custom prompts allow 10,000 target keys after normalization and tab expansion. |

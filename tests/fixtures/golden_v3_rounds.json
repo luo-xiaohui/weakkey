@@ -983,6 +983,54 @@
     "hoste sode hows prea tent socis loots fulso ouse socr froce slump slon dassu sons sher useg cassu bess fala nedth hise iset soust ondes sksho affs sweas smar oldec stax tedi beell exce rect shass simp sissy closs issu",
     "ttttttttttppppptttttpppppttttttttttttttttttttttttttttpppppptttttttttttttttttttttttttttttttttttttttttttpppppppppppttttttttttttttttttttttttttttttttttttttttttttpppppptttttppppppppppptttttttttttttttttttttttttttttttttttttt"
   ],
+  "affix/10/1": [
+    "pro pro proper promise out out outer outside process outstanding",
+    "prefix:pro prefix:out"
+  ],
+  "affix/10/2": [
+    "ity ity quantity clarity mit mit admit submit permit activity",
+    "suffix:ity root:mit"
+  ],
+  "affix/10/3": [
+    "ment ment equipment payment sion sion mission passion conclusion department",
+    "suffix:ment suffix:sion"
+  ],
+  "affix/10/4": [
+    "able able acceptable adjustable over over overlook overseas suitable overtime",
+    "suffix:able prefix:over"
+  ],
+  "affix/40/1": [
+    "pro pro proper promise process project progress out out outer outside outstanding output outlook ship ship membership scholarship friendship citizenship leadership port port portable important import transportation export protect relationship sport outdoor program transport outline ownership problem partnership outcome airport",
+    "prefix:pro prefix:out suffix:ship root:port"
+  ],
+  "affix/40/2": [
+    "ex ex excite exist except examine exchange ity ity quantity clarity activity minority reality dis dis disable disappear dislike disagree display mit mit admit submit permit commitment emit extend electricity transmit discount commit exceed capacity discuss omit exercise equality disease",
+    "prefix:ex suffix:ity prefix:dis root:mit"
+  ],
+  "affix/40/3": [
+    "ful ful beautiful harmful helpful useful colorful ment ment equipment payment department movement treatment press press impress compress impressive express depress sion sion mission passion conclusion confusion extension session basement pressure careful impression expression cheerful investment hopeful permission argument depress",
+    "suffix:ful suffix:ment root:press suffix:sion"
+  ],
+  "affix/40/4": [
+    "able able acceptable adjustable suitable reasonable portable inter inter interface interior internet internal interact non non nonprofit nonsense nonstop nonverbal nonstick over over overlook overseas overtime overview overall overlap interrupt nonfiction notable nonstick readable interest overcome interval nonsense comfortable overnight",
+    "suffix:able prefix:inter prefix:non prefix:over"
+  ],
+  "affix/200/1": [
+    "pro pro proper promise process project progress protect program problem profile produce product provide promote prove out out outer outside outstanding output outlook outdoor outline outcome ship ship membership scholarship friendship citizenship leadership relationship ownership partnership port port portable important import transportation export sport transport airport report support transport protect output relationship program outdoor sport partnership important ownership product outside citizenship promise report outline progress important ownership outside friendship important protect outline portable partnership profile outcome support ownership progress outer report project partnership outer partnership produce transportation outdoor promise transport outstanding friendship portable product outline partnership sport outstanding project ownership progress import outstanding leadership outdoor profile export leadership profile import outlook leadership project outdoor portable leadership program import scholarship outdoor friendship outlook progress transportation outstanding relationship import promise leadership output import process transport outer promote partnership support outline provide partnership report outdoor provide scholarship provide support outline membership import output ownership produce ownership provide outlook support outer membership support protect outlook report membership promise partnership outdoor airport profile transport profile outstanding relationship transport outlook proper citizenship prove outdoor airport partnership outstanding membership report prove outlook partnership sport problem outstanding transport membership promise outside scholarship transportation profile airport relationship outline prove",
+    "prefix:pro prefix:out suffix:ship root:port"
+  ],
+  "affix/200/2": [
+    "ex ex excite exist except examine exchange extend exceed exercise excuse expand express exact explore expect extra export example explain expert ity ity quantity clarity activity minority reality electricity capacity equality community priority security quality ability majority simplicity identity dis dis disable disappear dislike disagree display discount discuss disease dismiss distant discover distance mit mit admit submit permit commitment emit transmit commit omit omit identity exact discuss extend permit majority distant admit expect clarity distant examine transmit security discount emit electricity disappear example disease expert simplicity submit reality transmit disappear excuse equality display commitment express omit minority dismiss exercise majority examine discuss permit electricity exact submit discount exist dislike ability admit expert quality omit disable excite commit equality distance transmit discover equality exceed admit explore disagree identity display except submit identity disease majority submit expect discount reality expert admit discover extra priority submit disagree exist reality admit electricity except discount commitment distance exercise submit activity express discuss community submit expand clarity discount permit security commit discuss except reality distance submit exercise disease clarity submit exchange distant admit exceed activity expect identity commitment discount community omit explain distance commit excuse dislike identity expand priority transmit disease omit exercise quality disease exceed",
+    "prefix:ex suffix:ity prefix:dis root:mit"
+  ],
+  "affix/200/3": [
+    "ful ful beautiful harmful helpful useful colorful careful cheerful hopeful wonderful successful peaceful painful grateful thoughtful awful powerful faithful ment ment equipment payment department movement treatment basement investment argument moment statement judgment government document comment agreement element press press impress compress impressive express depress pressure expression sion sion mission passion conclusion confusion extension session impression permission tension vision discussion decision division tension government depress session helpful investment permission careful express government awful extension express helpful comment depress decision impressive wonderful department vision powerful impress session basement impress statement harmful discussion powerful expression expression movement mission depress comment wonderful pressure permission grateful argument grateful discussion treatment expression wonderful pressure mission investment express beautiful document division cheerful compress extension government division impressive awful equipment confusion document useful impress moment mission impress wonderful equipment division impress awful expression cheerful judgment vision payment thoughtful impressive impression government useful passion compress document compress discussion helpful passion payment depress peaceful session impressive helpful comment discussion powerful department compress judgment pressure faithful decision helpful vision compress department discussion pressure investment painful moment depress division cheerful judgment impressive expression colorful express awful argument session agreement pressure careful division department session helpful compress passion document wonderful pressure powerful investment",
+    "suffix:ful suffix:ment root:press suffix:sion"
+  ],
+  "affix/200/4": [
+    "able able acceptable adjustable suitable reasonable portable notable readable comfortable available reliable enjoyable valuable capable probable inter inter interface interior internet internal interact interrupt interest interval interview non non nonprofit nonsense nonstop nonverbal nonstick nonfiction over over overlook overseas overtime overview overall overlap overcome overnight overhead overflow overnight reliable nonprofit internet nonstop interval capable overlook readable interval nonsense overall nonfiction overlook reasonable interval overcome nonstop interrupt available interview valuable nonfiction overview nonprofit internal overtime reasonable interest overseas nonsense reasonable nonstop valuable interval overcome nonfiction overhead enjoyable internal reasonable overcome nonsense interest nonfiction interior overlook suitable overlap enjoyable interior nonstop overview capable interest nonfiction overflow acceptable nonsense interrupt nonprofit overlap internet available interrupt available nonstick overflow nonverbal acceptable overview interact overall portable nonfiction interval valuable overview internal nonstop available overnight nonstop interest nonfiction overview suitable interval valuable nonsense overcome interface nonverbal available interval overlap nonfiction available overtime internal nonstick interest overflow reliable interact overall probable nonprofit overlap interest nonstick enjoyable interval nonstick overview valuable overcome notable interact nonfiction interrupt nonprofit overlook adjustable nonsense overseas notable interrupt nonstick overnight probable interest nonprofit portable overtime interior reliable nonprofit interval overflow comfortable overall interact nonverbal reliable internal overcome nonfiction reliable overhead nonsense interest reliable",
+    "suffix:able prefix:inter prefix:non prefix:over"
+  ],
   "deck/40/1": [
     "socket thread scheduler thread promise coroutine protocol serialize scheduler pipeline algorithm register closure packet assembly kernel iterator pointer assembly pipeline packet socket replica allocator latency register promise iterator protocol coroutine allocator gateway kernel algorithm router replica compile pointer gateway closure",
     "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeettttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"

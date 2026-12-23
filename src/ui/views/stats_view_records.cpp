@@ -95,7 +95,7 @@ QWidget* StatsView::buildTrendPage() {
   trTop->addWidget(trendResetZoomBtn_);
   trendSourceCombo_ = new QComboBox(trendTab);
   trendSourceCombo_->setObjectName(QStringLiteral("trendSourceCombo"));
-  for (const char* m : {"all", "letter", "bigram", "test", "custom"}) {
+  for (const char* m : {"all", "letter", "bigram", "affix", "test", "custom"}) {
     trendSourceCombo_->addItem(QString(), QString::fromLatin1(m));
   }
   trTop->addWidget(trendSourceCombo_);
@@ -116,7 +116,7 @@ QWidget* StatsView::buildRecordsPage() {
   recTop->addStretch(1);
   recordsSourceCombo_ = new QComboBox(recordsTab);
   recordsSourceCombo_->setObjectName(QStringLiteral("recordsSourceCombo"));
-  for (const char* m : {"all", "letter", "bigram", "test", "custom"}) {
+  for (const char* m : {"all", "letter", "bigram", "affix", "test", "custom"}) {
     recordsSourceCombo_->addItem(QString(), QString::fromLatin1(m));
   }
   recTop->addWidget(recordsSourceCombo_);

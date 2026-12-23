@@ -961,7 +961,7 @@ TrackBaseStats computeTrackBaseStats(std::span<const SessionRecord> sessions) {
   double firstSum=0, symSum=0, plainSum=0;
   int firstN=0, symN=0, plainN=0;
   for(const auto& s:sessions) {
-    if(s.mode==Mode::Custom) continue;
+    if(!trainingPolicy(s).contributesImpact) continue;
     const bool zh=v3::capabilities(s.track).isChinese, code=s.track=="code";
     const auto units=zh?decodedUnits(s):std::vector<PreparedUnit>{};
     std::size_t i=0;
@@ -1018,7 +1018,7 @@ TrackBaseStats computeTrackBaseStats(std::span<const SessionRecord> sessions) {
 
 UnitRoundStats computeUnitRoundStats(const SessionRecord& s,std::string_view id) {
   UnitRoundStats r;
-  if(s.mode==Mode::Custom) return r;
+  if(!trainingPolicy(s).contributesImpact) return r;
   const auto channels=sessionChannels(s);
   for(const auto& e:s.events) {
     if(!e.firstTry || e.isBackspace || e.pos<0 || std::size_t(e.pos)>=channels.size()) continue;
@@ -1058,7 +1058,7 @@ std::map<char,RawKeyStat> heatmapV3(std::span<const SessionRecord> sessions,cons
 }
 std::map<std::string,int> zhErrorCounts(std::span<const SessionRecord> sessions,std::string_view key,std::optional<ScopeKey> scope) {
   std::map<std::string,int> counts;
-  for(auto& s:sessions) if(s.mode!=Mode::Custom && capabilities(s.track).isChinese && (!scope || trainingScope(s)==*scope)) {
+  for(auto& s:sessions) if(trainingPolicy(s).contributesImpact && capabilities(s.track).isChinese && (!scope || trainingScope(s)==*scope)) {
     auto ids=sessionChannels(s);
     std::istringstream input(s.displayText);
     std::vector<std::string> words;
@@ -1121,7 +1121,7 @@ void EngineV3::add(const std::string& id,double y,bool error) {
   }
 }
 bool EngineV3::append(const SessionRecord& s) {
-  if (s.mode==Mode::Custom || trainingScope(s)!=scope_) return false;
+  if (!trainingPolicy(s).contributesImpact || trainingScope(s)!=scope_) return false;
   auto& h=health_;
   h.maxObservedTsMs=std::max(h.maxObservedTsMs,s.startedAtMs);
   h.maxObservedDay=std::max(h.maxObservedDay,static_cast<int>((s.startedAtMs+60000LL*s.utcOffsetMin)/86400000));

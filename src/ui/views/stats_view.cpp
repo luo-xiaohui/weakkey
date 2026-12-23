@@ -949,16 +949,13 @@ void StatsView::syncSourceCombos() {
   auto fill = [this, tr](QComboBox* combo) {
     if (!combo) return;
     const QSignalBlocker blk(combo);
-    if (combo->count() >= 5) {
-      combo->setItemText(0, L("All sources", "全部来源"));
-      combo->setItemText(1, fmt::modeForTrack(core::Mode::Letter, tr));
-      combo->setItemText(2, fmt::modeForTrack(core::Mode::Bigram, tr));
-      combo->setItemText(3, fmt::modeForTrack(core::Mode::Test, tr));
-      combo->setItemText(4, fmt::modeForTrack(core::Mode::Custom, tr));
-    }
+    combo->clear();
+    combo->addItem(L("All sources", "全部来源"), QStringLiteral("all"));
+    for (const core::Mode m : core::kModeOrder)
+      if (core::modeAllowed(v3::toString(tr), m)) combo->addItem(fmt::modeForTrack(m, tr), QString::fromStdString(core::modeToString(m)));
     combo->setToolTip(L("Training source", "训练来源"));
     const int idx = combo->findData(QString::fromStdString(settings_.statsMode));
-    if (idx >= 0) combo->setCurrentIndex(idx);
+    combo->setCurrentIndex(std::max(0, idx));
   };
   fill(trendSourceCombo_);
   fill(recordsSourceCombo_);
@@ -1016,7 +1013,8 @@ core::ScopeKey StatsView::currentStatsScope() const {
 }
 
 std::vector<core::SessionRecord> StatsView::applyStatsModeFilter(const std::vector<core::SessionRecord>& in) const {
-  if (settings_.statsMode == "all") return in;
+  const auto wanted = core::tryParseMode(settings_.statsMode);
+  if (!wanted || !core::modeAllowed(v3::toString(effectiveStatsTrack()), *wanted)) return in;
   std::vector<core::SessionRecord> out;
   out.reserve(in.size());
   for (const auto& s : in) {

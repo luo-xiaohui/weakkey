@@ -32,6 +32,7 @@ export function modeLabelForTrack(mode, track = 'en') {
   if (track === 'zh-quanpin') return t(mode === 'bigram' ? 'mode.qp_bigram' : 'mode.qp_letter');
   if (track === 'zh-shuangpin') return t(mode === 'bigram' ? 'mode.sp_bigram' : 'mode.sp_letter');
   if (track === 'code') return t(mode === 'bigram' ? 'mode.code_bigram' : 'mode.code_letter');
+  if (mode === 'affix') return t('mode.affix');
   if (track === 'keys') return t('mode.keys_letter');
   return t(`mode.${mode}`);
 }
@@ -60,6 +61,9 @@ export function formatV3UnitLabel(id, track = 'en') {
     return (getLang() === 'zh' ? '按键 ' : 'Key ') + id;
   }
   if (!id || typeof id !== 'string') return '';
+  if (id.startsWith('prefix:')) return `${id.slice(7)}-`;
+  if (id.startsWith('suffix:')) return `-${id.slice(7)}`;
+  if (id.startsWith('root:')) return id.slice(5);
   if (id.startsWith('dim:')) {
     const idx = Number(id.slice(4));
     if (idx >= 0 && idx < INITIALS_23.length) return `${t('zh.diag.initial')} ${INITIALS_23[idx]}`;

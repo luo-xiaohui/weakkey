@@ -1,6 +1,7 @@
 #include "core/session_generator.hpp"
 
 #include "core/adaptive_engine.hpp"
+#include "core/generated_affixes.hpp"
 #include "core/training_policy.hpp"
 #include "core/custom_text_generator.hpp"
 #include "core/metrics_engine.hpp"
@@ -346,7 +347,7 @@ DrillSessionGenerator::DrillSessionGenerator(SessionRecord sourceRecord, Session
                                               Mode drillMode)
     : sourceRecord_(std::move(sourceRecord)), sourceSummary_(std::move(sourceSummary)),
       drillMode_(drillMode == Mode::Test ? Mode::Letter : drillMode) {
-  if (drillMode == Mode::Custom) throw std::invalid_argument("Custom text does not support drills");
+  if (drillMode == Mode::Custom || drillMode == Mode::Affix) throw std::invalid_argument("Custom text does not support drills");
 }
 
 GeneratedSession DrillSessionGenerator::generate(const GeneratorContext& ctx) const {
@@ -381,6 +382,7 @@ std::unique_ptr<ISessionGenerator> createSessionGenerator(Mode mode, CustomTextR
     case Mode::Letter: return std::make_unique<LetterSessionGenerator>();
     case Mode::Bigram: return std::make_unique<BigramSessionGenerator>();
     case Mode::Custom: return std::make_unique<CustomTextGenerator>(std::move(request));
+    case Mode::Affix: break;  // Built by generateAffixRound().
     case Mode::Test: return std::make_unique<StandardTestGenerator>();
   }
   return {};
@@ -925,6 +927,116 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
 }
 
 namespace weakkey::core {
+namespace {
+// Position of an affix inside a word that carries it.
+std::size_t affixStart(std::string_view id,std::string_view word) {
+  const auto colon=id.find(':');
+  const auto kind=id.substr(0,colon),affix=id.substr(colon+1);
+  if(kind=="prefix") return word.starts_with(affix)?0:word.npos;
+  if(kind=="suffix") return word.ends_with(affix)?word.size()-affix.size():word.npos;
+  return word.find(affix);
+}
+std::size_t affixSize(std::string_view id) {return id.size()-id.find(':')-1;}
+}
+// session_gen.js builds the same rounds.
+GeneratedSession generateAffixRound(std::uint32_t seed,int count,const ImpactModel* impact,std::span<const SessionRecord> sessions) {
+  v3::Lcg32 rng(v3::mixSeed(seed,9));
+  const auto shuffle=[&](auto& list){rng.shuffleRange(list.begin(),list.end());};
+  count=std::clamp(count,10,200);
+  const std::size_t many=count<20?2:count<30?3:4;
+  std::vector<const SessionRecord*> rounds;
+  for(const auto& s:sessions) if(s.mode==Mode::Affix && !s.drill) rounds.push_back(&s);
+  std::map<std::string,int> last;
+  for(std::size_t i=0;i<rounds.size();++i) for(const auto& id:rounds[i]->focus) last[id]=static_cast<int>(rounds.size()-i);
+  struct Row { std::string id,affix; double slow=0; std::vector<std::string> words; int seen=99; };
+  std::vector<Row> rows;
+  for(const auto& source:kAffixes) {
+    Row row{std::string(source.kind)+":"+std::string(source.affix),std::string(source.affix),0,{},99};
+    for(std::size_t j=1;impact && j<row.affix.size();++j)
+      if(auto it=impact->bigrams.find(row.affix.substr(j-1,2));it!=impact->bigrams.end()) row.slow+=std::max(0.,it->second.impactLow);
+    row.slow/=static_cast<double>(std::max<std::size_t>(1,row.affix.size()-1));
+    std::istringstream in{std::string(source.words)};
+    for(std::string w;in>>w;) row.words.push_back(w);
+    shuffle(row.words);
+    if(auto it=last.find(row.id);it!=last.end()) row.seen=it->second;
+    rows.push_back(std::move(row));
+  }
+  shuffle(rows);
+  // An affix rests for two rounds. Never practised ones come first among the rotating half.
+  std::vector<Row> slow,rest,chosen;
+  for(auto& row:rows) if(row.seen>2) (row.slow>0?slow:rest).push_back(row);
+  std::stable_sort(slow.begin(),slow.end(),[](const Row& a,const Row& b){return a.slow>b.slow;});
+  const auto weak=std::min(slow.size(),many/2);
+  chosen.assign(slow.begin(),slow.begin()+static_cast<std::ptrdiff_t>(weak));
+  rest.clear();
+  for(auto& row:rows) if(row.seen>2 && std::none_of(chosen.begin(),chosen.end(),[&](const Row& c){return c.id==row.id;})) rest.push_back(row);
+  std::stable_sort(rest.begin(),rest.end(),[](const Row& a,const Row& b){return a.seen>b.seen;});
+  for(auto& row:rest) if(chosen.size()<many) chosen.push_back(row);
+  shuffle(chosen);
+
+  struct Item { std::string word,id; };
+  std::vector<Item> items,mix;
+  std::unordered_set<std::string> used;
+  const auto total=static_cast<std::size_t>(count),block=std::max<std::size_t>(4,static_cast<std::size_t>(count*0.7/static_cast<double>(many)));
+  const auto take=[&](Row& row)->Item {
+    const auto it=std::find_if(row.words.begin(),row.words.end(),[&](const auto& w){return !used.contains(w);});
+    std::string word;
+    if(it==row.words.end()) word=row.words[static_cast<std::size_t>(rng.nextInt(static_cast<int>(row.words.size())))];
+    else {
+      word=*it;
+      row.words.erase(it);
+      row.words.push_back(word);
+    }
+    used.insert(word);
+    return {word,row.id};
+  };
+  for(auto& row:chosen) {
+    for(int i=0;i<2 && items.size()<total;++i) items.push_back({row.affix,row.id});
+    for(std::size_t i=2;i<std::min(block,row.words.size()+2) && items.size()<total;++i) items.push_back(take(row));
+  }
+  // The mix never shows the same affix twice in a row.
+  for(std::size_t i=0;items.size()+mix.size()<total;++i) mix.push_back(take(chosen[i%chosen.size()]));
+  for(std::size_t i=0;i+chosen.size()<=mix.size();i+=chosen.size()) {
+    const auto from=mix.begin()+static_cast<std::ptrdiff_t>(i),to=from+static_cast<std::ptrdiff_t>(chosen.size());
+    rng.shuffleRange(from,to);
+    if(i && from->id==mix[i-1].id) std::reverse(from,to);
+  }
+  items.insert(items.end(),mix.begin(),mix.end());
+
+  GeneratedSession g;
+  g.mode=Mode::Affix;
+  g.seed=seed;
+  for(const auto& row:chosen) g.focus.push_back(row.id);
+  for(const auto& [word,id]:items) {
+    if(!g.text.empty()) {g.text+=' ';g.highlightMask.push_back(false);}
+    const auto at=affixStart(id,word),size=affixSize(id);
+    for(std::size_t j=0;j<word.size();++j) g.highlightMask.push_back(j>=at && j<at+size);
+    g.text+=word;
+  }
+  g.parts.assign(g.text.size(),'t');
+  return g;
+}
+std::vector<std::pair<std::string,AffixStat>> affixStats(const SessionRecord& record) {
+  std::vector<std::pair<std::string,AffixStat>> stats;
+  for(const auto& id:record.focus) if(id.find(':')!=id.npos) stats.emplace_back(id,AffixStat{});
+  std::vector<std::vector<std::pair<std::size_t,std::size_t>>> owner(record.text.size());
+  std::size_t start=0;
+  std::istringstream in(record.text);
+  for(std::string word;std::getline(in,word,' ');start+=word.size()+1)
+    for(std::size_t k=0;k<stats.size();++k)
+      if(const auto at=affixStart(stats[k].first,word);at!=word.npos)
+        for(std::size_t j=0;j<affixSize(stats[k].first);++j) owner[start+at+j].emplace_back(k,j);
+  for(const auto& e:record.events) {
+    if(!e.firstTry || e.isBackspace || e.pos<0 || static_cast<std::size_t>(e.pos)>=owner.size()) continue;
+    for(const auto& [k,j]:owner[static_cast<std::size_t>(e.pos)]) {
+      auto& st=stats[k].second;
+      ++st.n;
+      if(!e.ok) ++st.err;
+      else if(j>0 && e.latMs && *e.latMs>0 && *e.latMs<kLatencyCapMs) {st.latSum+=*e.latMs;++st.latN;}
+    }
+  }
+  return stats;
+}
 GeneratedSession nextSessionV3(const TrainingEngineV3& engine,GenerationV3 r,const BankDataV3* bank) {
   r.scope=engine.metrics.scope();
   if ((bank && bank->record.sandbox?bank->record.hash:"")!=r.scope.partitionId)

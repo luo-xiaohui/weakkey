@@ -3,6 +3,7 @@
 #include "canonical_v3.hpp"
 #include <compare>
 #include <concepts>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -57,7 +58,8 @@ enum class Mode {
   Letter,
   Bigram,
   Test,
-  Custom
+  Custom,
+  Affix
 };
 
 enum class KeyboardLayoutId { QwertyUs, Colemak, ColemakDh, Dvorak };
@@ -487,6 +489,14 @@ struct GeneratedSession {
   std::optional<std::string> bankId{}, bankHash{};
 };
 
+// Letter groups train single keys, and affixes are an English exercise.
+constexpr bool modeAllowed(std::string_view track,Mode m) {
+  if(track=="keys") return m==Mode::Letter || m==Mode::Test;
+  return m!=Mode::Affix || track=="en";
+}
+// In menu order.
+inline constexpr std::array kModeOrder{Mode::Letter,Mode::Bigram,Mode::Affix,Mode::Test,Mode::Custom};
+
 struct TrackPrefs {
   Mode mode=Mode::Letter;
   int wordCount=40,targetAcc=96;
@@ -568,8 +578,7 @@ struct AppSettings {
     p.heatMode=heatMode; p.pacer=paceOn; p.rubyLayout=rubyLayout;
     (track=="zh-shuangpin"?p.spHintMode:p.zhHintMode)=hintMode;
   }
-  // Letter groups train single keys. Pairs and pasted text belong to the other tracks.
-  bool allowsMode(Mode m) const {return track!="keys" || m==Mode::Letter || m==Mode::Test;}
+  bool allowsMode(Mode m) const {return modeAllowed(track,m);}
   void restoreTrack() {
     const auto& p=prefs(family());
     mode=allowsMode(p.mode)?p.mode:Mode::Letter; len=p.wordCount; targetAcc=p.targetAcc;
