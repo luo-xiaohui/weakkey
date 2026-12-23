@@ -125,6 +125,8 @@ class PracticeView : public QWidget {
   void showImeWarning();
   void completeSession();
   void fitSummaryBrowser();
+  void fitReplayBrowser();
+  void fitReplayRoom(int natural, int room, int kbMax);
   void renderRevealCard(const core::SessionRecord& rec);
   int calibrationRoundsDone() const;
   QString imeSwitchHint() const;
@@ -154,6 +156,7 @@ class PracticeView : public QWidget {
   std::optional<core::SessionRecord> lastCompletedRecord_;
   std::optional<core::SessionSummary> lastCompletedSummary_;
   bool replayExpanded_ = false;
+  int replayTextPx_ = 0;  // height the whole round needs in the replay box
   int replayCursor_ = 0;
   double replaySpeed_ = 1.0;
   bool replayRealtime_ = false;    // true = honour recorded tsMs pauses

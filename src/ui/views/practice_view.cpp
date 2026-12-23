@@ -84,6 +84,9 @@ constexpr int kKeyboardGivePx = 24;  // how much the typing page may take from t
 // below the summary card (fixed action bar included).
 constexpr int kResultKeyboardRoomPx = 160;
 constexpr int kKeyboardFitHysteresisPx = 12;
+constexpr int kReplayMaxPx = 220;  // longer replays follow the newest key
+constexpr int kReplayMinPx = 90;   // two lines
+constexpr int kReplayKeyboardPx = 170;  // the keyboard may shrink this far to keep an open replay from scrolling
 const char* const kReplaySpeedKey = "practice/replaySpeed";
 const char* const kReplayRealtimeKey = "practice/replayRealtime";
 
@@ -269,16 +272,9 @@ QString buildReplayHtml(const core::SessionRecord& rec, const core::SessionSumma
     }
   }
 
-  return QStringLiteral(
-             "<div style=\"font-family:%6;font-size:15px;line-height:2.0;letter-spacing:0.5px;white-space:pre-wrap;\">%1</div>"
-             "<div style='margin-top:8px;font-size:12px;color:%2;'>%3</div>")
-      .arg(textHtml, pal.textMuted.name(),
-           L("Progress %1 / %2 · red = wrong key (typed key in superscript) · amber underline = in-word hesitation (&gt; %3 ms)",
-             "进度：%1 / %2 · 红色 = 打错位置（上标为实际按键）· 琥珀下划线 = 词内卡顿（&gt; %3 ms）")
-               .arg(limit)
-               .arg(keysText(static_cast<long long>(rec.events.size())))
-               .arg(std::round(thr), 0, 'f', 0))
-      .arg(ThemeManager::monoCss());
+  return QStringLiteral("<div style=\"font-family:%2;font-size:15px;line-height:1.7;letter-spacing:0.5px;"
+                        "white-space:pre-wrap;\">%1</div>")
+      .arg(textHtml, ThemeManager::monoCss());
 }
 
 } // namespace
@@ -296,6 +292,17 @@ class ResultScrollArea final : public QScrollArea {
     natural_ = on;
     updateGeometry();
   }
+  // Tallest natural height to ask for; taller content scrolls. QWIDGETSIZE_MAX means no limit.
+  void setNaturalHeightCap(int cap) {
+    if (cap == cap_) return;
+    cap_ = cap;
+    updateGeometry();
+  }
+  // Keeps this widget in view while the area or its content changes size; nullptr stops.
+  void setAnchor(QWidget* anchor) {
+    anchor_ = anchor;
+    showAnchor();
+  }
   void setContentChangedCallback(std::function<void()> cb) { onContentChanged_ = std::move(cb); }
 
   QSize sizeHint() const override {
@@ -304,7 +311,7 @@ class ResultScrollArea final : public QScrollArea {
     if (QWidget* w = widget()) {
       const int vw = std::max(240, viewport()->width());
       const int h = w->hasHeightForWidth() ? w->heightForWidth(vw) : w->sizeHint().height();
-      s.setHeight(std::max(0, h) + 2 * frameWidth());
+      s.setHeight(std::min(cap_, std::max(0, h) + 2 * frameWidth()));
     }
     return s;
   }
@@ -315,11 +322,23 @@ class ResultScrollArea final : public QScrollArea {
       if (natural_) updateGeometry();
       if (onContentChanged_) onContentChanged_();
     }
-    return QScrollArea::eventFilter(watched, event);
+    const bool handled = QScrollArea::eventFilter(watched, event);
+    if (watched == widget() && event->type() == QEvent::Resize) showAnchor();
+    return handled;
+  }
+  void resizeEvent(QResizeEvent* event) override {
+    QScrollArea::resizeEvent(event);
+    showAnchor();
   }
 
  private:
+  void showAnchor() {
+    if (anchor_ && anchor_->isVisible()) ensureWidgetVisible(anchor_, 0, 12);
+  }
+
+  QWidget* anchor_ = nullptr;
   bool natural_ = false;
+  int cap_ = QWIDGETSIZE_MAX;
   std::function<void()> onContentChanged_;
 };
 
@@ -650,6 +669,7 @@ void PracticeView::setupUi() {
 
   auto* scroll = new ResultScrollArea(resultPage);
   resultScroll_ = scroll;
+  resultScroll_->setObjectName(QStringLiteral("resultScroll"));
   resultScroll_->setWidgetResizable(true);
   resultScroll_->setFrameShape(QFrame::NoFrame);
   resultScroll_->setFocusPolicy(Qt::NoFocus);
@@ -762,7 +782,7 @@ void PracticeView::setupUi() {
     auto* b = new QPushButton(text, replayControlBar_);
     b->setFocusPolicy(Qt::NoFocus);
     b->setCursor(Qt::PointingHandCursor);
-    b->setMaximumHeight(26);
+    b->setMaximumHeight(30);
     return b;
   };
   replayPlayPauseBtn_ = makeReplayBtn(QString());
@@ -787,11 +807,11 @@ void PracticeView::setupUi() {
 
   // Collapsible inline replay browser
   replayBrowser_ = new QTextBrowser(resultContainer_);
+  replayBrowser_->setObjectName(QStringLiteral("replayBrowser"));
   replayBrowser_->setOpenLinks(false);
   replayBrowser_->setFrameShape(QFrame::NoFrame);
   replayBrowser_->setFocusPolicy(Qt::NoFocus);
-  replayBrowser_->setMinimumHeight(130);
-  replayBrowser_->setMaximumHeight(220);
+  replayBrowser_->setFixedHeight(kReplayMaxPx);  // replaced by the text height in fitReplayBrowser()
   replayBrowser_->hide();
   resLayout->addWidget(replayBrowser_);
   resLayout->addStretch(1);
@@ -815,6 +835,7 @@ void PracticeView::setupUi() {
     return b;
   };
   replayToggleBtn_ = makeBarBtn(resultActionBar_);
+  replayToggleBtn_->setObjectName(QStringLiteral("replayToggleBtn"));
   drillBtn_ = makeBarBtn(resultActionBar_);
   saveCustomBtn_ = makeBarBtn(resultActionBar_);
   saveCustomBtn_->hide();
@@ -1198,8 +1219,10 @@ void PracticeView::updateKeyboardFit() {
       kbResultCollapsed_ = collapse;
     }
     // The heatmap only takes what is left, so it never squeezes the summary into scrolling.
-    keyboard_->setMaximumHeight(std::clamp(room, kKeyboardMinPx, kKeyboardMaxPx));
+    const int kbMax = std::clamp(room, kKeyboardMinPx, kKeyboardMaxPx);
+    keyboard_->setMaximumHeight(kbMax);
     updateKeyboardVisibility();
+    fitReplayRoom(cardNeed - chrome, room, kbMax);
     return;
   }
   if (keyboard_) {
@@ -1225,6 +1248,46 @@ void PracticeView::updateKeyboardFit() {
     updateKeyboardVisibility();
     updateTypingHint();
   }
+}
+
+// An open replay should fit without scrolling. When the window is too short, the keyboard gives exactly
+// what is missing. If that would leave it too small, the replay takes the place of the detail table, then
+// of the advice tiles, and at last gets shorter itself. Closing it brings everything back.
+void PracticeView::fitReplayRoom(int natural, int room, int kbMax) {
+  auto* scroll = dynamic_cast<ResultScrollArea*>(resultScroll_);
+  auto* details = findChild<QTextBrowser*>(QStringLiteral("resultSummaryBrowser"));
+  if (!scroll || !details) return;
+  bool foldDetails = false;
+  bool foldAdvice = false;
+  int cap = QWIDGETSIZE_MAX;
+  if (replayExpanded_) {
+    const int gap = resultContainer_->layout()->spacing();
+    const bool kbShown = !keyboard_->isHidden();
+    const int avail = natural + (kbShown ? std::max(0, room - kbMax) : room + 12);
+    const int give = kbShown ? std::max(0, kbMax - kReplayKeyboardPx) : 0;
+    int need = natural + replayControlBar_->sizeHint().height() + replayTextPx_ + 2 * gap;
+    if (revealCard_ && !revealCard_->isHidden()) need += revealCard_->sizeHint().height() + gap;
+    if (need > avail + give) {
+      foldDetails = true;
+      need -= details->height() + gap;
+    }
+    if (need > avail + give) {
+      foldAdvice = true;
+      need -= adviceRow_->sizeHint().height() + gap;
+    }
+    const int over = std::max(0, need - avail - give);
+    replayBrowser_->setFixedHeight(std::max(std::min(replayTextPx_, kReplayMinPx), replayTextPx_ - over));
+    need -= over;
+    if (kbShown) {
+      // Folding may free more than the replay needs; the keyboard gets the rest.
+      const int shrink = std::clamp(need - avail, kbMax - kKeyboardMaxPx, give);
+      keyboard_->setMaximumHeight(kbMax - shrink);
+      cap = avail + shrink;
+    }
+  }
+  details->setVisible(!foldDetails);
+  adviceRow_->setVisible(!foldAdvice);
+  scroll->setNaturalHeightCap(cap);
 }
 
 void PracticeView::scheduleKeyboardFit() {
@@ -1253,10 +1316,19 @@ int PracticeView::resultSummaryNaturalHeight() const {
   int items = 0;
   for (int i = 0; i < lay->count(); ++i) {
     QLayoutItem* item = lay->itemAt(i);
-    if (item == nullptr || item->spacerItem() != nullptr || item->isEmpty()) {
+    if (item == nullptr || item->spacerItem() != nullptr) {
       continue;
     }
-    if (QWidget* w = item->widget(); w == revealCard_ || w == replayControlBar_ || w == replayBrowser_) {
+    QWidget* w = item->widget();
+    if (w && (w == revealCard_ || w == replayControlBar_ || w == replayBrowser_)) {
+      continue;
+    }
+    if (item->isEmpty()) {
+      // Sections folded by an open replay still count, so folding never feeds back into the decision.
+      if (replayExpanded_ && (w == adviceRow_ || (w && w->objectName() == QLatin1String("resultSummaryBrowser")))) {
+        h += w == adviceRow_ ? w->sizeHint().height() : w->height();
+        ++items;
+      }
       continue;
     }
     h += item->hasHeightForWidth() ? item->heightForWidth(innerW) : item->sizeHint().height();
@@ -1317,6 +1389,7 @@ void PracticeView::resizeEvent(QResizeEvent* event) {
   QWidget::resizeEvent(event);
   if (stageStack_ && stageStack_->currentIndex() == 1) {
     fitSummaryBrowser();
+    fitReplayBrowser();
   }
   updateKeyboardFit();
 }
@@ -1352,6 +1425,22 @@ void PracticeView::fitSummaryBrowser() {
   browser->document()->setTextWidth(w);
   const int h = static_cast<int>(std::ceil(browser->document()->size().height())) + 2;
   browser->setFixedHeight(std::clamp(h, 60, 600));
+}
+
+// Measured for the whole round and applied in fitReplayRoom(), so the box neither jumps while the
+// replay runs nor leaves a gap below.
+void PracticeView::fitReplayBrowser() {
+  if (!replayExpanded_ || !replayBrowser_ || !lastCompletedRecord_ || !lastCompletedSummary_) return;
+  QTextDocument full;
+  full.setDefaultFont(replayBrowser_->document()->defaultFont());
+  full.setDocumentMargin(replayBrowser_->document()->documentMargin());
+  full.setHtml(buildReplayHtml(*lastCompletedRecord_, *lastCompletedSummary_,
+                               static_cast<int>(lastCompletedRecord_->events.size()),
+                               ThemeManager::instance().palette()));
+  full.setTextWidth(std::max(200, replayBrowser_->viewport()->width()));
+  const int chrome = std::max(0, replayBrowser_->height() - replayBrowser_->viewport()->height());
+  const int h = static_cast<int>(std::ceil(full.size().height())) + chrome;
+  replayTextPx_ = std::min(h, kReplayMaxPx);
 }
 
 void PracticeView::setWordBanks(const std::vector<core::WordBankRecord>& banks) {
@@ -1736,6 +1825,8 @@ void PracticeView::resetReplayUi() {
   if (replayBrowser_) {
     replayBrowser_->hide();
   }
+  if (auto* scroll = dynamic_cast<ResultScrollArea*>(resultScroll_)) scroll->setAnchor(nullptr);
+  if (keyboard_) fitReplayRoom(0, 0, 0);
   if (replayToggleBtn_) {
     replayToggleBtn_->setText(L("Keystroke replay", "逐键回放"));
   }
@@ -3317,11 +3408,12 @@ void PracticeView::toggleInlineReplay() {
       replayTimer_->stop();
     }
     updateReplayPlayPauseLabel();
-    // Bring the replay into view inside the result scroll area.
-    QTimer::singleShot(0, this, [this]() {
-      if (resultScroll_ && replayBrowser_ && replayBrowser_->isVisible()) {
-        resultScroll_->ensureWidgetVisible(replayBrowser_, 0, 12);
-      }
+    fitReplayBrowser();
+    updateKeyboardFit();
+    if (auto* scroll = dynamic_cast<ResultScrollArea*>(resultScroll_)) scroll->setAnchor(replayBrowser_);
+    QTimer::singleShot(0, this, [this]() {  // after the first layout pass
+      fitReplayBrowser();
+      updateKeyboardFit();
     });
   } else {
     replayTimer_->stop();
@@ -3330,7 +3422,10 @@ void PracticeView::toggleInlineReplay() {
       replayControlBar_->hide();
     }
     replayBrowser_->hide();
+    if (auto* scroll = dynamic_cast<ResultScrollArea*>(resultScroll_)) scroll->setAnchor(nullptr);
     updateReplayPlayPauseLabel();
+    updateKeyboardFit();
+    fitSummaryBrowser();  // the window may have been resized while the table was folded
   }
 }
 
@@ -3346,6 +3441,9 @@ void PracticeView::renderReplayFrame() {
   }
   replayBrowser_->setHtml(buildReplayHtml(*lastCompletedRecord_, *lastCompletedSummary_,
                                           replayCursor_, ThemeManager::instance().palette()));
+  // Follow the newest key when the round is taller than the box.
+  auto* bar = replayBrowser_->verticalScrollBar();
+  bar->setValue(bar->maximum());
 }
 
 // Real-rhythm mode: wait exactly as long as the recorded gap to the next keystroke

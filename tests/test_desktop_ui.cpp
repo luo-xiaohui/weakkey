@@ -44,7 +44,10 @@
 #include <QScrollBar>
 #include <QSettings>
 #include <QSpinBox>
+#include <QSlider>
 #include <QTableWidget>
+#include <QTextBrowser>
+#include <QTextDocument>
 #include <QTemporaryDir>
 
 #include <algorithm>
@@ -1474,6 +1477,122 @@ void checkUiPolishRegressions() {
   I18n::instance().setLanguage(Language::English, false);
 }
 
+// An open keystroke replay fits on the result page: no scrolling, no empty box, and the keyboard gives
+// only what is missing.
+void checkReplayLayout() {
+  I18n::instance().setLanguage(Language::Chinese, false);
+  MainWindow win(std::make_unique<weakkey::storage::InMemorySessionRepository>(), {});
+  win.show();
+  settle();
+  auto* practice = visibleChild<PracticeView>(win);
+  auto* keyboard = win.findChild<KeyboardHeatmapWidget*>();
+  auto* replay = win.findChild<QTextBrowser*>(QStringLiteral("replayBrowser"));
+  auto* details = win.findChild<QTextBrowser*>(QStringLiteral("resultSummaryBrowser"));
+  auto* toggle = win.findChild<QPushButton*>(QStringLiteral("replayToggleBtn"));
+  auto* area = win.findChild<QScrollArea*>(QStringLiteral("resultScroll"));
+  require(practice && keyboard && replay && details && area && toggle, "result page widgets");
+  auto sessions = buildDemoSessions(QDateTime::currentMSecsSinceEpoch());
+  const auto add = [&](const char* track, const char* scheme, const std::string& text) -> auto& {
+    weakkey::core::SessionRecord rec;
+    rec.id = std::string("replay-") + track;
+    rec.track = track;
+    rec.schemeId = scheme;
+    rec.mode = weakkey::core::Mode::Letter;
+    rec.text = text;
+    rec.pos = static_cast<int>(text.size());
+    double ts = 0;
+    for (int i = 0; i < rec.pos; ++i) {
+      const char c = text[static_cast<std::size_t>(i)];
+      const double lat = 180 + i % 7 * 20;
+      const auto key = [&](char32_t typed, bool firstTry) {
+        weakkey::core::KeystrokeEvent e;
+        e.pos = i;
+        e.target = c;
+        e.typed = typed;
+        e.ok = typed == static_cast<char32_t>(c);
+        e.firstTry = firstTry;
+        e.tsMs = ts += lat;
+        e.dtMs = lat;
+        e.latMs = lat;
+        rec.events.push_back(e);
+      };
+      const bool slip = i % 11 == 5;
+      if (slip) key(U'~', true);
+      key(static_cast<char32_t>(c), !slip);
+    }
+    sessions.push_back(std::move(rec));
+    return sessions.back();
+  };
+  add("code", "code_cpp", "for (int i = 0; i < n; ++i) {\nif (a[i] != b[i]) {\nreturn false;\n}\n}\nstd::vector<int> out(n);\nout[0] = x;");
+  std::string pinyin;
+  std::vector<weakkey::core::TextUnit> units;
+  for (int word = 0; word < 30; ++word) {
+    for (const std::string syllable : {"xue", "xi"}) {
+      units.push_back({"{\"word\":" + std::to_string(word) + ",\"start\":" + std::to_string(pinyin.size()) +
+                       ",\"length\":" + std::to_string(syllable.size()) + ",\"syllable\":\"" + syllable + "\"}"});
+      pinyin += syllable;
+    }
+  }
+  auto& zh = add("zh-quanpin", "quanpin", pinyin);
+  for (int word = 0; word < 30; ++word) zh.displayText += "学习";
+  zh.units = std::move(units);
+  const auto dir = qEnvironmentVariable("WEAKKEY_TEST_SHOTS");
+  const auto keyboardHeight = [&] { return keyboard->isVisible() ? keyboard->height() : 0; };
+  for (const std::string track : {"en", "zh-quanpin", "code"}) {
+    // The round with the most mistakes has the fullest detail table.
+    const weakkey::core::SessionRecord* record = nullptr;
+    std::ptrdiff_t most = -1;
+    for (const auto& s : sessions) {
+      if (s.track != track) continue;
+      const auto wrong = std::count_if(s.events.begin(), s.events.end(), [](const auto& e) { return !e.ok; });
+      if (wrong > most) most = wrong, record = &s;
+    }
+    require(record, "demo round exists");
+    win.resize(1026, 820);
+    practice->replayHistoricalSession(*record);
+    settle();
+    require(replay->isVisible(), "history opens with the replay");
+    toggle->click();
+    settle();
+    for (const QSize size : {QSize(1026, 820), QSize(1240, 780), QSize(1000, 712), QSize(900, 560), QSize(1240, 920),
+                             QSize(1440, 1100)}) {
+      win.resize(size);
+      settle();
+      const int before = keyboardHeight();
+      const int table = details->height();
+      toggle->click();
+      settle();
+      for (auto* slider : win.findChildren<QSlider*>()) {
+        if (slider->isVisible() && slider->maximum() > 50) slider->setValue(slider->maximum());
+      }
+      settle();
+      const int now = keyboardHeight();
+      if (!dir.isEmpty()) {
+        win.grab().save(dir + QStringLiteral("/%1_%2x%3.png").arg(QString::fromStdString(track)).arg(size.width()).arg(size.height()));
+        std::cerr << track << ' ' << win.width() << 'x' << win.height() << " keyboard " << before << " -> " << now
+                  << ", replay " << replay->height() << '/' << replay->document()->size().height() << ", scroll " << area->verticalScrollBar()->maximum()
+                  << ", table " << table << (details->isVisible() ? " kept" : " folded") << '\n';
+      }
+      require(win.size() == size, "the replay does not grow the window");
+      require(area->verticalScrollBar()->maximum() == 0, "an open replay needs no scrolling");
+      require(now >= std::min(before, 170) && (before == 0) == (now == 0), "the keyboard is not flattened");
+      require(!replay->toPlainText().contains(QStringLiteral("进度")), "no progress line under the replay");
+      require(replay->height() <= replay->document()->size().height() + 24, "the replay box fits its text");
+      auto* follow = replay->verticalScrollBar();
+      require(follow->value() == follow->maximum(), "a shortened replay box shows the newest key");
+      for (auto* b : replay->parentWidget()->findChildren<QPushButton*>()) {
+        // The layout may trim one pixel of the style's outer margin.
+        if (b->isVisible()) require(b->height() >= b->sizeHint().height() - 1, "replay buttons are not cut off");
+      }
+      toggle->click();
+      settle();
+      require(details->isVisible() && details->height() == table && keyboardHeight() == before,
+              "closing the replay restores the page");
+    }
+  }
+  I18n::instance().setLanguage(Language::English, false);
+}
+
 void checkOverviewSchemeFilterAndScopeCount() {
   using namespace weakkey::core;
   I18n::instance().setLanguage(Language::English, false);
@@ -2232,6 +2351,10 @@ int main(int argc, char** argv) try {
   I18n::instance().setLanguage(Language::English, false);
   I18n::applyPlatformFont();
   app.setWindowIcon(appIcon());
+  if (app.arguments().contains(QStringLiteral("--replay"))) {
+    checkReplayLayout();
+    return 0;
+  }
   if (app.arguments().contains(QStringLiteral("--volumes"))) {
     checkBackupVolumes();
     return 0;
@@ -2303,6 +2426,7 @@ int main(int argc, char** argv) try {
   checkWave2Regressions();
   checkWaveB2QtPolishRegressions();
   checkWaveCFixQtRegressions();
+  checkReplayLayout();
   checkUiPolishRegressions();
   checkOverviewSchemeFilterAndScopeCount();
   checkV3WeaknessWorkbench();
