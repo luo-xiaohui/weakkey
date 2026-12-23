@@ -102,6 +102,7 @@ struct GenerationV3 {
   Mode mode=Mode::Letter;
   std::vector<std::string> focus{},drillWords{};
   std::map<std::string,FocusCapsuleVM> states{};
+  std::string strength="standard";
 };
 PreparedText prepareCodeText(std::string_view text,bool autoSkipIndent=false);
 GeneratedSession generateDrillV3(const SessionRecord&,const SessionSummary&);

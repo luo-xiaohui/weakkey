@@ -1,9 +1,10 @@
 import {
   COLD_SESSIONS,
   DRILL_WORD_COUNT,
-  TARGET_SHARE,
   WORD_CAP,
   isAdaptiveSession,
+  focusGain,
+  focusPlan,
   isEnBaselineSession,
 } from './constants.js';
 import {
@@ -181,7 +182,7 @@ export function buildTextAndParts(items) {
   return { text, parts };
 }
 
-function buildTargetPool(mode, focusKey, impact) {
+function buildTargetPool(mode, focusKey, impact, focus, power) {
   const candidates =
     mode === 'letter'
       ? wordsForLetter(focusKey.length === 1 ? focusKey : '')
@@ -208,7 +209,10 @@ function buildTargetPool(mode, focusKey, impact) {
       }
       w *= (incoming > 0 ? 0.2 + 4 * incoming : 1) * Math.min(1, word.length / 4);
     }
-    weights[i] = w;
+    const word = WORDS[idx], size = focusKey.length;
+    let hits = 0;
+    for (let j = 0; j + size <= word.length; j++) if (focus.includes(word.slice(j, j + size))) hits++;
+    weights[i] = w * focusGain(hits, word.length + 1 - size, power);
   }
   return { candidates, weights };
 }
@@ -264,8 +268,9 @@ export function generatePractice(mode, ctx) {
     return result;
   }
 
-  const pools = result.focus.map((f) => buildTargetPool(mode, f, ctx.impact));
-  const targeted = Math.round(length * TARGET_SHARE);
+  const plan = focusPlan(ctx.settings?.focusStrength);
+  const pools = result.focus.map((f) => buildTargetPool(mode, f, ctx.impact, result.focus, plan.power));
+  const targeted = Math.round(length * plan.target);
   const pieces = [];
   let nextPool = 0;
 
@@ -466,7 +471,7 @@ function focusMask(track,prepared,focus) {
   }
   return {highlightMask,limitedCoverage:found.size<focus.length};
 }
-export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',focus,states={},drillWords=[],autoSkipIndent=false}={}) {
+export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',focus,states={},drillWords=[],autoSkipIndent=false,strength='standard'}={}) {
   const track=isTrack(scope.track)?scope.track:'en',layout=scope.layout??'qwerty';
   const schemeId=isValidTrackScheme(track,scope.schemeId)?scope.schemeId:defaultSchemeForTrack(track);
   let warning=scope.schemeId&&scope.schemeId!==schemeId?'default_scheme':'',skippedWords=0;
@@ -479,7 +484,7 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
   }
   focus=(focus||[]).filter(k=>validFocus(track,mode,k));
   const manualInput=focus;
-  const fallback=reason=>({...generateV3({scope:{...scope,partitionId:''},seed,count,mode,focus:manualInput,drillWords}),warning:reason,skippedWords});
+  const fallback=reason=>({...generateV3({scope:{...scope,partitionId:''},seed,count,mode,focus:manualInput,drillWords,strength}),warning:reason,skippedWords});
   let words,freq;
   if(bank) {
     try {
@@ -501,6 +506,7 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
     if(/^[!-~]+$/.test(token)&&!/[a-z]/i.test(token)&&!words.some(w=>w.word.includes(token)))
       words.push({word:'a '+token+' b '+token+' c'});
   }
+  const plan=focusPlan(strength);
   let idle=null;
   if(!focus.length&&impact&&mode!=='test') {
     idle={done:[],rest:[]};
@@ -525,12 +531,18 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
       else for(let j=1;j<keys.length;j++) weight+=freq[keys.slice(j-1,j+1)]??.05;
     }
     const ids=new Set();
-    let bias=0;
-    for(let j=0;j<keys.length;j++) for(const id of channelsAt(track,keys,j,prepared.units[prepared.keyToUnit[j]])) {
-      ids.add(id);
-      if(code&&focus.includes(id)) bias++;
+    let bias=0,hits=0;
+    for(let j=0;j<keys.length;j++) {
+      let any=false;
+      for(const id of channelsAt(track,keys,j,prepared.units[prepared.keyToUnit[j]])) {
+        ids.add(id);
+        if(!focus.includes(id)) continue;
+        any=true;
+        if(code) bias++;
+      }
+      if(any) hits++;
     }
-    const item={w,weight,bias,keys};
+    const item={w,weight,bias,keys,gain:focusGain(hits,keys.length,plan.power)};
     const hit=k=>ids.has(k);
     if(drillWords.includes(keys)||drillWords.includes(w.word)) drill.push(item);
     validRows.push(item);
@@ -577,11 +589,13 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
       // Only targeted lines favour the focus. Probes must sample the pack as it is.
       const mass=v=>v.weight+(part==='t'?v.bias:0);
       function pick(candidates,cap) {
+        // Words without the focus only appear once the targets run out. Then their own weights decide.
+        const value=v=>candidates===target?mass(v)*v.gain:mass(v);
         const valid=drill.length?candidates:candidates.filter(({w})=>
           (frequency.get(w.word)||0)<cap&&chosen.at(-1)?.word!==w.word&&(!zh||used+w.syllables.length<=count+2));
         if(!valid.length) return null;
-        let x=rng.nextFloat()*valid.reduce((sum,v)=>sum+mass(v),0);
-        return valid.find(v=>(x-=mass(v))<0);
+        let x=rng.nextFloat()*valid.reduce((sum,v)=>sum+value(v),0);
+        return valid.find(v=>(x-=value(v))<0);
       }
       let selected=pick(list,WORD_CAP);
       // A deck too small for the cap repeats evenly instead of favouring a few words.
@@ -598,7 +612,7 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
       chosen.push(item.w);
     }
   }
-  const p=drill.length?0:Math.round(count*.2), e=drill.length?0:Math.round(count*.1);
+  const p=drill.length?0:Math.round(count*plan.probe), e=drill.length?0:Math.round(count*.1);
   if(code&&!drill.length&&mode!=='test') {
     // Lines are long and a verification line may already fill the budget. Every
     // round still measures one random line and, once a focus exists, trains one.

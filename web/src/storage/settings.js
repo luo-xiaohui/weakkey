@@ -1,5 +1,5 @@
 import { validFocus } from '../core/adaptive_engine.js';
-import { STATS_RANGES, normalizeLayout, normalizeMode } from '../core/constants.js';
+import { FOCUS_STRENGTHS, STATS_RANGES, normalizeLayout, normalizeMode } from '../core/constants.js';
 
 import {TRACKS,SCHEME_IDS,capabilities,isValidTrackScheme,defaultSchemeForTrack} from '../core/canonical_v3.js';
 
@@ -22,6 +22,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   codeLenMigrated: true, // v3.0.0 used 40 characters for code, too short for a random line.
   targetAcc: 96,
   highlightFocus: true,
+  focusStrength: 'strong', // See FOCUS_STRENGTHS.
   kbMode: 'show', // 'show' | 'dim' | 'hide'
   heatMode: 'off', // 'off' | 'lat' | 'err'
   layout: 'qwerty',
@@ -77,6 +78,7 @@ export const V3_CHOICES = Object.freeze({
   freqMode: ['general', 'auto', 'bank_only'],
   rubyLayout: ['pinyin_top', 'hanzi_top'],
   hintMode: ['always', 'smart_fade', 'error_only'],
+  focusStrength: Object.keys(FOCUS_STRENGTHS),
   statsTab: ['overview', 'trend', 'weakness', 'errors', 'records'],
 });
 

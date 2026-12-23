@@ -293,7 +293,8 @@ void sharedRounds() {
     if(key[1]=="test") req.mode=Mode::Test;
     else req.count=std::stoi(key[1]);
     req.seed=static_cast<std::uint32_t>(std::stoi(key[2]));
-    if(key.size()==4) req.focus={key[0]=="quanpin"?"h":key[0]=="xiaohe"?"final:s:ong":key[0]=="microsoft"?";":"sym:("};
+    if(key.size()==5) req.strength=key[4];
+    if(key.size()>=4) req.focus={key[0]=="quanpin"?"h":key[0]=="xiaohe"?"final:s:ong":key[0]=="microsoft"?";":"sym:("};
     const auto g=deck?generateV3(req,bank):generateV3(req);
     require(g.text==*(*row.array())[0].string() && g.parts==*(*row.array())[1].string(),("shared round "+name).c_str());
     ++checked;

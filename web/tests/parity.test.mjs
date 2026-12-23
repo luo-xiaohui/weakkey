@@ -4324,7 +4324,8 @@ await uiTest('3.0.1 Data dialog: v2 file reimports, and a damaged volume imports
 
 test('3.0.1 a restore brings back every preference and rejects foreign values', () => {
   const saved = { highlightFocus: false, lookahead: false, paceCaret: true, paceLock: 85, focusFade: false,
-    wrongCharHint: false, customKeepCase: false, theme: 'dark', kbMode: 'dim', codeShiftGuide: false };
+    wrongCharHint: false, customKeepCase: false, theme: 'dark', kbMode: 'dim', codeShiftGuide: false,
+    focusStrength: 'max' };
   const backup = parseBackupJson(exportBackupJson([], { ...migrateSettings({}), ...saved, backupTs: 5 })).preferences;
   const patch = restorablePreferences(backup, migrateSettings({}));
   for (const [k, v] of Object.entries(saved)) assert.equal(patch[k], v, k);
@@ -4336,6 +4337,29 @@ test('3.0.1 a restore brings back every preference and rejects foreign values', 
   assert.deepEqual([oldCode.len, oldCode.trackPrefs.code.wordCount], [120, 120], 'an old backup still gets the new default');
   const newCode = restorablePreferences({ track: 'code', schemeId: 'code_cpp', sessionLen: 40, codeLenMigrated: true }, migrateSettings({}));
   assert.equal(newCode.len, 40);
+});
+
+test('focus strength packs the focus into each round without running out of words',()=>{
+  const share=(focusStrength,focus,mode)=>{
+    const ctx={rng:makeSeededRng(5),sessions:[],aggregate:{},impact:{letters:{},bigrams:{}},
+      settings:{len:25,focusStrength,[mode==='letter'?'manualLetter':'manualBigram']:focus}};
+    let hits=0,chars=0,words=0,distinct=0;
+    for(let i=0;i<40;i++) {
+      const list=generatePractice(mode,ctx).text.split(' ');
+      words+=list.length;distinct+=new Set(list).size;
+      for(const w of list) {
+        chars+=w.length;
+        for(let j=0;j<w.length;j++) if(focus.includes(w.slice(j,j+focus[0].length))) hits+=focus[0].length;
+      }
+    }
+    assert.ok(distinct/words>.8,'real words stay varied');
+    return hits/chars;
+  };
+  for(const [focus,mode] of [[['s','t','g'],'letter'],[['e','r','a'],'letter'],[['v','j','q'],'letter'],[['th','er','in','st'],'bigram']]) {
+    const [a,b,c]=['standard','strong','max'].map(s=>share(s,focus,mode));
+    if(process.env.SHOW_SHARES)console.log(focus.join(),a.toFixed(3),b.toFixed(3),c.toFixed(3));
+    assert.ok(b>a*1.25&&c>b*1.05,focus.join());
+  }
 });
 
 test('3.0.1 rounds are identical on both clients and never repeat a neighbour',()=>{
@@ -4359,6 +4383,7 @@ test('3.0.1 rounds are identical on both clients and never repeat a neighbour',(
       for(const count of [40,120]) {
         const plain=add(`${schemeId}/${count}/${seed}`,{scope,seed,count});
         const aimed=add(`${schemeId}/${count}/${seed}/focus`,{scope,seed,count,focus:[focus]});
+        for(const strength of ['strong','max'])add(`${schemeId}/${count}/${seed}/focus/${strength}`,{scope,seed,count,focus:[focus],strength});
         for(const g of [plain,aimed])assert.ok(g.parts.includes('p')&&(track!=='code'||count<120||g.parts.includes('t')));
       }
       add(`${schemeId}/test/${seed}`,{scope,seed,mode:'test'});

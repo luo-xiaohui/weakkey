@@ -697,6 +697,7 @@ void testGenerators() {
 
   settings.manualBigram = {"th"};
   settings.len = 10;
+  settings.focusStrength = "standard";
   const auto bigram = createSessionGenerator(Mode::Bigram)->generate(ctx);
   int targetWords = 0;
   std::size_t offset = 0;

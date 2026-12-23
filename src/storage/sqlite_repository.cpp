@@ -102,6 +102,7 @@ AppSettings readSettings(const Value& value) {
   settings.basis = text("basis", settings.basis);
   settings.lookahead = flag("look", settings.lookahead);
   settings.wrongCharHint = flag("wrongCharHint", settings.wrongCharHint);
+  if(const auto level=text("focusStrength","");isFocusStrength(level)) settings.focusStrength=level;
   settings.paceOn = flag("paceOn", settings.paceOn);
   settings.paceCaret = flag("paceCaret", settings.paceCaret);
   if (const auto* pace = value.find("paceLock"); pace && pace->integer()) {
@@ -626,7 +627,7 @@ json::Value settingsToJson(const AppSettings& settings) {
       {"hintMode", settings.hintMode},
       {"smode", settings.statsMode}, {"tab", settings.statsTab},
       {"minBigramN", settings.minBigramN}, {"basis", settings.basis}, {"look", settings.lookahead},
-      {"wrongCharHint", settings.wrongCharHint},
+      {"wrongCharHint", settings.wrongCharHint}, {"focusStrength", settings.focusStrength},
       {"paceOn", settings.paceOn}, {"paceCaret", settings.paceCaret},
       {"paceLock", settings.paceLock ? Value(*settings.paceLock) : Value{}},
       {"theme", themeName(settings.theme)}, {"codeLenMigrated", settings.codeLenMigrated}, {"backupTs", settings.backupTsMs}};

@@ -35,6 +35,7 @@ inline json::Value portableSettingsJson(const core::AppSettings& s) {
   out["highlightFocus"]=s.highlightFocus;
   out["lookahead"]=s.lookahead;
   out["wrongCharHint"]=s.wrongCharHint;
+  out["focusStrength"]=s.focusStrength;
   out["paceCaret"]=s.paceCaret;
   out["paceLock"]=s.paceLock?json::Value(*s.paceLock):json::Value{};
   out["theme"]=s.theme==core::ThemeMode::Light?"light":s.theme==core::ThemeMode::Dark?"dark":"auto";
@@ -51,6 +52,7 @@ inline void readPortableSettings(core::AppSettings& s,const json::Value& root) {
     if(v->isNull()) s.paceLock.reset();
     else if(v->integer() && *v->integer()>=15 && *v->integer()<=200) s.paceLock=static_cast<int>(*v->integer());
   }
+  if(const auto level=text("focusStrength");core::isFocusStrength(level)) s.focusStrength=level;
   const auto theme=text("theme");
   if(theme=="light") s.theme=core::ThemeMode::Light;
   if(theme=="dark") s.theme=core::ThemeMode::Dark;

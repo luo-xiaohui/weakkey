@@ -1611,6 +1611,7 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
                             settings_.activeBankId != settings.activeBankId || settings_.activeBankHash!=settings.activeBankHash;
   const bool rubyLayoutChanged = settings_.rubyLayout != settings.rubyLayout;
   const bool hintModeChanged = settings_.hintMode != settings.hintMode;
+  const bool strengthChanged = settings_.focusStrength != settings.focusStrength;
   auto getSpKeycapHint = [](const core::AppSettings& s) -> std::string {
     const auto it = s.trackPrefs.find("zh");
     return (it != s.trackPrefs.end()) ? it->second.spKeycapHintMode : "always";
@@ -1663,6 +1664,8 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
   const bool manualAffectsCurrent =
       (manualLetterChanged && settings_.mode == core::Mode::Letter) ||
       (manualBigramChanged && settings_.mode == core::Mode::Bigram);
+  const bool strengthAffectsCurrent =
+      strengthChanged && (settings_.mode == core::Mode::Letter || settings_.mode == core::Mode::Bigram);
 
   if (state == core::SessionState::Running) {
     if (trackChanged) {
@@ -1688,6 +1691,8 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
       showPendingSettingsHint([id] { return L("Layout set to %1 — starts with the next round", "键位布局已改为 %1，将从下一组生效").arg(fmt::layout(id)); });
     } else if (manualAffectsCurrent && !gen.drill) {
       showPendingSettingsHint([] { return L("Pinned focus updated — starts with the next round", "手动专练已更新，将从下一组生效"); });
+    } else if (strengthAffectsCurrent && !gen.drill) {
+      showPendingSettingsHint([] { return L("Focus strength changed — starts with the next round", "重点强度已更改，将从下一组生效"); });
     }
     if (paceCaretChanged || paceChanged || wrongCharHintChanged) {
       syncTypingUi();
@@ -1704,7 +1709,7 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
     }
   }
   // Untouched ready group: regenerate so newly pinned / removed manual focus shows up at once.
-  if (manualAffectsCurrent && state == core::SessionState::Ready && !gen.drill && !historyReplay_) {
+  if ((manualAffectsCurrent || strengthAffectsCurrent) && state == core::SessionState::Ready && !gen.drill && !historyReplay_) {
     startFreshSession(false);
     return;
   }
@@ -1887,6 +1892,7 @@ void PracticeView::startFreshSession(bool sameText) {
     req.seed = static_cast<std::uint32_t>(sharedRng()());
     req.count=genSettings.len;
     req.mode = genSettings.mode;
+    req.strength = genSettings.focusStrength;
     req.focus=genSettings.manualFor(req.mode,scope.partitionId);
     auto snapshot=eng.metrics.impact();
     req.impact=&snapshot;

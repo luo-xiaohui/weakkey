@@ -18,7 +18,21 @@ namespace weakkey::core {
 constexpr double kLatencyCapMs = 2000.0;
 constexpr int kTestDurationMs = 60000;
 constexpr int kColdSessions = 3;
-constexpr double kTargetShare = 0.7;
+// How hard automatic rounds push the focus. `target` and `probe` are shares of the round. `power` favours
+// words where the focus is dense. A long word with one common letter hardly trains it.
+struct FocusPlan { double target=0.7, probe=0.2; int power=0; };
+constexpr bool isFocusStrength(std::string_view s) {return s=="standard" || s=="strong" || s=="max";}
+constexpr FocusPlan focusPlan(std::string_view strength) {
+  if(strength=="strong") return {0.8,0.1,3};
+  if(strength=="max") return {0.8,0.1,5};
+  return {};
+}
+// Repeated multiplication keeps C++ and JavaScript bit-identical.
+constexpr double focusGain(std::size_t hits,std::size_t length,int power) {
+  double gain=1;
+  if(hits>0 && length>0) for(int i=0;i<power;++i) gain*=static_cast<double>(hits)/static_cast<double>(length);
+  return gain;
+}
 constexpr int kWordCap = 2;
 constexpr std::size_t kDrillWordCount = 20;
 constexpr double kHalfLifeSessions = 8.0;
@@ -511,6 +525,7 @@ struct AppSettings {
   std::string rubyLayout = "pinyin_top", hintMode = "always";
   std::string activeBankHash;
   bool codeLenMigrated = true;
+  std::string focusStrength = "strong"; // See focusPlan().
   bool selects(const WordBankRecord& b) const {
     return b.id==activeBankId && (activeBankHash.empty() || b.hash==activeBankHash);
   }

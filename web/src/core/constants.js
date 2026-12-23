@@ -1,7 +1,20 @@
 export const LATENCY_CAP_MS = 2000;
 export const TEST_DURATION_MS = 60000;
 export const COLD_SESSIONS = 3;
-export const TARGET_SHARE = 0.7;
+// How hard automatic rounds push the focus. `target` and `probe` are shares of the round. `power` favours
+// words where the focus is dense. A long word with one common letter hardly trains it.
+export const FOCUS_STRENGTHS = Object.freeze({
+  standard: Object.freeze({ target: 0.7, probe: 0.2, power: 0 }),
+  strong: Object.freeze({ target: 0.8, probe: 0.1, power: 3 }),
+  max: Object.freeze({ target: 0.8, probe: 0.1, power: 5 }),
+});
+export const focusPlan = (strength) => FOCUS_STRENGTHS[strength] ?? FOCUS_STRENGTHS.standard;
+// Repeated multiplication keeps C++ and JavaScript bit-identical.
+export function focusGain(hits, length, power) {
+  let gain = 1;
+  if (hits > 0 && length > 0) for (let i = 0; i < power; i++) gain *= hits / length;
+  return gain;
+}
 export const WORD_CAP = 2;
 export const DRILL_WORD_COUNT = 20;
 export const HALF_LIFE_SESSIONS = 8;

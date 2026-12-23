@@ -196,6 +196,7 @@ AppSettings sampleSettings() {
   settings.basis = "all";
   settings.lookahead = false;
   settings.wrongCharHint = false;
+  settings.focusStrength = "max";
   settings.paceOn = false;
   settings.paceLock = 89;
   settings.theme = ThemeMode::Dark;
@@ -212,7 +213,7 @@ void checkSettings(const AppSettings& actual, const AppSettings& expected) {
         actual.statsMode == expected.statsMode && actual.statsTab == expected.statsTab &&
         actual.minBigramN == expected.minBigramN && actual.basis == expected.basis &&
         actual.lookahead == expected.lookahead && actual.paceOn == expected.paceOn &&
-        actual.wrongCharHint == expected.wrongCharHint &&
+        actual.wrongCharHint == expected.wrongCharHint && actual.focusStrength == expected.focusStrength &&
         actual.paceLock == expected.paceLock && actual.theme == expected.theme &&
         actual.backupTsMs == expected.backupTsMs, "all settings fields roundtrip");
 }

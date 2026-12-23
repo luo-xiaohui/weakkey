@@ -97,6 +97,7 @@
         "highlightFocus": {"type": "boolean"},
         "lookahead": {"type": "boolean"},
         "wrongCharHint": {"type": "boolean"},
+        "focusStrength": {"enum": ["standard", "strong", "max"]},
         "paceCaret": {"type": "boolean"},
         "paceLock": {"type": ["integer", "null"]},
         "theme": {"enum": ["auto", "light", "dark"]},

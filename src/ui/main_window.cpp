@@ -2395,6 +2395,17 @@ void MainWindow::openDisplayMenu() {
     }
   }
 
+  addSegmented(
+      [] { return L("Focus strength", "重点强度"); },
+      [] { return L("How densely rounds are packed with your focus", "每组里重点内容的密集程度"); },
+      {{[] { return L("Standard", "标准"); }, 0}, {[] { return L("Strong", "加强"); }, 1}, {[] { return L("Max", "专攻"); }, 2}},
+      settings_.focusStrength == "max" ? 2 : settings_.focusStrength == "standard" ? 0 : 1,
+      [this, saveAndSync](int val) {
+        settings_.focusStrength = val == 2 ? "max" : val == 0 ? "standard" : "strong";
+        saveAndSync();
+      });
+  addSep();
+
   // Highlight focus (shared, track-adapted hint)
   makeSwitch(makeRow([] { return L("Highlight focus", "标出重点"); },
                      [isCode, isZh] {

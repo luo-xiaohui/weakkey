@@ -2,6 +2,7 @@ import {
   COLD_SESSIONS,
   LAYOUT_IDS,
   MAX_MANUAL_FOCUS,
+  FOCUS_STRENGTHS,
   isAdaptiveSession,
   isEnBaselineSession,
 } from '../core/constants.js';
@@ -947,7 +948,14 @@ export class WeakKeyApp {
       });
     }
 
-    // 2. Highlight focus
+    // 2. Focus: how much of it, then how it looks
+    addGroup('disp.focus_strength', Object.keys(FOCUS_STRENGTHS).map((v) => [v, `strength.${v}`]),
+      this.settings.focusStrength, (v) => {
+        if (v === this.settings.focusStrength) return;
+        this._updateSettings({ focusStrength: v });
+        // Drills, tests and custom text do not follow the focus.
+        if (['letter', 'bigram'].includes(this.settings.mode)) this._applyNextSettings();
+      });
     addSwitch('disp.highlight_focus', this.settings.highlightFocus, (next) => {
       this._updateSettings({ highlightFocus: next });
       this.practiceView.refreshCanvas();
@@ -1263,6 +1271,7 @@ export class WeakKeyApp {
       const seed = ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0) || 1;
       gen = nextSessionV3(v3Eng, {
         mode,count:this.settings.len,
+        strength: this.settings.focusStrength,
         bank: activeBank || undefined,
         seed,
         focus: manual && manual.length ? manual : undefined,

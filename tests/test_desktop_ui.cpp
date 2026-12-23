@@ -762,6 +762,7 @@ void checkBackupVolumes() {
   prefs.highlightFocus = prefs.lookahead = prefs.wrongCharHint = false;
   prefs.paceCaret = prefs.keyboardDimmed = true;
   prefs.paceLock = 85;
+  prefs.focusStrength = "max";
   prefs.theme = weakkey::core::ThemeMode::Dark;
   DataDialog dataDlg(prefs, {});
   dataDlg.refreshSessions(history, {}, {}, {}, {});
@@ -790,7 +791,7 @@ void checkBackupVolumes() {
   require(storage.loadAllSessions().size() == 21, "every volume restored");
   const auto restored = storage.loadSettings();
   require(!restored.highlightFocus && !restored.lookahead && !restored.wrongCharHint && restored.paceCaret &&
-              restored.paceLock == 85 && restored.theme == weakkey::core::ThemeMode::Dark, "display preferences restored");
+              restored.paceLock == 85 && restored.focusStrength == "max" && restored.theme == weakkey::core::ThemeMode::Dark, "display preferences restored");
   require(restored.backupTsMs == history.back().startedAtMs, "all imported volumes count as backed up");
   require(QSettings().value(QStringLiteral("ui/keyboardDim")).toBool(), "dimmed keyboard restored");
   QSettings().remove(QStringLiteral("ui/keyboardDim"));

@@ -186,7 +186,8 @@ struct TargetPool {
   std::vector<double> weights;
 };
 
-TargetPool targetPool(Mode mode, const std::string& focus, const ImpactModel& impact) {
+TargetPool targetPool(Mode mode, const std::string& focus, const ImpactModel& impact,
+                      const std::vector<std::string>& all, int power) {
   const auto& bank = WordBank::instance();
   const auto& candidates = mode == Mode::Letter ?
       bank.wordsForLetter(focus.size() == 1 ? focus[0] : '\0') : bank.wordsForBigram(focus);
@@ -210,7 +211,11 @@ TargetPool targetPool(Mode mode, const std::string& focus, const ImpactModel& im
       weight *= (incoming > 0.0 ? 0.2 + 4.0 * incoming : 1.0) *
                 std::min(1.0, static_cast<double>(word.size()) / 4.0);
     }
-    weights.push_back(weight);
+    const auto& word = bank.words()[static_cast<std::size_t>(index)];
+    std::size_t hits = 0;
+    for (std::size_t j = 0; j + focus.size() <= word.size(); ++j)
+      if (std::find(all.begin(), all.end(), word.substr(j, focus.size())) != all.end()) ++hits;
+    weights.push_back(weight * focusGain(hits, word.size() + 1 - focus.size(), power));
   }
   return {candidates, std::move(weights)};
 }
@@ -256,9 +261,10 @@ GeneratedSession generatePractice(Mode mode, const GeneratorContext& ctx) {
     return result;
   }
 
+  const auto plan = focusPlan(ctx.settings.focusStrength);
   std::vector<TargetPool> pools;
-  for (const auto& focus : result.focus) pools.push_back(targetPool(mode, focus, ctx.impact));
-  const auto targeted = static_cast<std::size_t>(std::round(static_cast<double>(length) * kTargetShare));
+  for (const auto& focus : result.focus) pools.push_back(targetPool(mode, focus, ctx.impact, result.focus, plan.power));
+  const auto targeted = static_cast<std::size_t>(std::round(static_cast<double>(length) * plan.target));
   std::vector<WordPiece> pieces;
   std::size_t nextPool = 0;
   while (pieces.size() < targeted) {
@@ -563,7 +569,8 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   } else if (zh) words=ZhWordBank::instance().entries();
   else for (auto& w:WordBank::instance().words()) words.push_back({w,{},{},words.size()%5==0});
   if(r.mode==Mode::Test && zh && words.size()>360) words.resize(360);
-  struct Item { const ZhWordEntry* word; double weight, bias; std::size_t length; };
+  const auto plan=focusPlan(r.strength);
+  struct Item { const ZhWordEntry* word; double weight, bias; std::size_t length; double gain; };
   std::vector<Item> pool,held,target,explore,drill,valid;
   std::map<std::string,std::map<std::string,Item>> checks;
   const bool reserve=code || bank;
@@ -584,14 +591,19 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
     }
     std::unordered_set<std::string> ids;
     double bias=0;
+    std::size_t hits=0;
     for(std::size_t j=0;j<keys.size();++j) {
       auto u=prepared.keyToUnit[j];
+      bool any=false;
       for(auto& id:channelsAt(r.scope.track,keys,static_cast<int>(j),u<0?nullptr:&prepared.units[static_cast<std::size_t>(u)])) {
         ids.insert(id);
-        if(code && std::find(g.focus.begin(),g.focus.end(),id)!=g.focus.end()) bias+=1;
+        if(std::find(g.focus.begin(),g.focus.end(),id)==g.focus.end()) continue;
+        any=true;
+        if(code) bias+=1;
       }
+      if(any) ++hits;
     }
-    const Item item{&w,weight,bias,keys.size()};
+    const Item item{&w,weight,bias,keys.size(),focusGain(hits,keys.size(),plan.power)};
     auto hit=[&](auto& k) {return ids.contains(k);};
     if (std::any_of(r.drillWords.begin(),r.drillWords.end(),[&](auto& k){return k==keys || k==w.word;}))
       drill.push_back(item);
@@ -673,6 +685,8 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
       // Only targeted lines favour the focus. Probes must sample the pack as it is.
       auto mass=[&](const Item& v){return v.weight+(part=='t'?v.bias:0);};
       auto pick=[&](const auto& candidates,int cap)->const Item* {
+        // Words without the focus only appear once the targets run out. Then their own weights decide.
+        auto value=[&](const Item& v){return &candidates==&target?mass(v)*v.gain:mass(v);};
         auto allowed=[&](const Item& v){
           if(g.drill) return true;
           return frequency[v.word->word]<cap &&
@@ -680,10 +694,10 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
             (!zh || used+static_cast<int>(v.word->syllables.size())<=r.count+2);
         };
         double total=0;
-        for(auto& v:candidates) if(allowed(v)) total+=mass(v);
+        for(auto& v:candidates) if(allowed(v)) total+=value(v);
         if(total<=0) return nullptr;
         double x=rng.nextFloat()*total;
-        for(auto& v:candidates) if(allowed(v) && (x-=mass(v))<0) return &v;
+        for(auto& v:candidates) if(allowed(v) && (x-=value(v))<0) return &v;
         return nullptr;
       };
       auto selected=pick(list,kWordCap);
@@ -705,7 +719,7 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
       chosen.push_back(*item.word);
     }
   };
-  int p=g.drill?0:static_cast<int>(std::round(r.count*.2)),e=g.drill?0:static_cast<int>(std::round(r.count*.1));
+  int p=g.drill?0:static_cast<int>(std::round(r.count*plan.probe)),e=g.drill?0:static_cast<int>(std::round(r.count*.1));
   if(code && !g.drill && r.mode!=Mode::Test) {
     // Lines are long and a verification line may already fill the budget. Every
     // round still measures one random line and, once a focus exists, trains one.
