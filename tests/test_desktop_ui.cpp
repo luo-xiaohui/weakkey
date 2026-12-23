@@ -48,6 +48,7 @@
 #include <QTableWidget>
 #include <QTextBrowser>
 #include <QTextDocument>
+#include <QThread>
 #include <QTemporaryDir>
 
 #include <algorithm>
@@ -1528,7 +1529,10 @@ void checkLetterGroups() {
         QKeyEvent press(QEvent::KeyPress, k == ' ' ? int(Qt::Key_Space) : std::toupper(k), Qt::NoModifier, QString(QLatin1Char(k)));
         QApplication::sendEvent(practice, &press);
       };
-      if (++i % 19 == 0 || c == 'q' || c == 'p') type(c == 'x' ? 'z' : 'x');
+      if (++i % 19 == 0 || c == 'q' || c == 'p') {
+        type(c == 'x' ? 'z' : 'x');
+        QThread::msleep(25);  // The cost of a mistake is the time it takes to correct it.
+      }
       type(c);
     }
     settle();
