@@ -2,6 +2,14 @@
 
 The release workflow publishes the section that matches `VERSION`.
 
+## 3.1.1
+
+A small fix for people who switch input sources with Caps Lock. Existing history, settings and backups carry over. 修复用 Caps Lock 切换中英文时的提示闪现，原有记录、设置和备份都可继续使用。
+
+### Fixed
+
+- **Switching input source with Caps Lock no longer flashes a warning.** The Caps Lock warning now appears only when the lock blocks a letter or space, which is still not counted as a mistake. 用 Caps Lock 切换中英文时，不再闪现大写锁定提示；只有大写锁定真的挡住字母或空格时才提示，被挡住的按键仍不算打错。
+
 ## 3.1.0
 
 This release brings the Web edition up to the desktop app: track-specific results, a readable weakness map and the same wording. Existing history, settings and backups carry over. 本版让网页版的结果页、弱点图和用词与桌面版看齐，原有记录、设置和备份都可继续使用。
