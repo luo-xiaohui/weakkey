@@ -23,11 +23,12 @@ constexpr int kColdSessions = 3;
 // words where the focus is dense. A long word with one common letter hardly trains it.
 // Letter groups are built key by key: `keys` is the chance that a key is a focus key, `boost` its weight
 // among the likely next letters. `group` is the share of natural groups that must contain a focus key.
-struct FocusPlan { double target=0.7, probe=0.2; int power=0; double keys=0.35; int boost=3; double group=0.7; };
+// `pairPower` replaces `power` for English pairs, where few words hold more than one.
+struct FocusPlan { double target=0.7, probe=0.2; int power=0; double keys=0.35; int boost=3; double group=0.7; int pairPower=0; };
 constexpr bool isFocusStrength(std::string_view s) {return s=="standard" || s=="strong" || s=="max";}
 constexpr FocusPlan focusPlan(std::string_view strength) {
-  if(strength=="strong") return {0.8,0.1,3,0.5,6,0.85};
-  if(strength=="max") return {0.8,0.1,5,0.65,12,1};
+  if(strength=="strong") return {0.8,0.1,3,0.5,6,0.85,3};
+  if(strength=="max") return {0.8,0.1,5,0.65,12,1,7};
   return {};
 }
 // Repeated multiplication keeps C++ and JavaScript bit-identical.
@@ -36,6 +37,8 @@ constexpr double focusGain(std::size_t hits,std::size_t length,int power) {
   if(hits>0 && length>0) for(int i=0;i<power;++i) gain*=static_cast<double>(hits)/static_cast<double>(length);
   return gain;
 }
+// Progress is measured on random common words. Six of them give the 20 characters that takes.
+constexpr std::size_t kMinRandomWords = 6;
 constexpr int kWordCap = 2;
 constexpr std::size_t kDrillWordCount = 20;
 constexpr double kHalfLifeSessions = 8.0;

@@ -36,7 +36,7 @@ import {
 import { TypingEngine } from '../core/typing_engine.js';
 import { IdbRepo } from '../storage/idb_repo.js';
 import { formatV3UnitLabel, modeLabelForTrack } from './unit_label.js';
-import { loadSettings, restorablePreferences, saveSettings,updateTrackSettings,bankKey,clockKey,focusScope } from '../storage/settings.js';
+import { loadSettings, restorablePreferences, saveSettings,updateTrackSettings,bankKey,clockKey,focusScope,targetFor } from '../storage/settings.js';
 import { parseBackupJson } from '../storage/backup_codec.js';
 import { getLang, setLanguage, t } from '../i18n/index.js';
 import { KeyboardWidget } from './keyboard_widget.js';
@@ -90,9 +90,8 @@ export class WeakKeyApp {
     });
 
     this.detailDialog = new DetailDialog(this.dom.detailDialog, {
-      historyCache: this.historyCache,
       getSessions: () => this.activeSessions(),
-      getImpact: () => this.impactCache,
+      getEnglishModel: (layout) => this._englishModel(layout),
       getLayout: () => this.settings.layout,
       getTrack: () => this.settings.track || 'en',
       getSchemeId: () => this.settings.schemeId || defaultSchemeForTrack(this.settings.track || 'en'),
@@ -220,6 +219,7 @@ export class WeakKeyApp {
 
     this.customDialog = new CustomTextDialog(this.dom.customDialog, {
       getSettings: () => this.settings,
+      getKey: () => this._customSessionKey(),
       onUpdateSettings: (patch) => this._updateSettings(patch),
       onStartCustom: (rawText, opts) => {
         this.startCustomSession(rawText, opts);
@@ -686,6 +686,7 @@ export class WeakKeyApp {
   _rebuildCaches() {
     const list = this.activeSessions();
     this.historyCache.setLayout(this.settings.layout || 'qwerty');
+    this.otherModel = null;
     this.impactCache = computeImpact(list, this.historyCache);
     this.summaries = this.historyCache.summaries;
     this.aggCache = this.historyCache.aggregate();
@@ -722,9 +723,19 @@ export class WeakKeyApp {
       return eng.metrics.health.regularSeq<COLD_SESSIONS?[]:selectFocusV3Filtered(eng.metrics.impact(),eng.states,mode);
     }
     const sessions = this.activeSessions();
-    const adaptiveNormal = sessions.filter((s) => isEnBaselineSession(s) && isAdaptiveSession(s) && !s.drill).length;
-    if (adaptiveNormal < COLD_SESSIONS) return [];
-    return selectAutoFocus(mode, sessions, this.impactCache, this.historyCache);
+    const { cache, impact } = this._englishModel(scope?.layout);
+    if (sessions.filter((s) => cache.covers(s) && !s.drill).length < COLD_SESSIONS) return [];
+    return selectAutoFocus(mode, sessions, impact, cache);
+  }
+
+  // The English model of one layout. The shared cache knows the layout being practised.
+  _englishModel(layout = this.historyCache.layout) {
+    if (layout === this.historyCache.layout) return { cache: this.historyCache, impact: this.impactCache };
+    if (this.otherModel?.cache.layout !== layout) {
+      const cache = new HistoryCache(layout);
+      this.otherModel = { cache, impact: computeImpact(this.activeSessions(), cache) };
+    }
+    return this.otherModel;
   }
 
   async deleteSessionById(id, nextSel) {
@@ -953,7 +964,11 @@ export class WeakKeyApp {
 
       addSwitch('disp.code_auto_skip_indent', Boolean(this.settings.codeAutoSkipIndent), (next) => {
         this._updateSettings({ codeAutoSkipIndent: next });
-        this._applyNextSettings();
+        // Only pasted code is prepared with this setting.
+        const { state, record } = this.engine;
+        if (record?.track !== 'code' || record.mode !== 'custom') return;
+        if (state === 'running') this.practiceView.setPendingChanges(true);
+        else if (state === 'ready') this.startNewSession();
       });
     }
 
@@ -1213,6 +1228,8 @@ export class WeakKeyApp {
     this.engine.startNewSession(gen, pace, layout);
     this.tabArmedAt = null;
     this.staleRound = false;
+    // The goal belongs to the round, like its layout and pace.
+    this.practiceView.targetAcc = targetFor(this.settings, gen.track);
     if (this.engine.record) {
       this.engine.record.utcOffsetMin = -new Date().getTimezoneOffset();
     }
@@ -1265,7 +1282,8 @@ export class WeakKeyApp {
     if (mode === 'custom') {
       const saved = this.customSessions.get(this._customSessionKey());
       // Code is prepared anew, because layout and indent settings may have changed.
-      if (saved) this._beginSession(saved.rawText === undefined ? saved : this._customCode(saved.rawText, saved.schemeId), null);
+      const gen = saved?.rawText === undefined ? saved : this._customCode(saved.rawText, saved.schemeId);
+      if (gen?.text.length >= 10) this._beginSession(gen, null);
       else this.customDialog.open();
       return;
     }
@@ -1421,8 +1439,9 @@ export class WeakKeyApp {
         const mapped=picked.map(key=>({key,excess:unitExcess(v3Impact.units[key])}));
         if(mapped.length)this.practiceView.setColdReveal({record:rec,[mode==='letter'?'letters':'bigrams']:mapped});
       } else {
-        const letters = rankImpact('letter', this.impactCache).slice(0, 3);
-        const bigrams = rankImpact('bigram', this.impactCache).slice(0, 3);
+        const { impact } = this._englishModel(recScope.layout);
+        const letters = rankImpact('letter', impact).slice(0, 3);
+        const bigrams = rankImpact('bigram', impact).slice(0, 3);
         if (letters.length || bigrams.length) this.practiceView.setColdReveal({record:rec,letters,bigrams});
       }
     }
@@ -1442,11 +1461,11 @@ export class WeakKeyApp {
     this._clearToast();
     if (!this.demoMode) {
       this.realSettingsSnapshot = JSON.parse(JSON.stringify(this.settings));
-      this.realCustomSnapshot = { sessions: new Map(this.customSessions), draft: this.customDialog.draftText };
+      this.realCustomSnapshot = { sessions: new Map(this.customSessions), drafts: this.customDialog.drafts };
       this.realCustomDecksSnapshot = JSON.parse(JSON.stringify(this.customDecks || []));
       this.realRepoExtrasSnapshot = JSON.parse(JSON.stringify(this.repo.extras || {}));
       this.customSessions = new Map();
-      this.customDialog.draftText = '';
+      this.customDialog.drafts = {};
     }
     this.demoMode = true;
     this.customDecks = [];
@@ -1503,7 +1522,7 @@ export class WeakKeyApp {
       this.settings = this.realSettingsSnapshot;
       this.realSettingsSnapshot = null;
       this.customSessions = new Map(this.realCustomSnapshot?.sessions || []);
-      this.customDialog.draftText = this.realCustomSnapshot?.draft || '';
+      this.customDialog.drafts = this.realCustomSnapshot?.drafts || {};
       this.realCustomSnapshot = null;
       setLanguage(this.settings.lang);
       this._applyTheme();
@@ -1569,9 +1588,9 @@ export class WeakKeyApp {
         if (this.statsView.refreshFocusState) this.statsView.refreshFocusState(mode);
         else this.statsView.render();
       }
-      if (this._concernsRound(source)) this._applyFocusChange();
+      if (this._concernsRound(mode, source)) this._applyFocusChange();
     });
-    if (this._concernsRound(source)) this._applyFocusChange();
+    if (this._concernsRound(mode, source)) this._applyFocusChange();
   }
 
   clearManualFocus(mode, source) {
@@ -1584,13 +1603,13 @@ export class WeakKeyApp {
       if (this.statsView.refreshFocusState) this.statsView.refreshFocusState(mode);
       else this.statsView.render();
     }
-    if (this._concernsRound(source)) this._applyFocusChange();
+    if (this._concernsRound(mode, source)) this._applyFocusChange();
   }
 
-  // Pins of another track, layout or deck do not touch the round on screen.
-  _concernsRound(source) {
+  // Pins of another mode, track, layout or deck do not touch the round on screen.
+  _concernsRound(mode, source) {
     const { record } = this.engine;
-    return Boolean(record) && (!source || this._manualKey(record.mode, source) === this._manualKey(record.mode, recordScope(record)));
+    return record?.mode === mode && (!source || this._manualKey(mode, source) === this._manualKey(mode, recordScope(record)));
   }
 
   _setTypingFocusMode(active) {
@@ -1779,7 +1798,7 @@ export class WeakKeyApp {
 
     this.dom.customDialog.addEventListener('close', () => {
       // On reload the mode persists but the private text does not. Cancel returns to practice.
-      if (!this.engine.record && this.settings.mode === 'custom') {
+      if (this.settings.mode === 'custom' && this.engine.record?.mode !== 'custom') {
         this._updateSettings({ mode: 'letter' });
         this._refreshChrome();
         this.startNewSession();
@@ -1809,9 +1828,6 @@ export class WeakKeyApp {
     this.dom.selTarget.addEventListener('change', () => {
       const val = Math.max(90, Math.min(99, Math.round(Number(this.dom.selTarget.value) || 96)));
       this._updateSettings({ targetAcc: val });
-      if (this.engine.state === 'done' && this.engine.record) {
-        this.practiceView.renderResult(this.engine.record, this.practiceView.lastSummary);
-      }
     });
 
     this.dom.bRestart.addEventListener('click', () => this.restartCurrentSession());

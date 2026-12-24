@@ -732,7 +732,7 @@ void testGenerators() {
   }
 
   settings.manualBigram = {"th"};
-  settings.len = 10;
+  settings.len = 20;
   settings.focusStrength = "standard";
   const auto bigram = createSessionGenerator(Mode::Bigram)->generate(ctx);
   int targetWords = 0;
@@ -744,7 +744,7 @@ void testGenerators() {
     }
     offset += w.size() + 1;
   }
-  check(targetWords == 7 && bigram.manual && !bigram.cold && bigram.why.contains("th"),
+  check(targetWords == 14 && bigram.manual && !bigram.cold && bigram.why.contains("th"),
         "manual practice targets 70% of words");
 
   settings.manualBigram = {"lk"};

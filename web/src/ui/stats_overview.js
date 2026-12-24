@@ -76,7 +76,9 @@ export const overviewPage = {
     const accOk = isAccOk(avgAcc / 100, targetAcc);
     const totalMin = Math.max(1, Math.round(totalDurMs / 60000));
     const avgHes = n ? (totalHes / n).toFixed(1) : '0.0';
-    const baseStats = effectiveTrack === 'en' ? null : computeTrackBaseStats(sessions);
+    // An isolated English deck has a model of its own, like the other tracks.
+    const isOwnEn = effectiveTrack === 'en' && Boolean(detailSnapshot.scope.partitionId);
+    const baseStats = effectiveTrack === 'en' && !isOwnEn ? null : computeTrackBaseStats(sessions);
     const plain = effectiveTrack === 'en' || effectiveTrack === 'keys';
     const keyMean = plain ? agg.meanLat : (baseStats?.meanKeyLatMs || 0);
     const meanLatText = keyMean > 0 ? `${Math.round(keyMean)} ms` : '\u2014';
@@ -240,12 +242,15 @@ export const overviewPage = {
       container.appendChild(progBox);
     }
     const isKeys = effectiveTrack === 'keys';
-    const isV3Track = isZh || isCode || isKeys || Boolean(detailSnapshot.scope.partitionId);
+    const isV3Track = isZh || isCode || isKeys || isOwnEn;
     const fullScope = detailSnapshot.scope;
     const focusBox = document.createElement('div');
     focusBox.className = 'box';
     const fh = document.createElement('h4');
-    fh.textContent = t('overview.focus_status');
+    // Results may span layouts, but weak keys belong to one, so say which.
+    const several = effectiveTrack === 'en' && new Set(sessions.map((s) => s.layout || 'qwerty')).size > 1;
+    const layoutName = several ? ` · ${t(`layout.${fullScope.layout.replace('-', '_')}`)}` : '';
+    fh.textContent = t('overview.focus_status') + layoutName;
     focusBox.appendChild(fh);
     const fGrid = document.createElement('div');
     fGrid.className = 'focus-status-grid';
@@ -358,12 +363,12 @@ export const overviewPage = {
         ? t('overview.focus_qp_left')
         : effectiveTrack === 'zh-shuangpin'
         ? t('overview.focus_sp_left')
-        : isKeys ? t('mode.keys_letter') : t('overview.focus_code_left');
+        : isKeys ? t('mode.keys_letter') : isOwnEn ? t('stats.map_letters') : t('overview.focus_code_left');
       const rightTitle = effectiveTrack === 'zh-quanpin'
         ? t('overview.focus_qp_right')
         : effectiveTrack === 'zh-shuangpin'
         ? t('overview.focus_sp_right')
-        : t('overview.focus_code_right');
+        : isOwnEn ? t('stats.map_bigrams') : t('overview.focus_code_right');
       const openV3Focus = (item) => this.onOpenDetail(true, item.key, {
         ...fullSnapshotBase,
         v3Unit: item.u || null,
@@ -438,7 +443,7 @@ export const overviewPage = {
         const box = document.createElement('div');
         box.className = 'box';
         const h = document.createElement('h4');
-        h.textContent = t(titleKey);
+        h.textContent = t(titleKey) + layoutName;
         box.appendChild(h);
         const ranked = rankImpact(isLetter ? 'letter' : 'bigram', imp)
           .slice(0, 5)
@@ -506,7 +511,7 @@ export const overviewPage = {
         const col3 = document.createElement('div');
         col3.className = 'box';
         const h3 = document.createElement('h4');
-        h3.textContent = t(isKeys ? 'result.col_wrong' : 'overview.code_confusions');
+        h3.textContent = t(isKeys || isOwnEn ? 'result.col_wrong' : 'overview.code_confusions');
         col3.appendChild(h3);
         const codeConfs = flattenBaseConfusions(baseStats?.confusions).slice(0, 5);
         if (!codeConfs.length) {
@@ -543,7 +548,7 @@ export const overviewPage = {
       const seenLbl = new Set();
       const topUnits = [];
       for (const [id, u] of Object.entries(v3Impact.units || {})
-          .filter(([id, u]) => u && u.hasSamples && u.savedSecPerK > 0 && (unitRx.test(id) || (!isCode && id.length === 1)))
+          .filter(([id, u]) => u && u.hasSamples && u.savedSecPerK > 0 && (unitRx.test(id) || (!isCode && id.length === 1) || (isOwnEn && validFocus('en', 'bigram', id))))
           .sort((a, b) => compareImpact(a[1], a[0], b[1], b[0]))) {
             const lbl = formatV3UnitLabel(id, effectiveTrack);
             if (seenLbl.has(lbl)) continue;
@@ -680,7 +685,7 @@ export const overviewPage = {
         }
         appendJumpFooter(col3, 'overview.all_errors', 'errors');
         grid.appendChild(col3);
-      } else if (isKeys) {
+      } else if (isKeys || isOwnEn) {
         grid.append(buildConfusionsBox((ch) => ch), buildTopErrorsBox());
       } else {
         const col2 = document.createElement('div');

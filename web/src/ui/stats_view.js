@@ -662,14 +662,15 @@ export class StatsView {
     }
     const cache = effectiveTrack === 'en' ? this._englishCache(scoped, allSessions) : null;
     const imp = computeImpact(scoped, cache);
-    const agg = cache === this.historyCache && cache ? cache.aggregate() : aggregate(effectiveTrack === 'keys' ? scoped.map(asPlainRound) : scoped);
+    const agg = cache === this.historyCache && cache ? cache.aggregate() : aggregate(effectiveTrack === 'keys' || (effectiveTrack === 'en' && selectedDeckMeta?.partitionId) ? scoped.map(asPlainRound) : scoped);
     const sampleRec = localFiltered.at(-1) || scopedAll.at(-1);
     const scope = {
       track: effectiveTrack === 'multi' ? 'en' : effectiveTrack,
       schemeId: effectiveTrack === 'multi' || effectiveTrack === 'en'
         ? 'none'
         : (this.scopeScheme || sampleRec?.schemeId || defaultSchemeForTrack(effectiveTrack)),
-      layout: this.scopeLayout !== 'all' ? this.scopeLayout : (sampleRec?.layout || settings.layout || 'qwerty'),
+      layout: effectiveTrack === 'en' ? this._modelLayout(scoped)
+        : this.scopeLayout !== 'all' ? this.scopeLayout : (sampleRec?.layout || settings.layout || 'qwerty'),
       partitionId: selectedDeckMeta?.partitionId || '',
     };
     const detailSnapshot = { sessions: scoped, impact: imp, track: scope.track, scope };
@@ -717,9 +718,17 @@ export class StatsView {
   }
 }
 
+// Weak keys belong to one layout: the chosen one, else the one being practised, else the latest in view.
+StatsView.prototype._modelLayout = function (sessions) {
+  if (this.scopeLayout !== 'all') return this.scopeLayout;
+  const used = sessions.map((s) => s.layout || 'qwerty');
+  const own = this.getSettings().layout || 'qwerty';
+  return !used.length || used.includes(own) ? own : used.at(-1);
+};
+
 // The shared cache knows the full history on the layout being practised. Any other view gets its own.
 StatsView.prototype._englishCache = function (sessions, allSessions) {
-  const layout = this.scopeLayout !== 'all' ? this.scopeLayout : this.getSettings().layout || 'qwerty';
+  const layout = this._modelLayout(sessions);
   return this.historyCache && sessions.length === allSessions.length && this.historyCache.layout === layout
     ? this.historyCache : new HistoryCache(layout);
 };

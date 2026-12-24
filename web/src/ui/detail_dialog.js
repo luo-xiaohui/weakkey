@@ -1,6 +1,6 @@
 import {zhErrorCounts,sessionChannels,matchesUnitEvent,recordScope} from '../core/metrics_engine.js';
 import {capabilities,defaultSchemeForTrack} from '../core/canonical_v3.js';
-import { HistoryCache, buildItemDetail, computeImpact } from '../core/metrics_engine.js';
+import { buildItemDetail } from '../core/metrics_engine.js';
 import { computeFocusStatus,validFocus } from '../core/adaptive_engine.js';
 import { fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
 import { getLang, t } from '../i18n/index.js';
@@ -178,9 +178,8 @@ export class DetailDialog {
   constructor(
     dialogEl,
     {
-      historyCache,
       getSessions,
-      getImpact,
+      getEnglishModel,
       getLayout,
       getTrack,
       getSchemeId,
@@ -192,9 +191,8 @@ export class DetailDialog {
     }
   ) {
     this.el = dialogEl;
-    this.historyCache = historyCache;
     this.getSessions = getSessions;
-    this.getImpact = getImpact;
+    this.getEnglishModel = getEnglishModel;
     this.getLayout = getLayout || (() => 'qwerty');
     this.getTrack = getTrack || (() => 'en');
     this.getSchemeId = getSchemeId || (() => 'none');
@@ -251,8 +249,10 @@ export class DetailDialog {
     const isV3=track!=='en'||!!scope.partitionId;
     const isLetter=isV3?validFocus(track,'letter',key):current.isLetter;
     const rawSessions=this.snapshot?.sessions||this.getSessions();
-    const sessions=isV3?filterScopeSessions(rawSessions,scope):rawSessions;
-    const impact=this.snapshot?.impact||this.getImpact();
+    // English keeps one model per layout.
+    const model=isV3?null:this.getEnglishModel(scope.layout||'qwerty');
+    const sessions=isV3?filterScopeSessions(rawSessions,scope):rawSessions.filter(s=>model.cache.covers(s));
+    const impact=this.snapshot?.impact||model?.impact;
     const detail=isV3?buildV3ItemDetail(sessions,key,scope):buildItemDetail(sessions,isLetter,key,impact);
     const impItem=isV3?null:(isLetter?impact?.letters?.[key]:impact?.bigrams?.[key]);
     const manualList = this.getManualList(isLetter ? 'letter' : 'bigram',scope);
@@ -300,8 +300,6 @@ export class DetailDialog {
       catSpan.textContent = t(`cat.${impItem.cat}`);
       badges.appendChild(catSpan);
     }
-    const allSessions = this.getSessions();
-    const allImpact = this.getImpact();
     const v3Eng = this.snapshot?.v3Engine || (isV3 ? this.getV3Engine?.(scope) : null);
     const v3State = this.snapshot?.v3State || (v3Eng && v3Eng.states && v3Eng.states[key]) || null;
     const v3Impact = v3Eng ? v3Eng.metrics.impact() : null;
@@ -311,9 +309,7 @@ export class DetailDialog {
     if (v3State) {
       badgeNorm = normalizeFocusState(v3State);
     } else if (!isV3) {
-      const own = !this.historyCache || (scope.layout || 'qwerty') === this.historyCache.layout;
-      const cache = own ? this.historyCache : new HistoryCache(scope.layout);
-      const focusMap = computeFocusStatus(isLetter ? 'letter' : 'bigram', allSessions, own ? allImpact : computeImpact(allSessions, cache), cache);
+      const focusMap = computeFocusStatus(isLetter ? 'letter' : 'bigram', this.getSessions(), model.impact, model.cache);
       const focusSt = focusMap && focusMap[key];
       if (focusSt && focusSt.status) badgeNorm = normalizeFocusState(focusSt);
     }

@@ -4832,13 +4832,70 @@ await uiTest('changes reach rounds that have not started, and only those they co
   assert.notEqual(app.engine.record.text,before,'pasted code follows the indent setting');
 });
 
+await uiTest('a running round keeps its target and pace, and only its own mode and settings can replace it',({app,key})=>{
+  let now=0;
+  app.engine.nowFn=()=>now;
+  app._updateSettings({targetAcc:99,len:10,paceOn:true,paceLock:60,manualLetter:['a']});
+  app.startNewSession();
+  const rec=app.engine.record;
+  key(rec.text[0]);
+  key('!');
+  app.dom.selTarget.value='90';
+  app.dom.selTarget.onchange();
+  app._updateSettings({paceOn:false});
+  now+=100;
+  for(const c of rec.text.slice(1)) {now+=100;key(c);}
+  assert.ok(collectText(app.dom.resultPanel).includes(EN['result.acc_miss'].replace('{t}',99)));
+  assert.ok(collectText(app.dom.resultPanel).includes('60 WPM'),'the pacer of the round');
+
+  app.startNewSession();
+  const ready=app.engine.record;
+  app.setView('stats');
+  app.toggleManualFocus('bigram','th');
+  app.setView('practice');
+  assert.equal(app.engine.record,ready,'a pinned pair does not touch a letter round');
+  app.selectTrack('code');
+  const source=typeOut(generateV3({scope:{track:'code',schemeId:'code_cpp'},seed:3,count:60}),{miss:(_,p)=>p%9===4});
+  app.startDrillSession(source,computeSummary(source));
+  const drill=app.engine.record;
+  assert.ok(drill.drill);
+  app.dom.dispMenu.find(el=>el['aria-label']===EN['disp.code_auto_skip_indent']).onclick();
+  assert.equal(app.engine.record,drill,'the indent setting only concerns pasted code');
+});
+
+await uiTest('two layouts never mix in the English weak keys',({app})=>{
+  const history=(layout,n,slow)=>Array.from({length:n},(_,i)=>({...typeOut(generatePractice('letter',{settings:{len:30},rng:makeSeededRng(i+7)}),
+    {layout,lat:c=>c===slow?420:150}),id:layout+i,startedAt:(layout==='dvorak'?1e6:0)+i*1000}));
+  app.realSessions=[...history('qwerty',5,'e'),...history('dvorak',2,'a')];
+  app._rebuildCaches();
+  const scope=layout=>({track:'en',schemeId:'none',layout,partitionId:''});
+  assert.deepEqual(app._getActiveFocus('letter',scope('dvorak')),[],'Dvorak is still calibrating');
+  app.realSessions=[...history('qwerty',5,'e'),...history('dvorak',5,'a')];
+  app._rebuildCaches();
+  assert.equal(app._getActiveFocus('letter',scope('dvorak'))[0],'a');
+  assert.equal(app._getActiveFocus('letter',scope('qwerty'))[0],'e');
+  app.detailDialog.open(true,'a',{scope:scope('dvorak'),track:'en'});
+  assert.match(collectText(app.dom.detailDialog),/\+2\d\d/);
+  app.detailDialog.open(true,'a',{scope:scope('qwerty'),track:'en'});
+  assert.doesNotMatch(collectText(app.dom.detailDialog),/\+2\d\d/);
+  app.view='stats';
+  app.settings.statsTab='overview';
+  app.statsView.render();
+  assert.ok(collectText(app.dom.statsView).includes('· QWERTY'),'the overview names the layout of the weak keys');
+  app.realSessions=history('dvorak',5,'a');
+  app._rebuildCaches();
+  app.settings.statsTab='weakness';
+  app.statsView.render();
+  assert.match(collectText(app.dom.statsView),/\+2\d\d/,'the only layout in the history is shown');
+});
+
 await uiTest('an isolated English deck shows its own model',({app})=>{
   const bank=parseBankV3('apple\nbanana\npeople\ncandle\nmarble',{sandbox:true,bankId:'sb'}).wordBankRecord;
   const e=new TrainingEngineV3({track:'en',schemeId:'none',layout:'qwerty',partitionId:bank.hash});
   app.customDecks=[bank];
   app.realSessions=[];
   for(let i=1;i<=5;i++) {
-    const rec={...typeOut(nextSessionV3(e,{bank,seed:i,count:40,focus:['a']}),{lat:c=>c==='a'?380:150}),id:'s'+i,startedAt:i*1e6,bankId:bank.id,bankHash:bank.hash};
+    const rec={...typeOut(nextSessionV3(e,{bank,seed:i,count:40,focus:['a']}),{lat:c=>c==='a'?380:150,miss:(c,p)=>p%25===3}),id:'s'+i,startedAt:i*1e6,bankId:bank.id,bankHash:bank.hash};
     e.append(rec);
     app.realSessions.push(rec);
   }
@@ -4847,6 +4904,7 @@ await uiTest('an isolated English deck shows its own model',({app})=>{
   app.practiceView.renderResult(last,computeSummary(last));
   const p=e.progress('a');
   assert.ok(collectText(app.dom.resultPanel).includes(`${Math.round(p.from)} → ${Math.round(p.to)} ms`));
+  assert.ok(!collectText(app.dom.resultPanel).includes(EN['result.none_wrong']),'missed keys are listed');
   app.statsView.scopeTrack='en';
   app.statsView.scopeDeck=bankKey(bank);
   app.view='stats';
@@ -4855,6 +4913,23 @@ await uiTest('an isolated English deck shows its own model',({app})=>{
     app.statsView.render();
     assert.match(collectText(app.dom.statsView),/\+2\d\d ms/,tab);
   }
+  assert.ok(!collectText(app.dom.statsView).includes(EN['overview.code_shift_bracket']),'no code cards for English');
+});
+
+test('short rounds keep enough random words to measure progress, and Max packs more pairs than Strong',()=>{
+  const share={};
+  for(const strength of ['strong','max']) {
+    let hits=0,keys=0;
+    for(let seed=1;seed<=60;seed++) for(const len of [20,25,40]) {
+      const focus=['th','he','in','er'];
+      const g=generatePractice('bigram',{rng:makeSeededRng(seed*77+len),sessions:[],aggregate:{},impact:{letters:{},bigrams:{}},
+        settings:{len,focusStrength:strength,manualBigram:focus}});
+      assert.ok([...g.text].filter((c,p)=>c!==' '&&g.parts[p]==='p').length>=17,'random letters');
+      for(let p=1;p<g.text.length;p++) if(g.text[p]!==' ') {keys++;if(focus.includes(g.text.slice(p-1,p+1)))hits++;}
+    }
+    share[strength]=hits/keys;
+  }
+  assert.ok(share.max>share.strong*1.1,JSON.stringify(share));
 });
 
 console.log('Including S5+S6+B2B: '+passed+' passed, '+failed+' failed.');

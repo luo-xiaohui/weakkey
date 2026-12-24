@@ -132,7 +132,7 @@ std::vector<WordPiece> probeWords(std::size_t amount, const ImpactModel* impact,
   std::iota(candidates.begin(), candidates.end(), 0);
   // Hold the reference distribution fixed as the training dictionary grows.
   const auto core = std::min<std::size_t>(WordBank::kCoreWordCount, poolSize);
-  const auto evaluate = !impact || cold ? amount : amount * 2 / 3;
+  const auto evaluate = !impact || cold ? amount : std::max(std::min(amount, kMinRandomWords), amount * 2 / 3);
   std::vector<double> frequency(poolSize), explore(poolSize);
   for (std::size_t i = 0; i < poolSize; ++i) {
     frequency[i] = bank.wordFreqWeight(candidates[i]);
@@ -273,8 +273,10 @@ GeneratedSession generatePractice(Mode mode, const GeneratorContext& ctx) {
 
   const auto plan = focusPlan(ctx.settings.focusStrength);
   std::vector<TargetPool> pools;
-  for (const auto& focus : result.focus) pools.push_back(targetPool(mode, focus, ctx.impact, result.focus, plan.power));
-  const auto targeted = static_cast<std::size_t>(std::round(static_cast<double>(length) * plan.target));
+  for (const auto& focus : result.focus) pools.push_back(targetPool(mode, focus, ctx.impact, result.focus,
+                                                                mode == Mode::Bigram ? plan.pairPower : plan.power));
+  const auto targeted = std::min(static_cast<std::size_t>(std::round(static_cast<double>(length) * plan.target)),
+                                 std::max(length - kMinRandomWords, (length + 1) / 2));
   std::vector<WordPiece> pieces;
   std::size_t nextPool = 0;
   while (pieces.size() < targeted) {

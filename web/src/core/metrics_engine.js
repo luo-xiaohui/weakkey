@@ -109,15 +109,15 @@ function makeRawStat() {
   return { n: 0, err: 0, latSum: 0, latN: 0, sLatSum: 0, sLatN: 0 };
 }
 
-// Letter groups are typed like English words, so the same error classes apply. Only their own pages may
-// read them this way: the English model must never see them.
-export const asPlainRound = (record) => ({ ...record, track: 'en', schemeId: 'none' });
+// Letter groups and isolated decks are typed like English words, so the same error classes apply. Only their
+// own pages may read them this way: the English model must never see them.
+export const asPlainRound = (record) => ({ ...record, track: 'en', schemeId: 'none', source: 'builtin' });
 
 // Inspect a custom round in isolation, without feeding it into adaptive history.
 export function roundStats(record) {
   if(capabilities(record.track).isChinese || capabilities(record.track).isCode)
     return {letters:heatmapV3([record],{...record,partitionId:record.partitionId??(record.source==='sandbox'?record.bankHash??record.bankId??'sandbox':'')})};
-  if (record.track === 'keys') record = asPlainRound(record);
+  if (record.track === 'keys' || record.source === 'sandbox') record = asPlainRound(record);
   if (record.mode === 'affix') record = { ...record, mode: 'letter' };
   if (record.mode !== 'custom') return aggregate([record]);
   const letters = Object.create(null);

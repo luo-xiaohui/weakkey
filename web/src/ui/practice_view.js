@@ -454,7 +454,7 @@ export class PracticeView {
       left.appendChild(warn);
     }
 
-    if (!rec.cold && !this._isCode() && this.getSettings().paceOn && rec.pace != null) {
+    if (!rec.cold && !this._isCode() && rec.pace != null) {
       const paceBadge = document.createElement('span');
       paceBadge.className = 'tag';
       paceBadge.textContent = `${t('metric.pacer')} ${rec.pace} WPM`;
@@ -695,7 +695,7 @@ export class PracticeView {
     if (this.isRubySession) {
       this._syncRubyVis(pos, marks, wrongChar);
     }
-    const pacer = live && !isCode && settings.paceOn && settings.paceCaret &&
+    const pacer = live && !isCode && settings.paceCaret &&
       this.engine.state === 'running' && this.engine.record.pace != null ? this.engine : null;
     this.motion.target(pos, Boolean(wrongChar), pacer, shake);
     this.keyboard.highlightNext(this.engine.record.text[pos] || '');
@@ -727,7 +727,7 @@ export class PracticeView {
 
   tickMetrics() {
     const engine = this.engine;
-    if (engine.record.mode === 'test' || (!this._isCode() && this.getSettings().paceOn && engine.record.pace != null &&
+    if (engine.record.mode === 'test' || (!this._isCode() && engine.record.pace != null &&
         engine.pos - engine.paceTargetPos() !== this.lastMetricPace)) {
       this.updateMetrics();
     }
@@ -774,7 +774,7 @@ export class PracticeView {
     }
     show('acc', (m.acc * 100).toFixed(1) + '%');
     show('streak', String(m.streak));
-    const delta = this.getSettings().paceOn && !this._isCode() ? m.paceDeltaChars : null;
+    const delta = !this._isCode() ? m.paceDeltaChars : null;
     show('pacer', delta == null ? null : delta >= 0
       ? t('result.pace_ahead', { n: delta }) : t('result.pace_behind', { n: -delta }),
       delta >= 0 ? 'good' : 'bad');
@@ -812,7 +812,7 @@ export class PracticeView {
 
     const settings = this.getSettings();
     const accPct = summary.acc * 100;
-    const targetAcc = targetFor(settings, record.track);
+    const targetAcc = record.id === this.engine.record?.id && this.targetAcc || targetFor(settings, record.track);
     const accPass = isAccOk(summary.acc, targetAcc);
     const avgLatMs =
       summary.inLat != null && Number.isFinite(summary.inLat)

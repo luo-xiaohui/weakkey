@@ -2,13 +2,23 @@ import { normalizeCustomText,prepareCodeText } from '../core/session_gen.js';
 import { t } from '../i18n/index.js';
 
 export class CustomTextDialog {
-  constructor(dialogEl, { getSettings, onUpdateSettings, onStartCustom, onOpenLexicon = null }) {
+  constructor(dialogEl, { getSettings, getKey, onUpdateSettings, onStartCustom, onOpenLexicon = null }) {
     this.el = dialogEl;
     this.getSettings = getSettings;
     this.onUpdateSettings = onUpdateSettings;
     this.onStartCustom = onStartCustom;
     this.onOpenLexicon = onOpenLexicon;
-    this.draftText = '';
+    this.getKey = getKey;
+    this.drafts = {};
+  }
+
+  // A passage and a piece of code are different drafts.
+  get draftText() {
+    return this.drafts[this.getKey()] ?? '';
+  }
+
+  set draftText(text) {
+    this.drafts[this.getKey()] = text;
   }
 
   open() {

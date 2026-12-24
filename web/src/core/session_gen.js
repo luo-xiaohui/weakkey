@@ -1,6 +1,7 @@
 import {
   COLD_SESSIONS,
   DRILL_WORD_COUNT,
+  MIN_RANDOM_WORDS,
   WORD_CAP,
   isAdaptiveSession,
   focusGain,
@@ -88,7 +89,7 @@ export function probeWords(amount, impact, poolSize, counts, rng, cold = false, 
   const candidates = new Array(poolSize);
   const frequency = new Array(poolSize);
   const explore = new Array(poolSize);
-  const evaluate = !impact || cold ? amount : Math.floor(amount * 2 / 3);
+  const evaluate = !impact || cold ? amount : Math.max(Math.min(amount, MIN_RANDOM_WORDS), Math.floor(amount * 2 / 3));
   for (let idx = 0; idx < poolSize; idx++) {
     candidates[idx] = idx;
     frequency[idx] = wordFreqWeight(idx);
@@ -270,8 +271,9 @@ export function generatePractice(mode, ctx) {
   }
 
   const plan = focusPlan(ctx.settings?.focusStrength);
-  const pools = result.focus.map((f) => buildTargetPool(mode, f, ctx.impact, result.focus, plan.power));
-  const targeted = Math.round(length * plan.target);
+  const power = mode === 'bigram' ? plan.pairPower : plan.power;
+  const pools = result.focus.map((f) => buildTargetPool(mode, f, ctx.impact, result.focus, power));
+  const targeted = Math.min(Math.round(length * plan.target), Math.max(length - MIN_RANDOM_WORDS, Math.ceil(length / 2)));
   const pieces = [];
   let nextPool = 0;
 

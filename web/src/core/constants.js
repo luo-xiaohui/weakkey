@@ -6,10 +6,12 @@ export const COLD_SESSIONS = 3;
 // Letter groups are built key by key: `keys` is the chance that a key is a focus key, `boost` its weight
 // among the likely next letters. `group` is the share of natural groups that must contain a focus key.
 export const FOCUS_STRENGTHS = Object.freeze({
-  standard: Object.freeze({ target: 0.7, probe: 0.2, power: 0, keys: 0.35, boost: 3, group: 0.7 }),
-  strong: Object.freeze({ target: 0.8, probe: 0.1, power: 3, keys: 0.5, boost: 6, group: 0.85 }),
-  max: Object.freeze({ target: 0.8, probe: 0.1, power: 5, keys: 0.65, boost: 12, group: 1 }),
+  standard: Object.freeze({ target: 0.7, probe: 0.2, power: 0, pairPower: 0, keys: 0.35, boost: 3, group: 0.7 }),
+  strong: Object.freeze({ target: 0.8, probe: 0.1, power: 3, pairPower: 3, keys: 0.5, boost: 6, group: 0.85 }),
+  max: Object.freeze({ target: 0.8, probe: 0.1, power: 5, pairPower: 7, keys: 0.65, boost: 12, group: 1 }),
 });
+// Progress is measured on random common words. Six of them give the 20 characters that takes.
+export const MIN_RANDOM_WORDS = 6;
 export const focusPlan = (strength) => FOCUS_STRENGTHS[strength] ?? FOCUS_STRENGTHS.standard;
 // Repeated multiplication keeps C++ and JavaScript bit-identical.
 export function focusGain(hits, length, power) {
