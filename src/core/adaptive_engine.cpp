@@ -272,8 +272,7 @@ double easeOf(char ch,KeyboardLayoutId layout) {
   return std::min(kEaseMax,finger+(at->row==2?0:.04));
 }
 void addKey(FocusLook& look,const Observation& o,bool wrong,double ease) {
-  ++look.keys;
-  look.rate+=o.rate;
+  look.clean*=1-o.rate;
   if(wrong) look.wrong=1;
   if(o.start) look.start=true;
   if(o.y>0) {
@@ -290,7 +289,7 @@ Tally tally(const std::vector<FocusLook>& looks,bool inside=false) {
     if(inside && l.start) continue;
     ++t.count;
     t.wrong+=l.wrong;
-    t.rate+=l.rate/l.keys;
+    t.rate+=1-l.clean;
     if(!l.n) continue;
     ++t.timed;
     t.log+=l.log/l.n;
@@ -304,7 +303,7 @@ Tally tally(const std::vector<FocusLook>& looks,bool inside=false) {
 bool passes(const std::vector<FocusLook>& looks,int minTimed,auto speed) {
   const auto all=tally(looks),inside=tally(looks,true);
   const auto& t=inside.timed>=minTimed?inside:all;
-  return all.wrong<=std::max(1.,std::min(3.,std::floor(all.rate*1.5+.5))) && t.timed>=minTimed && speed(t);
+  return all.wrong<=std::max(1.,std::floor(all.rate*1.5+.5)) && t.timed>=minTimed && speed(t);
 }
 // The window is looked at after every round, so half a standard error keeps a slow key from passing by luck.
 bool trained(const Tally& t) {return t.eased/t.timed+.15/std::sqrt(static_cast<double>(t.timed))<=kPassLog;}
@@ -317,6 +316,10 @@ double excessOf(const std::vector<FocusLook>& looks,double errCost) {
 bool learning(Phase p) {return p==Phase::Active || p==Phase::Relapsed;}
 }
 int checksLeft(const FocusCapsuleVM& state) {return static_cast<int>(kChecks)-static_cast<int>(state.checks.size());}
+bool checkReady(const FocusCapsuleVM& state,const ScopeHealthVM* health,int ahead) {
+  return !state.flags.resting && (state.phase==Phase::ReviewDue || (state.phase==Phase::PendingVerify &&
+      (!health || health->maxObservedDay>state.pendingDay || health->regularSeq+ahead>=state.pendingRound+3)));
+}
 FocusCapsuleVM reduceFocus(FocusCapsuleVM s, const FocusEvidence& e) {
   s.maxObservedTsMs = std::max(s.maxObservedTsMs,e.tsMs);
   const int day = s.maxObservedDay = std::max(s.maxObservedDay,e.currentDay);
@@ -327,6 +330,7 @@ FocusCapsuleVM reduceFocus(FocusCapsuleVM s, const FocusEvidence& e) {
       s.phase=Phase::PendingVerify;
       s.pendingDay=day;
       s.pendingRound=e.regularSeq;
+      s.flags.resting=false;
     }
   } else if (e.verdict==Verdict::Pass) {
     constexpr int intervals[]={1,3,7,21};
@@ -454,7 +458,8 @@ bool TrainingEngineV3::append(const SessionRecord& s) {
       const double ease=easeOf(o.t,layout);
       auto& mine=looks[key];
       auto& last=open[key];
-      if(mine.empty() || o.unit<0 || last.unit!=o.unit || last.p!=o.p-1) {
+      // Only units of several keys can continue from one key to the next.
+      if(mine.empty() || key.size()<=2 || o.unit<0 || last.unit!=o.unit || last.p!=o.p-1) {
         mine.emplace_back();
         last.look=mine.size()-1;
       }
@@ -483,7 +488,6 @@ bool TrainingEngineV3::append(const SessionRecord& s) {
     if(focused && !run.rounds) {
       run.seen=0;
       run.first.clear();
-      run.recent.clear();
     }
     run.seen+=static_cast<int>(mine.size());
     for(const auto& look:mine) {
@@ -494,18 +498,18 @@ bool TrainingEngineV3::append(const SessionRecord& s) {
     auto verdict=Verdict::None;
     if(learning(state.phase)) {
       if(!mine.empty() && run.recent.size()>=kMinWindow && passes(run.recent,15,trained)) verdict=Verdict::Ready;
-    } else if(state.phase!=Phase::Done && held.contains(key) &&
-              (h.maxObservedDay>state.pendingDay || h.regularSeq>=state.pendingRound+3)) {
+    } else if(held.contains(key) && checkReady(state,&h)) {
       for(const auto& [word,look]:held.at(key)) {
         state.flags.limitedCoverage=look.available<3;
         // An untimed key says nothing about speed, and a familiar word must not fill the whole test.
         const auto seen=state.words.find(word);
         if((!look.n && !look.wrong) || (seen!=state.words.end() && seen->second>=checksPerWord(look.available))) continue;
+        // Six checks decide, and the last one waits for another round.
+        if(state.checks.size()>=kChecks || (state.checks.size()==kChecks-1 && state.checks.front().round==look.round)) break;
         ++state.words[word];
         state.checks.push_back(look);
       }
-      if(state.checks.size()>=kChecks && std::any_of(state.checks.begin(),state.checks.end(),
-          [&](const auto& c){return c.round!=state.checks.front().round;}))
+      if(state.checks.size()>=kChecks)
         verdict=passes(state.checks,static_cast<int>(kChecks)-1,verified)?Verdict::Pass:Verdict::Fail;
     }
     if(verdict!=Verdict::None) {

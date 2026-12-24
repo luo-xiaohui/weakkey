@@ -1026,9 +1026,9 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
                                  "<td align='right' style='white-space:nowrap;'>%4</td></tr>")
                       .arg(ThemeManager::monoCss(), pal.text.name(),
                            htmlEsc(fmt::v3UnitLabel(k, effTr)),
-                           QStringLiteral("+%1 ms · %2")
-                               .arg(std::round(vm.excessLowMs), 0, 'f', 0)
-                               .arg(savedCompact),
+                           // The cost of a press already includes its delay in letter groups.
+                           isKeys ? QStringLiteral("+") + savedCompact
+                                  : QStringLiteral("+%1 ms · %2").arg(std::round(vm.excessLowMs), 0, 'f', 0).arg(savedCompact),
                            fmt::detailHref(true, QString::fromStdString(k)),
                            pill);
       }

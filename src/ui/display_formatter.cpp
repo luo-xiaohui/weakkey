@@ -267,8 +267,10 @@ QString capsuleState(const core::FocusCapsuleVM& capsule) {
   return L("Active", "进行中");
 }
 
+// In letter groups every key counts the same, so the extra time of one press says it all.
+double savedValue(double savedSecPerK,v3::Track track) {return track==v3::Track::Keys?savedSecPerK*26/4.5:savedSecPerK;}
 QString secondsPerThousand(double seconds,v3::Track track) {
-  if(track==v3::Track::Keys) return QString::number(seconds,'f',1)+L(" s / 1k groups"," 秒 / 千串");
+  if(track==v3::Track::Keys) return QStringLiteral("%1 ms").arg(savedValue(seconds,track),0,'f',0);
   if(track==v3::Track::Code) return QString::number(seconds,'f',1)+L(" s / 1k chars"," 秒 / 千字符");
   return secondsPerThousand(seconds,v3::capabilities(track).isChinese);
 }

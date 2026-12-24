@@ -5,11 +5,11 @@ import {
   aggregate,
 } from '../core/metrics_engine.js';
 import { weaknessSubTabsForTrack } from '../core/canonical_v3.js';
-import { isAdaptiveSession, MAX_MANUAL_FOCUS } from '../core/constants.js';
+import { COLD_SESSIONS, isAdaptiveSession, MAX_MANUAL_FOCUS } from '../core/constants.js';
 import { selectFocusV3Filtered, validFocus } from '../core/adaptive_engine.js';
 import { t } from '../i18n/index.js';
 import { renderScatterSection } from './scatter_plot.js';
-import { formatV3UnitLabel, formatShortV3Label, formatSavedSec, normalizeFocusState, savedUnitKey } from './unit_label.js';
+import { formatV3UnitLabel, formatShortV3Label, formatSavedSec, normalizeFocusState, savedSuffix, savedUnitKey, savedValue } from './unit_label.js';
 import { makeInlineBarCell, tableRows } from './stats_shared.js';
 
 const LETTER_MIN_N = 10;
@@ -256,12 +256,8 @@ export const weaknessPage = {
           tdEx.textContent = `${ex >= 0 ? '+' : ''}${ex} ms`;
           const tdErr = document.createElement('td');
           tdErr.className = 'tnum';
-          if (r.id === 'shift:same_hand') {
-            tdErr.textContent = '\u2014';
-          } else {
-            const er = r.u.attempts > 0 ? (r.u.errors / r.u.attempts) * 100 : 0;
-            tdErr.textContent = `${er.toFixed(1)}%`;
-          }
+          const er = r.u.attempts > 0 ? (r.u.errors / r.u.attempts) * 100 : 0;
+          tdErr.textContent = `${er.toFixed(1)}%`;
           const tdImp = document.createElement('td');
           tdImp.className = 'tnum';
           tdImp.textContent = formatSavedSec(r.u.savedSecPerK);
@@ -286,7 +282,9 @@ export const weaknessPage = {
     this.activeScatterMode = focusMode;
     this.activeFocusBtnKind = 'v3';
     const manualList = this._manualListFor(focusMode, scope);
-    const autoFocusAll = fullV3Eng ? selectFocusV3Filtered(fullV3Impact, fullV3States, focusMode) : [];
+    // Until calibration ends the next round has no focus, so nothing is recommended yet.
+    const autoFocusAll = fullV3Eng && fullV3Impact.health.regularSeq >= COLD_SESSIONS
+      ? selectFocusV3Filtered(fullV3Impact, fullV3States, focusMode) : [];
     const activeFocusList = this.getActiveFocus(focusMode, scope) || [];
 
     const focusBar = document.createElement('div');
@@ -388,7 +386,7 @@ export const weaknessPage = {
           lat: Number.isFinite(u.predicted) ? u.predicted : null,
           x: Number.isFinite(u.latencyDeltaMs) ? u.latencyDeltaMs : 0,
           y: u.attempts > 0 ? (u.errors / u.attempts) * 100 : 0,
-          impact: Number.isFinite(u.savedSecPerK) ? u.savedSecPerK : 0,
+          impact: Number.isFinite(u.savedSecPerK) ? savedValue(u, track) : 0,
           u,
           st,
           norm,
@@ -422,7 +420,7 @@ export const weaknessPage = {
       activeFocusList,
       maxPins: MAX_MANUAL_FOCUS,
       headerExtraEl,
-      unitSuffix: t(savedUnitKey(track)),
+      unitSuffix: savedSuffix(track),
       impactIsSeconds: true,
       canPin: (k) => validFocus(track, focusMode, k),
       hideHeadRight: true,
@@ -574,7 +572,7 @@ export const weaknessPage = {
       const tdErr = document.createElement('td');
       tdErr.appendChild(makeInlineBarCell(`${r.y.toFixed(1)}%`, r.y / maxErr));
       const tdImp = document.createElement('td');
-      tdImp.appendChild(makeInlineBarCell(formatSavedSec(r.impact), r.impact / maxImp));
+      tdImp.appendChild(makeInlineBarCell(formatSavedSec(r.impact, track), r.impact / maxImp));
       const tdSt = document.createElement('td');
       if (r.norm || r.spLvl != null) {
         if (r.norm) {

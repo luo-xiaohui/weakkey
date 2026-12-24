@@ -244,6 +244,13 @@ const WINDOW=36,MIN_WINDOW=20,CHECKS=6,PROGRESS_MIN=48;
 const PASS_LOG=.1,EASE_MAX=.05,CHECK_LOG=.15;
 const checksPerWord=available=>available>=3?2:available===2?3:CHECKS;
 export const checksLeft=state=>CHECKS-(state?.checks?.length??0);
+// Words come from imported decks, so `constructor` must not find an inherited function.
+export const timesSeen=(words,word)=>words&&Object.hasOwn(words,word)?words[word]:0;
+// A unit that just passed its training rests for a day or two rounds before the check. `ahead` counts the
+// round that is being prepared.
+export const checkReady=(state,health,ahead=0)=>!state.flags?.resting && (state.phase==='ReviewDue' ||
+  (state.phase==='PendingVerify' && (!health || !((health.maxObservedDay??0)<=state.pendingDay) ||
+    !((health.regularSeq??0)+ahead<state.pendingRound+3))));
 
 // `verdict` is 'ready' once training evidence suffices, then 'pass' or 'fail' for the held-out words.
 export function reduceFocus(state, e) {
@@ -254,7 +261,10 @@ export function reduceFocus(state, e) {
   if (s.phase==='Done' && day>=s.dueDay) s.phase='ReviewDue';
   if (!e.verdict || s.phase==='Done') return s;
   if (s.phase==='Active'||s.phase==='Relapsed') {
-    if (e.verdict==='ready') Object.assign(s,{phase:'PendingVerify',pendingDay:day,pendingRound:e.regularSeq||0});
+    if (e.verdict==='ready') {
+      Object.assign(s,{phase:'PendingVerify',pendingDay:day,pendingRound:e.regularSeq||0});
+      s.flags.resting=false;
+    }
   } else if (e.verdict==='pass') {
     s.dueDay=day+[1,3,7,21][s.stage];
     s.stage=Math.min(3,s.stage+1);
@@ -273,9 +283,9 @@ function easeOf(ch,layout) {
   return Math.min(EASE_MAX,(info.finger.endsWith('pinky')?.08:info.finger.endsWith('ring')?.04:0)+reach);
 }
 // One appearance of a unit: sums over its keys, so a long syllable counts once.
-const emptyLook=()=>({n:0,log:0,ease:0,mu:0,rate:0,keys:0,wrong:0,start:false});
+const emptyLook=()=>({n:0,log:0,ease:0,mu:0,clean:1,wrong:0,start:false});
 function addKey(look,o,wrong,ease) {
-  look.keys++; look.rate+=o.rate;
+  look.clean*=1-o.rate;
   if(wrong) look.wrong=1;
   if(o.start) look.start=true;
   if(o.y>0) {look.n++; look.log+=o.y-o.mu; look.ease+=ease; look.mu+=o.mu;}
@@ -283,7 +293,7 @@ function addKey(look,o,wrong,ease) {
 function tally(looks) {
   let timed=0,log=0,eased=0,mu=0,wrong=0,rate=0;
   for(const l of looks) {
-    wrong+=l.wrong; rate+=l.rate/l.keys;
+    wrong+=l.wrong; rate+=1-l.clean;
     if(l.n) {timed++; log+=l.log/l.n; eased+=(l.log-l.ease)/l.n; mu+=l.mu/l.n;}
   }
   return {count:looks.length,timed,log,eased,mu,wrong,rate};
@@ -292,7 +302,7 @@ function tally(looks) {
 // hides how slow its first key is, so later keys decide when there are enough.
 function passes(looks,minTimed,speed) {
   const all=tally(looks),inside=tally(looks.filter(l=>!l.start)),t=inside.timed>=minTimed?inside:all;
-  return all.wrong<=Math.max(1,Math.min(3,Math.floor(all.rate*1.5+.5))) && t.timed>=minTimed && speed(t);
+  return all.wrong<=Math.max(1,Math.floor(all.rate*1.5+.5)) && t.timed>=minTimed && speed(t);
 }
 // The window is looked at after every round, so half a standard error keeps a slow key from passing by luck.
 const trained=t=>t.eased/t.timed+.15/Math.sqrt(t.timed)<=PASS_LOG;
@@ -379,7 +389,7 @@ export class TrainingEngineV3 {
   progress(key) {
     const run=this.runs.get(key);
     if(!run||run.seen<PROGRESS_MIN) return null;
-    const cost=this.metrics.errorCost();
+    const cost=this.metrics.impact().health.errCost;
     return {from:excessOf(run.first,cost),to:excessOf(run.recent,cost)};
   }
   append(s) {
@@ -399,7 +409,8 @@ export class TrainingEngineV3 {
         if(!this.states[key]) continue;
         const wrong=key.length>2?o.wrong:o.error,ease=easeOf(o.t,layout);
         const last=open.get(key);
-        let look=last && o.unit>=0 && last.unit===o.unit && last.p===o.p-1?last.look:null;
+        // Only units of several keys can continue from one key to the next.
+        let look=last && key.length>2 && o.unit>=0 && last.unit===o.unit && last.p===o.p-1?last.look:null;
         if(!look) {
           look=emptyLook();
           if(!looks.has(key)) looks.set(key,[]);
@@ -412,7 +423,7 @@ export class TrainingEngineV3 {
         const word=s.text.slice(check.start,check.end);
         if(!held.has(key)) held.set(key,new Map());
         const words=held.get(key);
-        if(!words.has(word)) words.set(word,{...emptyLook(),word,round:h.regularSeq,available:check.verifyKey&&check.verifyKey!==key?3:check.availableWords??3});
+        if(!words.has(word)) words.set(word,{...emptyLook(),word,round:h.regularSeq,available:check.verifyKey&&check.verifyKey!==key||!(check.availableWords>0)?3:check.availableWords});
         addKey(words.get(word),o,wrong,ease);
       }
     }
@@ -421,7 +432,7 @@ export class TrainingEngineV3 {
       const run=this.runs.get(key)??{rounds:0,stalled:0,away:0,best:null,seen:0,first:[],recent:[]};
       this.runs.set(key,run);
       const mine=looks.get(key)??[],focused=focus.includes(key);
-      if(focused && !run.rounds) {run.seen=0; run.first=[]; run.recent=[];}
+      if(focused && !run.rounds) {run.seen=0; run.first=[];}
       run.seen+=mine.length;
       if(run.first.length<WINDOW) run.first=[...run.first,...mine].slice(0,WINDOW);
       run.recent=[...run.recent,...mine].slice(-WINDOW);
@@ -429,16 +440,19 @@ export class TrainingEngineV3 {
       const clock={currentDay:h.maxObservedDay,tsMs:h.maxObservedTsMs,regularSeq:h.regularSeq};
       if(state.phase==='Active'||state.phase==='Relapsed') {
         if(mine.length && run.recent.length>=MIN_WINDOW && passes(run.recent,15,trained)) verdict='ready';
-      } else if(state.phase!=='Done' && held.has(key) && (h.maxObservedDay>state.pendingDay||h.regularSeq>=state.pendingRound+3)) {
+      } else if(held.has(key) && checkReady(state,h)) {
         state=reduceFocus(state,{});
         for(const [word,look] of held.get(key)) {
           state.flags.limitedCoverage=look.available<3;
           // An untimed key says nothing about speed, and a familiar word must not fill the whole test.
-          if((!look.n&&!look.wrong)||(state.words[word]??0)>=checksPerWord(look.available)) continue;
-          state.words[word]=(state.words[word]??0)+1;
+          const seen=timesSeen(state.words,word);
+          if((!look.n&&!look.wrong)||seen>=checksPerWord(look.available)) continue;
+          // Six checks decide, and the last one waits for another round.
+          if(state.checks.length>=CHECKS || (state.checks.length===CHECKS-1&&state.checks[0].round===look.round)) break;
+          state.words[word]=seen+1;
           state.checks=[...state.checks,look];
         }
-        if(state.checks.length>=CHECKS && new Set(state.checks.map(c=>c.round)).size>1)
+        if(state.checks.length>=CHECKS)
           verdict=passes(state.checks,CHECKS-1,verified)?'pass':'fail';
         this.states[key]=state;
       }

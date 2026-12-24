@@ -1988,7 +1988,7 @@ void checkV3WeaknessWorkbench() {
   }
 
   // 2. Code Shift sub-tab: hides v3Scatter_, shows ShiftDiagnosticsCard, hides Col 7,
-  //    and renders shift:same_hand error rate as "—".
+  //    and renders the error rate of shift:same_hand.
   {
     auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
     auto& storage = *repo;
@@ -2061,8 +2061,7 @@ void checkV3WeaknessWorkbench() {
       if (auto* item = table->item(r, 0);
           item && item->data(Qt::UserRole + 13).toString() == QStringLiteral("shift:same_hand")) {
         foundSameHand = true;
-        require(table->item(r, 4) && table->item(r, 4)->text() == QStringLiteral("—"),
-                "shift:same_hand error rate displays em-dash");
+        require(table->item(r, 4)->text().endsWith(QLatin1Char('%')), "same-hand Shift shows its error rate");
       }
     }
     require(foundSameHand, "Code Shift table contains shift:same_hand row");

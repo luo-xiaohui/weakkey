@@ -1086,7 +1086,7 @@ std::vector<ContextPool> contextOf(std::string_view track,KeyboardLayoutId layou
       if(kind.empty()) return {{"gap",1,1}};
       return {{"gap:"+kind,10,40},{"gap",1,1}};
     }
-    if(kind.empty()) return {{"global",1,1}};
+    if(kind.empty()) return {{"letter",1,1},{"global",1,1}};
     // Two symbols in a row also depend on whether Shift has to change in between.
     const std::string pool=!symbol(a)?"symbol:"+kind:
         std::string(shift?"pair:shift":"pair:plain")+(shift==(physical(a)!=a)?"":":switch");
@@ -1153,10 +1153,24 @@ bool EngineV3::append(const SessionRecord& s) {
   if (!s.drill) ++h.regularSeq;
   const auto d=domainOf(s);
   const bool code=s.track=="code";
+  // Untargeted text tells how often a unit turns up when nothing favours it.
+  const auto targeted=[&](int p) {
+    return static_cast<std::size_t>(p)<s.parts.size() && s.parts[static_cast<std::size_t>(p)]=='t' && !s.focus.empty();
+  };
+  const auto done=[&](int p) {
+    ++completed_;
+    if(!s.drill && !targeted(p)) ++freeDone_;
+  };
   if(s.track=="en" || s.track=="keys") {
     for(int j=0;j<std::min(s.pos,static_cast<int>(s.text.size()));++j)
-      if(charAt(s.text,j)!=' ' && (j+1==static_cast<int>(s.text.size()) || charAt(s.text,j+1)==' ')) ++completed_;
-  } else completed_+=completedUnits(s);
+      if(charAt(s.text,j)!=' ' && (j+1==static_cast<int>(s.text.size()) || charAt(s.text,j+1)==' ')) done(j);
+  } else if(!s.units.empty()) {
+    for(const auto& raw:s.units) {
+      const auto u=decodeUnit(raw);
+      if(u.start>=0 && u.length>0 && static_cast<std::size_t>(u.start)+static_cast<std::size_t>(u.length)<=s.text.size() &&
+         u.start+u.length<=s.pos) done(u.start);
+    }
+  } else for(int j=0;j<completedUnits(s);++j) done(j);
   std::vector<PreparedUnit> units;
   std::vector<int> index(s.text.size(),-1);
   if (v3::capabilities(s.track).isChinese) for (auto& entry:s.units) {
@@ -1176,6 +1190,23 @@ bool EngineV3::append(const SessionRecord& s) {
       add(pools_,c.id+'|'+t,h.keystrokes,y,error);
     }
   };
+  const auto place=[&](int p) {
+    const char t=charAt(s.text,p),a=charAt(s.text,p-1);
+    const auto i=index[static_cast<std::size_t>(p)];
+    const auto* u=i<0?nullptr:&units[static_cast<std::size_t>(i)];
+    const auto* prev=i<=0?nullptr:u-1;
+    Observation o;
+    o.k=h.keystrokes;
+    o.p=p;
+    o.t=t;
+    o.unit=i;
+    o.first=code?p==0 || a=='\n':a==' ' || (u && u->start==p && (!prev || prev->word!=u->word)) || !d.contains(a);
+    o.start=o.first || a==' ';
+    o.ids=channelsAt(s.track,s.text,p,u);
+    o.aimed=s.drill || (targeted(p) && (focused(std::string(1,t)) || std::any_of(o.ids.begin(),o.ids.end(),focused)));
+    o.context=contextOf(s.track,s.layout,a,t,o.first,u && u->start==p);
+    return o;
+  };
   int dirty=-2,swap=-2;
   std::optional<FirstTryPositions> positions;
   for (const auto& e:s.events) {
@@ -1193,25 +1224,17 @@ bool EngineV3::append(const SessionRecord& s) {
     const auto i=index[static_cast<std::size_t>(p)];
     const auto* u=i<0?nullptr:&units[static_cast<std::size_t>(i)];
     const auto* prev=i<=0?nullptr:u-1;
-    const bool first=code?p==0 || a=='\n':a==' ' || (u && u->start==p && (!prev || prev->word!=u->word)) || !d.contains(a);
+    auto o=place(p);
     const double y=e.ok && lat>0 && dirty!=p-1 && dirty!=p && p>0?logLatency(lat):0;
-    auto ids=channelsAt(s.track,s.text,p,u);
-    const bool targeted=static_cast<std::size_t>(p)<s.parts.size() && s.parts[static_cast<std::size_t>(p)]=='t' && !s.focus.empty();
-    const bool aimed=s.drill || (targeted && (focused(std::string(1,t)) || std::any_of(ids.begin(),ids.end(),focused)));
-    if(!s.drill && !targeted) {
-      ++freeKeys_;
-      for(const auto& id:ids) ++free_[id];
-    }
-    auto context=contextOf(s.track,s.layout,a,t,first,u && u->start==p);
     bool error=swap==p;
     if(code) {
       error=!e.ok;
       const auto side=e.shift.value_or(ShiftSide::Unknown);
       if(side!=ShiftSide::Unknown && physical(t)!=t) {
-        ids.push_back(side==ShiftSide::L?"shift:L":"shift:R");
+        o.ids.push_back(side==ShiftSide::L?"shift:L":"shift:R");
         if(sameHandShift(t,side,s.layout)) {
           ++codeErrors_["same_hand_shift"];
-          ids.push_back("shift:same_hand");
+          o.ids.push_back("shift:same_hand");
         }
       }
       auto kind=classifyCodeError(t,e.typed);
@@ -1226,27 +1249,36 @@ bool EngineV3::append(const SessionRecord& s) {
         swap=p+1;
         if (!positions) positions.emplace(s);
         if (!positions->seen.contains(swap)) {
-          const char b=charAt(s.text,swap);
-          auto next=contextOf(s.track,s.layout,t,b,false,false);
-          pool(next,b,0,true,aimed);
-          round.push_back({h.keystrokes,swap,b,{std::string(1,b),{t,b}},0,true,true,false,std::move(next),-1});
+          auto next=place(swap);
+          pool(next.context,next.t,0,true,next.aimed);
+          next.ids={std::string(1,next.t),{t,next.t}};
+          next.error=next.wrong=true;
+          next.unit=-1;
+          round.push_back(std::move(next));
         }
       }
       else error=true;
     }
     if(!code) {
       // A pair needs both keys. The first key of a word forms one with the space.
-      const std::string pair{first?' ':a,t};
-      if(std::find(ids.begin(),ids.end(),pair)==ids.end()) ids.push_back(pair);
+      const std::string pair{o.first?' ':a,t};
+      if(std::find(o.ids.begin(),o.ids.end(),pair)==o.ids.end()) o.ids.push_back(pair);
     }
-    pool(context,t,y,error,aimed);
-    if (y>0 && !first && !aimed && t>' ' && a!=' ')
+    if(!s.drill && !targeted(p)) for(const auto& id:o.ids) ++free_[id];
+    pool(o.context,t,y,error,o.aimed);
+    if (y>0 && !o.first && !o.aimed && t>' ' && a!=' ')
       ++lat_[static_cast<std::size_t>(std::clamp(std::round(lat),20.,2000.))];
-    round.push_back({h.keystrokes,p,t,std::move(ids),y,error,!e.ok,first || a==' ',std::move(context),i});
+    o.y=y;
+    o.error=error;
+    o.wrong=!e.ok;
+    round.push_back(std::move(o));
   }
   // Judge the round once its own pools are complete. The first round has nothing earlier to lean on.
   std::unordered_map<std::string,Base> cache;
   const double median=logLatency(medianLatency());
+  // On a fast or slow day every key moves together. That shift says nothing about a single key.
+  double moved=0;
+  int steady=0;
   for(auto& o:round) {
     const auto [it,fresh]=cache.try_emplace(o.context.front().id+'|'+o.t);
     if(fresh) {
@@ -1255,6 +1287,14 @@ bool EngineV3::append(const SessionRecord& s) {
     }
     o.mu=it->second.mu;
     o.rate=it->second.p;
+    if(o.y>0 && !o.aimed && !o.start) {
+      moved+=o.y-o.mu;
+      ++steady;
+    }
+  }
+  const double shift=steady>=15?moved/(steady+10):0;
+  for(auto& o:round) {
+    o.mu+=shift;
     for(const auto& id:o.ids) add(raw_,id,o.k,o.y,id.size()>2?o.wrong:o.error,o.mu,o.rate);
   }
   return true;
@@ -1268,7 +1308,7 @@ double EngineV3::frequency(const std::string& id) const {
   if(scope_.track=="keys") return 4.5/26;
   if(reference_) if(auto it=reference_->find(id);it!=reference_->end()) return it->second;
   const auto it=free_.find(id);
-  return ((it==free_.end()?0:it->second)+.5)/(freeKeys_+1)*(static_cast<double>(health_.keystrokes)/completed_);
+  return ((it==free_.end()?0:it->second)+.5)/(freeDone_+1);
 }
 ImpactV3 EngineV3::impact() const {
   ImpactV3 out;

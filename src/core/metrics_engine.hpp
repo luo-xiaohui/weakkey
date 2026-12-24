@@ -180,7 +180,7 @@ struct Observation {
   char t=0;
   std::vector<std::string> ids{};
   double y=0;
-  bool error=false,wrong=false,start=false;
+  bool error=false,wrong=false,start=false,aimed=false,first=false;
   std::vector<ContextPool> context{};
   int unit=-1;
   double mu=0,rate=0;
@@ -210,7 +210,7 @@ class EngineV3 {
   Moments raw_,pools_;
   PhoneticConfusionSummaryVM phonetic_;
   std::map<std::string,int> codeErrors_;
-  int completed_=0,freeKeys_=0;
+  int completed_=0,freeDone_=0;
   std::unordered_map<std::string,int> free_;
   const FrequencyTable* reference_=nullptr;
   std::vector<Observation> lastRound_;

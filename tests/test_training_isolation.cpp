@@ -6,6 +6,7 @@
 #include <iomanip>
 #include "core/wordlist_codec.hpp"
 #include "core/deterministic_math.hpp"
+#include "core/generated_code_packs.hpp"
 #include "core/session_generator.hpp"
 #include "test_support.hpp"
 
@@ -322,7 +323,7 @@ void sharedCourse() {
     const auto slash=name.find('/');
     const auto scheme=name.substr(0,slash);
     const auto [count,slow]=setup.at(name);
-    ScopeKey scope{KeyboardLayoutId::QwertyUs,scheme=="none"?"en":scheme=="quanpin"?"zh-quanpin":scheme.starts_with("code_")?"code":
+    ScopeKey scope{scheme=="xiaohe"?KeyboardLayoutId::Dvorak:KeyboardLayoutId::QwertyUs,scheme=="none"?"en":scheme=="quanpin"?"zh-quanpin":scheme.starts_with("code_")?"code":
         scheme.starts_with("keys_")?"keys":"zh-shuangpin",scheme,{}};
     TrainingEngineV3 eng(scope);
     int i=0;
@@ -335,6 +336,7 @@ void sharedCourse() {
       req.seed=static_cast<std::uint32_t>(i*7919);
       req.count=count;
       req.strength=strengths[i%3];
+      if(i==12 && req.mode==Mode::Letter) req.focus={scope.track=="code"?"sym:;":"m"};
       const auto g=nextSessionV3(eng,req);
       require(g.text==expected(0),(where+" text").c_str());
       require(g.parts==expected(1),(where+" parts").c_str());
@@ -346,11 +348,14 @@ void sharedCourse() {
       auto s=controller.currentRecord();
       s.pos=static_cast<int>(g.text.size());
       s.startedAtMs=i*43200000LL;
+      s.drill=i==8;
       for(int p=0;p<s.pos;++p) {
         const char t=g.text[static_cast<std::size_t>(p)],before=p?g.text[static_cast<std::size_t>(p)-1]:' ';
         const double lat=120+(t*7+p*13+i*29)%60+(t==slow && i<10?110:0)+(before==' ' || before=='\n'?70:0);
         const bool slip=(p*31+i*17)%41==0;
-        if(slip) s.events.push_back({p,t,U'~',false,true,false,0,{},0,ShiftSide::L});
+        const char next=p+1<s.pos?g.text[static_cast<std::size_t>(p)+1]:'~';
+        if(slip) s.events.push_back({p,t,static_cast<char32_t>(p%3==0 && next!=t?next:'~'),false,true,false,0,{},0,ShiftSide::L});
+        if(slip && p%2) s.events.push_back({p,t,U'\b',false,false,true,0,{},0});
         s.events.push_back({p,t,static_cast<char32_t>(t),true,!slip,false,lat,slip?lat+400:lat,0,ShiftSide::L});
       }
       require(eng.append(s),(where+" append").c_str());
@@ -414,7 +419,7 @@ void releaseCoverage() {
       req.count=i<=3?200:40;
       req.focus=i<=3?std::vector<std::string>{"sym:="}:std::vector<std::string>{};
       const auto g=nextSessionV3(engine,req);
-      if(i==5)require(verifies(g),"reserved verification");
+      if(i==6)require(verifies(g),"reserved verification");
       TypingController::Clock::time_point now{};
       TypingController input([&]{return now;});
       input.startNewSession(g,{});
@@ -553,9 +558,14 @@ void waveA() {
   const auto scored=computeImpactV3(std::span(&slow,1),g.scope);
   const auto& pair=scored.units.at("cpair:->");
   EngineV3 measured(g.scope);
+  double arrows=0,chars=0;
+  for(const std::string_view line:codePack("code_symbols")) {
+    chars+=static_cast<double>(line.size());
+    for(auto at=line.find("->");at!=line.npos;at=line.find("->",at+1)) ++arrows;
+  }
   measured.append(slow);
   // The pack decides how common a pair is, not this lopsided round.
-  require(pair.savedSecPerK==unitExcess(pair)*measured.frequency("cpair:->") && measured.frequency("cpair:->")<.1 &&
+  require(pair.savedSecPerK==unitExcess(pair)*measured.frequency("cpair:->") && std::abs(measured.frequency("cpair:->")-arrows/chars)<1e-12 &&
           selectFocusV3(scored,Mode::Bigram)==std::vector<std::string>{"cpair:->"},"measured pair impact");
   auto other=r;
   other.source="sandbox";other.bankHash="other";

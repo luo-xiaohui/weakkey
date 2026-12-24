@@ -660,8 +660,9 @@ void DetailDialog::loadKey() {
   const QString errSub = exErr >= 2.0
                              ? QStringLiteral(" (+%1ms)").arg(std::round(exErr), 0, 'f', 0)
                              : QString();
-  const QString impStr = impactSec ? QStringLiteral("%1 s").arg(*impactSec, 0, 'f', 1)
-                                   : QStringLiteral("—");
+  const QString impStr = !impactSec ? QStringLiteral("—")
+                         : isKeys   ? QStringLiteral("%1 ms").arg(fmt::savedValue(*impactSec, v3::Track::Keys), 0, 'f', 0)
+                                    : QStringLiteral("%1 s").arg(*impactSec, 0, 'f', 1);
 
   summaryLabel_->setText(
       QStringLiteral(
@@ -683,7 +684,7 @@ void DetailDialog::loadKey() {
                L("Samples", "样本次数"), L("Avg in-word time", "平均耗时"))
           .arg(L("vs similar (smoothed)", "比同类耗时（平滑）"), L("Error rate", "出错率"),
                isZh ? L("Saved / 1k chars", "每千字可省")
-                    : isKeys ? L("Saved / 1k groups", "每千串可省")
+                    : isKeys ? L("Extra per key", "综合多耗时")
                     : (isCode ? L("Saved / 1k chars", "每千字符可省") : L("Saved / 1k words", "每千词可省"))));
 
   // Build rich HTML breakdown

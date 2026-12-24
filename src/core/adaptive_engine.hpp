@@ -50,6 +50,9 @@ namespace weakkey::core {
 FocusCapsuleVM reduceFocus(FocusCapsuleVM state, const FocusEvidence& evidence);
 // Held-out words a unit still needs before it can pass.
 int checksLeft(const FocusCapsuleVM& state);
+// A unit that just passed its training rests for a day or two rounds before the check. `ahead` counts the
+// round that is being prepared.
+bool checkReady(const FocusCapsuleVM& state,const ScopeHealthVM* health,int ahead=0);
 bool validFocus(std::string_view track,Mode mode,std::string_view key);
 std::vector<std::string> selectFocusV3Filtered(const ImpactV3& impact,
     const std::map<std::string,FocusCapsuleVM>& states,Mode mode);

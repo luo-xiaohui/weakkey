@@ -10,7 +10,7 @@ import { isAccOk } from '../core/constants.js';
 import { computeFocusStatus, rankImpact, validFocus } from '../core/adaptive_engine.js';
 import { visibleChar } from '../core/keyboard_layout.js';
 import { getLang, t } from '../i18n/index.js';
-import { formatV3UnitLabel, formatSavedSec, normalizeFocusState } from './unit_label.js';
+import { formatV3UnitLabel, formatSavedSec, normalizeFocusState, savedValue } from './unit_label.js';
 import { flattenBaseConfusions, probeProgress, ERROR_KINDS, PHONETIC_GROUPS } from './stats_shared.js';
 
 // Overview page: key figures, focus progress and the three action cards.
@@ -583,11 +583,12 @@ export const overviewPage = {
           const tdLat = document.createElement('td');
           tdLat.className = 'tnum';
           const ex = Math.round(item.u.latencyDeltaMs || 0);
-          tdLat.textContent = `${ex >= 0 ? '+' : ''}${ex} ms`;
+          // One number is enough for letter groups: the cost of a press already includes the delay.
+          tdLat.textContent = effectiveTrack === 'keys' ? '' : `${ex >= 0 ? '+' : ''}${ex} ms`;
           const tdSav = document.createElement('td');
           tdSav.className = 'tnum sub';
           tdSav.style.textAlign = 'right';
-          tdSav.textContent = formatSavedSec(item.u.savedSecPerK);
+          tdSav.textContent = (effectiveTrack === 'keys' ? '+' : '') + formatSavedSec(savedValue(item.u, effectiveTrack), effectiveTrack);
           tr.append(tdKey, tdLat, tdSav);
           tbl.appendChild(tr);
         }

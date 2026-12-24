@@ -515,7 +515,6 @@ class LetterGroups {
     for(int i=0;i<26;++i) alphabet_.push_back(i);
     for(const auto& k:focus) codes_.push_back(k[0]-'a');
   }
-  double nextFloat() {return rng_.nextFloat();}
   int nextFocus() {return deal(aimed_,codes_,-1);}
   std::string group(bool aim,int must=-1) {
     const auto& words=chain().words;
@@ -656,7 +655,7 @@ GeneratedSession generateKeys(GenerationV3 r) {
       auto* bucket=state.flags.resting?&g.idle->rest:state.phase==Phase::Done?&g.idle->done:nullptr;
       if(bucket && bucket->size()<4) bucket->push_back(k);
     }
-    if(r.drillWords.empty() && !state.flags.resting && (state.phase==Phase::ReviewDue || state.phase==Phase::PendingVerify))
+    if(r.drillWords.empty() && checkReady(state,r.impact?&r.impact->health:nullptr,1))
       due.push_back(k);
   }
   const auto plan=focusPlan(r.strength);
@@ -673,7 +672,7 @@ GeneratedSession generateKeys(GenerationV3 r) {
     for(const auto& k:due) left+=checksLeft(r.states.at(k));
     const int checks=due.empty()?0:std::max({1,extra,std::min((left+14)/15,static_cast<int>(std::floor(r.count*.25)))});
     // Natural groups hardly contain rare keys, so some groups go to the keys seen least.
-    const int covers=r.scope.schemeId!="keys_smooth" || test?0:g.cold?static_cast<int>(std::floor(r.count*.8)):checks?0:extra;
+    const int covers=r.scope.schemeId!="keys_smooth" || test?0:g.cold?static_cast<int>(std::floor(r.count*.8)):checks?std::max(1,extra/2):extra;
     std::vector<int> scarce;
     if(covers) {
       const auto seen=[&](int c)->std::int64_t {
@@ -693,9 +692,9 @@ GeneratedSession generateKeys(GenerationV3 r) {
       const auto& id=due[(static_cast<std::size_t>(r.seed)+static_cast<std::size_t>(i))%due.size()];
       rows.push_back({groups.group(false,id[0]-'a'),'e',id});
     }
-    while(static_cast<int>(rows.size())<r.count) {
-      const bool must=r.scope.schemeId=="keys_smooth" && groups.nextFloat()<plan.group;
-      const int key=must?groups.nextFocus():-1;
+    const int musts=r.scope.schemeId=="keys_smooth"?static_cast<int>(std::round((r.count-static_cast<int>(rows.size()))*plan.group)):0;
+    for(int i=0;static_cast<int>(rows.size())<r.count;++i) {
+      const int key=i<musts?groups.nextFocus():-1;
       rows.push_back({groups.group(true,key),'t',{}});
     }
     groups.shuffle(rows);
@@ -781,7 +780,8 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   g.mode=r.mode;
   g.layout=r.scope.layout;
   g.seed=r.seed;
-  std::erase_if(r.focus,[&](const auto& k){return !validFocus(r.scope.track,r.mode,k);});
+  const auto domain=v3::KeyDomain::forScope(r.scope.track,r.scope.schemeId);
+  std::erase_if(r.focus,[&](const auto& k){return !validFocus(r.scope.track,r.mode,k) || (k.size()==1 && !domain.contains(k[0]));});
   g.manual=!r.focus.empty();
   g.focus=r.focus;
   g.cold=measuring(r,g.manual);
@@ -795,6 +795,10 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
     }
   }
   const auto& scheme=r.scope.schemeId;
+  struct Item { const ZhWordEntry* word; double weight, bias; std::size_t length; double gain; };
+  std::map<std::string,std::map<std::string,Item>> checks;
+  for(const auto& [id,state]:r.states)
+    if(validFocus(r.scope.track,r.mode,id) && checkReady(state,r.impact?&r.impact->health:nullptr,1)) checks.try_emplace(id);
   std::vector<ZhWordEntry> words;
   std::map<std::string,double> freq;
   if (bank) {
@@ -824,9 +828,10 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
     }
   } else if (code) {
     for(auto row:codePack(scheme)) words.push_back({std::string(row),{},{},false});
-    // A rare transition from a pasted snippet may be absent from the static pack.
-    if(scheme=="code_symbols") for(auto& id:g.focus) {
-      if(!validFocus("code",r.mode,id)) continue;
+    // A pasted snippet may hold a symbol that the pack lacks. Practising and checking it needs a line.
+    auto wanted=g.focus;
+    for(const auto& [id,rows]:checks) if(std::find(wanted.begin(),wanted.end(),id)==wanted.end()) wanted.push_back(id);
+    for(const auto& id:wanted) {
       auto token=id.substr(id.find(':')+1);
       if(std::all_of(token.begin(),token.end(),[](char c){return c>32 && c<=126 && !isLowerLetter(c) && !(c>='A' && c<='Z');}) &&
          std::none_of(words.begin(),words.end(),[&](auto& w){return w.word.find(token)!=w.word.npos;}))
@@ -836,12 +841,7 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   else for (auto& w:WordBank::instance().words()) words.push_back({w,{},{},words.size()%5==0});
   if(r.mode==Mode::Test && zh && words.size()>360) words.resize(360);
   const auto plan=focusPlan(r.strength);
-  struct Item { const ZhWordEntry* word; double weight, bias; std::size_t length; double gain; };
   std::vector<Item> pool,target,explore,drill,valid;
-  std::map<std::string,std::map<std::string,Item>> checks;
-  for(const auto& [id,state]:r.states)
-    if(!state.flags.resting && (state.phase==Phase::ReviewDue || state.phase==Phase::PendingVerify))
-      checks.try_emplace(id);
   auto weightOf=[&](const auto& key){return freq.contains(key)?freq.at(key):.05;};
   for (std::size_t i=0;i<words.size();++i) {
     const auto& w=words[i];
@@ -914,13 +914,12 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   for(auto& [id,rows]:checks) {
     // Prefer held-out entries. Supplement sparse sets only to reach three distinct prompts.
     if(!bank || valid.size()>20) {
-      const auto count=std::count_if(rows.begin(),rows.end(),[](const auto& row){return row.second.word->holdout;});
-      auto needed=std::max<std::ptrdiff_t>(0,3-count);
-      for(auto it=rows.begin();it!=rows.end();) {
-        if(it->second.word->holdout) ++it;
-        else if(needed>0) {--needed;++it;}
-        else it=rows.erase(it);
-      }
+      std::vector<std::string> extras;
+      for(const auto& [keys,row]:rows) if(!row.word->holdout) extras.push_back(keys);
+      // Short lines leave room for the rest of the round.
+      if(code) std::stable_sort(extras.begin(),extras.end(),[](const auto& a,const auto& b){return a.size()<b.size();});
+      const auto needed=static_cast<std::size_t>(std::max<std::ptrdiff_t>(0,3-static_cast<std::ptrdiff_t>(rows.size()-extras.size())));
+      for(std::size_t i=needed;i<extras.size();++i) rows.erase(extras[i]);
     }
     if(rows.size()<3) limited=true;
     if(!rows.empty()) due.push_back(id);

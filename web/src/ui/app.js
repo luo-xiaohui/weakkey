@@ -713,7 +713,7 @@ export class WeakKeyApp {
     if (manual && manual.length) return manual.slice();
     if(scope?scope.track!=='en'||scope.partitionId:this.settings.track!=='en'||this._getActiveBank()){
       const eng=this._buildV3Engine(scope);
-      return selectFocusV3Filtered(eng.metrics.impact(),eng.states,mode);
+      return eng.metrics.health.regularSeq<COLD_SESSIONS?[]:selectFocusV3Filtered(eng.metrics.impact(),eng.states,mode);
     }
     const sessions = this.activeSessions();
     const adaptiveNormal = sessions.filter((s) => isEnBaselineSession(s) && isAdaptiveSession(s) && !s.drill).length;
@@ -1393,7 +1393,7 @@ export class WeakKeyApp {
     this._syncShuangpinKeyboard(rec);
     const recScope=recordScope(rec);
     const adaptiveNormal = this._sessionsForScope(recScope).filter((s) => isAdaptiveSession(s) && !s.drill).length;
-    if (!rec.drill && adaptiveNormal === COLD_SESSIONS) {
+    if (rec.cold && isAdaptiveSession(rec) && !rec.drill && adaptiveNormal === COLD_SESSIONS) {
       if (recScope.track !== 'en' || recScope.partitionId) {
         const v3Eng = this._buildV3Engine(recScope);
         const v3Impact = v3Eng.metrics.impact();

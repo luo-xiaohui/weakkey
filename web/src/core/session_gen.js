@@ -408,7 +408,8 @@ import {computeEffectiveFrequencies,exportWordBankTsv} from './wordlist_codec.js
 import {CODE_PACKS} from "./code_packs.js";
 import {channelsAt} from "./metrics_engine.js";
 import {isValidTrackScheme,defaultSchemeForTrack,capabilities,isTrack} from './canonical_v3.js';
-import {checksLeft,selectFocusV3Filtered,validFocus} from './adaptive_engine.js';
+import {forScope} from './key_domain.js';
+import {checkReady,checksLeft,selectFocusV3Filtered,timesSeen,validFocus} from './adaptive_engine.js';
 
 function focusMask(track,prepared,focus) {
   const text=prepared.targetKeys,highlightMask=Array(text.length).fill(false),found=new Set();
@@ -444,7 +445,8 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
     focus=[];drillWords=[];states={};impact=null;bank=null;
     scope={...scope,partitionId:''};count=code?2000:zh?600:360;
   }
-  focus=(focus||[]).filter(k=>validFocus(track,mode,k));
+  const domain=forScope(track,schemeId);
+  focus=(focus||[]).filter(k=>validFocus(track,mode,k)&&(k.length>1||domain.contains(k)));
   const manualInput=focus;
   const fallback=reason=>({...generateV3({scope:{...scope,partitionId:''},seed,count,mode,focus:manualInput,drillWords,strength}),warning:reason,skippedWords});
   let words,freq;
@@ -464,8 +466,9 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
   // The first rounds only measure, so an early slip cannot steer the material.
   cold=!manual&&mode!=='test'&&!drillWords.length&&(cold??impact?.health.regularSeq<COLD_SESSIONS);
   if (!manual) focus=impact&&!cold?selectFocusV3Filtered(impact,states,mode):[];
-  if(schemeId==='code_symbols') for(const id of focus) {
-    if(!validFocus('code',mode,id)) continue;
+  const review=Object.keys(states).sort().filter(k=>validFocus(track,mode,k)&&checkReady(states[k],impact?.health,1));
+  // A pasted snippet may hold a symbol that the pack lacks. Practising and checking it needs a line.
+  if(code) for(const id of new Set([...focus,...review])) {
     const token=id.slice(id.indexOf(':')+1);
     if(/^[!-~]+$/.test(token)&&!/[a-z]/i.test(token)&&!words.some(w=>w.word.includes(token)))
       words.push({word:'a '+token+' b '+token+' c'});
@@ -480,7 +483,6 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
       if(bucket&&bucket.length<4)bucket.push(k);
     }
   }
-  const review=Object.keys(states).sort().filter(k=>!states[k].flags?.resting&&['ReviewDue','PendingVerify'].includes(states[k].phase));
   const retest=Object.keys(impact?.units||{}).filter(k=>impact.units[k].tier==='needsRetest');
   let pool=[];
   const target=[],explore=[],drill=[],validRows=[];
@@ -528,7 +530,8 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
   const cost=item=>zh?item.w.syllables.length:code?item.keys.length+Number(!!items.length):1;
   // Prefer held-out entries. Supplement sparse sets only to reach three distinct prompts.
   if(!bank||validRows.length>20)for(const rows of checks.values()){
-    const extras=[...rows.keys()].filter(k=>!rows.get(k).w.holdout).sort();
+    // Short lines leave room for the rest of the round.
+    const extras=[...rows.keys()].filter(k=>!rows.get(k).w.holdout).sort((a,b)=>(code?a.length-b.length:0)||(a<b?-1:a>b?1:0));
     for(const k of extras.slice(Math.max(0,3-rows.size+extras.length)))rows.delete(k);
   }
   const due=[...checks.keys()].filter(k=>checks.get(k).size);
@@ -539,7 +542,7 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
     const slots=Math.max(1,Math.round(count*.1/size),Math.min(Math.ceil(left/15),Math.floor(count*.25/size)));
     for(let i=0;i<slots;i++){
       const id=due[((seed>>>0)+i)%due.length],rows=checks.get(id),seen=states[id].words;
-      const visits=k=>(seen?.[k]??0)*2+Number(!rows.get(k).w.holdout);
+      const visits=k=>timesSeen(seen,k)*2+Number(!rows.get(k).w.holdout);
       const keys=[...rows.keys()].sort().filter(k=>!frequency.has(rows.get(k).w.word));
       if(!keys.length) continue;
       const item=rows.get(keys.reduce((a,b)=>visits(a)<=visits(b)?a:b));
@@ -738,8 +741,7 @@ function generateKeys({scope,seed=1,count=40,impact,mode='letter',focus,states={
       if(bucket&&bucket.length<4) bucket.push(k);
     }
   }
-  const due=test||drillWords.length?[]:Object.keys(states).sort().filter(k=>mine(k)&&!states[k].flags?.resting&&
-    ['ReviewDue','PendingVerify'].includes(states[k].phase));
+  const due=test||drillWords.length?[]:Object.keys(states).sort().filter(k=>mine(k)&&checkReady(states[k],impact?.health,1));
   const rng=new Lcg32(mixSeed(seed>>>0,7)),{start,next,words}=letterChain();
   const codes=focus.map(k=>k.charCodeAt(0)-97),alphabet=Array.from({length:26},(_,i)=>i);
   const all=[],aimed=[];
@@ -823,7 +825,7 @@ function generateKeys({scope,seed=1,count=40,impact,mode='letter',focus,states={
     const extra=test?0:Math.round(count*.1),left=due.reduce((n,k)=>n+checksLeft(states[k]),0);
     const checks=due.length?Math.max(1,extra,Math.min(Math.ceil(left/15),Math.floor(count*.25))):0;
     // Natural groups hardly contain rare keys, so some groups go to the keys seen least.
-    const covers=!smooth||test?0:cold?Math.floor(count*.8):checks?0:extra;
+    const covers=!smooth||test?0:cold?Math.floor(count*.8):checks?Math.max(1,Math.floor(extra/2)):extra;
     const seen=k=>impact?.units?.[k]?.rawAttempts??0;
     const scarce=covers?rng.shuffle(alphabet.map(c=>String.fromCharCode(c+97))).sort((a,b)=>seen(a)-seen(b)):[];
     const probes=focus.length?Math.min(count-checks-covers,Math.round(count*plan.probe)+(checks||covers?0:extra)):count-checks-covers;
@@ -833,7 +835,8 @@ function generateKeys({scope,seed=1,count=40,impact,mode='letter',focus,states={
       const id=due[((seed>>>0)+i)%due.length];
       rows.push({word:group(false,id.charCodeAt(0)-97),part:'e',verifyKey:id});
     }
-    while(rows.length<count) rows.push({word:group(true,smooth&&rng.nextFloat()<plan.group?deal(aimed,codes,-1):-1),part:'t'});
+    const musts=smooth?Math.round((count-rows.length)*plan.group):0;
+    for(let i=0;rows.length<count;i++) rows.push({word:group(true,i<musts?deal(aimed,codes,-1):-1),part:'t'});
     rng.shuffle(rows);
     // The first key of a round has no interval, so it cannot verify anything.
     const at=rows[0].verifyKey?rows.findIndex(row=>!row.verifyKey):0;

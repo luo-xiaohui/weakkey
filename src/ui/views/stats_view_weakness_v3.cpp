@@ -341,7 +341,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
   const core::Mode subMode = isLetterSub ? core::Mode::Letter : core::Mode::Bigram;
   const bool isZh = v3::capabilities(track).isChinese;
   const QString unitSuffix = isZh ? T("metric.saved_per_1k_zh")
-                             : track == v3::Track::Keys ? L("s / 1k groups", "秒 / 千串") : L("s / 1k chars", "秒 / 千字符");
+                             : track == v3::Track::Keys ? QStringLiteral("ms") : L("s / 1k chars", "秒 / 千字符");
 
   // Full-history engine drives mastery status, auto-focus recommendations, and manual focus state.
   const auto& fullEng = fullHistoryEngine(scope);
@@ -353,7 +353,8 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
   const auto impactV3 = filtEng.metrics.impact();
 
   const std::vector<std::string> recommended =
-      isShiftSub ? std::vector<std::string>{}
+      // Until calibration ends the next round has no focus, so nothing is recommended yet.
+      isShiftSub || fullImpact.health.regularSeq < core::kColdSessions ? std::vector<std::string>{}
                  : core::selectFocusV3Filtered(fullImpact, fullCapsules, subMode);
   const std::unordered_set<std::string> autoSet(recommended.begin(), recommended.end());
   const std::vector<std::string> emptyManual;
@@ -471,7 +472,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
       sd.shortLabel = fmt::v3ShortLabel(r.key, track);
       sd.xMs = r.causal.latencyDeltaMs;
       sd.yErrPct = errRate * 100.0;
-      sd.impactSec = r.causal.savedSecPerK;
+      sd.impactSec = fmt::savedValue(r.causal.savedSecPerK, track);
       sd.sampleN = static_cast<int>(r.causal.rawAttempts);
       sd.isManual = manualSet.contains(r.key);
       sd.isAutoRecommended = autoSet.contains(r.key);
@@ -524,7 +525,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
         L("Avg time", "平均耗时"),
         L("vs Baseline", "比基线耗时"),
         L("Errors", "出错率"),
-        unitSuffix,
+        track == v3::Track::Keys ? L("Extra per key", "综合多耗时") : unitSuffix,
         L("Status", "状态"),
         L("Focus", "专练"),
     });
@@ -552,19 +553,19 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
       // Col 3: vs Baseline (inline bar; negative values get 0.0 fraction -> no filled bar)
       auto* deltaItem = new NumericTableItem(fmtSignedMs(r.causal.latencyDeltaMs), r.causal.latencyDeltaMs);
 
-      // Col 4: Error rate (shift:same_hand displays "—")
-      const bool hideErr = (r.key == "shift:same_hand");
+      // Col 4: Error rate
       const double errRate = r.causal.attempts > 0.0 ? (r.causal.errors / r.causal.attempts) : 0.0;
-      auto* errItem = new NumericTableItem(hideErr ? QStringLiteral("—") : fmtPct(errRate),
-                                           hideErr ? 0.0 : errRate, hideErr);
+      auto* errItem = new NumericTableItem(fmtPct(errRate), errRate);
 
       // Col 5: Saved per 1k (eliminate walls of "0.0 s")
-      const double impSec = r.causal.savedSecPerK;
+      const double impSec = fmt::savedValue(r.causal.savedSecPerK, track);
       QString impText;
       bool impNull = false;
       if (impSec <= 0.0) {
         impText = QStringLiteral("—");
         impNull = true;
+      } else if (track == v3::Track::Keys) {
+        impText = QStringLiteral("%1 ms").arg(impSec, 0, 'f', 0);
       } else if (impSec < 0.05) {
         impText = QStringLiteral("<0.1 s");
       } else {

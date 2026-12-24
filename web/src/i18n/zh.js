@@ -462,7 +462,7 @@ export const ZH = {
   'disp.ruby_layout': '注音排版',
   'disp.hint_mode': '拼音 / 双拼提示',
   'toolbar.unit_groups': '串',
-  'metric.saved_per_1k_keys': '秒/千串',
+  'metric.extra_per_key': '综合多耗时',
   'toolbar.unit_words': '词',
   'toolbar.unit_chars': '字',
   'toolbar.unit_code_chars': '字符',

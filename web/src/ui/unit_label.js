@@ -11,14 +11,19 @@ export function secondsPerThousand(val, unit = 'Wpm') {
 export const drillLabelKey = (track) =>
   (track === 'code' ? 'result.drill_lines' : track === 'keys' ? 'result.drill_groups' : 'result.drill_btn');
 
-// Time saved is counted per thousand words, characters or letter groups.
+// Time saved is counted per thousand words or characters. In letter groups every key counts the same, so
+// the extra time of one press says it all.
+const KEY_SHARE = 4.5 / 26;
+export const savedValue = (unit, track) => (track === 'keys' ? unit.savedSecPerK / KEY_SHARE : unit.savedSecPerK);
+export const savedSuffix = (track) => (track === 'keys' ? 'ms' : t(savedUnitKey(track)));
 export function savedUnitKey(track = 'en') {
   const cap = capabilities(track);
-  return track === 'keys' ? 'metric.saved_per_1k_keys' : cap.isCode ? 'metric.saved_per_1k_code'
+  return track === 'keys' ? 'metric.extra_per_key' : cap.isCode ? 'metric.saved_per_1k_code'
     : cap.isChinese ? 'metric.saved_per_1k_chars' : 'metric.saved_per_1k';
 }
 
-export function formatSavedSec(val) {
+export function formatSavedSec(val, track) {
+  if (track === 'keys') return val >= 0.5 ? `${Math.round(val)} ms` : '—';
   if (!Number.isFinite(val) || val <= 0.005) return '—';
   if (val < 0.1) return '<0.1 s';
   return `${val.toFixed(1)} s`;

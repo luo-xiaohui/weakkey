@@ -1281,7 +1281,7 @@ function contextOf(track,layout,a,t,first,crossing) {
     const kind=physical(t)!==t?'shift':/[0-9]/.test(t)?'digit':symbolKey(t)?'plain':'';
     // After a space comes the next token, and reading it takes time.
     if(a===' ') return kind?[['gap:'+kind,10,40],['gap',1,1]]:[['gap',1,1]];
-    if(!kind) return [['global',1,1]];
+    if(!kind) return [['letter',1,1],['global',1,1]];
     // Two symbols in a row also depend on whether Shift has to change in between.
     const pool=!symbolKey(a)?'symbol:'+kind:
       (kind==='shift'?'pair:shift':'pair:plain')+((kind==='shift')===(physical(a)!==a)?'':':switch');
@@ -1308,7 +1308,7 @@ export class EngineV3 {
     this.counts={}; this.codeErrors={}; this.completed=0;
     // An isolated deck has its own frequencies. Only untargeted keys can tell them.
     this.reference=partitionId?null:referenceFrequency(this.scope.track,this.scope.schemeId,channelsAt);
-    this.free=new Map(); this.freeKeys=0;
+    this.free=new Map(); this.freeDone=0;
     this.lastRound=[];
   }
   read(id,from=this.raw) {
@@ -1340,10 +1340,14 @@ export class EngineV3 {
     h.maxObservedDay=Math.max(h.maxObservedDay,Math.floor((ts+(s.utcOffsetMin||0)*60000)/86400000));
     if(!s.drill) h.regularSeq++;
     const index=new Int32Array(s.text.length).fill(-1);
+    // Untargeted text tells how often a unit turns up when nothing favours it.
+    const targeted=p=>s.parts?.[p]==='t'&&focus.size>0;
+    const done=p=>{this.completed++;if(!s.drill&&!targeted(p)) this.freeDone++;};
     if(track==='en'||track==='keys') {
       for(let j=0;j<Math.min(s.pos,s.text.length);j++)
-        if(s.text[j]!==' ' && (!s.text[j+1]||s.text[j+1]===' ')) this.completed++;
-    } else this.completed+=completedUnits(s);
+        if(s.text[j]!==' ' && (!s.text[j+1]||s.text[j+1]===' ')) done(j);
+    } else if(s.units?.length) for(const u of s.units) {if(finished(s,u)) done(u.start);}
+    else for(let j=0;j<completedUnits(s);j++) done(j);
     if(capabilities(track).isChinese) s.units?.forEach((u,i)=>index.fill(i,u.start,(u.end??u.start+u.length)));
     const round=[];
     // Drills and the focus inside targeted text would drag the pools towards the weak keys.
@@ -1353,6 +1357,14 @@ export class EngineV3 {
         this.add(this.pools,id,h.keystrokes,y,error);
         this.add(this.pools,id+'|'+t,h.keystrokes,y,error);
       }
+    };
+    const place=p=>{
+      const t=s.text[p],a=s.text[p-1],u=s.units?.[index[p]],prev=s.units?.[index[p]-1];
+      const first=code?!a||a==='\n':a===' ' || (u && u.start===p && prev?.word!==u.word) || !d.contains(a);
+      const ids=channelsAt(track,s.text,p,u);
+      return {k:h.keystrokes,p,t,ids,unit:index[p],first,start:first||a===' ',
+        aimed:Boolean(s.drill)||(targeted(p)&&(focus.has(t)||ids.some(id=>focus.has(id)))),
+        context:contextOf(track,layout,a,t,first,Boolean(u&&u.start===p))};
     };
     let dirty=-2,swap=-2,positions;
     for(const e of s.events) {
@@ -1364,17 +1376,8 @@ export class EngineV3 {
       }
       if(!d.contains(t)) continue;
       h.keystrokes++;
-      const u=s.units?.[index[p]],prev=s.units?.[index[p]-1];
-      const first=code?!a||a==='\n':a===' ' || (u && u.start===p && prev?.word!==u.word) || !d.contains(a);
+      const o=place(p),{ids,first,aimed,context}=o;
       const y=e.ok && e.lat>0 && dirty!==p-1 && dirty!==p && p>0?logLatency(e.lat):0;
-      const ids=channelsAt(track,s.text,p,u);
-      const targeted=s.parts?.[p]==='t'&&focus.size>0;
-      const aimed=Boolean(s.drill)||(targeted&&(focus.has(t)||ids.some(id=>focus.has(id))));
-      if(!s.drill&&!targeted) {
-        this.freeKeys++;
-        for(const id of ids) this.free.set(id,(this.free.get(id)||0)+1);
-      }
-      const context=contextOf(track,layout,a,t,first,Boolean(u&&u.start===p));
       let error=swap===p;
       if(code) {
         error=!e.ok;
@@ -1396,9 +1399,9 @@ export class EngineV3 {
           swap=p+1;
           positions??=new FirstTryPositions(s);
           if(!positions.seen.has(swap)) {
-            const b=s.text[swap],next=contextOf(track,layout,t,b,false,false);
-            pool(next,b,0,true,aimed);
-            round.push({k:h.keystrokes,p:swap,t:b,ids:[b,t+b],y:0,error:true,wrong:true,context:next,unit:-1,start:false});
+            const next=place(swap);
+            pool(next.context,next.t,0,true,next.aimed);
+            round.push({...next,ids:[next.t,t+next.t],y:0,error:true,wrong:true,unit:-1});
           }
         }
         else error=true;
@@ -1408,17 +1411,25 @@ export class EngineV3 {
         const pair=(first?' ':a)+t;
         if(!ids.includes(pair)) ids.push(pair);
       }
+      if(!s.drill&&!targeted(p)) for(const id of ids) this.free.set(id,(this.free.get(id)||0)+1);
       pool(context,t,y,error,aimed);
       if(y&&!first&&!aimed&&t>' '&&a!==' ') this.lat[Math.max(20,Math.min(2000,Math.round(e.lat)))]++;
-      round.push({k:h.keystrokes,p,t,ids,y,error,wrong:!e.ok,context,unit:index[p],start:first||a===' '});
+      round.push({...o,y,error,wrong:!e.ok});
     }
     // Judge the round once its own pools are complete. The first round has nothing earlier to lean on.
     const cache=new Map(),median=logLatency(this.medianLatency());
+    // On a fast or slow day every key moves together. That shift says nothing about a single key.
+    let moved=0,steady=0;
     for(const o of round) {
       const key=o.context[0][0]+'|'+o.t;
       let base=cache.get(key);
       if(!base) cache.set(key,base=this.expected(o.context,o.t,median));
       [o.mu,o.rate]=base;
+      if(o.y&&!o.aimed&&!o.start) {moved+=o.y-o.mu;steady++;}
+    }
+    const shift=steady>=15?moved/(steady+10):0;
+    for(const o of round) {
+      o.mu+=shift;
       for(const id of o.ids) this.add(this.raw,id,o.k,o.y,id.length>2?o.wrong:o.error,o.mu,o.rate);
     }
     this.lastRound=round;
@@ -1434,7 +1445,7 @@ export class EngineV3 {
   frequency(id) {
     if(!this.completed) return 0;
     if(this.scope.track==='keys') return 4.5/26;
-    return this.reference?.get(id)??((this.free.get(id)||0)+.5)/(this.freeKeys+1)*(this.health.keystrokes/this.completed);
+    return this.reference?.get(id)??((this.free.get(id)||0)+.5)/(this.freeDone+1);
   }
   impact(rebuild=false) {
     if(!rebuild && this.snapshot) {

@@ -44,6 +44,8 @@ inline std::vector<const SessionRecord*> filterAdaptiveHistory(
 
 namespace weakkey::core {
 inline ScopeKey trainingScope(const SessionRecord& s) {
-  return {s.layout,s.track,s.schemeId,s.source=="sandbox"?s.bankHash.value_or(s.bankId.value_or("sandbox")):""};
+  if(s.source!="sandbox") return {s.layout,s.track,s.schemeId,{}};
+  const auto named=[](const std::optional<std::string>& id){return id && !id->empty();};
+  return {s.layout,s.track,s.schemeId,named(s.bankHash)?*s.bankHash:named(s.bankId)?*s.bankId:"sandbox"};
 }
 }

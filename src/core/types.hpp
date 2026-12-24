@@ -22,7 +22,7 @@ constexpr int kColdSessions = 3;
 // How hard automatic rounds push the focus. `target` and `probe` are shares of the round. `power` favours
 // words where the focus is dense. A long word with one common letter hardly trains it.
 // Letter groups are built key by key: `keys` is the chance that a key is a focus key, `boost` its weight
-// among the likely next letters. `group` is the chance that a natural group must contain a focus key.
+// among the likely next letters. `group` is the share of natural groups that must contain a focus key.
 struct FocusPlan { double target=0.7, probe=0.2; int power=0; double keys=0.35; int boost=3; double group=0.7; };
 constexpr bool isFocusStrength(std::string_view s) {return s=="standard" || s=="strong" || s=="max";}
 constexpr FocusPlan focusPlan(std::string_view strength) {
@@ -607,8 +607,8 @@ struct FocusFlags { bool resting=false, stale=false, limitedCoverage=false; };
 enum class Phase { Active, PendingVerify, Done, ReviewDue, Relapsed };
 // One appearance of a unit: sums over its keys, so a long syllable counts once.
 struct FocusLook {
-  int n=0, keys=0, wrong=0, round=0, available=3;
-  double log=0, ease=0, mu=0, rate=0;
+  int n=0, wrong=0, round=0, available=3;
+  double log=0, ease=0, mu=0, clean=1;
   bool start=false;
 };
 struct FocusCapsuleVM {

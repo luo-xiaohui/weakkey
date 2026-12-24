@@ -462,7 +462,7 @@ export const EN = {
   'disp.ruby_layout': 'Ruby Layout',
   'disp.hint_mode': 'Pinyin / Shuangpin Hints',
   'toolbar.unit_groups': 'groups',
-  'metric.saved_per_1k_keys': 's / 1k groups',
+  'metric.extra_per_key': 'Extra per key',
   'toolbar.unit_words': 'words',
   'toolbar.unit_chars': 'chars',
   'toolbar.unit_code_chars': 'chars',

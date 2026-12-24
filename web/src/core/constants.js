@@ -4,7 +4,7 @@ export const COLD_SESSIONS = 3;
 // How hard automatic rounds push the focus. `target` and `probe` are shares of the round. `power` favours
 // words where the focus is dense. A long word with one common letter hardly trains it.
 // Letter groups are built key by key: `keys` is the chance that a key is a focus key, `boost` its weight
-// among the likely next letters. `group` is the chance that a natural group must contain a focus key.
+// among the likely next letters. `group` is the share of natural groups that must contain a focus key.
 export const FOCUS_STRENGTHS = Object.freeze({
   standard: Object.freeze({ target: 0.7, probe: 0.2, power: 0, keys: 0.35, boost: 3, group: 0.7 }),
   strong: Object.freeze({ target: 0.8, probe: 0.1, power: 3, keys: 0.5, boost: 6, group: 0.85 }),

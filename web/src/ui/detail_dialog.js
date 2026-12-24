@@ -4,7 +4,7 @@ import { buildItemDetail } from '../core/metrics_engine.js';
 import { computeFocusStatus,validFocus } from '../core/adaptive_engine.js';
 import { fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
 import { getLang, t } from '../i18n/index.js';
-import { formatV3UnitLabel, normalizeFocusState, savedUnitKey } from './unit_label.js';
+import { formatV3UnitLabel, normalizeFocusState, savedSuffix, savedUnitKey, savedValue } from './unit_label.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -393,11 +393,10 @@ export class DetailDialog {
     // Metric cards including category expected baseline
     const grid = document.createElement('div');
     grid.className = 'dmetrics';
-    const unitSavedKey = savedUnitKey(track);
     const latVal = isV3?detail.meanLat:impItem?.lat;
     const baseVal = v3Unit ? v3Unit.baseline : impItem?.exp;
     const exVal = v3Unit ? v3Unit.latencyDeltaMs : impItem?.exLatSigned;
-    const impVal = v3Unit ? v3Unit.savedSecPerK : impItem ? impItem.impact / 1000 : null;
+    const impVal = v3Unit ? savedValue(v3Unit, track) : impItem ? impItem.impact / 1000 : null;
     const cards = [
       [
         t('metric.avg_lat'),
@@ -414,9 +413,9 @@ export class DetailDialog {
           : '—',
       ],
       [
-        t('metric.impact'),
+        track === 'keys' ? t(savedUnitKey(track)) : t('metric.impact'),
         Number.isFinite(impVal) && v3Unit?.hasSamples!==false
-          ? `${impVal.toFixed(1)} ${t(unitSavedKey)}`
+          ? `${impVal.toFixed(track === 'keys' ? 0 : 1)} ${savedSuffix(track)}`
           : '—',
       ],
     ];
