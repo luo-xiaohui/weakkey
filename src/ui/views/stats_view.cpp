@@ -1014,7 +1014,7 @@ core::ScopeKey StatsView::effectiveV3ScopeKey(v3::Track tr, v3::SchemeId sc) con
   } else if (!cachedFiltered_.empty()) {
     std::set<core::KeyboardLayoutId> layouts;
     for (const auto& s : cachedFiltered_) layouts.insert(s.layout);
-    if (layouts.size() == 1) layout = *layouts.begin();
+    if (!layouts.contains(layout)) layout = cachedFiltered_.back().layout;
   }
 
   if(scopeLayout_=="all" && ownModel(tr)) {

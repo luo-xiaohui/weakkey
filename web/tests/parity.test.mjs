@@ -4914,6 +4914,53 @@ await uiTest('an isolated English deck shows its own model',({app})=>{
     assert.match(collectText(app.dom.statsView),/\+2\d\d ms/,tab);
   }
   assert.ok(!collectText(app.dom.statsView).includes(EN['overview.code_shift_bracket']),'no code cards for English');
+  const box=app.dom.statsView.find(el=>el.textContent===EN['overview.top_errors']).parentNode;
+  assert.ok(!collectText(box).includes(EN['detail.no_data']),'a sandbox-only history has an error mix');
+  app.realSessions.push({...last,id:'dv',layout:'dvorak'},
+    {...last,id:'other',track:'keys',schemeId:'keys_random',source:'builtin',partitionId:'',bankId:null,bankHash:null});
+  app._rebuildCaches();
+  app.statsView.scopeTrack='all';
+  app.statsView.scopeLayout='all';
+  app.statsView.render();
+  assert.equal(app.statsView.scopeLayout,'qwerty','an English sandbox fixes the layout even under All tracks');
+});
+
+test('Max uses the English pair power for installed decks',()=>{
+  const bank=parseBankV3('the\nthese\nthere\nthen\nthat\nthing\nthem\nother\nthin\nthey\nthink\nthunder\nthank\nthird\nthus\nthis',{bankId:'th'}).wordBankRecord;
+  const g=generateV3({scope:{track:'en',schemeId:'none'},bank,seed:1,count:10,mode:'bigram',focus:['th'],strength:'max'});
+  assert.equal(g.text,'thank them then thin thus the thing the other these');
+});
+
+test('ten and eleven words still reserve six common words',()=>{
+  for (const len of [10,11,12]) for (const mode of ['letter','bigram']) {
+    const g=generatePractice(mode,{settings:{len,focusStrength:'max',manualLetter:['e'],manualBigram:['th']},
+      rng:makeSeededRng(35),impact:{letters:{},bigrams:{}}});
+    const starts=[...g.text].map((_,p)=>p).filter(p=>!p||g.text[p-1]===' ');
+    assert.equal(starts.length,len);
+    assert.ok(starts.filter(p=>g.parts[p]==='p').length>=6);
+  }
+});
+
+await uiTest('overview keeps one layout for focus, raw error rates and filtered detail',({app})=>{
+  const rows=(layout,k,n,miss)=>Array.from({length:n},(_,i)=>{
+    const text='aqweazxc bqcefzpv xqew rzxx '.repeat(25).trim();
+    const g={text,parts:'p'.repeat(text.length),mode:'letter',focus:[k]};
+    return {...typeOut(g,{layout,lat:c=>c===k?500:150,miss:c=>miss&&c==='q'}),id:layout+i};
+  });
+  const show=(sessions,statsRange)=>{
+    app.realSessions=sessions;
+    app._rebuildCaches();
+    app.settings.statsRange=statsRange;
+    app.settings.statsTab='overview';
+    app.setView('stats');
+  };
+  const q=rows('qwerty','q',5,false);
+  show([...q,...rows('dvorak','z',10,false)],'last_10_sessions');
+  const chips=app.dom.statsView.find(el=>el.classList?.contains('fc-k'));
+  assert.equal(chips?.textContent,'z');
+  show([...q,...rows('dvorak','z',5,true)],'all');
+  const row=app.dom.statsView.find(el=>el.tagName==='TR' && el.children[0]?.children[0]?.textContent==='q');
+  assert.equal(row?.children[2].textContent,'0.0%');
 });
 
 test('short rounds keep enough random words to measure progress, and Max packs more pairs than Strong',()=>{

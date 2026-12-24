@@ -1,6 +1,7 @@
 #include "core/wordlist_codec.hpp"
 
 #include "core/word_bank.hpp"
+#include "core/session_generator.hpp"
 #include "core/zh_word_bank.hpp"
 #include "storage/mini_json.hpp"
 
@@ -384,6 +385,18 @@ void testBuiltinTemplateExportRoundtrip() {
 int main() {
   try {
     testSha256AndBankHash();
+    {
+      ParseOptions opt;
+      opt.bankId = "th";
+      const auto deck = parseWordlistPreview("the\nthese\nthere\nthen\nthat\nthing\nthem\nother\nthin\nthey\nthink\nthunder\nthank\nthird\nthus\nthis", opt).wordBankRecord;
+      GenerationV3 req;
+      req.mode = Mode::Bigram;
+      req.count = 10;
+      req.seed = 1;
+      req.focus = {"th"};
+      req.strength = "max";
+      require(generateV3(req, deck).text == "thank them then thin thus the thing the other these", "Max pair power for installed decks");
+    }
     testPreprocessingAndGuards();
     testFormat1WeakkeyPackJson();
     testFormat2QwertyLearnerJson();

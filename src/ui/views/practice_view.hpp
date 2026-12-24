@@ -141,6 +141,7 @@ class PracticeView : public QWidget {
   void refreshHeatmap();
 
   core::AppSettings settings_;
+  bool paceLocked_ = false;
   int targetAcc_ = 96;  // The goal belongs to the round, like its layout and pace.
   std::vector<core::WordBankRecord> wordBanks_;
   int regularShuangpinCount(const core::ScopeKey& scope) const;

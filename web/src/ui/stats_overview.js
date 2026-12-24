@@ -1,5 +1,6 @@
 import { targetFor } from '../storage/settings.js';
 import {
+  aggregate,
   compareImpact,
   computeTrackBaseStats,
   unitExcess,
@@ -432,6 +433,7 @@ export const overviewPage = {
       return box;
     };
     if (!isV3Track) {
+      const weakStats = several ? aggregate(sessions.filter(s => (s.layout || 'qwerty') === fullScope.layout)) : agg;
       const buildTopBox = (titleKey, isLetter, map, rawMap, focusMap, jumpKey, targetTab, subTab = null) => {
         const box = document.createElement('div');
         box.className = 'box';
@@ -494,8 +496,8 @@ export const overviewPage = {
         appendJumpFooter(box, jumpKey, targetTab, subTab);
         return box;
       };
-      grid.appendChild(buildTopBox('overview.weakest_letters', true, imp.letters, several ? null : agg.letters, enFocusMaps.letter, 'overview.all_letters', 'weakness', 'letters'));
-      grid.appendChild(buildTopBox('overview.weakest_bigrams', false, imp.bigrams, several ? null : agg.bigrams, enFocusMaps.bigram, 'overview.all_bigrams', 'weakness', 'bigrams'));
+      grid.appendChild(buildTopBox('overview.weakest_letters', true, imp.letters, weakStats.letters, enFocusMaps.letter, 'overview.all_letters', 'weakness', 'letters'));
+      grid.appendChild(buildTopBox('overview.weakest_bigrams', false, imp.bigrams, weakStats.bigrams, enFocusMaps.bigram, 'overview.all_bigrams', 'weakness', 'bigrams'));
       grid.appendChild(buildTopErrorsBox());
     } else {
       const lang = getLang();

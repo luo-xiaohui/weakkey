@@ -1641,14 +1641,21 @@ void checkScopes() {
     QKeyEvent ev(QEvent::KeyPress, c == ' ' ? int(Qt::Key_Space) : std::toupper(c), Qt::NoModifier, QString(QLatin1Char(c)));
     QApplication::sendEvent(&view, &ev);
   };
+  SessionRecord completed;
+  QObject::connect(&view, &PracticeView::sessionCompleted, &view, [&](const SessionRecord& r) { completed = r; });
   const auto text = view.currentRoundText();
   press(text[0]);
   press(text[1] == 'x' ? 'z' : 'x');
   settings.targetAcc = 90;
+  settings.paceLock.reset();
   settings.paceOn = false;
   view.refreshSettings(settings);
   auto* pending = view.findChild<QWidget*>(QStringLiteral("pendingHintBar"));
   require(pending && !pending->isHidden(), "a new pacer waits for the next round");
+  const auto labels = view.findChildren<QLabel*>();
+  require(std::any_of(labels.begin(), labels.end(), [](auto* label) {
+    return label->isVisible() && label->text().contains(QStringLiteral("66 WPM（锁定）"));
+  }), "the live lock label belongs to the running round");
   for (std::size_t i = 1; i < text.size(); ++i) press(text[i]);
   settle();
   const auto shows = [&](const QString& part) {
@@ -1656,6 +1663,11 @@ void checkScopes() {
     return false;
   };
   require(shows(QStringLiteral("目标 99%")), "the goal of the round");
+  require(completed.id == view.currentRoundId(), "replay the just-finished round");
+  view.replayHistoricalSession(completed);
+  settle();
+  require(shows(QStringLiteral("目标 90%")), "history uses the current track goal even for the latest ID");
+  view.startFreshSession(false);
 
   auto* hint = view.findChild<QLabel*>(QStringLiteral("heatmapHintLabel"));
   settings.track = "keys";
@@ -1682,6 +1694,23 @@ void checkScopes() {
   view.refreshSettings(settings);
   require(view.currentRoundText() == "a passage of prose", "each track keeps its own text");
 
+  {
+    PracticeView paste;
+    AppSettings cfg;
+    cfg.track = "code";
+    cfg.schemeId = "code_cpp";
+    cfg.mode = Mode::Custom;
+    cfg.prefs("code").codeAutoSkipIndent = false;
+    paste.setCustomTexts({{cfg.customKey(), {"        x;"}}});
+    paste.refreshSettings(cfg);
+    paste.refreshHistoryContext(history, summaries, {}, impact);
+    paste.startDrillForRecord(history.back(), summaries.at(history.back().id));
+    const auto drillId = paste.currentRoundId();
+    cfg.prefs("code").codeAutoSkipIndent = true;
+    cfg.mode = Mode::Letter;
+    paste.refreshSettings(cfg);
+    require(paste.currentRoundId() == drillId, "indent fallback keeps the drill");
+  }
   // Statistics: weak keys belong to one layout.
   settings.mode = Mode::Letter;
   settings.manualLetter.clear();
@@ -1689,6 +1718,10 @@ void checkScopes() {
   HistoryCache cache(settings.layout);
   cache.sync(history);
   StatsView stats;
+  auto absent = settings;
+  absent.layout = KeyboardLayoutId::Colemak;
+  stats.refreshData(absent, history, summaries, MetricsEngine::aggregate(history), {});
+  require(stats.currentStatsScope().layout == history.back().layout, "fallback to latest layout in view");
   stats.setHistoryCache(&cache);
   stats.resize(1200, 900);
   stats.show();

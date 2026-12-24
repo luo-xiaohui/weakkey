@@ -276,7 +276,7 @@ GeneratedSession generatePractice(Mode mode, const GeneratorContext& ctx) {
   for (const auto& focus : result.focus) pools.push_back(targetPool(mode, focus, ctx.impact, result.focus,
                                                                 mode == Mode::Bigram ? plan.pairPower : plan.power));
   const auto targeted = std::min(static_cast<std::size_t>(std::round(static_cast<double>(length) * plan.target)),
-                                 std::max(length - kMinRandomWords, (length + 1) / 2));
+                                 length - kMinRandomWords);
   std::vector<WordPiece> pieces;
   std::size_t nextPool = 0;
   while (pieces.size() < targeted) {
@@ -875,7 +875,8 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
       }
       if(any) ++hits;
     }
-    const Item item{&w,weight,bias,keys.size(),focusGain(hits,keys.size(),plan.power)};
+    const Item item{&w,weight,bias,keys.size(),focusGain(hits,keys.size(),
+        r.scope.track=="en" && r.mode==Mode::Bigram ? plan.pairPower : plan.power)};
     auto hit=[&](auto& k) {return ids.contains(k);};
     if (std::any_of(r.drillWords.begin(),r.drillWords.end(),[&](auto& k){return k==keys || k==w.word;}))
       drill.push_back(item);

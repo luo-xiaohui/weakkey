@@ -273,7 +273,7 @@ export function generatePractice(mode, ctx) {
   const plan = focusPlan(ctx.settings?.focusStrength);
   const power = mode === 'bigram' ? plan.pairPower : plan.power;
   const pools = result.focus.map((f) => buildTargetPool(mode, f, ctx.impact, result.focus, power));
-  const targeted = Math.min(Math.round(length * plan.target), Math.max(length - MIN_RANDOM_WORDS, Math.ceil(length / 2)));
+  const targeted = Math.min(Math.round(length * plan.target), length - MIN_RANDOM_WORDS);
   const pieces = [];
   let nextPool = 0;
 
@@ -510,7 +510,7 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
       }
       if(any) hits++;
     }
-    const item={w,word:w.word,weight,bias,keys,gain:focusGain(hits,keys.length,plan.power)};
+    const item={w,word:w.word,weight,bias,keys,gain:focusGain(hits,keys.length,track==='en' && mode==='bigram'?plan.pairPower:plan.power)};
     const hit=k=>ids.has(k);
     if(drillWords.includes(keys)||drillWords.includes(w.word)) drill.push(item);
     validRows.push(item);

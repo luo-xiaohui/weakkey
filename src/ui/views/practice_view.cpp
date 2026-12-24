@@ -1552,8 +1552,10 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
     const auto it = s.trackPrefs.find("code");
     return it != s.trackPrefs.end() && it->second.codeAutoSkipIndent;
   };
-  const bool indentChanged = settings.track == "code" && settings.mode == core::Mode::Custom &&
-                             skipsIndent(settings_) != skipsIndent(settings);
+  const bool indentChanged = settings.track == "code" && settings_.track == "code" &&
+                             settings_.mode == core::Mode::Custom && skipsIndent(settings_) != skipsIndent(settings);
+  // A short paste can switch the next mode to Letter. Keep a drill or result on screen.
+  const bool indentFallback = indentChanged && settings.mode == core::Mode::Letter;
   const bool kbChanged = settings_.kbMode != settings.kbMode;
   const bool layoutChanged = settings_.layout != settings.layout;
   const bool trackChanged = settings_.track != settings.track ||
@@ -1654,7 +1656,7 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
     return;
   }
 
-  if (modeChanged || lenChanged || layoutChanged || trackChanged ||
+  if ((modeChanged && !indentFallback) || lenChanged || layoutChanged || trackChanged ||
       (indentChanged && state == core::SessionState::Ready && !gen.drill)) {
     if (!historyReplay_) {
       startFreshSession(false);
@@ -1879,6 +1881,7 @@ void PracticeView::startFreshSession(bool sameText) {
   }
 
   controller_.startNewSession(gen, paceWpm);
+  paceLocked_ = paceWpm && settings_.paceLock.has_value();
   targetAcc_ = settings_.targetFor(gen.scope.track);
 
   canvas_->setImeWarning(bank && !gen.warning.empty() ?
@@ -1923,6 +1926,7 @@ void PracticeView::startDrillForRecord(const core::SessionRecord& record,
 
   if(gen.text.empty())return;
   controller_.startNewSession(gen, std::nullopt);
+  paceLocked_ = false;
   targetAcc_ = settings_.targetFor(gen.scope.track);
   canvas_->setImeWarning(QString());
   setCapsActive(false);
@@ -2337,7 +2341,7 @@ void PracticeView::updateLiveBar() {
   if (rec.pace && !isCode) {
     paceTxt = QStringLiteral("%1 %2%3")
                   .arg(T("metric.pacer"), fmt::paceText(*rec.pace, rec),
-                       settings_.paceLock ? L(" (locked)", "（锁定）") : QString());
+                       paceLocked_ ? L(" (locked)", "（锁定）") : QString());
   }
 
   if (controller_.state() == core::SessionState::Ready) {
@@ -2628,7 +2632,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   if(foreign)one.confusions=base.confusions;
   const auto layoutId = rec.layout;
 
-  const int targetAcc = rec.id == controller_.currentRecord().id ? targetAcc_ : settings_.targetFor(rec.track);
+  const int targetAcc = !historyReplay_ && rec.id == controller_.currentRecord().id ? targetAcc_ : settings_.targetFor(rec.track);
   const bool accOk = core::isAccOk(sum.acc, targetAcc);
   const bool accHigh = core::accTenths(sum.acc) >= (targetAcc + 1) * 10;
 

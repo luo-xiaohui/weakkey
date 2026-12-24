@@ -747,6 +747,19 @@ void testGenerators() {
   check(targetWords == 14 && bigram.manual && !bigram.cold && bigram.why.contains("th"),
         "manual practice targets 70% of words");
 
+  for (const int len : {10, 11, 12}) {
+    for (const auto mode : {Mode::Letter, Mode::Bigram}) {
+      auto shortSettings = settings;
+      shortSettings.len = len;
+      shortSettings.manualLetter = {"e"};
+      shortSettings.focusStrength = "max";
+      const auto g = createSessionGenerator(mode)->generate({shortSettings, sessions, aggregate, impact, rng});
+      int probes = 0;
+      for (std::size_t j = 0; j < g.text.size(); ++j)
+        if ((!j || g.text[j-1] == ' ') && g.parts[j] == 'p') ++probes;
+      check(probes >= 6 && wordsOf(g.text).size() == static_cast<std::size_t>(len), "short practice reserves six common words");
+    }
+  }
   settings.manualBigram = {"lk"};
   settings.len = 200;
   const auto scarce = BigramSessionGenerator().generate(ctx);

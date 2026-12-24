@@ -346,8 +346,10 @@ export class StatsView {
     const isNonEnSingle = resolvedTrack !== 'all' && resolvedTrack !== 'en';
     const scopeLayouts = [...new Set(schemePool.map((s) => s.layout || 'qwerty'))];
     // Weak keys belong to a layout. English results and trends may span several.
+    const englishOnly = resolvedTrack === 'en' ||
+      (resolvedTrack === 'all' && schemePool.every(s => (s.track || 'en') === 'en'));
     const oneLayout = isNonEnSingle ||
-      (resolvedTrack === 'en' && (activeTab === 'weakness' || Boolean(selectedDeckMeta?.partitionId)) && scopeLayouts.length > 1);
+      (englishOnly && (activeTab === 'weakness' || Boolean(selectedDeckMeta?.partitionId)) && scopeLayouts.length > 1);
     const lockNonEnLayout = oneLayout && scopeLayouts.length >= 1;
     const defaultLayout = lockNonEnLayout
       ? (scopeLayouts.length === 1
@@ -667,7 +669,9 @@ export class StatsView {
     }
     const cache = effectiveTrack === 'en' ? this._englishCache(scoped, allSessions) : null;
     const imp = computeImpact(scoped, cache);
-    const agg = cache === this.historyCache && cache ? cache.aggregate() : aggregate(effectiveTrack === 'keys' || (effectiveTrack === 'en' && selectedDeckMeta?.partitionId) ? scoped.map(asPlainRound) : scoped);
+    const plain = effectiveTrack === 'keys' || (effectiveTrack === 'en' && selectedDeckMeta?.partitionId);
+    const agg = plain ? aggregate(scoped.map(asPlainRound))
+      : cache && cache === this.historyCache ? cache.aggregate() : aggregate(scoped);
     const sampleRec = localFiltered.at(-1) || scopedAll.at(-1);
     const scope = {
       track: effectiveTrack === 'multi' ? 'en' : effectiveTrack,
