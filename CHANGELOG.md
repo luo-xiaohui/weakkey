@@ -2,7 +2,9 @@
 
 The release workflow publishes the section that matches `VERSION`.
 
-## Unreleased
+## 3.2.0
+
+Two new ways to practise, a better way to find weak keys on every track, and one weakness page for all of them. Existing history, settings and backups carry over. 本版新增字母组和词缀词根两种练习，改进了每种练习找弱点的方法，并把弱点页统一成一套。原有记录、设置和备份都可继续使用。
 
 ### Added
 

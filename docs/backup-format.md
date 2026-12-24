@@ -20,7 +20,7 @@ Use UTF-8 JSON. The [JSON Schema](../spec/backup-v3.schema.json) describes the v
   "app": "weakkey",
   "version": 3,
   "schema_revision": 1,
-  "app_version": "3.1.1",
+  "app_version": "3.2.0",
   "exported_at": "2026-12-21T00:00:01.000Z",
   "sessions": [{
     "id": "example-one",

@@ -1,5 +1,5 @@
 {
-  "version": "3.1.1",
+  "version": "3.2.0",
   "description": "WeakKey v3.0 single-source UI design tokens shared by Desktop (Qt) and Web (CSS).",
   "metrics": {
     "toolbarHeight": 50,
