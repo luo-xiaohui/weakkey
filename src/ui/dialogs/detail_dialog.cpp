@@ -71,7 +71,7 @@ void applyStateBadge(QLabel* label, std::optional<core::FocusState> state, std::
   label->setVisible(state.has_value());
   if (!state) return;
   const QColor bg = *state == core::FocusState::Active ? pal.accentSoft : *state == core::FocusState::Done ? pal.okSoft : pal.pill;
-  label->setText(fmt::focusState(*state));
+  label->setText(fmt::focusStateFull(*state, checks));
   label->setToolTip(fmt::focusStateTip(*state, checks));
   label->setStyleSheet(QStringLiteral("QLabel { background: %1; color: %2; border-radius: 10px; "
                                       "padding: 2px 9px; font-size: 11px; font-weight: 600; }")
@@ -110,6 +110,11 @@ DetailDialog::DetailDialog(bool isLetter,
 
 void DetailDialog::setV3Context(const V3Context& ctx) {
   v3Ctx_ = ctx;
+  if (ctx.track == v3::Track::En && !ctx.scope.partitionId.empty()) {
+    std::vector<core::SessionRecord> scoped;
+    for (const auto& s : sessions_) if (core::trainingScope(s) == ctx.scope) scoped.push_back(s);
+    agg_ = core::MetricsEngine::aggregate(core::asPlainRounds(scoped));
+  }
   loadKey();
 }
 
@@ -436,7 +441,8 @@ void DetailDialog::loadKey() {
   const bool isZh = v3Ctx_ && v3::capabilities(v3Ctx_->track).isChinese;
   const bool isCode = v3Ctx_ && v3Ctx_->track == v3::Track::Code;
   const bool isKeys = v3Ctx_ && v3Ctx_->track == v3::Track::Keys;
-  const bool isV3Unit = isZh || isCode || isKeys || (keyStd.find(':') != std::string::npos);
+  const bool isolatedEn = v3Ctx_ && v3Ctx_->track == v3::Track::En && !v3Ctx_->scope.partitionId.empty();
+  const bool isV3Unit = isolatedEn || isZh || isCode || isKeys || (keyStd.find(':') != std::string::npos);
   const QString displayTitle = (v3Ctx_ && !v3Ctx_->displayLabel.isEmpty())
                                    ? v3Ctx_->displayLabel
                                    : (isV3Unit ? fmt::v3UnitLabel(keyStd) : key);
@@ -446,7 +452,7 @@ void DetailDialog::loadKey() {
 
   // Metadata badge
   QString metaBadge;
-  if (isV3Unit) {
+  if (isV3Unit && !isolatedEn) {
     if (isKeys && !keyStd.empty()) {
       metaBadge = fmt::fingerForKey(static_cast<unsigned char>(keyStd[0]), layoutId);
     } else if (keyStd.rfind("final:", 0) == 0 && keyStd.size() > 6) {
@@ -551,7 +557,7 @@ void DetailDialog::loadKey() {
       const auto* s=*it;
       const auto m=core::computeUnitRoundStats(*s,keyStd);
       if(!m.attempts) continue;
-      if(isCode || isKeys) {
+      if(isCode || isKeys || isolatedEn) {
         for(auto& [pair,count]:m.confusions)codeMisses[pair]+=count;
         for(auto& [line,count]:m.fragments)codeFragments[line]+=count;
       }
@@ -642,6 +648,14 @@ void DetailDialog::loadKey() {
               .arg(pal.text.name(), pal.textMuted.name(), pal.border.name(), pal.text.name(),
                    ThemeManager::monoCss());
 
+  if ((!v3Ctx_ || isolatedEn) && isLetter_ && !keyStd.empty()) {
+    const auto it = agg_.letters.find(keyStd.front());
+    const QString value = it != agg_.letters.end() && it->second.sLatN >= 3
+        ? QStringLiteral("%1 ms").arg(std::round(*it->second.wordInitialLat()), 0, 'f', 0)
+        : QStringLiteral("—");
+    html += QStringLiteral("<div>%1 · %2</div>").arg(L("First in a word", "词首耗时"), value);
+  }
+
   if (isV3Unit) {
     if (latSpark_) {
       latSpark_->setVisible(v3HasTrend);
@@ -697,7 +711,7 @@ void DetailDialog::loadKey() {
       }
     }
 
-    if(isCode || isKeys) {
+    if(isCode || isKeys || isolatedEn) {
       const auto ranked=[](const auto& counts) {
         using Map=std::decay_t<decltype(counts)>;
         std::vector<std::pair<typename Map::key_type,int>> rows(counts.begin(),counts.end());

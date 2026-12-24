@@ -4933,7 +4933,7 @@ test('ten and eleven words still reserve six common words',()=>{
   }
 });
 
-await uiTest('overview keeps one layout for focus, raw error rates and filtered detail',({app})=>{
+await uiTest('overview keeps one layout for focus, weakest letters and filtered detail',({app})=>{
   const rows=(layout,k,n,miss)=>Array.from({length:n},(_,i)=>{
     const text='aqweazxc bqcefzpv xqew rzxx '.repeat(25).trim();
     const g={text,parts:'p'.repeat(text.length),mode:'letter',focus:[k]};
@@ -4952,7 +4952,7 @@ await uiTest('overview keeps one layout for focus, raw error rates and filtered 
   assert.equal(chips?.textContent,'z');
   show([...q,...rows('dvorak','z',5,true)],'all');
   const row=app.dom.statsView.find(el=>el.tagName==='TR' && el.children[0]?.children[0]?.textContent==='q');
-  assert.equal(row?.children[2].textContent,'0.0%');
+  assert.match(row?.children[2].textContent,/s$/);
 });
 
 test('short rounds keep enough random words to measure progress, and Max packs more pairs than Strong',()=>{
@@ -4969,6 +4969,79 @@ test('short rounds keep enough random words to measure progress, and Max packs m
     share[strength]=hits/keys;
   }
   assert.ok(share.max>share.strong*1.1,JSON.stringify(share));
+});
+
+await uiTest('Word starts and small costs survive the move into English detail', ({app}) => {
+  const text = 'ba ab ab ab ba';
+  const rec = typeOut({text, parts:'p'.repeat(text.length), mode:'letter', focus:[]}, {lat:()=>321});
+  const scope = {track:'en', schemeId:'none', layout:'qwerty'};
+  const impact = {letters:{a:{impact:24}}, bigrams:{}};
+  app.detailDialog.open(true,'a',{scope,track:'en',sessions:[rec],impact});
+  const shown = collectText(app.dom.detailDialog);
+  assert.match(shown,/First in a word · 321 ms/);
+  assert.match(shown,/<0.1 s/);
+  app.detailDialog.open(true,'a',{scope,track:'en',sessions:[],impact});
+  assert.match(collectText(app.dom.detailDialog),/First in a word · —/);
+});
+
+await uiTest('Status totals include practicing and resting keys outside the table', ({app}) => {
+  const host = document.createElement('div');
+  const scope = {track:'en',schemeId:'none',layout:'qwerty'};
+  app.statsView._renderWorkbench(host,{track:'en',mode:'letter',scope,subTab:'letters',
+    rows:[],auto:[],states:{a:{status:'active'},p:{status:'rest'}}});
+  const label = host.querySelector('.weak-focus-summary').textContent;
+  assert.match(label,/Practicing a/);
+  assert.match(label,/1 Resting/);
+});
+
+await uiTest('Two Shift mistakes stay unclassified, and a round without focus names what is missing', ({app,view}) => {
+  const cards = [];
+  view._addSlipAdvice((title)=>cards.push(title),{kinds:{other:2}},
+    {shiftMissed:2,shiftExtra:0,bracketMismatch:0},true);
+  assert.equal(cards[0],EN['result.advice_few_title']);
+  app.engine.startNewSession({mode:'bigram',text:'the',parts:'ppp',focus:[]});
+  view.renderStatusHeader();
+  assert.match(collectText(app.dom.statusLeft),/weak pair/);
+});
+
+await uiTest('The count badge clears the circle of a point 30 px to the right', () => {
+  const host = document.createElement('div');
+  const ctrl = renderScatterSection(host,{items:[
+    {key:'a',x:0,y:2,impact:4},{key:'b',x:0,y:2,impact:3},{key:'c',x:30*40/652,y:2,impact:2}
+  ],hideTip:()=>{}});
+  const badge = host.find(el => el.tagName === 'RECT' && +el.height === 12);
+  const rings = findAll(host,el=>el.class==='focus-ring');
+  assert.equal(rings.length,2);
+  const right = rings.sort((a,b)=>b.cx-a.cx)[0];
+  assert.ok(badge && Math.hypot(Math.max(badge.x-right.cx,right.cx-badge.x-badge.width,0),
+    Math.max(badge.y-right.cy,right.cy-badge.y-badge.height,0)) >= 12);
+  ctrl.destroy();
+});
+
+await uiTest('Clearing overlapping pins returns the dots to their measured positions', () => {
+  const host = document.createElement('div');
+  const ctrl = renderScatterSection(host,{items:['a','b'].map(key=>({key,x:0,y:1,impact:1})),
+    manualList:['a','b'],hideTip:()=>{}});
+  const dots = () => findAll(host, el => el.class === 'focus-ring');
+  assert.equal(dots().length,2);
+  ctrl.updateFocus([],[]);
+  assert.equal(dots().length,1);
+  ctrl.destroy();
+});
+
+await uiTest('Live speed requires three correct keys spanning 300 ms', ({app,view}) => {
+  let now = 0;
+  app.engine.nowFn = () => now;
+  app.engine.startNewSession({mode:'letter',text:'abcd',parts:'pppp',focus:[]});
+  app.engine.handlePrintableKey('a');
+  now = 400;
+  app.engine.handlePrintableKey('b');
+  view.updateMetrics();
+  assert.equal(view.metricSlots.get('wpm').value.textContent,'—');
+  now = 600;
+  app.engine.handlePrintableKey('c');
+  view.updateMetrics();
+  assert.equal(view.metricSlots.get('wpm').value.textContent,'40');
 });
 
 console.log('Including S5+S6+B2B: '+passed+' passed, '+failed+' failed.');

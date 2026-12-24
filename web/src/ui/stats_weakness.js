@@ -283,6 +283,7 @@ export const weaknessPage = {
       }));
     this._renderWorkbench(container, {
       track, subTab, subIdx, scope, mode, rows,
+      states: Object.fromEntries(Object.entries(fullV3States).filter(([id]) => matchesWeaknessSubTab(track, subIdx, id))),
       // Until calibration ends the next round has no focus, so nothing is recommended yet.
       auto: fullV3Eng && fullV3Impact.health.regularSeq >= COLD_SESSIONS
         ? selectFocusV3Filtered(fullV3Impact, fullV3States, mode) : [],
@@ -305,6 +306,7 @@ export const weaknessPage = {
     const calibrated = scopedAll.filter((s) => cache.covers(s) && !s.drill).length >= COLD_SESSIONS;
     return {
       mode,
+      states,
       rows: tableRows(isLetter, agg, imp, minN).map((r) => ({ ...r, id: r.key, label: r.key, shortLabel: r.key, norm: normalizeFocusState(states[r.key]?.status) })),
       auto: calibrated ? selectAutoFocus(mode, scopedAll, fullImpact, cache) : [],
       compare: (a, b) => b.impact - a.impact,
@@ -346,7 +348,7 @@ export const weaknessPage = {
   },
 
   // Focus bar, chart and table look the same on every track.
-  _renderWorkbench(container, { track, subTab, subIdx, scope, mode, rows, auto, compare, open, minSamples = null }) {
+  _renderWorkbench(container, { track, subTab, subIdx, scope, mode, rows, states, auto, compare, open, minSamples = null }) {
     this.activeScatterScope = scope;
     this.activeScatterMode = mode;
     const manualList = this._manualListFor(mode, scope);
@@ -363,6 +365,9 @@ export const weaknessPage = {
       sharedPoolSuffix = t('weakness.shared_sp');
       otherSubTabLabel = subTab === 'sp_pairs' ? t('stats.sub_cross_char') : t('stats.sub_sp_pairs');
     }
+    // The focus summary, like the overview, covers the full history.
+    const progress = Object.entries(states).map(([id, st]) => [id, normalizeFocusState(st)?.state]);
+    const active = progress.filter(([, state]) => state === 'active').map(([id]) => formatV3UnitLabel(id, track));
     const renderFocusBar = (curManual) => {
       focusBar.replaceChildren();
       const autoGrp = document.createElement('div');
@@ -423,12 +428,13 @@ export const weaknessPage = {
         focusBar.appendChild(manGrp);
       }
       const waiting = ['rest', 'pending_verify', 'review_due']
-        .map((state) => [state, rows.filter((r) => r.norm?.state === state).length])
+        .map((state) => [state, progress.filter(([, s]) => s === state).length])
         .filter(([, n]) => n)
         .map(([state, n]) => t('weakness.waiting', { n, state: normalizeFocusState(state).label }));
       const summary = document.createElement('span');
       summary.className = 'sub tnum weak-focus-summary';
-      summary.textContent = [curManual.length ? `${curManual.length}/${MAX_MANUAL_FOCUS}` : '', ...waiting].filter(Boolean).join(' \u00b7 ');
+      summary.textContent = [curManual.length ? `${curManual.length}/${MAX_MANUAL_FOCUS}` : '',
+        active.length ? t('weakness.practicing', { keys: active.join(t('weakness.separator')) }) : '', ...waiting].filter(Boolean).join(' \u00b7 ');
       focusBar.appendChild(summary);
     };
     renderFocusBar(manualList);
@@ -615,7 +621,7 @@ export const weaknessPage = {
         if (r.norm) {
           const pill = document.createElement('span');
           pill.className = `ov-status-pill ${r.norm.state}`;
-          pill.textContent = r.norm.label;
+          pill.textContent = r.norm.full;
           pill.title = r.norm.tip;
           tdSt.appendChild(pill);
         }

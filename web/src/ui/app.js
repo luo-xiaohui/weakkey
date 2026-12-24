@@ -1047,7 +1047,7 @@ export class WeakKeyApp {
       };
       const rec = this.engine.record;
       const pace = rec?.track === this.settings.track ? paceText(base, rec) : curCaps.isChinese ? '' : `${base} WPM`;
-      addStep('\u2212', () => applyPaceLock(Math.max(15, base - 2)));
+      addStep('\u2212', () => applyPaceLock(Math.min(200, Math.max(15, base - 2))));
       addStep([t(curLock == null ? 'pacer.auto' : 'pacer.locked'), pace].filter(Boolean).join(' '),
         () => applyPaceLock(curLock == null ? Math.max(15, Math.min(200, base)) : null), curLock != null).title = t('pacer.tip');
       addStep('+', () => applyPaceLock(Math.min(200, base + 2)));

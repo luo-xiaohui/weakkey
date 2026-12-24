@@ -246,7 +246,7 @@ class StatsView : public QWidget {
   QLabel* errMixBody_ = nullptr;
   QLabel* errMixLink_ = nullptr;
   QFrame* crossTrackCard_ = nullptr;
-  QHBoxLayout* crossTrackLayout_ = nullptr;
+  QLayout* crossTrackLayout_ = nullptr;
   QLabel* crossTrackTitle_ = nullptr;
   QLabel* crossTrackBody_ = nullptr;
 

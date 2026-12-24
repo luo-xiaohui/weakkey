@@ -267,6 +267,16 @@ void checkHintPainting() {
 }
 
 void checkFilteredFocus() {
+  static_assert(ScatterPlotWidget::mergeDistancePx == 21.0);
+  weakkey::core::AggregateStats raw;
+  auto& a = raw.letters['a'];
+  a.sLatN = 3;
+  a.sLatSum = 963;
+  DetailDialog letter(true, QStringLiteral("a"), {}, {}, raw, {}, {}, {});
+  const auto browsers = letter.findChildren<QTextBrowser*>();
+  require(std::any_of(browsers.begin(), browsers.end(), [](auto* b) {
+    return b->toPlainText().contains(QStringLiteral("321 ms"));
+  }), "three word starts are visible in letter detail");
   // No local records: the badge must still represent the unfiltered history.
   DetailDialog::FocusMap global;
   global["th"].status = weakkey::core::FocusState::Rest;
@@ -1543,6 +1553,12 @@ void checkLetterGroups() {
       require((keys.contains(QStringLiteral("q")) || keys.contains(QStringLiteral("p"))) && keys.size() <= 3,
               ("missed keys are named: " + keys.join(QLatin1Char(',')).toStdString()).c_str());
       shot("reveal");
+      win.resize(1240, 820);
+      settle();
+      auto* kb = win.findChild<KeyboardHeatmapWidget*>();
+      auto* page = win.findChild<QScrollArea*>(QStringLiteral("resultScroll"));
+      require(kb && kb->isVisible() && kb->height() >= 190 && page && page->verticalScrollBar()->maximum() == 0,
+              "calibration fits with the keyboard");
     }
     if (round == 3) shot("result");
     QKeyEvent next(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier, QStringLiteral("\t"));
@@ -1749,6 +1765,17 @@ void checkScopes() {
   settle();
   require(layouts->currentData() == QStringLiteral("all"), "the weakness page does not narrow the other pages");
 
+  auto timed = summaries;
+  for (auto& [_, summary] : timed) summary.durationMs = 0;
+  timed[history.back().id].durationMs = 45000;
+  stats.refreshData(settings, history, timed, MetricsEngine::aggregate(history), impact);
+  stats.setCurrentTab(0);
+  settle();
+  const auto shown = stats.findChildren<QLabel*>();
+  require(std::any_of(shown.begin(), shown.end(), [](auto* label) {
+    return label->isVisible() && label->text().contains(L("45 s", "45 秒"));
+  }), "sub-minute duration stays in seconds");
+
   // An isolated English deck has its own model.
   weakkey::core::ParseOptions options;
   options.sandbox = true;
@@ -1785,9 +1812,40 @@ void checkScopes() {
   settle();
   auto* table = own.findChild<QTableWidget*>(QStringLiteral("v3WeaknessTable"));
   require(table && table->isVisible() && table->rowCount() > 5, "an isolated deck lists its keys");
+  DetailDialog::V3Context ctx;
+  ctx.track = weakkey::v3::Track::En;
+  ctx.scope = engine.metrics.scope();
+  ctx.causal = engine.metrics.impact().units.at("a");
+  DetailDialog dialog(true, QStringLiteral("a"), {}, isolated, {}, {}, settings, {});
+  dialog.setV3Context(ctx);
+  const auto graphs = dialog.findChildren<MiniSparklineWidget*>();
+  require(graphs.size() == 2 && !graphs.front()->isHidden(), "isolated letter has scoped history");
+  const auto body = dialog.findChild<QTextBrowser*>()->toPlainText();
+  require(body.contains(L("Weakness attribution", "弱点归因与状态")), "isolated English uses its own detail");
   own.setCurrentTab(0);
   settle();
+
+  // The strip that lists every other track wraps instead of widening the page.
   I18n::instance().setLanguage(Language::English, false);
+  settings.clearBank();
+  auto tracks = history;
+  auto totals = summaries;
+  for (const char* track : {"keys", "zh-quanpin", "zh-shuangpin", "code"}) {
+    auto rec = history.back();
+    rec.id = track;
+    rec.track = track;
+    totals[rec.id] = summaries.at(history.back().id);
+    tracks.push_back(rec);
+  }
+  StatsView narrow;
+  narrow.resize(880, 560);
+  narrow.show();
+  narrow.refreshData(settings, tracks, totals, MetricsEngine::aggregate(history), impact);
+  narrow.setCurrentTab(0);
+  settle();
+  auto* strip = narrow.findChild<QFrame*>(QStringLiteral("crossTrackStrip"));
+  require(strip && strip->isVisible() && strip->findChildren<QPushButton*>().size() == 4, "four other tracks are listed");
+  require(strip->minimumSizeHint().width() < 400 && strip->height() > 40, "the other tracks wrap in a narrow window");
 }
 
 void checkAffixRounds() {

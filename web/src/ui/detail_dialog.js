@@ -1,8 +1,8 @@
 import {zhErrorCounts,sessionChannels,matchesUnitEvent,recordScope} from '../core/metrics_engine.js';
 import {capabilities,defaultSchemeForTrack} from '../core/canonical_v3.js';
-import { buildItemDetail } from '../core/metrics_engine.js';
+import { aggregate, asPlainRound, buildItemDetail } from '../core/metrics_engine.js';
 import { computeFocusStatus,validFocus } from '../core/adaptive_engine.js';
-import { fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
+import { bigramCategory, fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
 import { getLang, t } from '../i18n/index.js';
 import { formatV3UnitLabel, normalizeFocusState, savedSuffix, savedUnitKey, savedValue } from './unit_label.js';
 
@@ -294,10 +294,10 @@ export class DetailDialog {
         fBadge.textContent = t(`finger.${fInfo.finger}`);
         badges.appendChild(fBadge);
       }
-    } else if (impItem) {
+    } else if (impItem || (track === 'en' && key.length === 2)) {
       const catSpan = document.createElement('span');
       catSpan.className = 'detail-badge';
-      catSpan.textContent = t(`cat.${impItem.cat}`);
+      catSpan.textContent = t(`cat.${impItem?.cat ?? bigramCategory(key[0], key[1], scope.layout)}`);
       badges.appendChild(catSpan);
     }
     const v3Eng = this.snapshot?.v3Engine || (isV3 ? this.getV3Engine?.(scope) : null);
@@ -316,7 +316,7 @@ export class DetailDialog {
     if (badgeNorm) {
       const stBadge = document.createElement('span');
       stBadge.className = `detail-badge ${badgeNorm.state}`;
-      stBadge.textContent = badgeNorm.label;
+      stBadge.textContent = badgeNorm.full;
       stBadge.title = badgeNorm.tip;
       badges.appendChild(stBadge);
     }
@@ -414,7 +414,7 @@ export class DetailDialog {
       [
         track === 'keys' ? t(savedUnitKey(track)) : t('metric.impact'),
         Number.isFinite(impVal) && v3Unit?.hasSamples!==false
-          ? `${impVal.toFixed(track === 'keys' ? 0 : 1)} ${savedSuffix(track)}`
+          ? `${track !== 'keys' && impVal > 0 && impVal < 0.1 ? '<0.1' : impVal.toFixed(track === 'keys' ? 0 : 1)} ${savedSuffix(track)}`
           : '—',
       ],
     ];
@@ -432,6 +432,14 @@ export class DetailDialog {
       grid.appendChild(dm);
     }
     this.el.appendChild(grid);
+    if (track === 'en' && isLetter) {
+      const raw = aggregate(isV3 ? sessions.map(asPlainRound) : sessions).letters[key];
+      const start = document.createElement('div');
+      start.className = 'sub tnum';
+      start.textContent = t('detail.word_start_time') + ' · ' +
+        (raw?.sLatN >= 3 ? Math.round(raw.sLatSum / raw.sLatN) + ' ms' : '—');
+      this.el.appendChild(start);
+    }
 
     if (v3Unit || impItem) {
       const latPart = Math.round(v3Unit ? v3Unit.latencyDeltaMs : impItem?.exLatSigned || 0);

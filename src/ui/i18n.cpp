@@ -107,7 +107,7 @@ constexpr Term kGlossary[] = {
     {"metric.pacer", "Pacer", "领跑"},
     {"metric.hesitations", "Hesitations", "卡顿"},
     {"metric.rhythm_iqr", "Rhythm IQR", "节奏波动"},
-    {"metric.word_initial", "First letter", "首字母停顿"},
+    {"metric.word_initial", "First key", "首键停顿"},
     {"focus.active", "Practicing", "练习中"},
     {"focus.rest", "Resting", "休息中"},
     {"focus.pending_verify", "To check", "待检验"},

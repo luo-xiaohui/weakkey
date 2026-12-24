@@ -160,10 +160,12 @@ export function explainFocus(mode, focus, manual, sessions, currentImpact, lang 
             : `出错折算 +${fixed(item.exErr, 0)} ms`
         );
       }
+      const seconds = item.impact / 1000;
+      const cost = seconds > 0 && seconds < 0.1 ? '<0.1' : fixed(seconds, 1);
       parts.push(
         isEn
-          ? `${fixed(item.impact / 1000, 1)} s extra per 1k words`
-          : `每千词多花 ${fixed(item.impact / 1000, 1)} 秒`
+          ? `${cost} s extra per 1k words`
+          : `每千词多花 ${cost} 秒`
       );
     } else {
       parts.push(isEn ? 'Not enough data yet' : '还没有足够的数据');

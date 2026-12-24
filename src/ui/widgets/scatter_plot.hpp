@@ -35,6 +35,7 @@ class ScatterPlotWidget : public QWidget {
   Q_OBJECT
 
  public:
+  static constexpr double mergeDistancePx = 21.0;
   explicit ScatterPlotWidget(QWidget* parent = nullptr);
 
   void setData(const std::vector<ScatterDatum>& data, const QString& subtitle, bool hasManualOverride);

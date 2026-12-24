@@ -1,5 +1,6 @@
 #include "ui/widgets/scatter_plot.hpp"
 
+#include "ui/display_formatter.hpp"
 #include "ui/i18n.hpp"
 #include "ui/theme_manager.hpp"
 
@@ -677,6 +678,7 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   std::vector<bool> showLabel(nPts, true);
   std::vector<bool> merged(nPts, false);  // covered by another dot, which counts it
   std::vector<int> hiddenCount(nPts, 0);
+  std::vector<bool> inlineCount(nPts, false);
   for (size_t i = 0; i < nPts; ++i) {
     const auto& pp = plotted_[i];
     const QString& disp = dotLabel(data_[i]);
@@ -708,16 +710,15 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
       const int idx = *it;
       const auto ui = static_cast<size_t>(idx);
       int blocker = -1;
-      if (!plotted_[ui].clamped && idx != active) {
-        for (int aIdx : accepted) {
-          const auto& other = plotted_[static_cast<size_t>(aIdx)];
-          const auto gap = plotted_[ui].screenPos - other.screenPos;
-          if (std::hypot(gap.x(), gap.y()) < plotted_[ui].radius + other.radius) merged[ui] = true;
-          if (merged[ui] || labelRect[ui].intersects(labelRect[static_cast<size_t>(aIdx)].adjusted(-2.0, -2.0, 2.0, 2.0))) {
-            blocker = aIdx;
-            break;
-          }
+      for (int aIdx : accepted) {
+        const auto gap = plotted_[ui].screenPos - plotted_[static_cast<size_t>(aIdx)].screenPos;
+        if (std::hypot(gap.x(), gap.y()) < mergeDistancePx) {
+          merged[ui] = true;
+          blocker = aIdx;
+          break;
         }
+        if (blocker < 0 && labelRect[ui].intersects(labelRect[static_cast<size_t>(aIdx)].adjusted(-2, -2, 2, 2)))
+          blocker = aIdx;
       }
       if (blocker >= 0) {
         showLabel[ui] = false;
@@ -788,13 +789,20 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
         candidates.push_back(clampPill(QRectF(anchor.right() + 2.0, anchor.bottom() - h * 0.65, w, h)));
         candidates.push_back(clampPill(QRectF(anchor.left() - w - 2.0, anchor.bottom() - h * 0.65, w, h)));
       }
-      QRectF chosen = candidates.front();
+      // Try a second ring when all adjacent corners are occupied.
+      for (int ring : {2, 3}) {
+        for (int dx : {0, -1, 1}) for (int dy : {-1, 1}) {
+          candidates.push_back(clampPill(QRectF(pp.screenPos.x() + dx * ring * 17 - w / 2,
+              pp.screenPos.y() + dy * ring * 17 - h / 2, w, h)));
+        }
+      }
+      QRectF chosen;
       for (const QRectF& c : candidates) {
         // Every visible dot carries its letter, so a count must not sit on any of them.
         bool clash = false;
         for (size_t j = 0; j < nPts && !clash; ++j) {
-          const double rj = plotted_[j].radius - 2.0;
-          clash = j != ui && !merged[j] &&
+          const double rj = plotted_[j].radius + 1.0;
+          clash = !merged[j] &&
                   c.intersects(QRectF(plotted_[j].screenPos.x() - rj, plotted_[j].screenPos.y() - rj, 2 * rj, 2 * rj));
         }
         for (size_t j : confirmedLabels) {
@@ -816,7 +824,8 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
           break;
         }
       }
-      placedPills.push_back({ui, chosen});
+      if (chosen.isEmpty()) inlineCount[ui] = true;
+      else placedPills.push_back({ui, chosen});
     }
   }
 
@@ -928,8 +937,8 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     const auto ui = static_cast<size_t>(pl.idx);
     const auto& d = data_[ui];
     const auto& pp = plotted_[ui];
-    const QString& disp = dotLabel(d);
-    const bool useSmall = disp.size() > 3;
+    const QString disp = inlineCount[ui] ? QStringLiteral("+%1").arg(hiddenCount[ui]) : dotLabel(d);
+    const bool useSmall = inlineCount[ui] || disp.size() > 3;
     const QFontMetricsF& fm = useSmall ? fmSmallDot : fmDot;
     if (capsule[ui]) {
       const QRectF cr = labelRect[ui];
@@ -1063,9 +1072,9 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     if (!d.unitSuffix.isEmpty()) {
       const bool perKey = d.unitSuffix == QStringLiteral("ms");
       lines.push_back({perKey ? L("Extra per key", "每键多花") : L("Extra time", "多花"),
-                       QStringLiteral("%1 %2").arg(d.impactSec, 0, 'f', perKey ? 0 : 1).arg(d.unitSuffix)});
+                       QStringLiteral("%1 %2").arg(perKey ? QString::number(d.impactSec, 'f', 0) : fmt::savedSeconds(d.impactSec), d.unitSuffix)});
     } else {
-      lines.push_back({L("Extra per 1k words", "每千词多花"), L("%1 s", "%1 秒").arg(d.impactSec, 0, 'f', 1)});
+      lines.push_back({L("Extra per 1k words", "每千词多花"), L("%1 s", "%1 秒").arg(fmt::savedSeconds(d.impactSec))});
     }
     if (plotted_[static_cast<size_t>(hoveredIdx_)].clamped) {
       lines.push_back({{}, L("Off the chart — pinned to the edge", "超出坐标范围，贴边显示"), true});

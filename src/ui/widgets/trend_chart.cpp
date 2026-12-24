@@ -401,7 +401,7 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
         metricName = L("Rhythm IQR (lower = steadier)", "节奏波动 IQR（越低越稳）");
         break;
       case Metric::WordInitial:
-        metricName = L("First-letter pause (ms)", "首字母停顿（ms）");
+        metricName = L("First-key pause (ms)", "首键停顿（ms）");
         break;
     }
     p.drawText(QPointF(x + 12.0, y), metricName);
@@ -720,7 +720,7 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
                      .arg(pt.hesitations);
       }
       if (pt.wordInitialMs && std::isfinite(*pt.wordInitialMs)) {
-        lines << L("First-letter pause %1 ms", "首字母停顿 %1 ms").arg(std::llround(*pt.wordInitialMs));
+        lines << L("First-key pause %1 ms", "首键停顿 %1 ms").arg(std::llround(*pt.wordInitialMs));
       }
       if (!pt.focusSummary.isEmpty()) {
         lines << L("Focus: %1", "本组重点：%1").arg(pt.focusSummary);

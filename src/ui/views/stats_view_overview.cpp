@@ -38,14 +38,12 @@ QString htmlEsc(const QString& s) {
 }
 
 QString fmtDuration(int64_t totalMs) {
+  if (totalMs < 60000) return L("%1 s", "%1 秒").arg(totalMs / 1000);
   const int mins = static_cast<int>(std::round(static_cast<double>(totalMs) / 60000.0));
   if (mins >= 60) {
     return L("%1 h %2 min", "%1 小时 %2 分").arg(mins / 60).arg(mins % 60);
   }
-  if (mins >= 1) {
-    return L("%1 min", "%1 分钟").arg(mins);
-  }
-  return L("%1 s", "%1 秒").arg(std::round(static_cast<double>(totalMs) / 1000.0), 0, 'f', 0);
+  return L("%1 min", "%1 分钟").arg(mins);
 }
 
 QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal) {
@@ -125,6 +123,7 @@ struct FocusProgressEntry {
   QString label;
   QString deltaText;
   core::FocusState state = core::FocusState::Past;
+  std::size_t checks = 0;
 };
 
 class FocusKeyChipWidget final : public QWidget {
@@ -320,6 +319,7 @@ class FocusProgressGroupWidget final : public QWidget {
               if (onOpen) onOpen(keyCopy);
             },
             chipsHost);
+        chip->setToolTip(fmt::focusStateTip(st, item.checks));
         flow->addWidget(chip);
       }
       if (items.size() > kMaxChipsPerRow) {
@@ -424,9 +424,8 @@ QWidget* StatsView::buildOverviewPage() {
   crossTrackCard_ = new QFrame(content);
   crossTrackCard_->setObjectName(QStringLiteral("crossTrackStrip"));
   crossTrackCard_->setFrameShape(QFrame::NoFrame);
-  crossTrackLayout_ = new QHBoxLayout(crossTrackCard_);
+  crossTrackLayout_ = new ChipFlowLayout(crossTrackCard_, 6, 2);  // Wraps, or five tracks would widen the page.
   crossTrackLayout_->setContentsMargins(2, 6, 2, 2);
-  crossTrackLayout_->setSpacing(4);
   crossTrackTitle_ = nullptr;
   crossTrackBody_ = nullptr;
   crossTrackCard_->hide();
@@ -477,7 +476,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   overviewTiles_[3]->setTitle(T("metric.rhythm_iqr"), L("Spread of keystroke intervals (IQR) — lower is steadier",
                                                         "击键间隔的波动（IQR），越低越稳"));
   overviewTiles_[4]->setTitle(L("Average time", "平均耗时"), L("Average time per letter, and the extra pause at first letters",
-                                                             "字母的平均耗时，以及首字母额外停顿"));
+                                                             "字母的平均耗时，以及词首第一个键多停的时间"));
   if (filtered.empty()) {
     if (cachedScopeTotal_ == 0) {
       emptyTitle_->setText(L("No rounds on this track yet", "当前轨道还没有练习记录"));
@@ -595,6 +594,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       prefix->setStyleSheet(
           QStringLiteral("QLabel { color: %1; font-size: 12px; background: transparent; padding-right: 2px; }")
               .arg(pal.textMuted.name()));
+      prefix->setFixedHeight(24);
       crossTrackLayout_->addWidget(prefix);
 
       const QString btnStyle =
@@ -603,15 +603,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
                          "QPushButton:hover { background: %2; color: %3; }")
               .arg(pal.text2.name(), pal.pill.name(), pal.text.name());
 
-      for (std::size_t i = 0; i < otherTracks.size(); ++i) {
-        if (i > 0) {
-          auto* sep = new QLabel(QStringLiteral("·"), crossTrackCard_);
-          sep->setStyleSheet(
-              QStringLiteral("QLabel { color: %1; font-size: 12px; background: transparent; }")
-                  .arg(pal.textMuted.name()));
-          crossTrackLayout_->addWidget(sep);
-        }
-        const auto& [tr, ta] = otherTracks[i];
+      for (const auto& [tr, ta] : otherTracks) {
         const double avgSp = ta.rounds > 0 ? ta.sumSpeed / ta.rounds : 0.0;
         const v3::Track parsedTr = v3::parseTrack(tr).value_or(v3::Track::En);
         const QString unit = v3::capabilities(parsedTr).isChinese
@@ -625,12 +617,12 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
         btn->setFlat(true);
         btn->setFocusPolicy(Qt::NoFocus);
         btn->setStyleSheet(btnStyle);
+        btn->setFixedHeight(24);
         btn->setToolTip(L("Switch to %1 stats", "切换到%1统计").arg(trackLabel(parsedTr)));
         const QString trLink = QStringLiteral("track:") + QString::fromStdString(tr);
         connect(btn, &QPushButton::clicked, this, [this, trLink]() { handleOverviewLink(trLink); });
         crossTrackLayout_->addWidget(btn);
       }
-      crossTrackLayout_->addStretch(1);
       crossTrackCard_->show();
     } else {
       crossTrackCard_->hide();
@@ -710,6 +702,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
         delta = QStringLiteral("%1 ms").arg(std::round(curExcess), 0, 'f', 0);
       }
       FocusProgressEntry entry{QString::fromStdString(k), fmt::v3UnitLabel(k, effTr), delta, st};
+      if (auto it = capsules.find(k); it != capsules.end()) entry.checks = it->second.checks.size();
       const bool isSingleKey = (k.size() == 1 && k != " ");
       if (effTr == v3::Track::ZhQuanpin) {
         if (isSingleKey || k.rfind("dim:", 0) == 0) leftEntries.push_back(std::move(entry));
@@ -767,7 +760,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   const auto topBigrams = core::AdaptiveEngine::rankImpact(core::Mode::Bigram, imp);
 
   auto renderBottlenecks = [&pal](const QString& typeStr, const std::vector<core::RankedImpact>& items,
-                                  const std::map<std::string, core::FocusItemStatus>& fs) {
+                                  const std::map<std::string, core::FocusItemStatus>& fs, const auto& delta) {
     if (items.empty()) {
       return QStringLiteral("<div class='muted'>%1</div>").arg(L("Not enough data yet", "数据还不够"));
     }
@@ -776,6 +769,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     for (size_t i = 0; i < n; ++i) {
       const auto& it = items[i];
       const QString kq = QString::fromStdString(it.key);
+      const std::optional<double> ms = delta(it.key);
       QString pill;
       if (auto fit = fs.find(it.key); fit != fs.end() && fit->second.status != core::FocusState::Past) {
         pill = QStringLiteral(" ") + focusStatePillHtml(fit->second.status, pal);
@@ -784,8 +778,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
                   "<tr><td><a href='detail:%1:%2' style=\"font-family:%6;font-weight:700;color:%3;text-decoration:none;\">%2</a>%4</td>"
                   "<td align='right'>%5</td></tr>")
                   .arg(typeStr, htmlEsc(kq), pal.text.name(), pill,
-                       L("+%1 ms · %2", "每键多 %1 ms · %2").arg(std::round(it.excess), 0, 'f', 0)
-                           .arg(htmlEsc(fmt::secondsPerThousand(it.impact / 1000.0))),
+                       QStringLiteral("%1 · %2").arg(ms ? fmtSignedMs(*ms) : QStringLiteral("—"), htmlEsc(fmt::secondsPerThousand(it.impact / 1000.0))),
                        ThemeManager::monoCss());
     }
     html += QStringLiteral("</table>");
@@ -903,7 +896,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     } else {
       QString zhSub;
       if (base.firstKeyExtraMs) {
-        zhSub = L("first key %1", "首键 %1").arg(fmtSignedMs(*base.firstKeyExtraMs));
+        zhSub = L("first key %1", "首键多停 %1").arg(fmtSignedMs(*base.firstKeyExtraMs));
       } else {
         int unitCount = 0;
         int keyChars = 0;
@@ -927,7 +920,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   } else {
     overviewTiles_[4]->setValue(agg.meanLat > 0.0 ? QStringLiteral("%1 ms").arg(std::round(agg.meanLat), 0, 'f', 0)
                                                   : QStringLiteral("—"));
-    overviewTiles_[4]->setSubtitle(L("first letter %1", "首字母多停 %1").arg(startGapStr));
+    overviewTiles_[4]->setSubtitle(L("first key %1", "首键多停 %1").arg(startGapStr));
   }
 
   // Native rounded cards; rich text only inside them (no nested text browsers / scroll bars).
@@ -1101,8 +1094,8 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     bnLetterTitle_->setText(L("Letters to work on", "最该练的字母") + layoutName);
     bnBigramTitle_->setText(L("Bigrams to work on", "最该练的组合") + layoutName);
     errMixTitle_->setText(L("Error mix", "最近错误分布"));
-    bnLetterBody_->setText(css + renderBottlenecks(QStringLiteral("letter"), topLetters, fsl));
-    bnBigramBody_->setText(css + renderBottlenecks(QStringLiteral("bigram"), topBigrams, fsb));
+    bnLetterBody_->setText(css + renderBottlenecks(QStringLiteral("letter"), topLetters, fsl, [&](const std::string& k) { return imp.letters.at(k[0]).exLatSigned; }));
+    bnBigramBody_->setText(css + renderBottlenecks(QStringLiteral("bigram"), topBigrams, fsb, [&](const std::string& k) { return imp.bigrams.at(k).exLatSigned; }));
     bnLetterLink_->setText(linkHtml(QStringLiteral("tab:letters"), L("All letters →", "看全部字母 →")));
     bnBigramLink_->setText(linkHtml(QStringLiteral("tab:bigrams"), L("All bigrams →", "看全部组合 →")));
   }

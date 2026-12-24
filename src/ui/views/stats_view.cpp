@@ -240,9 +240,9 @@ void StatsView::retranslateUi() {
   trendMetricGroup_->button(2)->setText(L("Rhythm", "节奏"));
   trendMetricGroup_->button(2)->setToolTip(
       L("Keystroke interval spread (IQR); lower is steadier", "击键间隔离散度（IQR），越低越稳"));
-  trendMetricGroup_->button(3)->setText(L("First letter", "首字母"));
+  trendMetricGroup_->button(3)->setText(L("First key", "首键"));
   trendMetricGroup_->button(3)->setToolTip(
-      L("Extra pause before each word's or group's first letter (ms)", "每个词（串）的首字母比其余字母多停顿的时间（ms）"));
+      L("Extra pause before the first key of each word or group (ms)", "每个词（串）的第一个键比其余键多停顿的时间（ms）"));
   trendBasisGroup_->button(0)->setText(L("Full", "全组"));
   trendBasisGroup_->button(1)->setText(L("Probe", "随机词"));
   trendBasisGroup_->button(0)->parentWidget()->setToolTip(L("Full Session: every character of the round.\nProbe Only: just the random common words mixed "

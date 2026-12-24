@@ -188,7 +188,7 @@ inline void setBarFractions(QTableWidget* table, std::initializer_list<int> colu
 inline void fitV3WeaknessColumns(QTableWidget* table, bool isShiftSub) {
   if (!table || table->columnCount() != 8) return;
   const int width = table->contentsRect().width();
-  const std::array<int, 8> baseSizes = {70, 66, 68, 98, 86, 106, 88, 72};
+  const std::array<int, 8> baseSizes = {66, 64, 66, 96, 84, 104, 104, 70};
   int visibleCount = 0;
   int baseSum = 0;
   for (int c = 0; c < 8; ++c) {

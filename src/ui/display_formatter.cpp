@@ -205,6 +205,18 @@ core::FocusState focusStateOf(const core::FocusCapsuleVM& capsule) {
   return core::FocusState::Past;
 }
 
+QString focusStateFull(core::FocusState s, std::size_t checks) {
+  return s == core::FocusState::Verify ? QStringLiteral("%1 %2/6").arg(focusState(s)).arg(checks) : focusState(s);
+}
+
+QString weakUnit(v3::Track track, core::Mode m) {
+  const bool pair = m == core::Mode::Bigram;
+  if (track == v3::Track::Code && !pair) return L("weak symbol", "弱符号");
+  if (track == v3::Track::ZhQuanpin && pair) return L("weak syllable", "弱音节");
+  if (pair) return L("weak pair", "弱组合");
+  return track == v3::Track::En ? L("weak letter", "弱字母") : L("weak key", "弱键");
+}
+
 QString focusStateTip(core::FocusState s, std::size_t checks) {
   switch (s) {
     case core::FocusState::Active: return L("A focus of the current rounds", "正在重点练习");

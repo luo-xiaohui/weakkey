@@ -52,6 +52,13 @@ export function paceText(wpm, record) {
 }
 
 // One name for each state on every page. The built-in English deck has no checks, so it uses only four.
+// What "no clear weak ..." is about in this kind of practice.
+export function weakUnitName(track, mode) {
+  const pair = mode === 'bigram';
+  return t(`focus.weak_${track === 'code' && !pair ? 'symbol' : track === 'zh-quanpin' && pair ? 'syllable' : pair ? 'pair'
+    : (track || 'en') === 'en' ? 'letter' : 'key'}`);
+}
+
 export const FOCUS_STATES = ['active', 'rest', 'pending_verify', 'review_due', 'done', 'past'];
 const PHASE_STATE = { Active: 'active', Relapsed: 'active', PendingVerify: 'pending_verify', ReviewDue: 'review_due', Done: 'done' };
 
@@ -59,7 +66,9 @@ export function normalizeFocusState(st) {
   if (!st) return null;
   const state = typeof st === 'string' ? st
     : st.flags?.stale ? 'past' : st.flags?.resting ? 'rest' : PHASE_STATE[st.phase] ?? st.status ?? 'active';
-  return { state, label: t(`focus.state_${state}`), tip: t(`focus.tip_${state}`, { n: st.checks?.length ?? 0 }) };
+  const label = t(`focus.state_${state}`), n = st.checks?.length ?? 0;
+  // `full` is for one unit, `label` also names a group of them.
+  return { state, label, full: state === 'pending_verify' && typeof st !== 'string' ? `${label} ${n}/6` : label, tip: t(`focus.tip_${state}`, { n }) };
 }
 
 export function formatV3UnitLabel(id, track = 'en') {

@@ -294,7 +294,7 @@ std::vector<StatsView::WeakRow> StatsView::englishWeakRows(core::Mode mode) {
     r.causal.hasSamples = st.meanLat().has_value();
     r.compared = false;
     if (const auto it = models.find(modelKey); it != models.end()) {
-      // Pairs without a timed sample have no comparison; letters always have one.
+      // Items without a timed sample have no comparison.
       const std::optional<double> delta = it->second.exLatSigned;
       r.compared = r.causal.hasSamples && delta.has_value();
       r.causal.latencyDeltaMs = delta.value_or(0);

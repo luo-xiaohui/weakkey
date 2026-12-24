@@ -500,6 +500,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
 
     minBigramLabel_->setVisible(!own && !isLetterSub);
     minBigramNSpin_->setVisible(!own && !isLetterSub);
+    v3HideLowSampleCheck_->setVisible(own);  // The built-in deck has minimums of its own.
     const QString subtitle = L("Time vs. similar × error rate", "比同类耗时 × 出错率");
     if (v3ScatterSubtitle_) {
       v3ScatterSubtitle_->setText(
@@ -592,7 +593,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
 
       // Col 6: Status from the full history, plus the Shuangpin hint level L0-L3
       const auto& state = r.state;
-      QString stStr = state ? fmt::focusState(*state) : QStringLiteral("—");
+      QString stStr = state ? fmt::focusStateFull(*state, r.checks) : QStringLiteral("—");
       if (r.fadeLevel) {
         const QString lvl = QStringLiteral("L%1").arg(std::clamp(*r.fadeLevel, 0, 3));
         stStr = !state ? lvl : (stStr + QStringLiteral(" · ") + lvl);
@@ -614,7 +615,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
           if (auto* it = v3WeaknessTable_->item(i, c)) {
             it->setForeground(pal.textMuted);
             it->setData(kV3LowSampleRole, true);
-            it->setToolTip(lowSampleTip);
+            it->setToolTip(it->toolTip().isEmpty() ? lowSampleTip : it->toolTip() + QLatin1Char('\n') + lowSampleTip);
           }
         }
       }

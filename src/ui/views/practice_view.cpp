@@ -2561,7 +2561,7 @@ void PracticeView::renderStatusBanner() {
     } else {
       statusLabel_->setText(QStringLiteral("<b>%1</b> · %2").arg(
           modeName, genTrack == v3::Track::Keys ? L("no clear weak key yet — all keys in turn", "还没找到明显的弱键，这组 26 个键轮流练")
-                                                : L("no clear weak spot yet — common material", "还没找到明显的弱点，这组用常用内容")));
+                                                : L("no clear %1 yet — common material", "还没找到明显的%1，这组用常用内容").arg(fmt::weakUnit(genTrack, gen.mode))));
     }
   }
   statusLabel_->setToolTip(QString());
@@ -2612,7 +2612,7 @@ bool PracticeView::renderCalibrationDone(const core::SessionRecord& rec) {
     row->addWidget(cost);
   }
   statusLabel_->setText(QStringLiteral("<b>%1</b> · %2").arg(L("Calibration done", "已完成校准"),
-      items.empty() ? L("no clear weak key yet", "暂时没有明显的弱键") : L("start with these", "先练这几个")));
+      items.empty() ? L("no clear %1 yet", "暂时没有明显的%1").arg(fmt::weakUnit(v3::parseTrack(rec.track).value_or(v3::Track::En), rec.mode)) : L("start with these", "先练这几个")));
   revealWhyBtn_->setVisible(!items.empty());
   return true;
 }
@@ -2775,7 +2775,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   const QString mainErrTitle = L("Main slip", "主要错误");
   if (isCodeTrack) {
     const int codeShiftErrs = codeMissingShift + codeExtraShift;
-    if (codeShiftErrs >= 2 || codeBracketMismatch >= 2) {
+    if (totalFirstErr >= 3 && (codeShiftErrs >= 2 || codeBracketMismatch >= 2)) {
       if (codeShiftErrs >= codeBracketMismatch) {
         advice.push_back({mainErrTitle,
                           codeMissingShift >= codeExtraShift ? L("Missing Shift", "漏按 Shift")
@@ -2829,7 +2829,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
     advice.push_back(
         {T("metric.word_initial"),
          gap > 40.0 ? QStringLiteral("+%1 ms").arg(std::round(gap), 0, 'f', 0) : L("Not noticeable", "不明显"),
-         L("First letters %1 ms, the rest %2 ms. %3", "首字母 %1 ms，其余 %2 ms。%3")
+         L("First keys %1 ms, the rest %2 ms. %3", "首键 %1 ms，其余 %2 ms。%3")
              .arg(std::round(*sum.startLat), 0, 'f', 0)
              .arg(std::round(*sum.inLat), 0, 'f', 0)
              .arg(gap > 40.0 ? (isKeysTrack ? L("Read the next group while finishing this one.", "打当前串时，眼睛先看下一串")

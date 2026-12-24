@@ -81,7 +81,7 @@ export const ZH = {
   'metric.pacer': '领跑',
   'metric.hesitations': '卡顿',
   'metric.rhythm_iqr': '节奏波动',
-  'metric.word_initial': '首字母停顿',
+  'metric.word_initial': '首键停顿',
   'metric.wpm': 'WPM',
   'metric.acc': '准确率',
   'metric.avg_lat': '耗时',
@@ -100,9 +100,17 @@ export const ZH = {
   'focus.cold_desc': '3 组后揭晓你的弱点',
   'focus.cold_done': '已完成校准',
   'focus.cold_start_with': '先练这几个',
-  'focus.cold_none': '暂时没有明显的弱键',
+  'focus.cold_none': '暂时没有明显的{unit}',
   'focus.cold_why': '为什么是它们 →',
-  'focus.idle_desc': '还没找到明显的弱点，这组用常用内容。',
+  'focus.idle_desc': '还没找到明显的{unit}，这组用常用内容。',
+  'focus.idle_desc_keys': '还没找到明显的弱键，这组 26 个键轮流练。',
+  'focus.weak_letter': '弱字母',
+  'focus.weak_pair': '弱组合',
+  'focus.weak_key': '弱键',
+  'focus.weak_syllable': '弱音节',
+  'focus.weak_symbol': '弱符号',
+  'weakness.practicing': '正在练 {keys}',
+  'weakness.separator': '、',
   'focus.idle_why': '本组没有重点（{why}），全是常用内容。',
   'focus.idle_done': '{k} 刚练好',
   'focus.idle_rest': '{k} 休息中',
@@ -185,8 +193,8 @@ export const ZH = {
   'result.advice_none_body': '保持住这个节奏。',
   'result.advice_rhythm_title': '节奏与停顿',
   'result.advice_rhythm_body': '卡顿 {hes} 次 · 节奏波动 {iqr}%',
-  'result.advice_word_start': '首字母多停 {start} ms',
-  'result.note_line': '净速 {awpm} WPM · 最长连对 {streak} 键 · 回删 {bs} 次',
+  'result.advice_word_start': '首键多停 {start} ms',
+  'result.note_active': '剔除停顿约 {wpm} WPM',
 
   // Replay
   'replay.fast': '匀速快览',
@@ -277,7 +285,7 @@ export const ZH = {
   'trend.tip.wpm': '每分钟词数（5 个字符 = 1 词）',
   'trend.tip.acc': '首次即按对的击键比例',
   'trend.tip.rhythm': '击键间隔离散度（IQR），越低越稳',
-  'trend.tip.start': '每个词（串）的首字母比其余字母多停顿的时间（ms）',
+  'trend.tip.start': '每个词（串）的第一个键比其余键多停顿的时间（ms）',
   'overview.rhythm_iqr': '节奏波动',
   'overview.inword_lat': '平均耗时',
   'overview.focus_status': '专练进度',
@@ -324,7 +332,7 @@ export const ZH = {
   'overview.target_acc': '目标 {pct}%',
   'overview.total_min': '{min} 分钟',
   'overview.avg_hes': '平均卡顿 {n} 处/组',
-  'overview.word_start_delta': '首字母多停 +{ms} ms',
+  'overview.word_start_delta': '首键多停 {ms} ms',
 
 
   // Phase 2 additions
@@ -334,7 +342,7 @@ export const ZH = {
   'disp.version': 'WeakKey v{ver}',
 
   'kbd.tip_no_data': '{key}（{finger}）· 暂无样本',
-  'kbd.tip_stats': '{key}（{finger}）· {n} 次 · 词内 {lat} · 错率 {err}%',
+  'kbd.tip_stats': '{key}（{finger}）· {n} 次 · {lat} · 错率 {err}%',
 
   'trend.target_line': '目标 {pct}%',
   'trend.legend_drill': '专练',
@@ -470,6 +478,7 @@ export const ZH = {
   'stats.weakness_hint_cross': '请在上方筛选栏选择单一轨道，以查看对应轨道的弱点诊断。',
   'col.count': '次数',
   'col.vs_similar': '比同类',
+  'detail.word_start_time': '词首耗时',
   'col.cost_word': '每千词多花',
   'col.cost_hanzi': '每千字多花',
   'col.cost_char': '每千字符多花',
@@ -607,7 +616,7 @@ export const ZH = {
   // v3.0 Wave 2B Web Overview & Weakness Workbench
   'overview.avg_key_lat': '平均击键间隔',
   'overview.sym_extra_delta': '符号多停 +{ms} ms',
-  'overview.first_key_delta': '首键多停 +{ms} ms',
+  'overview.first_key_delta': '首键多停 {ms} ms',
   'overview.focus_qp_left': '键位 / 声韵',
   'overview.focus_qp_right': '音节',
   'overview.focus_sp_left': '方案键位',

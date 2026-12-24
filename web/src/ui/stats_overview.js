@@ -433,8 +433,7 @@ export const overviewPage = {
       return box;
     };
     if (!isV3Track) {
-      const weakStats = several ? aggregate(sessions.filter(s => (s.layout || 'qwerty') === fullScope.layout)) : agg;
-      const buildTopBox = (titleKey, isLetter, map, rawMap, focusMap, jumpKey, targetTab, subTab = null) => {
+      const buildTopBox = (titleKey, isLetter, map, focusMap, jumpKey, targetTab, subTab = null) => {
         const box = document.createElement('div');
         box.className = 'box';
         const h = document.createElement('h4');
@@ -470,12 +469,6 @@ export const overviewPage = {
             pill.textContent = norm.label;
             tdKey.appendChild(pill);
           }
-          const raw = rawMap && rawMap[item.key];
-          const errRate = raw && raw.n > 0
-            ? raw.err / raw.n
-            : item.n > 0 && Number.isFinite(item.err)
-            ? item.err / item.n
-            : 0;
           const signedLat = item.exLatSigned != null && Number.isFinite(item.exLatSigned)
             ? item.exLatSigned
             : Number.isFinite(item.excess)
@@ -483,21 +476,21 @@ export const overviewPage = {
             : 0;
           const tdLat = document.createElement('td');
           tdLat.className = 'tnum';
-          tdLat.textContent = `${signedLat >= 0 ? '+' : ''}${Math.round(signedLat)} ms`;
-          const tdErr = document.createElement('td');
-          tdErr.className = 'tnum sub';
-          tdErr.textContent = `${(errRate * 100).toFixed(1)}%`;
+          tdLat.textContent = `${Math.round(signedLat) < 0 ? '\u2212' : '+'}${Math.abs(Math.round(signedLat))} ms`;
+          const tdCost = document.createElement('td');
+          tdCost.className = 'tnum sub';
+          tdCost.textContent = formatSavedSec(item.impact / 1000);
           tr.appendChild(tdKey);
           tr.appendChild(tdLat);
-          tr.appendChild(tdErr);
+          tr.appendChild(tdCost);
           tbl.appendChild(tr);
         }
         box.appendChild(tbl);
         appendJumpFooter(box, jumpKey, targetTab, subTab);
         return box;
       };
-      grid.appendChild(buildTopBox('overview.weakest_letters', true, imp.letters, weakStats.letters, enFocusMaps.letter, 'overview.all_letters', 'weakness', 'letters'));
-      grid.appendChild(buildTopBox('overview.weakest_bigrams', false, imp.bigrams, weakStats.bigrams, enFocusMaps.bigram, 'overview.all_bigrams', 'weakness', 'bigrams'));
+      grid.appendChild(buildTopBox('overview.weakest_letters', true, imp.letters, enFocusMaps.letter, 'overview.all_letters', 'weakness', 'letters'));
+      grid.appendChild(buildTopBox('overview.weakest_bigrams', false, imp.bigrams, enFocusMaps.bigram, 'overview.all_bigrams', 'weakness', 'bigrams'));
       grid.appendChild(buildTopErrorsBox());
     } else {
       const lang = getLang();

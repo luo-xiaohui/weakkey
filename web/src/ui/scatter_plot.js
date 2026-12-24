@@ -204,6 +204,7 @@ export function renderScatterSection(
   let lastVisibleSig = '';
   let currentMaxImp = 1;
   let currentSvg = null;
+  let movedFocus = false;
   let badgeLayer = null;
   const dotHandles = new Map();
 
@@ -255,6 +256,7 @@ export function renderScatterSection(
     lastVisibleSig = visibleSig;
 
     cancelAllHolds();
+    movedFocus = false;
 
     // Compute robust axis bounds (the bulk of the data plus a margin, with 0 ms always visible)
     const xs = cleanItems.map((d) => d.x).sort((a, b) => a - b);
@@ -405,7 +407,9 @@ export function renderScatterSection(
       const leader = isFocused ? null : near(cx);
       if (isFocused) {
         const steps = Array.from({ length: 24 }, (_, i) => cx + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * (MERGE_PX / 2));
+        const original = cx;
         cx = steps.find((x) => x >= padL && x <= W - padR && !near(x)) ?? cx;
+        movedFocus ||= cx !== original;
       }
       if (leader) merged.get(leader.item.key).push(item);
       else {
@@ -531,8 +535,8 @@ export function renderScatterSection(
         const outTxt = outTop
           ? `\u2191 ${Math.round(item.y)}%`
           : outRight
-            ? `\u2192 +${Math.round(item.x)}ms`
-            : `\u2190 ${Math.round(item.x)}ms`;
+            ? `\u2192 +${Math.round(item.x)} ms`
+            : `\u2190 \u2212${Math.abs(Math.round(item.x))} ms`;
         const ol = svgEl('text', {
           class: 'axis-text',
           x: outRight ? cx - r - 4 : outLeft ? cx + r + 4 : cx,
@@ -551,23 +555,35 @@ export function renderScatterSection(
         const width = near.length >= 10 ? 22 : 17;
         // The first free corner, so that a count never hides the letter of a neighbour.
         const corners = [[r - 5, -r - 4], [5 - r - width, -r - 4], [r - 5, r - 8], [5 - r - width, r - 8], [-width / 2, -r - 13]];
-        const [bx, by] = (corners.find(([dx, dy]) => {
+        for (const ring of [2, 3]) {
+          for (const dx of [0, -1, 1]) for (const dy of [-1, 1])
+            corners.push([dx * 17 * ring - width / 2, dy * 17 * ring - 6]);
+        }
+        const corner = corners.find(([dx, dy]) => {
           const x = cx + dx, y = cy + dy;
           const hits = (px, py, m) => px > x - m && px < x + width + m && py > y - m && py < y + 12 + m;
-          return !leaders.some((p) => p.item !== item && hits(p.cx, p.cy, 5)) &&
+          return x >= 0 && x + width <= W && y >= 0 && y + 12 <= H &&
+            !leaders.some((p) => p.item !== item && hits(p.cx, p.cy, DOT_RADIUS_HOVER)) &&
             !taken.some((b) => x < b.x + b.width + 1 && b.x < x + width + 1 && Math.abs(b.y - y) < 12);
-        }) || corners[0]).map((d, i) => d + (i ? cy : cx));
-        taken.push({ x: bx, y: by, width });
-        const badge = svgEl('g', { 'pointer-events': 'none' });
-        badge.appendChild(svgEl('rect', {
-          x: bx, y: by, width, height: 12, rx: 6, fill: 'var(--text2)', stroke: 'var(--card)', 'stroke-width': 1,
-        }));
-        const btxt = svgEl('text', {
-          x: bx + width / 2, y: by + 9, 'text-anchor': 'middle', fill: 'var(--card)', 'font-size': '8.5', 'font-weight': '600',
         });
-        btxt.textContent = label;
-        badge.appendChild(btxt);
-        badges.push(badge);
+        if (corner) {
+          const [bx, by] = [cx + corner[0], cy + corner[1]];
+          taken.push({ x: bx, y: by, width });
+          const badge = svgEl('g', { 'pointer-events': 'none' });
+          badge.appendChild(svgEl('rect', {
+            x: bx, y: by, width, height: 12, rx: 6, fill: 'var(--text2)', stroke: 'var(--card)', 'stroke-width': 1,
+          }));
+          const btxt = svgEl('text', {
+            x: bx + width / 2, y: by + 9, 'text-anchor': 'middle', fill: 'var(--card)', 'font-size': '8.5', 'font-weight': '600',
+          });
+          btxt.textContent = label;
+          badge.appendChild(btxt);
+          badges.push(badge);
+        } else {
+          // Completely surrounded: keep the count on its own dot. Hover and aria-label still identify it.
+          txt.textContent = label;
+          txt.setAttribute('font-size', '8');
+        }
       }
 
       // Pointer gesture state: 160ms deadzone -> 450ms hold, 10px drag cancel, pointerId match
@@ -713,7 +729,8 @@ export function renderScatterSection(
       });
 
       g.addEventListener('mouseenter', (ev) => {
-        const impText = item.impact <= 0.005 ? '—' : item.impact < 0.1 ? `<0.1 ${savedUnit}` : `${item.impact.toFixed(1)} ${savedUnit}`;
+        const impText = item.impact <= 0.005 ? '—' : savedUnit === 'ms' ? `${Math.round(item.impact)} ms`
+          : item.impact < 0.1 ? `<0.1 ${savedUnit}` : `${item.impact.toFixed(1)} ${savedUnit}`;
         showTip(
           ev,
           `${displayLabel} \u00b7 ${item.x >= 0 ? '+' : ''}${Math.round(item.x)} ms \u00b7 ${item.y.toFixed(1)}% \u00b7 ${impText}` +
@@ -754,12 +771,14 @@ export function renderScatterSection(
       const nextSig = getVisibleItems().map((d) => d.key).join('\0');
       // A newly focused dot may be merged into a neighbour and needs its own place.
       const hidden = [...currentManual, ...currentActive].some((k) => !dotHandles.has(k) && allCleanItems.some((d) => d.key === k));
-      if (nextSig !== lastVisibleSig || hidden) {
+      const focused = [...dotHandles].find(([, h]) => h.g === document.activeElement)?.[0];
+      if (nextSig !== lastVisibleSig || hidden || movedFocus) {
         lastRenderedW = 0;
         drawAtWidth(chartHost.clientWidth || box.clientWidth || 760);
       } else {
         applyDotStyles();
       }
+      if (focused) dotHandles.get(focused)?.g.focus({ preventScroll: true });
     },
     destroy() {
       disposed = true;

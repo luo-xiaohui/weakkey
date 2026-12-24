@@ -6,7 +6,7 @@ import { completedUnits, computeSummary, computeTrackBaseStats, extractDrillWord
 import { affixStats, generateDrillV3 } from '../core/session_gen.js';
 import { TypingMotion } from './typing_motion.js';
 import { getLang, t } from '../i18n/index.js';
-import { normalizeFocusState, drillLabelKey, formatV3UnitLabel, paceText } from './unit_label.js';
+import { normalizeFocusState, drillLabelKey, formatV3UnitLabel, paceText, weakUnitName } from './unit_label.js';
 
 const REPLAY_SPEEDS = [0.5, 1, 2, 4];
 
@@ -278,7 +278,7 @@ export class PracticeView {
     title.className = 'sub';
     const strong = document.createElement('b');
     strong.textContent = t('focus.cold_done');
-    title.append(strong, document.createTextNode(` · ${t(items.length ? 'focus.cold_start_with' : 'focus.cold_none')}`));
+    title.append(strong, document.createTextNode(` · ${t(items.length ? 'focus.cold_start_with' : 'focus.cold_none', { unit: weakUnitName(record.track, record.mode) })}`));
     left.appendChild(title);
     for (const { key, excess } of items) {
       const chip = document.createElement('button');
@@ -414,7 +414,7 @@ export class PracticeView {
         gen.idle?.rest?.length && t('focus.idle_rest', { k: names(gen.idle.rest) }),
       ].filter(Boolean);
       idle.textContent = why.length
-        ? t('focus.idle_why', { why: why.join(getLang() === 'zh' ? '，' : '; ') }) : t('focus.idle_desc');
+        ? t('focus.idle_why', { why: why.join(getLang() === 'zh' ? '，' : '; ') }) : t(rec.track === 'keys' ? 'focus.idle_desc_keys' : 'focus.idle_desc', { unit: weakUnitName(rec.track, rec.mode) });
       idle.title = idle.textContent;
       left.appendChild(idle);
     }
@@ -749,7 +749,8 @@ export class PracticeView {
     const rec = this.engine.record;
     const speedUnit = m.speedUnit || (rec?.track ? capabilities(rec.track).speedUnit : 'Wpm');
     show('time', rec.mode === 'test' ? sec + 's' : null, sec <= 10 ? 'warn' : '');
-    const guarded = m.elapsedMs < 300;
+    const events = rec.events;
+    const guarded = this.engine.pos < 3 || events.at(-1).ts - events[0].ts < 300;
     if (speedUnit === 'CpmHanzi') {
       show('wpm', guarded ? '—' : m.speed.toFixed(0));
       setText(this.metricSlots.get('wpm').label, t('metric.cpm'));
@@ -853,9 +854,6 @@ export class PracticeView {
     if (isCode) {
       addKpi(t('result.code_sym_acc'), sym.n ? `${((sym.ok / sym.n) * 100).toFixed(1)}%` : '\u2014', sym.n ? `${sym.ok}/${sym.n}` : '', 'note');
       addKpi(t('result.code_same_hand'), codeShiftN ? `${Math.round((codeSameSh / codeShiftN) * 100)}%` : '\u2014', codeShiftN ? `${codeSameSh}/${codeShiftN}` : '', 'note');
-    } else if (isZh) {
-      addKpi(t('metric.hesitations'), String(summary.hesitations));
-      addKpi(t('metric.errors'), String(summary.errors));
     } else {
       addKpi(t('metric.hesitations'), String(summary.hesitations));
       addKpi(t('metric.errors'), String(summary.errors));
@@ -874,16 +872,13 @@ export class PracticeView {
         isCode && `${t('metric.hesitations')} ${summary.hesitations}`,
         phonetic > 0 && `${t('result.zh_phonetic')} ${phonetic}`,
         t('result.note_streak', { n: summary.maxStreak }),
-        `${t('overview.rhythm_iqr')} ${iqrPct}%`,
       ].filter(Boolean).join(' \u00b7 ')
-      : t('result.note_line', {
-        awpm: (summary.activeWpm || summary.wpm).toFixed(1),
-        chars: summary.chars,
-        err: summary.errors,
-        bs: summary.backspaces,
-        streak: summary.maxStreak,
-        iqr: iqrPct,
-      });
+      : [
+        // The speed above already counts pauses, so the net speed is only worth a word when it differs.
+        summary.activeWpm - summary.wpm >= 3 && t('result.note_active', { wpm: summary.activeWpm.toFixed(1) }),
+        t('result.note_streak', { n: summary.maxStreak }),
+        summary.backspaces > 0 && `${t('metric.backspaces')} ${summary.backspaces}`,
+      ].filter(Boolean).join(' \u00b7 ');
     body.appendChild(note);
 
     // 3. 3 concise borderless advice cards
@@ -986,7 +981,7 @@ export class PracticeView {
       .slice(0, 5)
       .map((it) => ({
         left: it.key,
-        right: `${Math.round(it.lat)}ms`,
+        right: `${Math.round(it.lat)} ms`,
         onClick: () => this.onOpenDetail(false, it.key),
       }));
     if (isZh) {
@@ -1080,7 +1075,7 @@ export class PracticeView {
             onClick:()=>this.onOpenDetail(isLetter,fk,record)};
         }
         const st = src && src[fk];
-        const latTxt = st && st.latN > 0 ? `${Math.round(st.latSum / st.latN)}ms` : '\u2014';
+        const latTxt = st && st.latN > 0 ? `${Math.round(st.latSum / st.latN)} ms` : '\u2014';
         const errTxt = st && st.n > 0 ? `${((st.err / st.n) * 100).toFixed(0)}%` : '0%';
         return {
           left: formatV3UnitLabel(fk,record.track),
@@ -1181,8 +1176,10 @@ export class PracticeView {
 
   // The dominant slip of a Chinese or code round. These tracks have no letter-pair table to rank.
   _addSlipAdvice(addAdvice, summary, base, isCode) {
+    const kinds = Object.entries(summary.kinds || {}).sort((a, b) => b[1] - a[1]);
+    const total = kinds.reduce((n, [, count]) => n + count, 0);
     const shift = isCode ? base.shiftMissed + base.shiftExtra : 0;
-    if (isCode && Math.max(shift, base.bracketMismatch) >= 2) {
+    if (isCode && total >= 3 && Math.max(shift, base.bracketMismatch) >= 2) {
       const bracket = base.bracketMismatch > shift;
       addAdvice(
         t('result.advice_slip_title', { kind: t(bracket ? 'errors.bracket_mismatch' : base.shiftMissed >= base.shiftExtra ? 'errors.shift_missed' : 'errors.shift_extra') }),
@@ -1190,8 +1187,6 @@ export class PracticeView {
       );
       return;
     }
-    const kinds = Object.entries(summary.kinds || {}).sort((a, b) => b[1] - a[1]);
-    const total = kinds.reduce((n, [, count]) => n + count, 0);
     if (total < 3) {
       addAdvice(t(total ? 'result.advice_few_title' : 'result.advice_none_title'),
         total ? t('result.advice_few_body', { n: total }) : t('result.advice_none_body'));

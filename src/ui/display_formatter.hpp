@@ -40,6 +40,10 @@ QString statsRange(core::StatsRange range);
 QString paceText(double wpm, const core::SessionRecord& record);
 // One name, tip and colour for each state on every page.
 QString focusState(core::FocusState state);
+// With the progress of the check, for a single unit.
+QString focusStateFull(core::FocusState s, std::size_t checks);
+// What "no clear weak ..." is about in this kind of practice.
+QString weakUnit(v3::Track track, core::Mode m);
 QString focusStateTip(core::FocusState state, std::size_t checks = 0);
 QColor focusStateColor(core::FocusState state, const ThemePalette& palette);
 core::FocusState focusStateOf(const core::FocusCapsuleVM& capsule);
