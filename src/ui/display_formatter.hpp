@@ -35,6 +35,9 @@ QString errorKindTip(core::ErrorKind kind);
 QString category(core::BigramCategory category);
 QString layout(core::KeyboardLayoutId layout);
 QString statsRange(core::StatsRange range);
+// The pacer counts keys. Chinese speed counts characters, so it is converted with the keys this very text
+// needs. Empty when there is no text to go by.
+QString paceText(double wpm, const core::SessionRecord& record);
 // One name, tip and colour for each state on every page.
 QString focusState(core::FocusState state);
 QString focusStateTip(core::FocusState state, std::size_t checks = 0);

@@ -1710,7 +1710,13 @@ void checkScopes() {
   require(recommends(QStringLiteral("t")), "Dvorak has another");
   stats.setCurrentTab(0);
   settle();
-  require(layouts->findData(QStringLiteral("all")) >= 0, "all layouts are offered again");
+  require(layouts->findData(QStringLiteral("all")) >= 0 && layouts->currentData() == QStringLiteral("dvorak"), "a chosen layout stays");
+  layouts->setCurrentIndex(layouts->findData(QStringLiteral("all")));
+  stats.setCurrentTab(2);
+  settle();
+  stats.setCurrentTab(0);
+  settle();
+  require(layouts->currentData() == QStringLiteral("all"), "the weakness page does not narrow the other pages");
 
   // An isolated English deck has its own model.
   weakkey::core::ParseOptions options;
@@ -2477,7 +2483,7 @@ void checkWave3ABlindAuditRegressions() {
       }
     }
     require(zRow >= 0, "P1-06: unit 'z' present in Today weakness table");
-    require(table->item(zRow, 6) && table->item(zRow, 6)->text().contains(QStringLiteral("已攻克")),
+    require(table->item(zRow, 6) && table->item(zRow, 6)->text().contains(QStringLiteral("已练好")),
             "P1-06: weakness table shows full-history Mastered status under Today range");
 
     bool captured = false;
@@ -2517,7 +2523,7 @@ void checkWave3ABlindAuditRegressions() {
     require(!timedOut, "P1-06: DetailDialog modal timeout");
     require(captured && capturedCtx.capsule && capturedCtx.capsule->phase == Phase::Done,
             "P1-06: openScopedDetail under Today range preserves full-history Phase::Done capsule");
-    require(dialogBadgeVisible && dialogBadgeText == QStringLiteral("已攻克"),
+    require(dialogBadgeVisible && dialogBadgeText == QStringLiteral("已练好"),
             "P1-06: DetailDialog displays Mastered badge under Today range");
   }
 

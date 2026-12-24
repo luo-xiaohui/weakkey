@@ -735,7 +735,7 @@ void DetailDialog::loadKey() {
     errSeries.push_back(pt.errRate * 100.0);
   }
 
-  latSpark_->setSeries(L("In-word time per round", "历次词内耗时变化"), latSeries, QStringLiteral("ms"),
+  latSpark_->setSeries(L("In-word time per round", "历次耗时变化"), latSeries, QStringLiteral("ms"),
                        pal.accent, expectedLat);
   errSpark_->setSeries(L("Error rate per round", "历次出错率变化"), errSeries, QStringLiteral("%"),
                        pal.err, std::nullopt);

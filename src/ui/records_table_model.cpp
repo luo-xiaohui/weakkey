@@ -74,7 +74,7 @@ QVariant RecordsTableModel::data(const QModelIndex& index, int role) const {
     return ThemeManager::monoFont(12, QFont::DemiBold);
   }
   if (role == Qt::ToolTipRole) {
-    return L("Double-click to replay · right-click: replay / drill / delete", "双击回放 · 右键：回放 / 错词短训 / 删除");
+    return L("Double-click to replay · right-click: replay / drill / delete", "双击回放 · 右键：回放 / 纠错短训 / 删除");
   }
   if (role != Qt::DisplayRole) return {};
   const v3::Track tr = v3::parseTrack(row.track).value_or(v3::Track::En);
@@ -108,7 +108,7 @@ QVariant RecordsTableModel::data(const QModelIndex& index, int role) const {
     case 5: return L("%1% · %2", "%1% · %2 处").arg(row.rhythm * 100.0, 0, 'f', 0).arg(row.hesitations);
     case 6:
       switch (row.tag) {
-        case Tag::Drill: return L("Drill", "错词短训");
+        case Tag::Drill: return L("Drill", "纠错短训");
         case Tag::Calibration: return L("Calibration", "校准");
         case Tag::Manual: return T("focus.manual");
         case Tag::Custom: return L("Not in model", "不计入模型");

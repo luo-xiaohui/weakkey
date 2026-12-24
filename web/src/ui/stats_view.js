@@ -354,6 +354,9 @@ export class StatsView {
           ? scopeLayouts[0]
           : (scopeLayouts.includes(settings.layout) ? settings.layout : (schemePool.at(-1)?.layout || scopeLayouts[0])))
       : 'all';
+    // The weakness page picks a layout for as long as it is open.
+    if (this.pickedLayout && !(resolvedTrack === 'en' && lockNonEnLayout)) this.scopeLayout = 'all';
+    this.pickedLayout = resolvedTrack === 'en' && lockNonEnLayout && (this.pickedLayout || this.scopeLayout === 'all');
     if (lockNonEnLayout) {
       if (this.scopeLayout === 'all' || !scopeLayouts.includes(this.scopeLayout)) {
         this.scopeLayout = defaultLayout;
@@ -496,6 +499,7 @@ export class StatsView {
       layoutSel.addEventListener('change', () => {
         resetZoom();
         this.scopeLayout = layoutSel.value;
+        this.pickedLayout = false;
         this.render();
       });
       filterBar.appendChild(layoutSel);
@@ -728,8 +732,7 @@ StatsView.prototype._modelLayout = function (sessions) {
 };
 
 // The shared cache knows the full history on the layout being practised. Any other view gets its own.
-StatsView.prototype._englishCache = function (sessions, allSessions) {
-  const layout = this._modelLayout(sessions);
+StatsView.prototype._englishCache = function (sessions, allSessions, layout = this._modelLayout(sessions)) {
   return this.historyCache && sessions.length === allSessions.length && this.historyCache.layout === layout
     ? this.historyCache : new HistoryCache(layout);
 };

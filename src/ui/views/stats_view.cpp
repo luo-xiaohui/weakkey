@@ -240,14 +240,14 @@ void StatsView::retranslateUi() {
   trendMetricGroup_->button(2)->setText(L("Rhythm", "节奏"));
   trendMetricGroup_->button(2)->setToolTip(
       L("Keystroke interval spread (IQR); lower is steadier", "击键间隔离散度（IQR），越低越稳"));
-  trendMetricGroup_->button(3)->setText(L("Word start", "词首"));
+  trendMetricGroup_->button(3)->setText(L("First letter", "首字母"));
   trendMetricGroup_->button(3)->setToolTip(
-      L("Extra pause before each word's first letter vs in-word letters", "词首字母比词内字母多停顿的时间（ms）"));
+      L("Extra pause before each word's or group's first letter (ms)", "每个词（串）的首字母比其余字母多停顿的时间（ms）"));
   trendBasisGroup_->button(0)->setText(L("Full", "全组"));
   trendBasisGroup_->button(1)->setText(L("Probe", "随机词"));
   trendBasisGroup_->button(0)->parentWidget()->setToolTip(L("Full Session: every character of the round.\nProbe Only: just the random common words mixed "
                                  "into focused rounds — a fairer view of real progress (WPM / accuracy only).",
-                                 "整组：整组所有字符\n探针：只算重点组里随机常用词部分，更能反映真实进步（仅影响 WPM / 准确率）"));
+                                 "整组：整组所有字符\n随机词：只算重点组里随机常用词部分，更能反映真实进步（仅影响 WPM / 准确率）"));
   trendResetZoomBtn_->setText(L("Reset zoom", "重置缩放"));
   updateTrendHint();
 
@@ -276,13 +276,13 @@ void StatsView::retranslateUi() {
   matrixCornerLabel_->setToolTip(L("Rows = key you meant · columns = key you hit", "行 = 应该打的键，列 = 实际按下的键"));
   pairsTitle_->setText(L("Most common confusions", "最常见混淆对"));
   recordReplayBtn_->setText(L("Replay", "回放"));
-  recordDrillBtn_->setText(L("Drill misses", "错词短训"));
+  recordDrillBtn_->setText(L("Drill misses", "纠错短训"));
   recordDeleteBtn_->setText(L("Delete…", "删除…"));
   recordDeleteBtn_->setToolTip(L("Delete the selected round (Delete)", "删除选中的记录（Delete）"));
   recordsHint_->setText(L("Double-click to replay · right-click for more", "双击回放 · 右键更多操作"));
 
   progressTitle_->setText(L("Progress", "进步对比"));
-  focusTitle_->setText(L("Focus progress", "攻破进度"));
+  focusTitle_->setText(L("Focus progress", "专练进度"));
   bnLetterTitle_->setText(L("Letters to work on", "最该练的字母"));
   bnBigramTitle_->setText(L("Bigrams to work on", "最该练的组合"));
   errMixTitle_->setText(L("Error mix", "最近错误分布"));
@@ -531,6 +531,7 @@ void StatsView::setupUi() {
   connect(layoutCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
     if (idx < 0) return;
     scopeLayout_ = layoutCombo_->itemData(idx).toString().toStdString();
+    pickedLayout_ = false;
     resetRecordScroll_ = true;
     rebuildFilteredViews();
   });
@@ -906,6 +907,9 @@ void StatsView::syncScopeCombos() {
     const QSignalBlocker blk(layoutCombo_);
     layoutCombo_->clear();
     oneLayoutPage_ = currentTab() == kWeaknessTab;
+    const bool picks = curTrack == v3::Track::En && (oneLayoutPage_ || ownModel(curTrack));
+    if (pickedLayout_ && !picks) scopeLayout_ = "all";
+    pickedLayout_ = picks && (pickedLayout_ || scopeLayout_ == "all");
     if (ownModel(curTrack) || oneLayoutPage_) {
       const bool filterByScheme =
           hasSchemes(curTrack) && !scopeScheme_.empty();
@@ -1304,7 +1308,7 @@ bool StatsView::eventFilter(QObject* watched, QEvent* event) {
     }
     QMenu menu(this);
     QAction* replayAct = menu.addAction(L("Replay this round", "回放这一组"));
-    QAction* drillAct = menu.addAction(L("Drill misses", "错词短训"));
+    QAction* drillAct = menu.addAction(L("Drill misses", "纠错短训"));
     drillAct->setEnabled(recordDrillBtn_->isEnabled());
     menu.addSeparator();
     QAction* delAct = menu.addAction(L("Delete round…", "删除记录…"));

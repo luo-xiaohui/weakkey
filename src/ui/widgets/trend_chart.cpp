@@ -390,18 +390,18 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
     switch (metric_) {
       case Metric::Wpm:
         metricName = probeBasis_
-                         ? L("%1 per round (probe only)", "每组 %1（探针口径）").arg(speedUnit_)
+                         ? L("%1 per round (probe only)", "每组 %1（只算随机词）").arg(speedUnit_)
                          : L("%1 per round", "每组 %1").arg(speedUnit_);
         break;
       case Metric::Accuracy:
-        metricName = probeBasis_ ? L("Accuracy per round (probe only)", "每组准确率（探针口径）")
+        metricName = probeBasis_ ? L("Accuracy per round (probe only)", "每组准确率（只算随机词）")
                                  : L("Accuracy per round", "每组准确率");
         break;
       case Metric::RhythmIqr:
         metricName = L("Rhythm IQR (lower = steadier)", "节奏波动 IQR（越低越稳）");
         break;
       case Metric::WordInitial:
-        metricName = L("Word-initial pause (ms)", "词首停顿（ms）");
+        metricName = L("First-letter pause (ms)", "首字母停顿（ms）");
         break;
     }
     p.drawText(QPointF(x + 12.0, y), metricName);
@@ -411,7 +411,7 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
       p.setBrush(series);
       drawDiamond(p, QPointF(x + 4.0, y - 4.0), 4.5);
       p.setPen(pal.textMuted);
-      const QString t = L("Drill", "错词加练");
+      const QString t = L("Drill", "纠错短训");
       p.drawText(QPointF(x + 12.0, y), t);
       x += 12.0 + fm.horizontalAdvance(t) + 16.0;
     }
@@ -434,7 +434,7 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
     p.drawText(a, Qt::AlignCenter | Qt::TextWordWrap,
                probeEmpty ? L("No probe data yet: only focused rounds after calibration include random common words.\n"
                               "Switch to “Full Session” to see every round.",
-                              "探针口径暂无数据：只有带重点的非冷启动组才含随机常用词部分。\n可切换到「整组」口径查看全部记录。")
+                              "随机词暂无数据：校准之后、有重点的组才含随机常用词。\n可切换到「整组」口径查看全部记录。")
                           : L("No data yet", "暂无数据"));
     return;
   }
@@ -693,7 +693,7 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
         meta = meta.isEmpty() ? pt.contextLabel : (pt.contextLabel + QStringLiteral(" · ") + meta);
       }
       if (pt.drill) {
-        meta += L(" (drill)", "（错词加练）");
+        meta += L(" (drill)", "（纠错短训）");
       }
       if (pt.paceWpm && std::isfinite(*pt.paceWpm)) {
         meta += QStringLiteral(" · %1 %2 WPM").arg(T("metric.pacer")).arg(std::llround(*pt.paceWpm));
@@ -709,18 +709,18 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
       lines << L("%1 %2 · accuracy %3% · rhythm %4%", "%1 %2 · 准确率 %3% · 波动 %4%")
                    .arg(num(pt.wpm, 1), ptUnit, num(pt.accPct, 1), num(pt.rhythmIqrPct, 0));
       if (pt.probeWpm && pt.probeAccPct) {
-        lines << L("Probe part %1 %2 · accuracy %3%", "探针部分 %1 %2 · 准确率 %3%")
+        lines << L("Probe part %1 %2 · accuracy %3%", "随机词部分 %1 %2 · 准确率 %3%")
                      .arg(num(*pt.probeWpm, 1), ptUnit, num(*pt.probeAccPct, 1));
       }
 
       if (pt.keys > 0 || pt.hesitations > 0) {
-        lines << L("%1 (%2 wrong) · %3 hesitations", "共 %1（错 %2）· 词内卡顿 %3 次")
+        lines << L("%1 (%2 wrong) · %3 hesitations", "共 %1（错 %2）· 卡顿 %3 次")
                      .arg(keysText(pt.keys))
                      .arg(pt.errors)
                      .arg(pt.hesitations);
       }
       if (pt.wordInitialMs && std::isfinite(*pt.wordInitialMs)) {
-        lines << L("Word-initial pause %1 ms", "词首停顿 %1 ms").arg(std::llround(*pt.wordInitialMs));
+        lines << L("First-letter pause %1 ms", "首字母停顿 %1 ms").arg(std::llround(*pt.wordInitialMs));
       }
       if (!pt.focusSummary.isEmpty()) {
         lines << L("Focus: %1", "本组重点：%1").arg(pt.focusSummary);

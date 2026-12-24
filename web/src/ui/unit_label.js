@@ -42,6 +42,12 @@ export function modeLabelForTrack(mode, track = 'en') {
   return t(`mode.${mode}`);
 }
 
+// The pacer counts keys. Chinese speed counts characters, so it is converted with the keys this very text needs.
+export function paceText(wpm, record) {
+  if (!capabilities(record?.track).isChinese) return `${Math.round(wpm)} WPM`;
+  return record.units?.length ? t('pacer.about_cpm', { n: Math.round(wpm * 5 * record.units.length / record.text.length) }) : '';
+}
+
 // One name for each state on every page. The built-in English deck has no checks, so it uses only four.
 export const FOCUS_STATES = ['active', 'rest', 'pending_verify', 'review_due', 'done', 'past'];
 const PHASE_STATE = { Active: 'active', Relapsed: 'active', PendingVerify: 'pending_verify', ReviewDue: 'review_due', Done: 'done' };

@@ -74,7 +74,8 @@ export const overviewPage = {
     const avgIqrPct = iqrCount ? Math.round((iqrSum / iqrCount) * 100) : 0;
     const targetAcc = targetFor(this.getSettings(), effectiveTrack === 'multi' ? this.getSettings().track : effectiveTrack);
     const accOk = isAccOk(avgAcc / 100, targetAcc);
-    const totalMin = Math.max(1, Math.round(totalDurMs / 60000));
+    const totalText = totalDurMs < 60000 ? t('overview.total_sec', { sec: Math.round(totalDurMs / 1000) })
+      : t('overview.total_min', { min: Math.round(totalDurMs / 60000) });
     const avgHes = n ? (totalHes / n).toFixed(1) : '0.0';
     // An isolated English deck has a model of its own, like the other tracks.
     const isOwnEn = effectiveTrack === 'en' && Boolean(detailSnapshot.scope.partitionId);
@@ -127,7 +128,7 @@ export const overviewPage = {
         }
         kpiRow.appendChild(c);
       };
-      addCrossKpi(t('overview.sessions'), String(n), t('overview.total_min', { min: totalMin }));
+      addCrossKpi(t('overview.sessions'), String(n), totalText);
       addCrossKpi(t('overview.avg_acc'), `${avgAcc.toFixed(1)}%`, t('overview.target_acc', { pct: targetAcc }));
       addCrossKpi(t('metric.samples'), String(totalKeystrokes));
       addCrossKpi(t('overview.avg_key_lat'), meanLatText);
@@ -194,7 +195,7 @@ export const overviewPage = {
       addKpi(t('overview.avg_wpm'), avgWpm.toFixed(1), bestWpm > 0 ? t('overview.best_wpm', { wpm: Math.round(bestWpm) }) : '');
     }
     addKpi(t('overview.avg_acc'), `${avgAcc.toFixed(1)}%`, t('overview.target_acc', { pct: targetAcc }), accOk ? 'good' : '');
-    addKpi(t('overview.sessions'), String(n), t('overview.total_min', { min: totalMin }));
+    addKpi(t('overview.sessions'), String(n), totalText);
     addKpi(t('overview.rhythm_iqr'), iqrCount ? `${avgIqrPct}%` : '\u2014', t('overview.avg_hes', { n: avgHes }));
     if (isZh) {
       const fkSub = baseStats && baseStats.firstKeyExtraMs > 0
@@ -213,31 +214,29 @@ export const overviewPage = {
     container.appendChild(kpiBox);
     const progress = probeProgress(sessions, summaries);
     if (progress) {
-      const { k, speed, acc, wpmDelta, accDelta } = progress;
+      const { k, speed, acc } = progress;
       const progBox = document.createElement('div');
       progBox.className = 'box';
       const h = document.createElement('h4');
       h.textContent = t('overview.progress');
       const row = document.createElement('div');
       row.className = 'ov-progress';
-      const addChange = (from, to, unit, delta, deltaUnit) => {
+      const addChange = ({ from, to, delta }, unit, sign, deltaUnit) => {
         const cell = document.createElement('div');
         const figures = document.createElement('strong');
         figures.className = 'tnum';
-        figures.textContent = `${from} \u2192 ${to}`;
+        figures.textContent = `${from.toFixed(1)}${sign} \u2192 ${to.toFixed(1)}${sign}`;
         const change = document.createElement('span');
-        const rounded = Number(delta.toFixed(1));
-        change.className = `tnum ${rounded > 0 ? 'good' : rounded < 0 ? 'bad' : 'sub'}`;
-        change.textContent = `${rounded > 0 ? '+' : rounded < 0 ? '\u2212' : ''}${Math.abs(rounded).toFixed(1)}${deltaUnit}`;
+        change.className = `tnum ${delta > 0 ? 'good' : delta < 0 ? 'bad' : 'sub'}`;
+        change.textContent = `${delta > 0 ? '+' : delta < 0 ? '\u2212' : ''}${Math.abs(delta).toFixed(1)}${deltaUnit}`;
         cell.append(figures, document.createTextNode(unit ? ` ${unit} ` : ' '), change);
         row.appendChild(cell);
       };
-      const speedUnitLbl = isZh ? t('metric.cpm') : isCode ? t('metric.cpm_chars') : t('metric.wpm');
-      addChange(speed[0].toFixed(0), speed[1].toFixed(0), speedUnitLbl, wpmDelta, '');
-      addChange(`${acc[0].toFixed(1)}%`, `${acc[1].toFixed(1)}%`, '', accDelta, t('overview.points'));
+      addChange(speed, isZh ? t('metric.cpm') : isCode ? t('metric.cpm_chars') : t('metric.wpm'), '', '');
+      addChange(acc, '', '%', t('overview.points'));
       const note = document.createElement('div');
       note.className = 'sub';
-      note.textContent = t('overview.probe_window', { k });
+      note.textContent = t(isCode ? 'overview.probe_window_code' : effectiveTrack === 'keys' ? 'overview.probe_window_keys' : 'overview.probe_window', { k });
       progBox.append(h, row, note);
       container.appendChild(progBox);
     }
@@ -308,7 +307,7 @@ export const overviewPage = {
     let v3Impact = null;
     let v3States = null;
     if (!isV3Track) {
-      const focusCache = this._englishCache(scopedAll, allSessions);
+      const focusCache = this._englishCache(scopedAll, allSessions, fullScope.layout);
       const focusImpact = computeImpact(scopedAll, focusCache);
       const focusSnapshot = { ...detailSnapshot, sessions: scopedAll, impact: focusImpact };
       enFocusMaps = {
@@ -495,8 +494,8 @@ export const overviewPage = {
         appendJumpFooter(box, jumpKey, targetTab, subTab);
         return box;
       };
-      grid.appendChild(buildTopBox('overview.weakest_letters', true, imp.letters, agg.letters, enFocusMaps.letter, 'overview.all_letters', 'weakness', 'letters'));
-      grid.appendChild(buildTopBox('overview.weakest_bigrams', false, imp.bigrams, agg.bigrams, enFocusMaps.bigram, 'overview.all_bigrams', 'weakness', 'bigrams'));
+      grid.appendChild(buildTopBox('overview.weakest_letters', true, imp.letters, several ? null : agg.letters, enFocusMaps.letter, 'overview.all_letters', 'weakness', 'letters'));
+      grid.appendChild(buildTopBox('overview.weakest_bigrams', false, imp.bigrams, several ? null : agg.bigrams, enFocusMaps.bigram, 'overview.all_bigrams', 'weakness', 'bigrams'));
       grid.appendChild(buildTopErrorsBox());
     } else {
       const lang = getLang();

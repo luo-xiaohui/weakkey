@@ -122,6 +122,7 @@ class StatsView : public QWidget {
   void selectTab(int index, bool silent);
   void syncTabLayout(int index);
   bool oneLayoutPage_ = false;
+  bool pickedLayout_ = false;  // The weakness page picks a layout for as long as it is open.
   void syncNavFonts();
   void emitFilterChanges();
 

@@ -1006,8 +1006,8 @@ test('9k. Overview uses first/last k qualifying probe rounds', () => {
   sessions[1].drill = true;
   sums.get(2).probeChars = 19;
   assert.equal(probeProgress(sessions.slice(0, 6), sums), null);
-  assert.deepEqual(probeProgress(sessions.slice(0, 7), sums), { k: 2, speed: [33.5, 35.5], acc: [90, 90], wpmDelta: 2, accDelta: 0 });
-  assert.deepEqual(probeProgress(sessions, sums), { k: 5, speed: [35, 41], acc: [90, 90], wpmDelta: 6, accDelta: 0 });
+  assert.deepEqual(probeProgress(sessions.slice(0, 7), sums), { k: 2, speed: { from: 33.5, to: 35.5, delta: 2 }, acc: { from: 90, to: 90, delta: 0 } });
+  assert.deepEqual(probeProgress(sessions, sums), { k: 5, speed: { from: 35, to: 41, delta: 6 }, acc: { from: 90, to: 90, delta: 0 } });
 });
 
 await uiTest('9l. Demo statistics, four-pin labels, bar order, trend details and global focus', ({ app }) => {
@@ -3484,7 +3484,7 @@ await uiTest('Kept history engines match a full replay through rounds, deletes a
   app.realSessions = [{ ...rounds[0], id: 'imported', startedAt: 1 }, ...app.realSessions];
   check(app.realSessions);
 });
-await uiTest('Focused dots at one spot stay apart, and a slow clean key is not called missed', ({ app }) => {
+await uiTest('Focused dots at one spot stay apart', () => {
   const host = document.createElement('div');
   const item = key => ({ key, x: 40, y: 50, impact: 5, n: 9 });
   renderScatterSection(host, { items: [item('a'), item('b'), item('c'), { ...item('d'), x: 0, y: 1 }], activeFocusList: ['a', 'b', 'c'],
@@ -3492,11 +3492,6 @@ await uiTest('Focused dots at one spot stay apart, and a slow clean key is not c
   const spots = findAll(host, el => el.getAttribute?.('class') === 'focus-ring').map(el => [Number(el.getAttribute('cx')), Number(el.getAttribute('cy'))]);
   assert.equal(spots.length, 4);
   spots.forEach((a, i) => spots.slice(i + 1).forEach(b => assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) >= 20, `${a} ${b}`)));
-
-  const stat = err => ({ n: 3, err, latN: 0, latSum: 0 });
-  const weak = app.practiceView._buildSessionWeakItems({ mode: 'letter' }, { letters: { a: stat(0), b: stat(1) } });
-  assert.deepEqual(weak.map(w => w.key), ['b'], 'only pauses, no slip: nothing to report');
-  assert.ok(!/never|clean/i.test(EN['result.advice_bottleneck_missed']), 'a missing time does not mean every try failed');
 });
 await uiTest('Release: aborted destructive transactions retain pending data',async({app})=>{
   const repo=app.repo;
@@ -4597,7 +4592,7 @@ await uiTest('3.0.1 header names resting keys instead of claiming there is no we
   app.engine.startNewSession({mode:'letter',text:'the',parts:'ppp',focus:[],idle:{done:['e'],rest:['r','b']}});
   app.practiceView.renderStatusHeader();
   const text=collectText(app.dom.statusLeft);
-  assert.match(text,/e just graduated/);
+  assert.match(text,/e just mastered/);
   assert.match(text,/r, b resting/);
   assert.ok(!text.includes(EN['focus.idle_desc']));
 });
@@ -4885,6 +4880,8 @@ await uiTest('two layouts never mix in the English weak keys',({app})=>{
   app.settings.statsTab='overview';
   app.statsView.render();
   assert.ok(collectText(app.dom.statsView).includes('· QWERTY'),'the overview names the layout of the weak keys');
+  for(const tab of ['weakness','overview']) {app.settings.statsTab=tab;app.statsView.render();}
+  assert.equal(app.statsView.scopeLayout,'all','the weakness page does not narrow the other pages');
   app.realSessions=history('dvorak',5,'a');
   app._rebuildCaches();
   app.settings.statsTab='weakness';

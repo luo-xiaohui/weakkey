@@ -6,7 +6,7 @@ import { completedUnits, computeSummary, computeTrackBaseStats, extractDrillWord
 import { affixStats, generateDrillV3 } from '../core/session_gen.js';
 import { TypingMotion } from './typing_motion.js';
 import { getLang, t } from '../i18n/index.js';
-import { normalizeFocusState, drillLabelKey, formatV3UnitLabel } from './unit_label.js';
+import { normalizeFocusState, drillLabelKey, formatV3UnitLabel, paceText } from './unit_label.js';
 
 const REPLAY_SPEEDS = [0.5, 1, 2, 4];
 
@@ -443,7 +443,7 @@ export class PracticeView {
     if (!rec.cold && !this._isCode() && rec.pace != null) {
       const paceBadge = document.createElement('span');
       paceBadge.className = 'tag';
-      paceBadge.textContent = `${t('metric.pacer')} ${rec.pace} WPM`;
+      paceBadge.textContent = `${t('metric.pacer')} ${paceText(rec.pace, rec)}`;
       left.appendChild(paceBadge);
     }
   }
@@ -691,12 +691,13 @@ export class PracticeView {
     const engine = this.engine;
     if (!engine.record) return;
     this.applyWrongCharHint(this.getSettings().wrongCharHint !== false);
-    if (engine.state !== this.lastHintState || getLang() !== this.hintLanguage) {
-      this.lastHintState = engine.state;
+    const hintState = `${engine.state}|${engine.record.mode}`;
+    if (hintState !== this.lastHintState || getLang() !== this.hintLanguage) {
+      this.lastHintState = hintState;
       this.hintLanguage = getLang();
       this._renderPendingBar();
       if (engine.state !== 'done') {
-        setText(this.dom.practiceHint, engine.state === 'running' ? t('practice.typing_hint') : t('practice.start_hint'));
+        setText(this.dom.practiceHint, t(engine.record.mode === 'affix' ? 'practice.affix_hint' : engine.state === 'running' ? 'practice.typing_hint' : 'practice.start_hint'));
       }
     }
     if (engine.state === 'done') {
@@ -750,13 +751,13 @@ export class PracticeView {
     show('time', rec.mode === 'test' ? sec + 's' : null, sec <= 10 ? 'warn' : '');
     const guarded = m.elapsedMs < 300;
     if (speedUnit === 'CpmHanzi') {
-      show('wpm', (guarded ? 0 : m.speed).toFixed(0));
+      show('wpm', guarded ? '—' : m.speed.toFixed(0));
       setText(this.metricSlots.get('wpm').label, t('metric.cpm'));
     } else if (speedUnit === 'CpmChars') {
-      show('wpm', (guarded ? 0 : m.speed).toFixed(0));
+      show('wpm', guarded ? '—' : m.speed.toFixed(0));
       setText(this.metricSlots.get('wpm').label, t('metric.cpm_chars'));
     } else {
-      show('wpm', (guarded ? 0 : m.wpm).toFixed(0));
+      show('wpm', guarded ? '—' : m.wpm.toFixed(0));
     }
     show('acc', (m.acc * 100).toFixed(1) + '%');
     show('streak', String(m.streak));
@@ -774,21 +775,6 @@ export class PracticeView {
     this.dom.practiceHint.textContent = t('practice.done_hint');
     this._renderResultPanel(record, this.lastSummary);
     this._syncDoneKeyboardVisibility();
-  }
-
-  _buildSessionWeakItems(record, agg) {
-    const isBigram = record.mode === 'bigram';
-    const src = isBigram ? agg.bigrams : agg.letters;
-    return Object.entries(src || {})
-      .map(([key, item]) => {
-        const lat = item.latN > 0 ? item.latSum / item.latN : null;
-        const errRate = item.n > 0 ? (item.err / item.n) * 100 : 0;
-        const score = (lat || 0) + errRate * 12;
-        return { key, n: item.n, lat, errRate, score, isLetter: !isBigram };
-      })
-      .filter((x) => x.n > 0 && (x.lat != null || x.errRate > 0))
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 5);
   }
 
   _renderResultPanel(record, summary) {
@@ -902,8 +888,6 @@ export class PracticeView {
 
     // 3. 3 concise borderless advice cards
     const agg = roundStats(record);
-    const weakItems = this._buildSessionWeakItems(record, agg);
-    const topWeak = weakItems[0] || null;
     const adviceGrid = document.createElement('div');
     adviceGrid.className = 'res-advice-grid';
 
@@ -938,18 +922,7 @@ export class PracticeView {
       );
     }
 
-    if (isZh || isCode) {
-      this._addSlipAdvice(addAdvice, summary, base, isCode);
-    } else if (topWeak) {
-      addAdvice(
-        t('result.advice_bottleneck_title', { k: visibleChar(topWeak.key, getLang()) }),
-        topWeak.lat != null
-          ? t('result.advice_bottleneck_body', { lat: Math.round(topWeak.lat), err: topWeak.errRate.toFixed(1) })
-          : t('result.advice_bottleneck_missed', { err: topWeak.errRate.toFixed(0) })
-      );
-    } else {
-      addAdvice(t('result.advice_clean_title'), t('result.advice_clean_body'));
-    }
+    this._addSlipAdvice(addAdvice, summary, base, isCode);
 
     if (isCode && codeSameSh > 0 && settings.codeSameHandWarn !== false) {
       const warnCard = addAdvice(
@@ -1208,7 +1181,7 @@ export class PracticeView {
 
   // The dominant slip of a Chinese or code round. These tracks have no letter-pair table to rank.
   _addSlipAdvice(addAdvice, summary, base, isCode) {
-    const shift = base.shiftMissed + base.shiftExtra;
+    const shift = isCode ? base.shiftMissed + base.shiftExtra : 0;
     if (isCode && Math.max(shift, base.bracketMismatch) >= 2) {
       const bracket = base.bracketMismatch > shift;
       addAdvice(

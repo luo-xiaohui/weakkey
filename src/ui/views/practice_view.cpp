@@ -36,6 +36,7 @@ QT_WARNING_POP
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -200,7 +201,7 @@ QString buildReplayHtml(const core::SessionRecord& rec, const core::SessionSumma
     if (auto lit = latAt.find(i); lit != latAt.end()) {
       return QStringLiteral("<span style='border-bottom:2px solid %1;color:%2;' title='%3'>%4</span>")
           .arg(pal.accentText.name(), pal.text.name(),
-               L("In-word time %1 ms", "词内耗时 %1 ms").arg(std::round(lit->second), 0, 'f', 0), chDisp);
+               L("In-word time %1 ms", "耗时 %1 ms").arg(std::round(lit->second), 0, 'f', 0), chDisp);
     }
     if (i < reachedPos) {
       return QStringLiteral("<span style='color:%1;'>%2</span>").arg(pal.text.name(), chDisp);
@@ -1065,7 +1066,8 @@ void PracticeView::updateTypingHint() {
   }
   const auto& pal = ThemeManager::instance().palette();
   // First run: a quiet one-line invitation under the card that disappears with the first key.
-  const bool firstRun = historyContextReady_ && calibrationRoundsDone(currentScope()) == 0 && !historyReplay_ &&
+  const bool affix = controller_.generated().mode == core::Mode::Affix;
+  const bool firstRun = !affix && historyContextReady_ && calibrationRoundsDone(currentScope()) == 0 && !historyReplay_ &&
                         controller_.state() == core::SessionState::Ready && controller_.cursorPos() == 0 &&
                         (!stageStack_ || stageStack_->currentIndex() == 0) &&
                         controller_.generated().mode != core::Mode::Custom;
@@ -1077,7 +1079,9 @@ void PracticeView::updateTypingHint() {
     return;
   }
   hint->setStyleSheet(QStringLiteral("color: %1; font-size: 12px; padding-left: 2px;").arg(pal.textMuted.name()));
-  QString text = L("Mistakes pause the cursor · %1 restart · %2 next round", "打错会停住，打对才前进 · %1 重来 · %2 换一组")
+  QString text = (affix ? L("Alone twice → inside words → all mixed · %1 restart · %2 next round",
+                            "单独打两遍 → 放进单词 → 混合巩固 · %1 重来 · %2 换一组")
+                        : L("Mistakes pause the cursor · %1 restart · %2 next round", "打错会停住，打对才前进 · %1 重来 · %2 换一组"))
                      .arg(kbdChip(QStringLiteral("Esc"), pal), kbdChip(QStringLiteral("Tab"), pal));
   if (v3::parseTrack(settings_.track) == v3::Track::ZhShuangpin &&
       settings_.layout != core::KeyboardLayoutId::QwertyUs) {
@@ -1939,6 +1943,7 @@ void PracticeView::startDrillForRecord(const core::SessionRecord& record,
 
   renderStatusBanner();
   syncTypingUi();
+  updateTypingHint();
   focusTypingArea();
 }
 
@@ -2330,10 +2335,9 @@ void PracticeView::updateLiveBar() {
   const bool isCode = v3::parseTrack(gen.scope.track).value_or(v3::Track::En) == v3::Track::Code;
   QString paceTxt;
   if (rec.pace && !isCode) {
-    paceTxt = QStringLiteral("%1 %2 WPM%3")
-                  .arg(T("metric.pacer"))
-                  .arg(std::round(*rec.pace), 0, 'f', 0)
-                  .arg(settings_.paceLock ? L(" (locked)", "（锁定）") : QString());
+    paceTxt = QStringLiteral("%1 %2%3")
+                  .arg(T("metric.pacer"), fmt::paceText(*rec.pace, rec),
+                       settings_.paceLock ? L(" (locked)", "（锁定）") : QString());
   }
 
   if (controller_.state() == core::SessionState::Ready) {
@@ -2393,7 +2397,7 @@ void PracticeView::updateLiveBar() {
   if (lm.paceDeltaChars && !isCode) {
     const int d = *lm.paceDeltaChars;
     const QColor col = d >= 0 ? pal.ok : pal.err;
-    const QString label = d >= 0 ? L("%1 ahead", "领先 %1 字").arg(d) : L("%1 behind", "落后 %1 字").arg(-d);
+    const QString label = d >= 0 ? L("%1 ahead", "领先 %1 键").arg(d) : L("%1 behind", "落后 %1 键").arg(-d);
     parts.push_back(QStringLiteral("<span style='color:%1;font-weight:600;'>%2</span>")
                         .arg(col.name(), label));
   }
@@ -2447,7 +2451,7 @@ void PracticeView::renderStatusBanner() {
         QStringLiteral("<b>%1</b> · %2 · %3%4")
             .arg(L("History replay", "历史回放"),
                  QDateTime::fromMSecsSinceEpoch(hr.startedAtMs).toString(QStringLiteral("yyyy-MM-dd HH:mm")),
-                 fmt::mode(hr.mode), hr.drill ? L(" (drill)", "（错词加练）") : QString()));
+                 fmt::mode(hr.mode), hr.drill ? L(" (drill)", "（纠错短训）") : QString()));
     return;
   }
 
@@ -2535,25 +2539,24 @@ void PracticeView::renderStatusBanner() {
       if (!gen.idle->done.empty()) {
         QStringList d;
         for (const auto& x : gen.idle->done) d.push_back(fmt::v3UnitLabel(x));
-        idleParts.push_back(L("%1 just graduated", "%1 刚攻破").arg(d.join(sep)));
+        idleParts.push_back(L("%1 just mastered", "%1 刚练好").arg(d.join(sep)));
       }
       if (!gen.idle->rest.empty()) {
         QStringList r;
         for (const auto& x : gen.idle->rest) r.push_back(fmt::v3UnitLabel(x));
-        idleParts.push_back(L("%1 resting", "%1 在休息").arg(r.join(sep)));
+        idleParts.push_back(L("%1 resting", "%1 休息中").arg(r.join(sep)));
       }
     }
     if (!idleParts.isEmpty()) {
       statusLabel_->setText(QStringLiteral("<b>%1</b> · %2")
                                 .arg(modeName, (genTrack == v3::Track::Keys
                                                    ? L("no focus this round (%1) — all keys in turn", "本组没有重点（%1），26 个键轮流练")
-                                                   : L("no focus this round (%1) — common words only", "本组没有重点（%1），全是常用词"))
+                                                   : L("no focus this round (%1) — common material only", "本组没有重点（%1），全是常用内容"))
                                                    .arg(idleParts.join(L("; ", "，")))));
     } else {
       statusLabel_->setText(QStringLiteral("<b>%1</b> · %2").arg(
           modeName, genTrack == v3::Track::Keys ? L("no clear weak key yet — all keys in turn", "还没找到明显的弱键，这组 26 个键轮流练")
-          : gen.mode == core::Mode::Letter ? L("no clear weak letter yet — common words", "还没找到明显的弱字母，这组用常用词")
-                                                   : L("no clear weak bigram yet — common words", "还没找到明显的弱组合，这组用常用词")));
+                                                : L("no clear weak spot yet — common material", "还没找到明显的弱点，这组用常用内容")));
     }
   }
   statusLabel_->setToolTip(QString());
@@ -2619,8 +2622,10 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                                                                          : std::vector{rec};
   if (rec.mode == core::Mode::Affix) plain.front().mode = core::Mode::Letter;
   auto one = core::MetricsEngine::aggregate(plain);
-  const auto base=rec.track=="code"?core::computeTrackBaseStats(std::span(&rec,1)):core::TrackBaseStats{};
-  if(rec.track=="code")one.confusions=base.confusions;
+  // The English aggregate knows no other track.
+  const bool foreign=rec.track=="code" || v3::capabilities(rec.track).isChinese;
+  const auto base=foreign?core::computeTrackBaseStats(std::span(&rec,1)):core::TrackBaseStats{};
+  if(foreign)one.confusions=base.confusions;
   const auto layoutId = rec.layout;
 
   const int targetAcc = rec.id == controller_.currentRecord().id ? targetAcc_ : settings_.targetFor(rec.track);
@@ -2730,7 +2735,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                           : core::AdaptiveEngine::computeAutoPace(rec.mode, settings_, sessions_, summaries_);
     QString paceDesc;
     if (rec.paceKeep) {
-      paceDesc = L("%1% of characters kept up with the pacer", "有 %1% 的字是跟上领跑时打完的")
+      paceDesc = L("%1% of keys kept up with the pacer", "%1% 的键跟上了领跑")
                      .arg(std::round(*rec.paceKeep * 100.0), 0, 'f', 0);
     } else {
       paceDesc = settings_.paceLock ? L("Locked in settings", "已在设置中锁定")
@@ -2740,10 +2745,11 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       paceDesc += L(" · get every key right first", " · 先保证每个键都打对");
     }
     advice.push_back({nextTitle,
-                      settings_.paceLock ? L("Pacer locked at %1 WPM", "领跑锁定 %1 WPM").arg(nextP)
-                                         : L("Pacer %1 → %2 WPM", "领跑 %1 → %2 WPM")
-                                               .arg(std::round(*rec.pace), 0, 'f', 0)
-                                               .arg(nextP),
+                      settings_.paceLock ? L("Pacer locked: %1", "领跑锁定 %1").arg(fmt::paceText(nextP, rec))
+                      : nextP == static_cast<int>(std::round(*rec.pace)) ? L("Pacer %1", "领跑 %1").arg(fmt::paceText(nextP, rec))
+                                         : L("Pacer up from %1 to %2", "领跑 %1 → %2")
+                                               .arg(fmt::paceText(*rec.pace, rec).remove(QRegularExpression(QStringLiteral(" (WPM|CPM|字/分)$"))),
+                                                    fmt::paceText(nextP, rec).remove(QRegularExpression(QStringLiteral("^(about|约) ")))),
                       paceDesc});
   } else if (!accOk) {
     advice.push_back({nextTitle, L("Slow down a little", "放慢一点"),
@@ -2783,7 +2789,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       advice.push_back({mainErrTitle, fmt::errorKind(kinds[0].first), share + fmt::errorKindTip(kinds[0].first)});
     } else {
       advice.push_back({mainErrTitle,
-                        totalFirstErr > 0 ? L("Barely any", "几乎没错") : L("No misses", "没有出错"),
+                        totalFirstErr > 0 ? L("Barely any", "几乎没错") : L("All correct", "本组全对"),
                         totalFirstErr > 0 ? L("Only %1 this round — too few to classify", "本组只错了 %1 处，暂不归类").arg(totalFirstErr)
                                           : L("Keep it up", "保持住")});
     }
@@ -2807,7 +2813,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       advice.push_back({mainErrTitle, fmt::errorKind(kinds[0].first), share + fmt::errorKindTip(kinds[0].first)});
     } else {
       advice.push_back({mainErrTitle,
-                        totalFirstErr > 0 ? L("Barely any", "几乎没错") : L("No misses", "没有出错"),
+                        totalFirstErr > 0 ? L("Barely any", "几乎没错") : L("All correct", "本组全对"),
                         totalFirstErr > 0 ? L("Only %1 this round — too few to classify", "本组只错了 %1 处，暂不归类").arg(totalFirstErr)
                                           : L("Keep it up", "保持住")});
     }
@@ -2829,7 +2835,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       advice.push_back({mainErrTitle, fmt::errorKind(kinds[0].first), share + fmt::errorKindTip(kinds[0].first)});
     } else {
       advice.push_back({mainErrTitle,
-                        totalFirstErr > 0 ? L("Barely any", "几乎没错") : L("No misses", "没有出错"),
+                        totalFirstErr > 0 ? L("Barely any", "几乎没错") : L("All correct", "本组全对"),
                         totalFirstErr > 0 ? L("Only %1 this round — too few to classify", "本组只错了 %1 处，暂不归类").arg(totalFirstErr)
                                           : L("Keep it up", "保持住")});
     }
@@ -2837,10 +2843,9 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
     if (sum.startLat && sum.inLat && sum.startN >= 10) {
       const double gap = *sum.startLat - *sum.inLat;
       advice.push_back(
-          {isKeysTrack ? L("Group starts", "串首停顿") : T("metric.word_initial"),
+          {T("metric.word_initial"),
            gap > 40.0 ? QStringLiteral("+%1 ms").arg(std::round(gap), 0, 'f', 0) : L("Not noticeable", "不明显"),
-           (isKeysTrack ? L("Group starts %1 ms, inside %2 ms. %3", "串首字母 %1 ms，串内 %2 ms。%3")
-                        : L("Word starts %1 ms, in-word %2 ms. %3", "词首字母 %1 ms，词内 %2 ms。%3"))
+           L("First letters %1 ms, the rest %2 ms. %3", "首字母 %1 ms，其余 %2 ms。%3")
                .arg(std::round(*sum.startLat), 0, 'f', 0)
                .arg(std::round(*sum.inLat), 0, 'f', 0)
                .arg(gap > 40.0 ? (isKeysTrack ? L("Read the next group while finishing this one.", "打当前串时，眼睛先看下一串")
@@ -2868,7 +2873,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
     subs.push_back(L("Symbol accuracy %1 (%2/%3)", "符号准确率 %1（%2/%3）")
                        .arg(pctStr(symAcc)).arg(codeSymOk).arg(codeSymAttempts));
   }
-  subs.push_back(L("Longest streak %1", "最长连对 %1").arg(charsText(sum.maxStreak)));
+  subs.push_back(L("Longest streak %1 keys", "最长连对 %1 键").arg(sum.maxStreak));
   if (rec.mode == core::Mode::Affix) {
     subs.push_back(L("Affixes are kept out of your weak-key model", "词缀练习不计入弱点模型"));
   } else if (rec.mode == core::Mode::Custom) {
@@ -3040,10 +3045,10 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                               .arg(codeSameHandShiftCount).arg(codeShiftedKnown).arg(sum.hesitations));
   } else {
     hesTile_->setValue(QString::number(sum.hesitations));
-    hesTile_->setTitle(isZhTrack ? L("Input pauses", "输入停顿") : T("metric.hesitations"),
+    hesTile_->setTitle(T("metric.hesitations"),
                        L("Pauses inside words longer than your usual rhythm",
                          "明显长于平时节奏的停顿"));
-    hesTile_->setSubtitle(L("rhythm IQR %1%", "稳健波动 %1%").arg(std::round(sum.rhythmIqr * 100.0), 0, 'f', 0));
+    hesTile_->setSubtitle(L("rhythm IQR %1%", "节奏波动 %1%").arg(std::round(sum.rhythmIqr * 100.0), 0, 'f', 0));
   }
   errTile_->setValue(QString::number(sum.errors));
   errTile_->setTitle(L("Wrong keys", "错键"), L("Wrong keystrokes, including repeats at the same spot",
@@ -3105,7 +3110,8 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   } else if (isZhTrack) {
     col1Title = L("Slowest syllables", "本组最慢音节");
     col2Title = L("Missed Words", "本组错词");
-    col3Title = L("Code length & pauses", "码长与停顿");
+    col3Title = L("Wrong keys", "常见错键");
+    col3Rows = confRows;
 
     // Column 1: slowest syllables in this round
     const auto units = core::decodedUnits(rec);
@@ -3159,20 +3165,6 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                         .arg(htmlEsc(QString::fromStdString(w)), timesText(c));
       }
     }
-
-    // Column 3: code length & pause summary
-    const double kpc = computeKeysPerChar(rec, sum);
-    const int doneHanzi = core::completedUnits(rec);
-    col3Rows = QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>"
-                              "<tr><td>%3</td><td align='right'>%4</td></tr>"
-                              "<tr><td>%5</td><td align='right'>%6</td></tr>"
-                              "<tr><td>%7</td><td align='right'>%8%</td></tr>")
-                   .arg(L("Completed hanzi", "完成汉字"), QString::number(doneHanzi),
-                        L("Avg keys/char", "平均码长"),
-                        kpc > 0.0 ? QString::number(kpc, 'f', 2) : QStringLiteral("—"),
-                        L("Pauses", "明显停顿"), timesText(sum.hesitations),
-                        L("Rhythm IQR", "节奏波动"),
-                        QString::number(std::round(sum.rhythmIqr * 100.0), 'f', 0));
   } else if (isCodeTrack) {
     col1Title = L("Slowest symbols", "最慢符号 / 运算符");
     col2Title = L("Shift & brackets", "Shift 与括号错误");

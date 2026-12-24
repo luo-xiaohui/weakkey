@@ -665,7 +665,7 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
     letterTable_->clear();
     letterTable_->setColumnCount(9);
     letterTable_->setHorizontalHeaderLabels(
-        {L("Letter", "字母"), L("Count", "次数"), L("In-word", "词内耗时"), L("vs similar", "比同类耗时"),
+        {L("Letter", "字母"), L("Count", "次数"), L("In-word", "耗时"), L("vs similar", "比同类耗时"),
          L("Errors", "出错率"), T("metric.word_initial"), T("metric.saved_per_1k"), L("Trend", "趋势"),
          L("Focus", "专练")});
     letterTable_->setRowCount(static_cast<int>(rows.size()));

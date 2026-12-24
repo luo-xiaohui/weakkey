@@ -2454,13 +2454,13 @@ void MainWindow::openDisplayMenu() {
   // Pacer (English & Chinese; hidden in Code mode to keep popover compact and focused)
   if (!isCode) {
     auto* paceRow = makeRow([] { return T("metric.pacer"); },
-                            [] { return L("Show ahead/behind count vs target speed", "右上角显示领先或落后目标速度的字数"); });
+                            [] { return L("Show ahead/behind count vs target speed", "右上角显示领先或落后多少键"); });
     auto* paceCtrlRow = new QHBoxLayout();
     paceCtrlRow->setContentsMargins(0, 0, 0, 4);
     paceCtrlRow->setSpacing(6);
-    auto* paceMinus = new QPushButton(QStringLiteral("−2"), card);
+    auto* paceMinus = new QPushButton(QStringLiteral("−"), card);
     auto* paceMid = new QPushButton(card);
-    auto* pacePlus = new QPushButton(QStringLiteral("+2"), card);
+    auto* pacePlus = new QPushButton(QStringLiteral("+"), card);
     for (QPushButton* b : {paceMinus, paceMid, pacePlus}) {
       b->setProperty("segBtn", true);
       b->setCursor(Qt::PointingHandCursor);
@@ -2483,9 +2483,11 @@ void MainWindow::openDisplayMenu() {
 
     auto refreshPaceUi = [this, paceMinus, paceMid, pacePlus, paceCaretSwitch]() {
       const int autoP = core::AdaptiveEngine::computeAutoPace(settings_.mode, settings_, sessions_, summaries_);
-      const QString unit = QStringLiteral("WPM");  // the pacer is keystroke-based on every track
-      paceMid->setText(settings_.paceLock ? L("Locked %1 %2", "锁定 %1 %2").arg(*settings_.paceLock).arg(unit)
-                                          : L("Auto %1 %2", "自动 %1 %2").arg(autoP).arg(unit));
+      auto round = practiceView_->currentRound();
+      if (round.track != settings_.track) round = {};  // no text to go by
+      round.track = settings_.track;
+      const QString pace = fmt::paceText(settings_.paceLock.value_or(autoP), round);
+      paceMid->setText(((settings_.paceLock ? L("Locked", "已锁定") : L("Auto", "自动")) + QLatin1Char(' ') + pace).trimmed());
       paceMid->setToolTip(L("Click to lock or unlock the pacer speed", "点击锁定 / 解锁领跑速度"));
       paceMid->setProperty("active", settings_.paceLock.has_value());
       paceMinus->setEnabled(settings_.paceOn);

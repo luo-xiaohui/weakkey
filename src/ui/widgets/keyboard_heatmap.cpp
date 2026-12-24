@@ -848,7 +848,7 @@ void KeyboardHeatmapWidget::paintEvent(QPaintEvent* /*event*/) {
       if (useSessionLetters_) {
         label = L("Error rate this round", "本组各键出错率");
       } else if (heatMode_ == core::HeatmapMode::Latency) {
-        label = L("Avg in-word time", "历史平均耗时（词内）");
+        label = L("Avg in-word time", "历史平均耗时");
       } else {
         label = L("Error rate (history)", "历史出错率");
       }

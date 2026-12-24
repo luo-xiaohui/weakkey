@@ -40,9 +40,13 @@ export function probeProgress(sessions, summaries) {
   const k = Math.min(5, Math.floor(probes.length / 2));
   const mean = (items, key) => items.reduce((sum, m) => sum + (key==='probeSpeed' ? m.probeSpeed??m.probeWpm : m[key]), 0) / k;
   const first = probes.slice(0, k), last = probes.slice(-k);
-  const speed = [mean(first, 'probeSpeed'), mean(last, 'probeSpeed')];
-  const acc = [mean(first, 'probeAcc') * 100, mean(last, 'probeAcc') * 100];
-  return { k, speed, acc, wpmDelta: speed[1] - speed[0], accDelta: acc[1] - acc[0] };
+  // Shown to one decimal place, so round first: the change then matches the two figures.
+  const tenths = (items, key, scale) => Math.round(mean(items, key) * scale * 10);
+  const change = (key, scale) => {
+    const from = tenths(first, key, scale), to = tenths(last, key, scale);
+    return { from: from / 10, to: to / 10, delta: (to - from) / 10 };
+  };
+  return { k, speed: change('probeSpeed', 1), acc: change('probeAcc', 100) };
 }
 
 export function tableRows(isLetter, agg, imp, minN, trends, layout) {

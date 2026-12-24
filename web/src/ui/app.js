@@ -35,7 +35,7 @@ import {
 } from '../core/session_gen.js';
 import { TypingEngine } from '../core/typing_engine.js';
 import { IdbRepo } from '../storage/idb_repo.js';
-import { formatV3UnitLabel, modeLabelForTrack } from './unit_label.js';
+import { formatV3UnitLabel, modeLabelForTrack, paceText } from './unit_label.js';
 import { loadSettings, restorablePreferences, saveSettings,updateTrackSettings,bankKey,clockKey,focusScope,targetFor } from '../storage/settings.js';
 import { parseBackupJson } from '../storage/backup_codec.js';
 import { getLang, setLanguage, t } from '../i18n/index.js';
@@ -1035,35 +1035,22 @@ export class WeakKeyApp {
         this._renderDisplayMenu();
       };
 
-      const bMinus = document.createElement('button');
-      bMinus.type = 'button';
-      bMinus.className = 'btn btn-sm';
-      bMinus.textContent = '\u2212';
-      bMinus.addEventListener('click', () => {
-        const base = curLock != null ? curLock : autoWpm;
-        applyPaceLock(Math.max(20, Math.round(base) - 5));
-      });
-
-      const bAuto = document.createElement('button');
-      bAuto.type = 'button';
-      bAuto.className = `btn btn-sm${curLock == null ? ' on' : ''}`;
-      bAuto.textContent = curLock == null ? t('pacer.auto') : `${curLock} WPM`;
-      bAuto.addEventListener('click', () => {
-        applyPaceLock(null);
-      });
-
-      const bPlus = document.createElement('button');
-      bPlus.type = 'button';
-      bPlus.className = 'btn btn-sm';
-      bPlus.textContent = '+';
-      bPlus.addEventListener('click', () => {
-        const base = curLock != null ? curLock : autoWpm;
-        applyPaceLock(Math.min(200, Math.round(base) + 5));
-      });
-
-      stepper.appendChild(bMinus);
-      stepper.appendChild(bAuto);
-      stepper.appendChild(bPlus);
+      const base = Math.round(curLock ?? autoWpm);
+      const addStep = (text, onClick, on = false) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `btn btn-sm${on ? ' on' : ''}`;
+        b.textContent = text;
+        b.addEventListener('click', onClick);
+        stepper.appendChild(b);
+        return b;
+      };
+      const rec = this.engine.record;
+      const pace = rec?.track === this.settings.track ? paceText(base, rec) : curCaps.isChinese ? '' : `${base} WPM`;
+      addStep('\u2212', () => applyPaceLock(Math.max(15, base - 2)));
+      addStep([t(curLock == null ? 'pacer.auto' : 'pacer.locked'), pace].filter(Boolean).join(' '),
+        () => applyPaceLock(curLock == null ? Math.max(15, Math.min(200, base)) : null), curLock != null).title = t('pacer.tip');
+      addStep('+', () => applyPaceLock(Math.min(200, base + 2)));
       pRow.appendChild(pLbl);
       pRow.appendChild(stepper);
       menu.appendChild(pRow);

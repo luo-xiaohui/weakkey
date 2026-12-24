@@ -475,9 +475,9 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   overviewTiles_[1]->setTitle(L("Accuracy", "平均准确率"));
   overviewTiles_[2]->setTitle(L("Rounds", "练习组数"));
   overviewTiles_[3]->setTitle(T("metric.rhythm_iqr"), L("Spread of keystroke intervals (IQR) — lower is steadier",
-                                                        "击键间隔的稳健波动（IQR），越低越稳"));
-  overviewTiles_[4]->setTitle(L("In-word time", "词内均值"), L("Average time per letter inside words, and the extra pause at word starts",
-                                                             "词内字母的平均耗时，以及词首额外停顿"));
+                                                        "击键间隔的波动（IQR），越低越稳"));
+  overviewTiles_[4]->setTitle(L("Average time", "平均耗时"), L("Average time per letter, and the extra pause at first letters",
+                                                             "字母的平均耗时，以及首字母额外停顿"));
   if (filtered.empty()) {
     if (cachedScopeTotal_ == 0) {
       emptyTitle_->setText(L("No rounds on this track yet", "当前轨道还没有练习记录"));
@@ -652,7 +652,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   const bool several = !own && std::any_of(scopeAllSessions.begin(), scopeAllSessions.end(),
                                            [&](const auto& s) { return s.layout != effScope.layout; });
   const QString layoutName = several ? QStringLiteral(" · ") + fmt::layout(effScope.layout) : QString();
-  focusTitle_->setText(L("Focus progress", "攻破进度") + layoutName);
+  focusTitle_->setText(L("Focus progress", "专练进度") + layoutName);
   if (!own) {
     if (scopeBank_ == "default") {
       const auto [impact, cache] = englishModel();
@@ -836,22 +836,23 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       const QColor c = d > 0.0 ? pal.ok : (d < 0.0 ? pal.err : pal.textMuted);
       return QStringLiteral("<span style='color:%1;font-weight:600;'>%2</span>").arg(c.name(), text);
     };
-    const double dw = w1 - w0;
-    const double da = (a1 - a0) * 100.0;
+    // Shown to one decimal place, so round first: the change then matches the two figures.
+    const auto tenths = [](double v) { return static_cast<int>(std::round(v * 10)); };
+    const auto shown = [](int v) { return QString::number(v / 10.0, 'f', 1); };
+    const auto change = [&](int from, int to) {
+      const int d = to - from;
+      return delta(d, (d > 0 ? QStringLiteral("+") : d < 0 ? QStringLiteral("−") : QString()) + shown(std::abs(d)));
+    };
+    const int s0 = tenths(w0), s1 = tenths(w1), c0 = tenths(a0 * 100), c1 = tenths(a1 * 100);
     progressBody_->setText(
         QStringLiteral("<table width='100%' cellspacing='0' cellpadding='2'><tr>"
-                       "<td width='50%'><span style='font-size:20px;font-weight:700;'>%1 → %2</span> %7 &nbsp;%3</td>"
-                       "<td width='50%'><span style='font-size:20px;font-weight:700;'>%4 → %5</span> &nbsp;%6</td>"
+                       "<td width='50%'><span style='font-size:20px;font-weight:700;'>%1 → %2</span> %3 &nbsp;%4</td>"
+                       "<td width='50%'><span style='font-size:20px;font-weight:700;'>%5% → %6%</span> &nbsp;%7 %8</td>"
                        "</tr></table>")
-            .arg(std::round(w0), 0, 'f', 0)
-            .arg(std::round(w1), 0, 'f', 0)
-            .arg(delta(dw, QStringLiteral("%1%2").arg(dw >= 0 ? QStringLiteral("+") : QString()).arg(dw, 0, 'f', 1)))
-            .arg(fmtPct(a0), fmtPct(a1),
-                 delta(da, L("%1%2 pts", "%1%2 个百分点").arg(da >= 0 ? QStringLiteral("+") : QString()).arg(da, 0, 'f', 1)),
-                 singleUnit));
-    progressNote_->setText((isKeys ? L("First %1 vs latest %1 rounds (only the part without the focus)", "最早 %1 组 vs 最近 %1 组（只算不加重点的部分）")
-                                   : L("First %1 vs latest %1 probe rounds (random common words only)",
-                                       "最早 %1 组 vs 最近 %1 组探针（只算随机常用词部分）")).arg(k));
+            .arg(shown(s0), shown(s1), singleUnit, change(s0, s1), shown(c0), shown(c1), change(c0, c1), L("pts", "个百分点")));
+    progressNote_->setText(L("First %1 vs latest %1 rounds (%2)", "最早 %1 组 vs 最近 %1 组（%2）").arg(k)
+        .arg(isKeys ? L("only the part without the focus", "只算不加重点的部分")
+             : isSingleCode ? L("random code only", "只算随机代码") : L("random common words only", "只算随机常用词")));
     progressCard_->show();
   } else {
     progressCard_->hide();
@@ -926,7 +927,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   } else {
     overviewTiles_[4]->setValue(agg.meanLat > 0.0 ? QStringLiteral("%1 ms").arg(std::round(agg.meanLat), 0, 'f', 0)
                                                   : QStringLiteral("—"));
-    overviewTiles_[4]->setSubtitle((isKeys ? L("group start %1", "串首多停 %1") : L("word start %1", "词首多停 %1")).arg(startGapStr));
+    overviewTiles_[4]->setSubtitle(L("first letter %1", "首字母多停 %1").arg(startGapStr));
   }
 
   // Native rounded cards; rich text only inside them (no nested text browsers / scroll bars).
@@ -1019,7 +1020,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     bnLetterLink_->setText(linkHtml(QStringLiteral("tab:weakness"), L("All weaknesses →", "看全部弱项 →")));
 
     if (isSingleZh) {
-      bnBigramTitle_->setText(L("Most missed words", "高频错词"));
+      bnBigramTitle_->setText(L("Most missed words", "常错词"));
       const auto zhErr = core::zhErrorCounts(filtered, "", effScope);
       std::vector<std::pair<std::string, int>> zhVec(zhErr.begin(), zhErr.end());
       std::sort(zhVec.begin(), zhVec.end(), [](const auto& a, const auto& b) {

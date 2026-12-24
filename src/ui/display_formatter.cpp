@@ -170,6 +170,13 @@ QString statsRange(core::StatsRange r) {
   return {};
 }
 
+QString paceText(double wpm, const core::SessionRecord& record) {
+  if (!v3::capabilities(record.track).isChinese) return QStringLiteral("%1 WPM").arg(std::round(wpm), 0, 'f', 0);
+  if (record.units.empty() || record.text.empty()) return {};
+  return L("about %1 CPM", "约 %1 字/分")
+      .arg(std::round(wpm * 5 * static_cast<double>(record.units.size()) / static_cast<double>(record.text.size())), 0, 'f', 0);
+}
+
 QString focusState(core::FocusState s) {
   switch (s) {
     case core::FocusState::Active: return T("focus.active");

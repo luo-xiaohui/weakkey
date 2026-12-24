@@ -48,6 +48,7 @@ class PracticeView : public QWidget {
                              const core::ImpactModel& impact);
   void startFreshSession(bool sameText = false);
   const std::string& currentRoundId() const { return controller_.currentRecord().id; }
+  const core::SessionRecord& currentRound() const { return controller_.currentRecord(); }
   const std::string& currentRoundText() const { return controller_.currentRecord().text; }
   // Shared with MainWindow; synced against the same history snapshot passed to refreshHistoryContext().
   void setHistoryCache(core::HistoryCache* cache) { historyCache_ = cache; }
