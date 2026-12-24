@@ -86,7 +86,7 @@ The ANSI maps normalize case and shifted symbols for physical lookup. Colemak-DH
 
 ## Selecting and rotating focus
 
-Automatic practice starts with three eligible sessions of probe words (strictly scoped by `isEnBaselineSession` for English baseline or `trainingScope` for v3 tracks). A manual selection takes precedence. After cold start, require at least four effective attempts, a matching practice word, a confident excess of at least 2 ms and a mean excess of at least `max(8 ms, 4% of H)`. Rank by descending lower-confidence-bound impact (`impactLow` / `excessLow`), breaking ties alphabetically. Choose up to three letters or four bigrams. The focus strength sets the share of targeted words (70% for Standard, 80% for Strong and Max) and probes fill the balance. Strong and Max also multiply each targeted word's weight by `(focus hits / length)^3` and `^5`, so words where the focus is dense win. An empty selection produces a probe session.
+English history is modelled per keyboard layout, so a new layout starts its own calibration, focus and pace. Automatic practice starts with three eligible sessions of probe words (strictly scoped by `isEnBaselineSession` for English baseline or `trainingScope` for v3 tracks). A manual selection takes precedence. After cold start, require at least four effective attempts, a matching practice word, a confident excess of at least 2 ms and a mean excess of at least `max(8 ms, 4% of H)`. Rank by descending lower-confidence-bound impact (`impactLow` / `excessLow`), breaking ties alphabetically. Choose up to three letters or four bigrams. The focus strength sets the share of targeted words (70% for Standard, 80% for Strong and Max) and probes fill the balance. Strong and Max also multiply each targeted word's weight by `(focus hits / length)^3` and `^5`, so words where the focus is dense win. An empty selection produces a probe session.
 
 For each focus, count the latest consecutive run and the number of eligible same-mode sessions since its last appearance. Compute the starting baseline from history strictly before the run. Evaluate the following rules in order.
 
@@ -104,7 +104,8 @@ Start at `round(1.03 × b)`. If a previous paced session in this mode exists, le
 1. Below the target, reduce pace to `round(0.95 × p)`.
 2. Otherwise, if `p < round(b)` and achieved speed reaches `b`, return to `round(b)`.
 3. Otherwise, if the last two paced sessions were both within 0.5 WPM of `p` and at least one percentage point above target, raise pace to `round(max(p + 2, 1.05 × p))`.
-4. Otherwise retain `round(p)`.
+4. Otherwise, if the last four paced sessions were all within 0.5 WPM of `p`, on target and at least as fast as `p`, raise pace to `round(p + 1)`.
+5. Otherwise retain `round(p)`.
 
 Clamp the automatic result between `lo = max(15, round(0.92 × b))` and `hi = max(lo, round(1.18 × b))`. Practice speed counts five characters per word and caps each correct latency at two seconds. Standard tests count correct characters over elapsed time with a minimum duration of 60 seconds.
 
