@@ -85,8 +85,8 @@ export const overviewPage = {
     const keyMean = plain ? agg.meanLat : (baseStats?.meanKeyLatMs || 0);
     const meanLatText = keyMean > 0 ? `${Math.round(keyMean)} ms` : '\u2014';
     const startDeltaText = plain
-      ? (agg && agg.startLat > 0 && agg.meanLat > 0
-          ? t('overview.word_start_delta', { ms: Math.max(0, Math.round(agg.startLat - agg.meanLat)) })
+      ? (agg && agg.meanLat > 0 && agg.startLat - agg.meanLat >= 1
+          ? t('overview.word_start_delta', { ms: Math.round(agg.startLat - agg.meanLat) })
           : '')
       : '';
     if (effectiveTrack === 'multi' && filteredTracks.length >= 2) {

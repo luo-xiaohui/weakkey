@@ -562,7 +562,7 @@ export function renderScatterSection(
         const corner = corners.find(([dx, dy]) => {
           const x = cx + dx, y = cy + dy;
           const hits = (px, py, m) => px > x - m && px < x + width + m && py > y - m && py < y + 12 + m;
-          return x >= 0 && x + width <= W && y >= 0 && y + 12 <= H &&
+          return x >= 0 && x + width <= W && y >= 0 && y + 12 <= H - padB && // Below the axis it would read as a tick.
             !leaders.some((p) => p.item !== item && hits(p.cx, p.cy, DOT_RADIUS_HOVER)) &&
             !taken.some((b) => x < b.x + b.width + 1 && b.x < x + width + 1 && Math.abs(b.y - y) < 12);
         });

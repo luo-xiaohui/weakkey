@@ -475,7 +475,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   overviewTiles_[2]->setTitle(L("Rounds", "练习组数"));
   overviewTiles_[3]->setTitle(T("metric.rhythm_iqr"), L("Spread of keystroke intervals (IQR) — lower is steadier",
                                                         "击键间隔的波动（IQR），越低越稳"));
-  overviewTiles_[4]->setTitle(L("Average time", "平均耗时"), L("Average time per letter, and the extra pause at first letters",
+  overviewTiles_[4]->setTitle(L("Average time", "平均耗时"), L("Average time per letter, and the extra pause at first keys",
                                                              "字母的平均耗时，以及词首第一个键多停的时间"));
   if (filtered.empty()) {
     if (cachedScopeTotal_ == 0) {
@@ -528,9 +528,10 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   const double avgAcc = totalKeys > 0 ? static_cast<double>(totalOk) / totalKeys : 0.0;
   const double avgRhy = rhyCount > 0 ? sumRhy / rhyCount : 0.0;
   const double avgHes = count > 0 ? sumHes / count : 0.0;
-  const QString startGapStr = (agg.startLat > 0.0 && agg.meanLat > 0.0)
-                                  ? fmtSignedMs(agg.startLat - agg.meanLat)
-                                  : QStringLiteral("—");
+  // Nothing to say when first keys are not slower than the rest.
+  const QString startGap = agg.meanLat > 0.0 && agg.startLat - agg.meanLat >= 1.0
+                               ? L("first key %1", "首键多停 %1").arg(QStringLiteral("%1 ms").arg(std::lround(agg.startLat - agg.meanLat)))
+                               : QString();
 
   // Single-track speed isolation (EN WPM vs ZH CPM) + multi-track cross-track summary.
   struct TrackAgg {
@@ -895,8 +896,8 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
                              : L("code rhythm baseline", "编程击键基准"));
     } else {
       QString zhSub;
-      if (base.firstKeyExtraMs) {
-        zhSub = L("first key %1", "首键多停 %1").arg(fmtSignedMs(*base.firstKeyExtraMs));
+      if (base.firstKeyExtraMs && *base.firstKeyExtraMs >= 1.0) {
+        zhSub = L("first key %1", "首键多停 %1").arg(QStringLiteral("%1 ms").arg(std::lround(*base.firstKeyExtraMs)));
       } else {
         int unitCount = 0;
         int keyChars = 0;
@@ -920,7 +921,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   } else {
     overviewTiles_[4]->setValue(agg.meanLat > 0.0 ? QStringLiteral("%1 ms").arg(std::round(agg.meanLat), 0, 'f', 0)
                                                   : QStringLiteral("—"));
-    overviewTiles_[4]->setSubtitle(L("first key %1", "首键多停 %1").arg(startGapStr));
+    overviewTiles_[4]->setSubtitle(startGap);
   }
 
   // Native rounded cards; rich text only inside them (no nested text browsers / scroll bars).

@@ -30,7 +30,9 @@ The release workflow publishes the section that matches `VERSION`.
 - Short English rounds keep at least six random words, so progress can always be measured, and Max packs clearly more letter pairs than Strong. 英文短组至少保留 6 个随机词，不会再看不到进步数据；练字母组合时，“专攻”比“加强”明显更密。
 - The checkbox above the weakness table is visible on the desktop. 桌面版弱点表上方的勾选框不再看不见。
 - The display menu of the Web edition shows the current automatic pace instead of an old one. 网页版“显示”菜单里的自动领跑速度不再是旧值。
-- An isolated English deck shows its own weak keys in the statistics. 独立统计的英文词库现在能看到自己的弱点。
+- An isolated English deck shows its own weak keys in the statistics and in the details of a key. 独立统计的英文词库现在能看到自己的弱点，单个键的详情也用它自己的数据。
+- With several kinds of practice in the history, the desktop overview no longer runs off a narrow window. 桌面版练过多种内容后，窄窗口里的总览页右侧不再被切掉。
+- The details of an English letter show how long it takes as the first key of a word. 英文字母的详情里能看到它在词首的耗时。
 - The automatic pacer rises by 1 WPM after four rounds at the accuracy target. It used to wait for 1% above it. 自动领跑：连续 4 组达标就提高 1 WPM，不再要求超出目标 1%。
 - A restored backup no longer opens a track in custom-text mode without a text. 恢复备份后，不会再停在没有内容的“自定义文本”。
 - A 60-second test with fewer than 10 characters leaves nothing behind. 不足 10 字的 60 秒测试不会留下痕迹。
