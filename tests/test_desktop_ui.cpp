@@ -61,6 +61,10 @@
 #include <cmath>
 #include <cstdio>
 #include <iostream>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
 
 namespace {
 
