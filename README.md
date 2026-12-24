@@ -33,8 +33,8 @@ It covers English, Chinese pinyin and code. It is free, works offline and needs 
 
 1. **Type three rounds.** They use ordinary words, so WeakKey can learn how you type.
 2. **See what costs you time.** Each key is compared with similar finger movements, then weighted by how often it comes up. You get a plain number, such as "`y` costs you 2.7 seconds per 1,000 words".
-3. **Practise in real words.** About 70% of an English round targets your weak keys. The rest is random, which shows whether you are getting faster in general or only on the drill.
-4. **Move on.** A key that improves leaves the rotation. A key that stops improving rests for a few rounds, so you don't grind on it.
+3. **Practise in real words.** About 80% of the words in an English round target your weak keys. The rest is random, which shows whether you are getting faster in general or only on the drill. You choose how densely the weak keys are packed.
+4. **Move on.** Once a key has been fast and accurate lately, it is checked in words you have not practised, and again some days later. A key that stops improving rests for a few rounds, so you don't grind on it.
 
 ![The weakness map. Keys further right are slower and keys higher up are missed more often.](docs/screenshots/weakness-en.png)
 
@@ -44,7 +44,8 @@ The full method is in the [algorithm notes](docs/ALGORITHM.md).
 
 | | Material | What WeakKey looks for |
 | :-- | :-- | :-- |
-| **English** | 3,300 common words | Slow letters and letter pairs |
+| **English** | 3,300 common words, plus prefixes, suffixes and roots | Slow letters and letter pairs |
+| **Letter groups** | Groups of 4–5 letters, shuffled or in common English order | Which of the 26 keys you don't know well yet |
 | **Chinese, full pinyin** | 3,000 common words | Initials, finals and syllables, plus mix-ups such as `zh`/`z`, `n`/`ng`, `n`/`l` and `f`/`h` |
 | **Chinese, shuangpin** | The same words in Xiaohe, Ziranma, Microsoft, Sogou or Smart ABC | Each key of your scheme. On-screen hints fade as you learn them |
 | **Code** | Snippets in C/C++, Python, JavaScript/TypeScript and Java, plus a symbols pack | Slow symbols, missed Shift, mismatched brackets and Shift pressed with the wrong hand |

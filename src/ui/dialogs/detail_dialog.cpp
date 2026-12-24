@@ -601,7 +601,7 @@ void DetailDialog::loadKey() {
                              : QString();
   const QString impStr = !impactSec ? QStringLiteral("—")
                          : isKeys   ? QStringLiteral("%1 ms").arg(fmt::savedValue(*impactSec, v3::Track::Keys), 0, 'f', 0)
-                                    : QStringLiteral("%1 s").arg(*impactSec, 0, 'f', 1);
+                                    : fmt::savedSeconds(*impactSec) + QStringLiteral(" s");
 
   summaryLabel_->setText(
       QStringLiteral(
@@ -619,12 +619,12 @@ void DetailDialog::loadKey() {
           "</tr></table>")
           .arg(pal.text.name())
           .arg(sampleN)
-          .arg(pal.textMuted.name(), latStr, exStr, errStr, errSub, impStr,
+          .arg(pal.textMuted.name(), latStr, exStr, errStr, errSub, impStr.toHtmlEscaped(),
                L("Samples", "样本次数"), L("Avg in-word time", "平均耗时"))
           .arg(L("vs similar (smoothed)", "比同类耗时（平滑）"), L("Error rate", "出错率"),
-               isZh ? L("Saved / 1k chars", "每千字可省")
-                    : isKeys ? L("Extra per key", "综合多耗时")
-                    : (isCode ? L("Saved / 1k chars", "每千字符可省") : L("Saved / 1k words", "每千词可省"))));
+               isZh ? L("Per 1k chars", "每千字多花")
+                    : isKeys ? L("Extra per key", "每键多花")
+                    : (isCode ? L("Per 1k chars", "每千字符多花") : L("Per 1k words", "每千词多花"))));
 
   // Build rich HTML breakdown
   QString html;
@@ -665,7 +665,7 @@ void DetailDialog::loadKey() {
       const auto& c = *v3Ctx_->causal;
       html += QStringLiteral("<h4>%1</h4>").arg(L("Weakness attribution", "弱点归因与状态"));
       QStringList parts;
-      parts << L("Latency excess %1", "耗时超出 %1").arg(formatSignedMs(c.latencyDeltaMs));
+      parts << L("vs. similar %1", "比同类 %1").arg(formatSignedMs(c.latencyDeltaMs));
       if (c.errorCostMs >= 1.0) {
         parts << L("Error penalty +%1 ms", "错误折合 +%1 ms").arg(std::round(c.errorCostMs), 0, 'f', 0);
       }
@@ -773,7 +773,7 @@ void DetailDialog::loadKey() {
         const QString singleLatStr =
             singleLat ? QStringLiteral("%1 ms").arg(std::round(*singleLat), 0, 'f', 0)
                       : QStringLiteral("—");
-        const QString saveInfo = QStringLiteral(" · ") + fmt::secondsPerThousand(saveSec);
+        const QString saveInfo = QStringLiteral(" · ") + htmlEsc(fmt::secondsPerThousand(saveSec));
         const QString bgQ = QString::fromStdString(bg);
         html += QStringLiteral(
                     "<tr><td><a href='bigram:%1'><span class='mono'>%2</span></a> "

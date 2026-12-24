@@ -162,8 +162,8 @@ export function explainFocus(mode, focus, manual, sessions, currentImpact, lang 
       }
       parts.push(
         isEn
-          ? `Saves ${fixed(item.impact / 1000, 1)} s / 1k words`
-          : `每千词可省 ${fixed(item.impact / 1000, 1)} 秒`
+          ? `${fixed(item.impact / 1000, 1)} s extra per 1k words`
+          : `每千词多花 ${fixed(item.impact / 1000, 1)} 秒`
       );
     } else {
       parts.push(isEn ? 'Not enough data yet' : '还没有足够的数据');

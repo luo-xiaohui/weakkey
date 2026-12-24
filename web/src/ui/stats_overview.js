@@ -584,7 +584,7 @@ export const overviewPage = {
           tdLat.className = 'tnum';
           const ex = Math.round(item.u.latencyDeltaMs || 0);
           // One number is enough for letter groups: the cost of a press already includes the delay.
-          tdLat.textContent = effectiveTrack === 'keys' ? '' : `${ex >= 0 ? '+' : ''}${ex} ms`;
+          tdLat.textContent = effectiveTrack === 'keys' ? '' : `${ex < 0 ? '\u2212' : '+'}${Math.abs(ex)} ms`;
           const tdSav = document.createElement('td');
           tdSav.className = 'tnum sub';
           tdSav.style.textAlign = 'right';

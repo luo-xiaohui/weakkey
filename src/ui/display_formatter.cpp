@@ -25,17 +25,20 @@ QString modeForTrack(core::Mode m, v3::Track track) {
   if (track == v3::Track::Keys && m == core::Mode::Letter) return L("Single keys", "单键练习");
   if (track == v3::Track::Code) {
     switch (m) {
-      case core::Mode::Letter: return L("Symbols Drill", "符号专项");
-      case core::Mode::Bigram: return L("Code Pairs", "代码组合");
+      case core::Mode::Letter: return L("Symbols", "符号练习");
+      case core::Mode::Bigram: return L("Symbol combos", "符号组合");
       case core::Mode::Test: return T("mode.test");
-      case core::Mode::Custom: return L("Paste Code", "粘贴代码");
+      case core::Mode::Custom: return L("Paste code", "粘贴代码");
       case core::Mode::Affix: break;
     }
   }
   if (v3::capabilities(track).isChinese) {
+    const bool shuangpin = track == v3::Track::ZhShuangpin;
     switch (m) {
-      case core::Mode::Letter: return L("Smart Practice", "智能练习");
-      case core::Mode::Bigram: return L("Syllables", "音节连打");
+      case core::Mode::Letter:
+        return shuangpin ? L("Scheme keys", "方案键位") : L("Keys / initials & finals", "键位 / 声韵");
+      case core::Mode::Bigram:
+        return shuangpin ? L("In-character / cross", "字内 / 跨字") : L("Syllables", "音节练习");
       case core::Mode::Test: return T("mode.test");
       case core::Mode::Custom: return T("mode.custom");
       case core::Mode::Affix: break;
@@ -295,9 +298,13 @@ QString visibleChar(char32_t c) {
   return QString::fromStdString(core::utf8FromCodepoint(c));
 }
 
+QString savedSeconds(double seconds) {
+  return seconds > 0 && seconds < 0.1 ? QStringLiteral("<0.1") : QString::number(seconds, 'f', 1);
+}
+
 QString secondsPerThousand(double seconds, bool isChineseTrack) {
   return QStringLiteral("%1 %2")
-      .arg(seconds, 0, 'f', 1)
+      .arg(savedSeconds(seconds))
       .arg(T(isChineseTrack ? "metric.saved_per_1k_zh" : "metric.saved_per_1k"));
 }
 
@@ -305,7 +312,7 @@ QString secondsPerThousand(double seconds, bool isChineseTrack) {
 double savedValue(double savedSecPerK,v3::Track track) {return track==v3::Track::Keys?savedSecPerK*26/4.5:savedSecPerK;}
 QString secondsPerThousand(double seconds,v3::Track track) {
   if(track==v3::Track::Keys) return QStringLiteral("%1 ms").arg(savedValue(seconds,track),0,'f',0);
-  if(track==v3::Track::Code) return QString::number(seconds,'f',1)+L(" s / 1k chars"," 秒 / 千字符");
+  if(track==v3::Track::Code) return savedSeconds(seconds)+L(" s / 1k chars"," 秒 / 千字符");
   return secondsPerThousand(seconds,v3::capabilities(track).isChinese);
 }
 

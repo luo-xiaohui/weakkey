@@ -36,7 +36,7 @@ export function modeLabelForTrack(mode, track = 'en') {
   if (!mode || mode === 'all') return t('mode.all');
   if (mode === 'drill') return t('mode.drill');
   if (mode === 'test') return t('mode.test');
-  if (mode === 'custom') return t('mode.custom');
+  if (mode === 'custom') return t(track === 'code' ? 'mode.code_custom' : 'mode.custom');
   if (track === 'zh-quanpin') return t(mode === 'bigram' ? 'mode.qp_bigram' : 'mode.qp_letter');
   if (track === 'zh-shuangpin') return t(mode === 'bigram' ? 'mode.sp_bigram' : 'mode.sp_letter');
   if (track === 'code') return t(mode === 'bigram' ? 'mode.code_bigram' : 'mode.code_letter');

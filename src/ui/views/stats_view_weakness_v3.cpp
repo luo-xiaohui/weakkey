@@ -245,7 +245,7 @@ QWidget* StatsView::buildV3WeaknessPage(QWidget* parent) {
     minBigramNSpin_->setRange(1, 200);
     minBigramNSpin_->setValue(10);
     sHead->addWidget(minBigramNSpin_);
-    sHead->addWidget(v3ScatterTopToggleBtn_, 0);
+    sHead->addWidget(v3ScatterTopToggleBtn_, 0, Qt::AlignVCenter);
     sl->addLayout(sHead);
 
     v3Scatter_ = new ScatterPlotWidget(v3ScatterCard_);
@@ -504,7 +504,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
     if (v3ScatterSubtitle_) {
       v3ScatterSubtitle_->setText(
           totalEligible > kScatterCap && !v3ScatterShowAll_
-              ? L("%1 · Top %2 + focused", "%1 · 显示影响前 %2 项及已聚焦项").arg(subtitle).arg(kScatterCap)
+              ? L("%1 · %2 costliest and current focus", "%1 · 只显示最拖慢的 %2 项和当前重点").arg(subtitle).arg(kScatterCap)
               : subtitle);
     }
     if (v3ScatterTopToggleBtn_) {
@@ -536,7 +536,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
     v3WeaknessTable_->clear();
     v3WeaknessTable_->setColumnCount(8);
     v3WeaknessTable_->setHorizontalHeaderLabels({
-        track == v3::Track::Keys ? L("Key", "键") : weaknessSubBtns_[static_cast<std::size_t>(subTab)]->text(),
+        track == v3::Track::Keys ? L("Keys", "键位") : weaknessSubBtns_[static_cast<std::size_t>(subTab)]->text(),
         L("Samples", "样本"),
         L("Time", "耗时"),
         L("vs. similar", "比同类"),
@@ -580,15 +580,13 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
       const double impSec = fmt::savedValue(r.causal.savedSecPerK, track);
       QString impText;
       bool impNull = false;
-      if (impSec <= (track == v3::Track::Keys ? 0.5 : 0.0)) {
+      if (impSec < (track == v3::Track::Keys ? 0.5 : 0.005)) {
         impText = QStringLiteral("—");
         impNull = true;
       } else if (track == v3::Track::Keys) {
         impText = QStringLiteral("%1 ms").arg(impSec, 0, 'f', 0);
-      } else if (impSec < 0.05) {
-        impText = QStringLiteral("<0.1 s");
       } else {
-        impText = QStringLiteral("%1 s").arg(impSec, 0, 'f', 1);
+        impText = fmt::savedSeconds(impSec) + QStringLiteral(" s");
       }
       auto* impItem = new NumericTableItem(impText, impNull ? 0.0 : impSec, impNull);
 

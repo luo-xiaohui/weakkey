@@ -51,6 +51,8 @@ QString backupError(storage::BackupErrorCode code, const QString& param = {});
 // Visible glyph for a key: "Space" / "空格", "⌫", or the character itself.
 QString visibleChar(char32_t c);
 // Seconds saved per 1000 words (EN) or 1000 characters (ZH).
+// One decimal, "<0.1" for anything smaller.
+QString savedSeconds(double seconds);
 QString secondsPerThousand(double seconds, bool isChineseTrack = false);
 // 6-state v3 focus capsule label.
 // Human-readable display label for a v3 weakness unit key.

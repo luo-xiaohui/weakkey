@@ -12,8 +12,12 @@ The release workflow publishes the section that matches `VERSION`.
 
 ### Changed
 
-- The card after calibration shows your first weak keys as key caps. 校准后的弱点卡片改为键帽样式。
-
+- **One weakness page for every kind of practice.** English now has the same bar of current focus, chart and eight columns as the others. Counts no longer cover a neighbour's letter, and a few milliseconds no longer fill the whole chart. 所有练习共用一个弱点页：英文也用同样的重点条、弱点图和 8 列表格；弱点图上的计数不再盖住旁边的字母，几毫秒的差别也不会被放大到占满整张图。
+- **Plain names for the state of a focus.** Practising, Resting, To check, To review, Mastered and Practised before, each with an explanation on hover. 重点状态改成六个直白的名字：练习中、休息中、待检验、待复习、已练好、曾练过，鼠标停上去有解释。
+- **The result of calibration is one line** above the usual results, with the first keys to practise. 校准结果并入结果页顶部的一行，直接列出先练哪几个。
+- The Chinese pacer is shown in characters per minute, like your speed. 中文领跑也用“字/分”显示。
+- Results name the main kind of mistake only when there are at least three, and Chinese results no longer repeat the same numbers. 结果页错够 3 处才归纳主要错误；中文结果页不再重复同一组数字。
+- Both editions use the same words for practice modes and columns, such as “extra per 1,000 words”. 两端的练习模式和列名叫法一致，例如统一写“每千词多花”。
 - **Every track now finds weak keys by its own rules.** Chinese initials are no longer blamed for the pause before a word, and symbols that need Shift are compared with each other instead of with letters. Letter groups treat all 26 keys equally. Practising a unit no longer pushes it up the ranking. 每种练习改用适合自己的弱点算法：全拼不再把词首想拼音的时间算成声母慢，编程里要按 Shift 的符号只跟同类比，字母组的 26 个键同等对待，练得多也不会让排名变高。
 - **Weak spots can be mastered.** A key passes on its recent practice across rounds, then on held-out words. One slip no longer resets it. 弱点能练好了：看最近多组的整体表现，再用没练过的词验收，偶尔手滑不会前功尽弃。
 - Natural letter groups train rare keys such as `q` and `j` as often as common ones. 字母组的“自然”也能充分练到 `q`、`j` 这类冷门键。
@@ -23,6 +27,9 @@ The release workflow publishes the section that matches `VERSION`.
 
 - **Weak keys belong to a keyboard layout.** After a switch from QWERTY to Dvorak, English calibrates again and no longer suggests keys that were slow on the old layout. 弱点按键盘布局分开：换布局后英文会重新校准，不再推荐旧布局上的慢键。
 - **Settings take effect at the right time.** Pins, focus strength and the pacer reach a round that has not started, leave a drill alone, and never touch another track. Each track also keeps its own accuracy target and its own pasted text. 设置在该生效时生效：固定重点、重点强度和领跑会作用到还没开始的那一组，不会冲掉短训，也不会影响别的练习；准确率目标和粘贴的文本按练习分开保存。
+- Short English rounds keep at least six random words, so progress can always be measured, and Max packs clearly more letter pairs than Strong. 英文短组至少保留 6 个随机词，不会再看不到进步数据；练字母组合时，“专攻”比“加强”明显更密。
+- The checkbox above the weakness table is visible on the desktop. 桌面版弱点表上方的勾选框不再看不见。
+- The display menu of the Web edition shows the current automatic pace instead of an old one. 网页版“显示”菜单里的自动领跑速度不再是旧值。
 - An isolated English deck shows its own weak keys in the statistics. 独立统计的英文词库现在能看到自己的弱点。
 - The automatic pacer rises by 1 WPM after four rounds at the accuracy target. It used to wait for 1% above it. 自动领跑：连续 4 组达标就提高 1 WPM，不再要求超出目标 1%。
 - A restored backup no longer opens a track in custom-text mode without a text. 恢复备份后，不会再停在没有内容的“自定义文本”。

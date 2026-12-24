@@ -256,6 +256,19 @@ await flow('The first weak keys are revealed once, with the round that found the
   assert.equal(seen.at(-1), false);
 });
 
+await flow('The display menu shows the pace of the round on screen', async ({ run }) => {
+  const [before, menu, pace] = await run(`(() => {
+    const open = () => { document.getElementById('bDisp').click(); const m = document.getElementById('dispMenu').textContent.match(/Auto (\\d+) WPM/)?.[1];
+      document.getElementById('bDisp').click(); return Number(m); };
+    typeRound(); const before = open();
+    for (let i = 0; i < 4; i++) { __app.startNewSession(); typeRound(); }
+    __app.startNewSession();
+    return [before, open(), __app.engine.record.pace];
+  })()`);
+  assert.ok(before > 0);
+  assert.equal(menu, pace);
+});
+
 await flow('Keystroke and summary exports match the history', async ({ run }) => {
   const [[csvName, csv], [jsonName, json], rounds] = await run(`(async () => {
     typeRound(); __app.startNewSession(); typeRound({ miss: 12 });

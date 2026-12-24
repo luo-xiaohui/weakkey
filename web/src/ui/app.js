@@ -1841,6 +1841,8 @@ export class WeakKeyApp {
       ev.stopPropagation();
       const willOpen = this.dom.dispMenu.hidden;
       this.dom.dispMenu.hidden = !willOpen;
+      // The automatic pace moves with every round.
+      if (willOpen) this._renderDisplayMenu();
       this.dom.bDisp.setAttribute('aria-expanded', String(willOpen));
       if (willOpen) {
         positionDisplayMenu();

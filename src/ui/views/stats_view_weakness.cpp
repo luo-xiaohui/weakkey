@@ -138,6 +138,11 @@ void StatsView::updateWeaknessSubTabs() {
     weaknessSubBtns_[2]->setText(L("Cross-char", "跨字"));
     weaknessSubBtns_[2]->show();
   }
+  for (auto* btn : weaknessSubBtns_) {
+    QFont bold = btn->font();
+    bold.setWeight(QFont::Bold);
+    btn->setMinimumWidth(std::max(68, QFontMetrics(bold).horizontalAdvance(btn->text()) + 32));
+  }
   if (auto* btn = weaknessSubGroup_->button(weaknessSubIdx_)) {
     const QSignalBlocker blk(weaknessSubGroup_);
     btn->setChecked(true);

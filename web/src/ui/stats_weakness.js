@@ -239,7 +239,7 @@ export const weaknessPage = {
           const tdEx = document.createElement('td');
           tdEx.className = 'tnum';
           const ex = Math.round(r.u.latencyDeltaMs || 0);
-          tdEx.textContent = `${ex >= 0 ? '+' : ''}${ex} ms`;
+          tdEx.textContent = `${ex < 0 ? '\u2212' : '+'}${Math.abs(ex)} ms`;
           const tdErr = document.createElement('td');
           tdErr.className = 'tnum';
           const er = r.u.attempts > 0 ? (r.u.errors / r.u.attempts) * 100 : 0;
@@ -604,7 +604,7 @@ export const weaknessPage = {
         tdEx.textContent = '\u2014';
       } else {
         const ex = Math.round(r.x);
-        tdEx.appendChild(makeInlineBarCell(`${ex >= 0 ? '+' : ''}${ex} ms`, Math.max(0, r.x) / maxPosX));
+        tdEx.appendChild(makeInlineBarCell(`${ex < 0 ? '\u2212' : '+'}${Math.abs(ex)} ms`, Math.max(0, r.x) / maxPosX));
       }
       const tdErr = document.createElement('td');
       tdErr.appendChild(makeInlineBarCell(`${r.y.toFixed(1)}%`, r.y / maxErr));

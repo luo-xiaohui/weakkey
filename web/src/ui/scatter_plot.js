@@ -8,6 +8,7 @@ const DOT_RADIUS = 12;
 const DOT_RADIUS_HOVER = 14;
 const MAX_HEAT_MIX = 0.36;
 
+const PIN_MARGIN = 0.35; // Outliers further out than this share of the bulk are pinned to the edge.
 const MERGE_PX = 21; // Closer dots would hide each other's labels.
 
 // Round axis ticks: 1, 2 or 5 times a power of ten.
@@ -255,14 +256,15 @@ export function renderScatterSection(
 
     cancelAllHolds();
 
-    // Compute robust axis bounds (p5-p95 with 0ms always visible)
+    // Compute robust axis bounds (the bulk of the data plus a margin, with 0 ms always visible)
     const xs = cleanItems.map((d) => d.x).sort((a, b) => a - b);
     const ys = cleanItems.map((d) => d.y).sort((a, b) => a - b);
-    const minX = Math.min(-MIN_REACH_MS, q(xs, 0.05) * 1.1);
-    const maxX = Math.max(MIN_REACH_MS, q(xs, 0.95) * 1.15);
+    const reach = (v) => (v.length < 8 ? Infinity : Math.max(1, q(v, 0.95) - q(v, 0.05)) * PIN_MARGIN);
+    const minX = Math.min(-MIN_REACH_MS, Math.max(xs[0] ?? 0, q(xs, 0.05) - reach(xs)));
+    const maxX = Math.max(MIN_REACH_MS, Math.min(xs.at(-1) ?? 0, q(xs, 0.95) + reach(xs)));
     const minY = 0;
     // An error rate cannot pass 100%, and the top tick should be a round number.
-    const wantY = Math.min(100, Math.max(6, q(ys, 0.95) * 1.1));
+    const wantY = Math.min(100, Math.max(6, Math.min(ys.at(-1) ?? 0, q(ys, 0.95) + reach(ys))));
     const stepY = Math.max(1, niceStep(wantY, 4));
     const maxY = Math.min(100, Math.ceil(wantY / stepY) * stepY);
     const medY = q(ys, 0.5);
@@ -415,6 +417,7 @@ export function renderScatterSection(
     const ramp = readThemeRampColors();
     const drawOrder = leaders.slice().reverse();
     const badges = [];
+    const taken = [];
 
     for (const { item, cx, cy } of drawOrder) {
       const outTop = item.y > maxY;
@@ -546,12 +549,21 @@ export function renderScatterSection(
       if (near.length) {
         const label = `+${near.length}`;
         const width = near.length >= 10 ? 22 : 17;
+        // The first free corner, so that a count never hides the letter of a neighbour.
+        const corners = [[r - 5, -r - 4], [5 - r - width, -r - 4], [r - 5, r - 8], [5 - r - width, r - 8], [-width / 2, -r - 13]];
+        const [bx, by] = (corners.find(([dx, dy]) => {
+          const x = cx + dx, y = cy + dy;
+          const hits = (px, py, m) => px > x - m && px < x + width + m && py > y - m && py < y + 12 + m;
+          return !leaders.some((p) => p.item !== item && hits(p.cx, p.cy, 5)) &&
+            !taken.some((b) => x < b.x + b.width + 1 && b.x < x + width + 1 && Math.abs(b.y - y) < 12);
+        }) || corners[0]).map((d, i) => d + (i ? cy : cx));
+        taken.push({ x: bx, y: by, width });
         const badge = svgEl('g', { 'pointer-events': 'none' });
         badge.appendChild(svgEl('rect', {
-          x: cx + r - 5, y: cy - r - 4, width, height: 12, rx: 6, fill: 'var(--text2)', stroke: 'var(--card)', 'stroke-width': 1,
+          x: bx, y: by, width, height: 12, rx: 6, fill: 'var(--text2)', stroke: 'var(--card)', 'stroke-width': 1,
         }));
         const btxt = svgEl('text', {
-          x: cx + r - 5 + width / 2, y: cy - r + 5, 'text-anchor': 'middle', fill: 'var(--card)', 'font-size': '8.5', 'font-weight': '600',
+          x: bx + width / 2, y: by + 9, 'text-anchor': 'middle', fill: 'var(--card)', 'font-size': '8.5', 'font-weight': '600',
         });
         btxt.textContent = label;
         badge.appendChild(btxt);

@@ -628,7 +628,6 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     p.drawLine(QPointF(x0, a.top()), QPointF(x0, a.bottom()));
     const double y0 = Y(0.0);
     p.drawLine(QPointF(a.left(), y0), QPointF(a.right(), y0));
-    haloText(p, QPointF(x0 + 4.0, a.top() + 11.0), QStringLiteral("0 ms"), small, pal.textMuted, halo);
   }
 
   // Axis titles
@@ -791,7 +790,13 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
       }
       QRectF chosen = candidates.front();
       for (const QRectF& c : candidates) {
+        // Every visible dot carries its letter, so a count must not sit on any of them.
         bool clash = false;
+        for (size_t j = 0; j < nPts && !clash; ++j) {
+          const double rj = plotted_[j].radius - 2.0;
+          clash = j != ui && !merged[j] &&
+                  c.intersects(QRectF(plotted_[j].screenPos.x() - rj, plotted_[j].screenPos.y() - rj, 2 * rj, 2 * rj));
+        }
         for (size_t j : confirmedLabels) {
           if (j != ui && c.intersects(labelRect[j].adjusted(-1.0, -1.0, 1.0, 1.0))) {
             clash = true;
@@ -817,7 +822,6 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
 
   // Quadrant captions share the label, point, edge annotation and pill exclusion areas.
   std::vector<QRectF> occupied;
-  occupied.emplace_back(x0 + 2.0, a.top(), fmS.horizontalAdvance(QStringLiteral("0 ms")) + 4.0, fmS.height() + 2.0);
   for (size_t i = 0; i < nPts; ++i) {
     const auto& pp = plotted_[i];
     const double r = pp.radius + 2.5;
@@ -1058,10 +1062,10 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     lines.push_back({L("Samples", "样本"), groupedNumber(d.sampleN)});
     if (!d.unitSuffix.isEmpty()) {
       const bool perKey = d.unitSuffix == QStringLiteral("ms");
-      lines.push_back({perKey ? L("Extra per key", "综合多耗时") : L("Time lost", "额外耗时"),
+      lines.push_back({perKey ? L("Extra per key", "每键多花") : L("Extra time", "多花"),
                        QStringLiteral("%1 %2").arg(d.impactSec, 0, 'f', perKey ? 0 : 1).arg(d.unitSuffix)});
     } else {
-      lines.push_back({L("Time lost / 1k words", "每千词多花"), L("%1 s", "%1 秒").arg(d.impactSec, 0, 'f', 1)});
+      lines.push_back({L("Extra per 1k words", "每千词多花"), L("%1 s", "%1 秒").arg(d.impactSec, 0, 'f', 1)});
     }
     if (plotted_[static_cast<size_t>(hoveredIdx_)].clamped) {
       lines.push_back({{}, L("Off the chart — pinned to the edge", "超出坐标范围，贴边显示"), true});

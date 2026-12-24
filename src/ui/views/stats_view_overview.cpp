@@ -343,7 +343,7 @@ class FocusProgressGroupWidget final : public QWidget {
     }
 
     if (addedRows == 0) {
-      auto* empty = new QLabel(L("No focus practiced in this scope yet", "当前维度还没有练习过重点"), this);
+      auto* empty = new QLabel(L("No focus of this kind yet", "这一类还没有专练过"), this);
       empty->setStyleSheet(QStringLiteral("QLabel { color: %1; font-size: 12px; padding: 2px 0; background: transparent; }")
                                .arg(pal.textMuted.name()));
       root_->addWidget(empty);
@@ -784,8 +784,8 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
                   "<tr><td><a href='detail:%1:%2' style=\"font-family:%6;font-weight:700;color:%3;text-decoration:none;\">%2</a>%4</td>"
                   "<td align='right'>%5</td></tr>")
                   .arg(typeStr, htmlEsc(kq), pal.text.name(), pill,
-                       L("+%1 ms · %2", "综合多 %1 ms · %2").arg(std::round(it.excess), 0, 'f', 0)
-                           .arg(fmt::secondsPerThousand(it.impact / 1000.0)),
+                       L("+%1 ms · %2", "每键多 %1 ms · %2").arg(std::round(it.excess), 0, 'f', 0)
+                           .arg(htmlEsc(fmt::secondsPerThousand(it.impact / 1000.0))),
                        ThemeManager::monoCss());
     }
     html += QStringLiteral("</table>");
@@ -1003,19 +1003,18 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
         QString savedCompact = fmt::secondsPerThousand(vm.savedSecPerK, effTr);
         savedCompact.replace(QStringLiteral(" / "), QStringLiteral("/"));
         v3Html += QStringLiteral("<tr><td><a href='%5' style=\"font-family:%1;font-weight:700;color:%2;text-decoration:none;\">%3</a>%6</td>"
-                                 "<td align='right' style='white-space:nowrap;'>%4</td></tr>")
+                                 "<td align='right'>%4</td></tr>")
                       .arg(ThemeManager::monoCss(), pal.text.name(),
                            htmlEsc(fmt::v3UnitLabel(k, effTr)),
                            // The cost of a press already includes its delay in letter groups.
                            isKeys ? QStringLiteral("+") + savedCompact
-                                  : QStringLiteral("+%1 ms · %2").arg(std::round(vm.excessLowMs), 0, 'f', 0).arg(savedCompact),
+                                  : QStringLiteral("%1 · %2").arg(fmtSignedMs(vm.latencyDeltaMs), savedCompact.toHtmlEscaped()).replace(QLatin1Char(' '), QStringLiteral("&nbsp;")),
                            fmt::detailHref(true, QString::fromStdString(k)),
                            pill);
       }
       v3Html += QStringLiteral("</table>");
     }
-    bnLetterTitle_->setText(isSingleCode ? L("Core weaknesses", "核心弱项")
-                                         : L("Core weaknesses", "核心弱项"));
+    bnLetterTitle_->setText(L("Core weaknesses", "核心弱项"));
     bnLetterBody_->setText(css + v3Html);
     bnLetterLink_->setText(linkHtml(QStringLiteral("tab:weakness"), L("All weaknesses →", "看全部弱项 →")));
 
@@ -1038,7 +1037,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
         zhWordHtml += QStringLiteral("</table>");
       }
       bnBigramBody_->setText(css + zhWordHtml);
-      bnBigramLink_->setText(linkHtml(QStringLiteral("tab:errors"), L("Phonetic errors →", "看声韵混淆 →")));
+      bnBigramLink_->setText(linkHtml(QStringLiteral("tab:errors"), L("Error types →", "看错误类型 →")));
 
       // Right column: phonetic/transfer axes first, fallback to physical key confusions (never contradict missed words).
       errMixTitle_->setText(L("Phonetic & key slips", "声韵与错误分布"));

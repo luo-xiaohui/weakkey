@@ -120,7 +120,8 @@ QString pctStr(double ratio) {
 
 QString signedDelta(double v, int decimals = 1) {
   const double a = std::abs(v);
-  return QStringLiteral("%1%2").arg(v >= 0.0 ? QStringLiteral("+") : QStringLiteral("−"))
+  // A change that rounds to nothing is not a loss.
+  return QStringLiteral("%1%2").arg(v >= 0.0 || a * std::pow(10.0, decimals) < 0.5 ? QStringLiteral("+") : QStringLiteral("−"))
       .arg(a, 0, 'f', decimals);
 }
 
@@ -2809,28 +2810,6 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                                 "同手 Shift 仅 %1（%2/%3）— 异手 Shift 习惯很好。")
                                   .arg(pctStr(sameRatio)).arg(codeSameHandShiftCount).arg(codeShiftedKnown)});
     }
-  } else if (isZhTrack) {
-    if (!kinds.empty() && totalFirstErr >= 3) {
-      const QString share = (kinds[0].second == totalFirstErr)
-                                ? L("All %1 misses were this kind. ", "%1 处出错全是这一类。").arg(totalFirstErr)
-                                : L("%2 of %1 misses. ", "%1 处出错里占 %2 处。").arg(totalFirstErr).arg(kinds[0].second);
-      advice.push_back({mainErrTitle, fmt::errorKind(kinds[0].first), share + fmt::errorKindTip(kinds[0].first)});
-    } else {
-      advice.push_back({mainErrTitle,
-                        totalFirstErr > 0 ? L("Barely any", "几乎没错") : L("All correct", "本组全对"),
-                        totalFirstErr > 0 ? L("Only %1 this round — too few to classify", "本组只错了 %1 处，暂不归类").arg(totalFirstErr)
-                                          : L("Keep it up", "保持住")});
-    }
-    const double kpcAdv = computeKeysPerChar(rec, sum);
-    const int doneHanzi = core::completedUnits(rec);
-    advice.push_back({L("Code length & rhythm", "码长与停顿"),
-                      kpcAdv > 0.0 ? L("%1 keys/char", "%1 码/字").arg(kpcAdv, 0, 'f', 2)
-                                   : L("%1 pauses", "%1 次停顿").arg(sum.hesitations),
-                      L("Completed %1 hanzi · %2 pauses · rhythm IQR %3%.",
-                        "完成 %1 个汉字 · 明显停顿 %2 次 · 节奏波动 %3%。")
-                          .arg(doneHanzi)
-                          .arg(sum.hesitations)
-                          .arg(std::round(sum.rhythmIqr * 100.0), 0, 'f', 0)});
   } else {
     if (!kinds.empty() && totalFirstErr >= 3) {
       const QString share = (kinds[0].second == totalFirstErr)
@@ -2843,19 +2822,19 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                         totalFirstErr > 0 ? L("Only %1 this round — too few to classify", "本组只错了 %1 处，暂不归类").arg(totalFirstErr)
                                           : L("Keep it up", "保持住")});
     }
+  }
 
-    if (sum.startLat && sum.inLat && sum.startN >= 10) {
-      const double gap = *sum.startLat - *sum.inLat;
-      advice.push_back(
-          {T("metric.word_initial"),
-           gap > 40.0 ? QStringLiteral("+%1 ms").arg(std::round(gap), 0, 'f', 0) : L("Not noticeable", "不明显"),
-           L("First letters %1 ms, the rest %2 ms. %3", "首字母 %1 ms，其余 %2 ms。%3")
-               .arg(std::round(*sum.startLat), 0, 'f', 0)
-               .arg(std::round(*sum.inLat), 0, 'f', 0)
-               .arg(gap > 40.0 ? (isKeysTrack ? L("Read the next group while finishing this one.", "打当前串时，眼睛先看下一串")
-                                                      : L("Read the next word while finishing this one.", "打当前词时，眼睛先看下一个词"))
-                               : L("Keep it up", "保持住"))});
-    }
+  if (!isCodeTrack && sum.startLat && sum.inLat && sum.startN >= 10) {
+    const double gap = *sum.startLat - *sum.inLat;
+    advice.push_back(
+        {T("metric.word_initial"),
+         gap > 40.0 ? QStringLiteral("+%1 ms").arg(std::round(gap), 0, 'f', 0) : L("Not noticeable", "不明显"),
+         L("First letters %1 ms, the rest %2 ms. %3", "首字母 %1 ms，其余 %2 ms。%3")
+             .arg(std::round(*sum.startLat), 0, 'f', 0)
+             .arg(std::round(*sum.inLat), 0, 'f', 0)
+             .arg(gap > 40.0 ? (isKeysTrack ? L("Read the next group while finishing this one.", "打当前串时，眼睛先看下一串")
+                                                    : L("Read the next word while finishing this one.", "打当前词时，眼睛先看下一个词"))
+                             : L("Keep it up", "保持住"))});
   }
 
   // Sub-line (track-native units)
@@ -3007,12 +2986,10 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   if (isZhTrack) {
     const double cpm = curSpeed;
     const double kpc = computeKeysPerChar(rec, sum);
-    const int doneHanzi = core::completedUnits(rec);
     wpmTile_->setValue(QString::number(std::round(cpm), 'f', 0));
     wpmTile_->setTitle(rec.mode == core::Mode::Test ? L("Net CPM (60s)", "净字/分（60s）")
                                                     : L("Net CPM", "净字/分 (CPM)"));
     QStringList subParts;
-    if (doneHanzi > 0) subParts << L("%1 hanzi", "完成 %1 字").arg(doneHanzi);
     if (kpc > 0.0) subParts << L("%1 keys/char", "%1 码/字").arg(kpc, 0, 'f', 2);
     if (!deltaWpmHtml.isEmpty()) subParts << deltaWpmHtml;
     wpmTile_->setSubtitle(subParts.join(QStringLiteral(" · ")));

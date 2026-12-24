@@ -158,7 +158,11 @@ QString ensureGlyph(const QString& name, const QColor& color, bool up) {
     QPen pen(color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
     p.setPen(pen);
     QPainterPath path2;
-    if (up) {
+    if (name == QStringLiteral("check")) {
+      path2.moveTo(1.8, 5.3);
+      path2.lineTo(4.1, 7.6);
+      path2.lineTo(8.2, 2.8);
+    } else if (up) {
       path2.moveTo(2.0, 6.5);
       path2.lineTo(5.0, 3.5);
       path2.lineTo(8.0, 6.5);
@@ -394,6 +398,8 @@ QString ThemeManager::buildStyleSheet() const {
   const QString chevDownDis = ensureGlyph(QStringLiteral("chev-down"), p.textFaint, false);
   const QString chevUpDis = ensureGlyph(QStringLiteral("chev-up"), p.textFaint, true);
 
+  const QString check = ensureGlyph(QStringLiteral("check"), Qt::white, false);
+
   QString qss = QStringLiteral(R"QSS(
 * { outline: 0; }
 
@@ -530,6 +536,10 @@ QSpinBox::down-arrow:disabled, QSpinBox::down-arrow:off,
 QDoubleSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:off { image: @{chevDownDis}; }
 
 QCheckBox, QRadioButton { spacing: 8px; background: transparent; }
+QCheckBox::indicator { width: 14px; height: 14px; border: 1px solid @{textFaint}; border-radius: 4px; background: @{surface}; }
+QCheckBox::indicator:hover { border-color: @{accent}; }
+QCheckBox::indicator:checked { image: @{check}; border-color: @{accent}; background: @{accent}; }
+QCheckBox::indicator:disabled { border-color: @{border}; background: @{surfaceAlt}; }
 
 /* ---------- Tabs ---------- */
 QTabWidget::pane {
@@ -682,6 +692,7 @@ QFrame[shadowLine="true"] { background: @{shadowLine}; max-height: 1px; border: 
       {QStringLiteral("chevUpDis"), chevUpDis},
       {QStringLiteral("chevDown"), chevDown},
       {QStringLiteral("chevUp"), chevUp},
+      {QStringLiteral("check"), check},
   };
   // Tokens are delimited as @{name}, so no prefix collisions are possible.
   for (const auto& [name, value] : tokens) {
