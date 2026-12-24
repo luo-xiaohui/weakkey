@@ -1,21 +1,22 @@
 import {
   compareImpact,
   matchesWeaknessSubTab,
+  computeImpact,
   computeTrackBaseStats,
-  aggregate,
 } from '../core/metrics_engine.js';
 import { weaknessSubTabsForTrack } from '../core/canonical_v3.js';
-import { COLD_SESSIONS, isAdaptiveSession, MAX_MANUAL_FOCUS } from '../core/constants.js';
-import { selectFocusV3Filtered, validFocus } from '../core/adaptive_engine.js';
+import { COLD_SESSIONS, MAX_MANUAL_FOCUS } from '../core/constants.js';
+import { computeFocusStatus, selectAutoFocus, selectFocusV3Filtered, validFocus } from '../core/adaptive_engine.js';
 import { t } from '../i18n/index.js';
 import { renderScatterSection } from './scatter_plot.js';
-import { FOCUS_STATES, formatV3UnitLabel, formatShortV3Label, formatSavedSec, normalizeFocusState, savedSuffix, savedUnitKey, savedValue } from './unit_label.js';
+import { FOCUS_STATES, formatV3UnitLabel, formatShortV3Label, formatSavedSec, normalizeFocusState, savedSuffix, savedValue, costKey } from './unit_label.js';
 import { makeInlineBarCell, tableRows } from './stats_shared.js';
 
 const LETTER_MIN_N = 10;
-const TABLE_COLLAPSE_LIMIT = 60;
 const V3_TABLE_COLLAPSE_LIMIT = 30;
 const BIGRAM_SCATTER_TOP = 40;
+// Tabs about pairs. They have many dots, and their focus is a pair.
+const PAIR_TABS = new Set(['bigrams', 'syllables', 'sp_pairs', 'cross_char', 'operators']);
 
 function spMasteryLevelFor(uid, impact) {
   const levels = impact?.mastery?.levels;
@@ -59,41 +60,25 @@ export const weaknessPage = {
       subBar.appendChild(b);
     }
     if (subTabs.length > 1) container.appendChild(subBar);
-    const settings = this.getSettings();
-    // An isolated deck has a model of its own, like the other tracks.
-    if (track === 'en' && !detailSnapshot.scope.partitionId) {
-      this.activeFocusBtnKind = 'en';
-      this.activeV3FocusBar = null;
-      const isLetter = this.weaknessSubTab === 'letters';
-      const mode = isLetter ? 'letter' : 'bigram';
-      const enScope = detailSnapshot.scope;
-      this._renderScatterAndTable(
-        container,
-        isLetter,
-        sessions,
-        agg,
-        imp,
-        this._manualListFor(mode, enScope),
-        isLetter ? LETTER_MIN_N : settings.minBigramN || 10,
-        detailSnapshot,
-        enScope
-      );
+    const scope = detailSnapshot.scope;
+    const subTab = this.weaknessSubTab;
+    const subIdx = subTabs.indexOf(subTab);
+    // The built-in English deck has an older model. An isolated deck uses the same one as the other tracks.
+    if (track === 'en' && !scope.partitionId) {
+      this._renderWorkbench(container, { track, subTab, subIdx, scope, ...this._englishRows(subTab, agg, imp, detailSnapshot, scopedAll) });
       return;
     }
-    const scope = detailSnapshot.scope;
     const v3Eng = this.getV3Engine ? this.getV3Engine(scope, sessions) : null;
     const fullV3Eng = this.getV3Engine ? this.getV3Engine(scope, scopedAll) : v3Eng;
     const v3Impact = v3Eng ? v3Eng.metrics.impact() : { units: {} };
     const fullV3Impact = fullV3Eng ? fullV3Eng.metrics.impact() : v3Impact;
     const fullV3States = fullV3Eng ? fullV3Eng.states : (v3Eng ? v3Eng.states : {});
-    const subTab = this.weaknessSubTab;
-    const subIdx = subTabs.indexOf(subTab);
     const v3SnapBase = { ...detailSnapshot, sessions, track, scope, v3Engine: v3Eng };
 
     if (track === 'code' && subTab === 'shift') {
       this.activeScatterMode = null;
       this.activeScatterCtrl = null;
-      this.activeV3FocusBar = null;
+      this.activeFocusBar = null;
       const base = computeTrackBaseStats(sessions);
       const known = (base.leftShift || 0) + (base.rightShift || 0);
       const splitBox = document.createElement('div');
@@ -225,12 +210,12 @@ export const weaknessPage = {
         const thead = document.createElement('thead');
         const htr = document.createElement('tr');
         for (const lbl of [
-          t('weakness.col_dim'),
+          t('stats.sub_shift'),
           t('metric.samples'),
           t('metric.avg_lat'),
-          t('weakness.col_vs_base'),
+          t('col.vs_similar'),
           t('metric.err_rate'),
-          t('metric.saved_per_1k_code'),
+          t(costKey(track)),
         ]) {
           const cth = document.createElement('th');
           cth.textContent = lbl;
@@ -278,15 +263,94 @@ export const weaknessPage = {
       return;
     }
 
-    const focusMode = (subTab === 'bigrams' || subTab === 'syllables' || subTab === 'sp_pairs' || subTab === 'cross_char' || subTab === 'operators') ? 'bigram' : 'letter';
+    const mode = PAIR_TABS.has(subTab) ? 'bigram' : 'letter';
+    const rows = Object.entries(v3Impact.units || {})
+      .filter(([id, u]) => u && u.hasSamples && matchesWeaknessSubTab(track, subIdx, id))
+      .map(([id, u]) => ({
+        key: id,
+        id,
+        label: formatV3UnitLabel(id, track),
+        shortLabel: formatShortV3Label(id, track),
+        n: u.rawAttempts,
+        lat: Number.isFinite(u.predicted) ? u.predicted : null,
+        x: Number.isFinite(u.latencyDeltaMs) ? u.latencyDeltaMs : 0,
+        y: u.attempts > 0 ? (u.errors / u.attempts) * 100 : 0,
+        impact: Number.isFinite(u.savedSecPerK) ? savedValue(u, track) : 0,
+        u,
+        norm: normalizeFocusState(fullV3States[id]),
+        limited: Boolean(fullV3States[id]?.flags?.limitedCoverage),
+        spLvl: track === 'zh-shuangpin' ? spMasteryLevelFor(id, fullV3Impact) : null,
+      }));
+    this._renderWorkbench(container, {
+      track, subTab, subIdx, scope, mode, rows,
+      // Until calibration ends the next round has no focus, so nothing is recommended yet.
+      auto: fullV3Eng && fullV3Impact.health.regularSeq >= COLD_SESSIONS
+        ? selectFocusV3Filtered(fullV3Impact, fullV3States, mode) : [],
+      compare: (a, b) => compareImpact(a.u, a.id, b.u, b.id),
+      open: (id) => this.onOpenDetail(true, id, {
+        ...v3SnapBase,
+        v3Unit: v3Impact.units?.[id] || fullV3Impact.units?.[id] || null,
+        v3State: fullV3States[id] || null,
+      }),
+    });
+  },
+
+  _englishRows(subTab, agg, imp, detailSnapshot, scopedAll) {
+    const mode = PAIR_TABS.has(subTab) ? 'bigram' : 'letter';
+    const isLetter = mode === 'letter';
+    const minN = isLetter ? LETTER_MIN_N : this.getSettings().minBigramN || 10;
+    const cache = this._englishCache(scopedAll, this.getSessions(), detailSnapshot.scope.layout);
+    const fullImpact = computeImpact(scopedAll, cache);
+    const states = computeFocusStatus(mode, scopedAll, fullImpact, cache);
+    const calibrated = scopedAll.filter((s) => cache.covers(s) && !s.drill).length >= COLD_SESSIONS;
+    return {
+      mode,
+      rows: tableRows(isLetter, agg, imp, minN).map((r) => ({ ...r, id: r.key, label: r.key, shortLabel: r.key, norm: normalizeFocusState(states[r.key]?.status) })),
+      auto: calibrated ? selectAutoFocus(mode, scopedAll, fullImpact, cache) : [],
+      compare: (a, b) => b.impact - a.impact,
+      open: (id) => this.onOpenDetail(isLetter, id, detailSnapshot),
+      minSamples: isLetter ? null : minN,
+    };
+  },
+
+  _minSamplesControl(minN) {
+    const wrap = document.createElement('label');
+    wrap.className = 'scatter-min-ctl';
+    const lbl = document.createElement('span');
+    lbl.textContent = t('stats.min_samples');
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.min = '1';
+    input.max = '200';
+    input.value = String(minN);
+    const commit = () => {
+      const raw = input.value.trim();
+      const num = raw === '' ? NaN : Number(raw);
+      const parsed = Number.isFinite(num) ? Math.max(1, Math.min(200, Math.round(num))) : 10;
+      if (parsed !== minN) {
+        this.onUpdateSettings({ minBigramN: parsed });
+        this.render();
+      } else {
+        input.value = String(parsed);
+      }
+    };
+    input.addEventListener('change', commit);
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        commit();
+      }
+    });
+    wrap.append(lbl, input);
+    return wrap;
+  },
+
+  // Focus bar, chart and table look the same on every track.
+  _renderWorkbench(container, { track, subTab, subIdx, scope, mode, rows, auto, compare, open, minSamples = null }) {
     this.activeScatterScope = scope;
-    this.activeScatterMode = focusMode;
-    this.activeFocusBtnKind = 'v3';
-    const manualList = this._manualListFor(focusMode, scope);
-    // Until calibration ends the next round has no focus, so nothing is recommended yet.
-    const autoFocusAll = fullV3Eng && fullV3Impact.health.regularSeq >= COLD_SESSIONS
-      ? selectFocusV3Filtered(fullV3Impact, fullV3States, focusMode) : [];
-    const activeFocusList = this.getActiveFocus(focusMode, scope) || [];
+    this.activeScatterMode = mode;
+    const manualList = this._manualListFor(mode, scope);
+    const activeFocusList = this.getActiveFocus(mode, scope) || [];
 
     const focusBar = document.createElement('div');
     focusBar.className = 'box weak-focus-bar';
@@ -307,25 +371,21 @@ export const weaknessPage = {
       autoLbl.className = 'sub';
       autoLbl.textContent = `${t('weakness.auto_label')}${sharedPoolSuffix}：`;
       autoGrp.appendChild(autoLbl);
-      if (!autoFocusAll.length) {
+      if (!auto.length) {
         const none = document.createElement('span');
         none.className = 'sub';
         none.textContent = t('weakness.auto_none');
         autoGrp.appendChild(none);
       } else {
-        for (const uid of autoFocusAll) {
+        for (const uid of auto) {
           const chip = document.createElement('button');
           chip.type = 'button';
           chip.className = 'focus-chip';
           chip.textContent = formatV3UnitLabel(uid, track);
-          chip.addEventListener('click', () => this.onOpenDetail(true, uid, {
-            ...v3SnapBase,
-            v3Unit: v3Impact.units?.[uid] || fullV3Impact.units?.[uid] || null,
-            v3State: fullV3States[uid] || null,
-          }));
+          chip.addEventListener('click', () => open(uid));
           autoGrp.appendChild(chip);
         }
-        if (!curManual.length && otherSubTabLabel && !autoFocusAll.some((uid) => matchesWeaknessSubTab(track, subIdx, uid))) {
+        if (!curManual.length && otherSubTabLabel && !auto.some((uid) => matchesWeaknessSubTab(track, subIdx, uid))) {
           const note = document.createElement('span');
           note.className = 'sub';
           note.textContent = t('weakness.all_in_other_tab', { tab: otherSubTabLabel });
@@ -345,7 +405,7 @@ export const weaknessPage = {
           chip.type = 'button';
           chip.className = 'focus-chip on';
           chip.textContent = `${formatV3UnitLabel(uid, track)} \u00d7`;
-          chip.addEventListener('click', () => this.onTogglePin(focusMode, uid, scope));
+          chip.addEventListener('click', () => this.onTogglePin(mode, uid, scope));
           manGrp.appendChild(chip);
         }
         if (otherSubTabLabel && !curManual.some((uid) => matchesWeaknessSubTab(track, subIdx, uid))) {
@@ -358,81 +418,56 @@ export const weaknessPage = {
         backBtn.type = 'button';
         backBtn.className = 'btn btn-sm';
         backBtn.textContent = t('focus.back_to_auto');
-        backBtn.addEventListener('click', () => this.onClearPins(focusMode, scope));
+        backBtn.addEventListener('click', () => this.onClearPins(mode, scope));
         manGrp.appendChild(backBtn);
         focusBar.appendChild(manGrp);
       }
+      const waiting = ['rest', 'pending_verify', 'review_due']
+        .map((state) => [state, rows.filter((r) => r.norm?.state === state).length])
+        .filter(([, n]) => n)
+        .map(([state, n]) => t('weakness.waiting', { n, state: normalizeFocusState(state).label }));
       const summary = document.createElement('span');
       summary.className = 'sub tnum weak-focus-summary';
-      summary.textContent = curManual.length
-        ? t('weakness.summary_manual', { n: curManual.length, max: MAX_MANUAL_FOCUS })
-        : t('weakness.summary_auto', { n: autoFocusAll.length });
+      summary.textContent = [curManual.length ? `${curManual.length}/${MAX_MANUAL_FOCUS}` : '', ...waiting].filter(Boolean).join(' \u00b7 ');
       focusBar.appendChild(summary);
     };
     renderFocusBar(manualList);
-    this.activeV3FocusBar = renderFocusBar;
+    this.activeFocusBar = renderFocusBar;
     container.appendChild(focusBar);
 
-    const allRows = Object.entries(v3Impact.units || {})
-      .filter(([id, u]) => u && u.hasSamples && matchesWeaknessSubTab(track, subIdx, id))
-      .map(([id, u]) => {
-        const st = fullV3States[id] || null;
-        const norm = st ? normalizeFocusState(st) : null;
-        return {
-          key: id,
-          id,
-          label: formatV3UnitLabel(id, track),
-          shortLabel: formatShortV3Label(id, track),
-          n: u.rawAttempts,
-          lat: Number.isFinite(u.predicted) ? u.predicted : null,
-          x: Number.isFinite(u.latencyDeltaMs) ? u.latencyDeltaMs : 0,
-          y: u.attempts > 0 ? (u.errors / u.attempts) * 100 : 0,
-          impact: Number.isFinite(u.savedSecPerK) ? savedValue(u, track) : 0,
-          u,
-          st,
-          norm,
-          spLvl: track === 'zh-shuangpin' ? spMasteryLevelFor(id, fullV3Impact) : null,
-        };
-    });
 
     const subKey = `${track}:${subTab}`;
-    const isDense = subTab === 'bigrams' || subTab === 'syllables' || subTab === 'sp_pairs' || subTab === 'cross_char' || subTab === 'operators';
+    const isDense = PAIR_TABS.has(subTab);
+    const plotted = rows.filter((r) => r.x != null).sort(compare);
     const scatterShowAll = Boolean(this.v3ScatterAll[subKey]);
-    let headerExtraEl = null;
-    if (isDense && allRows.length > BIGRAM_SCATTER_TOP) {
+    const extra = document.createElement('div');
+    extra.className = 'row2';
+    if (minSamples != null) extra.appendChild(this._minSamplesControl(minSamples));
+    if (isDense && plotted.length > BIGRAM_SCATTER_TOP) {
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
       toggleBtn.className = 'btn btn-sm';
       toggleBtn.textContent = scatterShowAll
         ? t('stats.scatter_top40')
-        : t('stats.scatter_all', { n: allRows.length });
+        : t('stats.scatter_all', { n: plotted.length });
       toggleBtn.addEventListener('click', () => {
         this.v3ScatterAll[subKey] = !scatterShowAll;
         this.render();
       });
-      headerExtraEl = toggleBtn;
+      extra.appendChild(toggleBtn);
     }
-    const scatterRows = [...allRows].sort((a, b) => compareImpact(a.u, a.id, b.u, b.id));
     this.activeScatterCtrl = renderScatterSection(container, {
       title: t(`stats.sub_${subTab}`),
-      items: scatterRows,
+      items: plotted,
       maxVisible: isDense && !scatterShowAll ? BIGRAM_SCATTER_TOP : Infinity,
       manualList,
       activeFocusList,
-      maxPins: MAX_MANUAL_FOCUS,
-      headerExtraEl,
+      headerExtraEl: extra.children.length ? extra : null,
       unitSuffix: savedSuffix(track),
-      impactIsSeconds: true,
-      canPin: (k) => validFocus(track, focusMode, k),
-      hideHeadRight: true,
+      canPin: (k) => validFocus(track, mode, k),
       formatLabel: (k) => formatV3UnitLabel(k, track),
-      onTogglePin: (key) => this.onTogglePin(focusMode, key, scope),
-      onClearPins: () => this.onClearPins(focusMode, scope),
-      onOpenDetail: (key) => this.onOpenDetail(true, key, {
-        ...v3SnapBase,
-        v3Unit: v3Impact.units?.[key] || null,
-        v3State: fullV3States[key] || null,
-      }),
+      onTogglePin: (key) => this.onTogglePin(mode, key, scope),
+      onOpenDetail: open,
       showTip: this.showTip,
       hideTip: this.hideTip,
     });
@@ -442,7 +477,7 @@ export const weaknessPage = {
 
     const tblBox = document.createElement('div');
     tblBox.className = 'box';
-    if (!allRows.length) {
+    if (!rows.length) {
       const empty = document.createElement('div');
       empty.className = 'sub';
       empty.textContent = t('detail.no_data');
@@ -450,7 +485,7 @@ export const weaknessPage = {
       container.appendChild(tblBox);
       return;
     }
-    const hasLowSamples = allRows.some((r) => r.n < 5);
+    const hasLowSamples = rows.some((r) => r.n < 5);
     if (hasLowSamples) {
       const ctlRow = document.createElement('div');
       ctlRow.className = 'row2';
@@ -475,7 +510,7 @@ export const weaknessPage = {
       ctlRow.appendChild(lbl);
       tblBox.appendChild(ctlRow);
     }
-    const filteredRows = this.hideLowSamples ? allRows.filter((r) => r.n >= 5) : allRows;
+    const filteredRows = this.hideLowSamples ? rows.filter((r) => r.n >= 5) : rows;
     if (!this.v3TableSort[subKey]) {
       this.v3TableSort[subKey] = { col: 'impact', dir: -1 };
     }
@@ -488,11 +523,11 @@ export const weaknessPage = {
         const ra = a.norm ? FOCUS_STATES.length - FOCUS_STATES.indexOf(a.norm.state) : 0;
         const rb = b.norm ? FOCUS_STATES.length - FOCUS_STATES.indexOf(b.norm.state) : 0;
         if (ra !== rb) return (ra - rb) * dir;
-        return compareImpact(a.u, a.id, b.u, b.id);
+        return compare(a, b);
       }
       const va = a[col] == null ? -Infinity : a[col];
       const vb = b[col] == null ? -Infinity : b[col];
-      if (va === vb) return compareImpact(a.u, a.id, b.u, b.id);
+      if (va === vb) return compare(a, b);
       return (va - vb) * dir;
     });
     const maxPosX = Math.max(1, ...filteredRows.map((r) => Math.max(0, r.x || 0)));
@@ -503,12 +538,12 @@ export const weaknessPage = {
     const tbl = document.createElement('table');
     tbl.className = 'tbl';
     const columns = [
-      { id: 'label', label: t('weakness.col_dim'), sortable: true },
-      { id: 'n', label: t('metric.samples'), sortable: true },
-      { id: 'lat', label: t('metric.avg_lat'), sortable: true },
-      { id: 'x', label: t('weakness.col_vs_base'), sortable: true },
-      { id: 'y', label: t('metric.err_rate'), sortable: true },
-      { id: 'impact', label: t(savedUnitKey(track)), sortable: true },
+      { id: 'label', label: t(`stats.sub_${subTab}`), sortable: true },
+      { id: 'n', num: true, label: t('metric.samples'), sortable: true },
+      { id: 'lat', num: true, label: t('metric.avg_lat'), sortable: true },
+      { id: 'x', num: true, label: t('col.vs_similar'), sortable: true },
+      { id: 'y', num: true, label: t('metric.err_rate'), sortable: true },
+      { id: 'impact', num: true, label: t(costKey(track)), sortable: true },
       { id: 'status', label: t('col.status'), sortable: true },
       { id: 'focus', label: t('col.focus_btn'), sortable: false },
     ];
@@ -516,6 +551,7 @@ export const weaknessPage = {
     const htr = document.createElement('tr');
     for (const col of columns) {
       const th = document.createElement('th');
+      if (col.num) th.className = 'num';
       if (col.sortable) {
         th.style.cursor = 'pointer';
         const arrow = sortState.col === col.id ? (sortState.dir > 0 ? ' \u25b4' : ' \u25be') : '';
@@ -542,11 +578,7 @@ export const weaknessPage = {
     for (const r of visibleRows) {
       const tr = document.createElement('tr');
       tr.className = `click${r.n < 5 ? ' low-sample' : ''}`;
-      tr.addEventListener('click', () => this.onOpenDetail(true, r.id, {
-        ...v3SnapBase,
-        v3Unit: r.u,
-        v3State: r.st,
-      }));
+      tr.addEventListener('click', () => open(r.id));
       const tdName = document.createElement('td');
       const chip = document.createElement('span');
       const isOn = manualSet.has(r.id);
@@ -554,21 +586,26 @@ export const weaknessPage = {
       chip.textContent = r.label;
       this.activeFocusChips.set(r.id, chip);
       tdName.appendChild(chip);
-      if (r.st?.flags?.limitedCoverage) {
+      if (r.limited) {
         const lim = document.createElement('span');
         lim.className = 'ov-status-pill rest';
         lim.textContent = t('stats.limited_coverage');
         tdName.appendChild(lim);
       }
       const tdN = document.createElement('td');
-      tdN.className = 'tnum';
+      tdN.className = 'tnum num';
       tdN.textContent = String(r.n);
       const tdLat = document.createElement('td');
-      tdLat.className = 'tnum';
+      tdLat.className = 'tnum num';
       tdLat.textContent = r.lat != null ? `${Math.round(r.lat)} ms` : '\u2014';
       const tdEx = document.createElement('td');
-      const exRounded = Math.round(r.x);
-      tdEx.appendChild(makeInlineBarCell(`${exRounded >= 0 ? '+' : ''}${exRounded} ms`, Math.max(0, r.x) / maxPosX));
+      if (r.x == null) {
+        tdEx.className = 'sub num';
+        tdEx.textContent = '\u2014';
+      } else {
+        const ex = Math.round(r.x);
+        tdEx.appendChild(makeInlineBarCell(`${ex >= 0 ? '+' : ''}${ex} ms`, Math.max(0, r.x) / maxPosX));
+      }
       const tdErr = document.createElement('td');
       tdErr.appendChild(makeInlineBarCell(`${r.y.toFixed(1)}%`, r.y / maxErr));
       const tdImp = document.createElement('td');
@@ -593,7 +630,7 @@ export const weaknessPage = {
         tdSt.textContent = '\u2014';
       }
       const tdFocus = document.createElement('td');
-      if (validFocus(track, focusMode, r.id)) {
+      if (validFocus(track, mode, r.id)) {
         const pinBtn = document.createElement('button');
         pinBtn.type = 'button';
         pinBtn.className = `weak-pin-btn${isOn ? ' on' : ''}`;
@@ -601,7 +638,7 @@ export const weaknessPage = {
         pinBtn.setAttribute('aria-pressed', String(isOn));
         pinBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          this.onTogglePin(focusMode, r.id, scope);
+          this.onTogglePin(mode, r.id, scope);
         });
         this.activeFocusButtons.set(r.id, pinBtn);
         tdFocus.appendChild(pinBtn);
@@ -626,255 +663,6 @@ export const weaknessPage = {
         : t('stats.show_all', { n: sortedRows.length });
       moreBtn.addEventListener('click', () => {
         this.v3ShowAll[subKey] = !expanded;
-        this.render();
-      });
-      moreBar.appendChild(moreBtn);
-      tblBox.appendChild(moreBar);
-    }
-    container.appendChild(tblBox);
-  },
-
-  _computeTrendMap(sessions, isLetter) {
-    const map = new Map();
-    const eligible = sessions.filter(isAdaptiveSession);
-    if (eligible.length < 8) return map;
-    const earlyAgg = aggregate(eligible.slice(0, -5));
-    const recentAgg = aggregate(eligible.slice(-5));
-    const eSrc = isLetter ? earlyAgg.letters : earlyAgg.bigrams;
-    const rSrc = isLetter ? recentAgg.letters : recentAgg.bigrams;
-    for (const [k, rItem] of Object.entries(rSrc || {})) {
-      const eItem = eSrc && eSrc[k];
-      if (!eItem || eItem.latN < 8 || rItem.latN < 5) continue;
-      const earlier = eItem.latSum / eItem.latN;
-      const recent = rItem.latSum / rItem.latN;
-      const change = recent / earlier - 1;
-      if (earlier > 0 && Number.isFinite(change) && Math.abs(change) >= 0.05) {
-        map.set(k, { change, deltaMs: recent - earlier });
-      }
-    }
-    return map;
-  },
-
-  _renderScatterAndTable(container, isLetter, sessions, agg, imp, manualList, minN, detailSnapshot, scope = null) {
-    const mode = isLetter ? 'letter' : 'bigram';
-    this.activeScatterScope = scope;
-    const activeFocusList = this.getActiveFocus(mode,this.activeScatterScope) || [];
-    const trendMap = this._computeTrendMap(sessions, isLetter);
-    const allItems = tableRows(isLetter, agg, imp, minN, trendMap, scope?.layout || this.getSettings().layout);
-    const scatterItems = allItems.filter((x) => x.x != null);
-    let headerExtraEl = null;
-    if (!isLetter) {
-      const wrap = document.createElement('label');
-      wrap.className = 'scatter-min-ctl';
-      const lbl = document.createElement('span');
-      lbl.textContent = t('stats.min_samples');
-      const input = document.createElement('input');
-      input.type = 'number';
-      input.min = '1';
-      input.max = '200';
-      input.value = String(minN);
-      const commitMinN = () => {
-        const raw = input.value.trim();
-        const num = raw === '' ? NaN : Number(raw);
-        const parsed = Number.isFinite(num) ? Math.max(1, Math.min(200, Math.round(num))) : 10;
-        if (parsed !== minN) {
-          this.onUpdateSettings({ minBigramN: parsed });
-          this.render();
-        } else {
-          input.value = String(parsed);
-        }
-      };
-      input.addEventListener('change', commitMinN);
-      input.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') {
-          ev.preventDefault();
-          commitMinN();
-        }
-      });
-      wrap.appendChild(lbl);
-      wrap.appendChild(input);
-      headerExtraEl = wrap;
-    }
-    this.activeScatterMode = mode;
-    this.activeScatterCtrl = renderScatterSection(container, {
-      title: isLetter ? t('stats.tab.letters') : t('stats.tab.bigrams'),
-      items: scatterItems,
-      maxVisible: isLetter ? Infinity : BIGRAM_SCATTER_TOP,
-      manualList,
-      activeFocusList,
-      maxPins: MAX_MANUAL_FOCUS,
-      headerExtraEl,
-      onTogglePin: (key) => {
-        this.onTogglePin(mode, key, scope);
-      },
-      onClearPins: () => {
-        this.onClearPins(mode, scope);
-      },
-      onOpenDetail: (key) => this.onOpenDetail(isLetter, key, detailSnapshot),
-      showTip: this.showTip,
-      hideTip: this.hideTip,
-    });
-    if (this.activeScatterCtrl && this.activeScatterCtrl.destroy) {
-      this.activeDisposers.push(this.activeScatterCtrl.destroy);
-    }
-    if (!allItems.length) return;
-    const sortState = this.tableSort[mode];
-    const sortedItems = [...allItems].sort((a, b) => {
-      const dir = sortState.dir;
-      const col = sortState.col;
-      if (col === 'key') return a.key.localeCompare(b.key) * dir;
-      if (col === 'cat') return String(a.cat || '').localeCompare(String(b.cat || '')) * dir;
-      const va = a[col] == null ? -Infinity : a[col];
-      const vb = b[col] == null ? -Infinity : b[col];
-      if (va === vb) return b.impact - a.impact;
-      return (va - vb) * dir;
-    });
-    const maxLat = Math.max(1, ...allItems.map((x) => x.lat || 0));
-    const maxErr = Math.max(...allItems.map(x => x.y)) || 1;
-    const maxImp = Math.max(1, ...allItems.map((x) => x.impact || 0));
-    const tblBox = document.createElement('div');
-    tblBox.className = 'box';
-    const tblWrap = document.createElement('div');
-    tblWrap.className = 'tblwrap';
-    const tbl = document.createElement('table');
-    tbl.className = 'tbl';
-    const columns = [
-      { id: 'key', label: isLetter ? t('mode.letter') : t('col.bigram'), sortable: true },
-      ...(!isLetter ? [{ id: 'cat', label: t('col.type'), sortable: true }] : []),
-      { id: 'n', label: isLetter ? t('metric.samples') : t('col.count'), sortable: true },
-      { id: 'lat', label: t('overview.inword_lat'), sortable: true },
-      { id: 'x', label: isLetter ? t('metric.excess_lat') : t('col.vs_cat'), sortable: true },
-      { id: 'y', label: t('metric.err_rate'), sortable: true },
-      ...(isLetter ? [{ id: 'wordStart', label: t('col.word_start'), sortable: true }] : []),
-      { id: 'impact', label: isLetter ? t('metric.impact') : t('col.sec_per_1k'), sortable: true },
-      { id: 'trend', label: t('col.trend'), sortable: true },
-      { id: 'focus', label: t('col.focus_btn'), sortable: false },
-    ];
-    const thead = document.createElement('thead');
-    const htr = document.createElement('tr');
-    for (const col of columns) {
-      const th = document.createElement('th');
-      if (col.sortable) {
-        th.style.cursor = 'pointer';
-        const arrow = sortState.col === col.id ? (sortState.dir > 0 ? ' \u25b4' : ' \u25be') : '';
-        th.textContent = `${col.label}${arrow}`;
-        th.addEventListener('click', () => {
-          if (sortState.col === col.id) {
-            sortState.dir = -sortState.dir;
-          } else {
-            sortState.col = col.id;
-            sortState.dir = col.id === 'key' || col.id === 'cat' ? 1 : -1;
-          }
-          this.render();
-        });
-      } else {
-        th.textContent = col.label;
-      }
-      htr.appendChild(th);
-    }
-    thead.appendChild(htr);
-    tbl.appendChild(thead);
-    const expanded = isLetter ? this.showAllLetters : this.showAllBigrams;
-    const visibleItems = expanded ? sortedItems : sortedItems.slice(0, TABLE_COLLAPSE_LIMIT);
-    const manualSet = new Set(manualList);
-    const tbody = document.createElement('tbody');
-    for (const item of visibleItems) {
-      const tr = document.createElement('tr');
-      tr.className = 'click';
-      tr.addEventListener('click', () => this.onOpenDetail(isLetter, item.key, detailSnapshot));
-      const tdKey = document.createElement('td');
-      const chip = document.createElement('span');
-      chip.className = `focus-chip${manualSet.has(item.key) ? ' on' : ''}`;
-      chip.textContent = item.key;
-      this.activeFocusChips.set(item.key, chip);
-      tdKey.appendChild(chip);
-      tr.appendChild(tdKey);
-      if (!isLetter) {
-        const category = document.createElement('td');
-        category.className = 'sub';
-        category.textContent = t(`cat.${item.cat}`);
-        tr.appendChild(category);
-      }
-      const tdN = document.createElement('td');
-      tdN.className = 'tnum';
-      tdN.textContent = String(item.n);
-      tr.appendChild(tdN);
-      const tdLat = document.createElement('td');
-      if (item.lat != null) {
-        tdLat.appendChild(makeInlineBarCell(`${Math.round(item.lat)}ms`, item.lat / maxLat));
-      } else {
-        tdLat.className = 'sub';
-        tdLat.textContent = '\u2014';
-      }
-      tr.appendChild(tdLat);
-      const tdEx = document.createElement('td');
-      tdEx.className = 'tnum';
-      if (item.x != null) {
-        tdEx.textContent = `${item.x >= 0 ? '+' : ''}${Math.round(item.x)}ms`;
-        if (item.x > 12) tdEx.classList.add('bad');
-        else if (item.x < -8) tdEx.classList.add('good');
-      } else {
-        tdEx.textContent = '\u2014';
-      }
-      tr.appendChild(tdEx);
-      const tdErr = document.createElement('td');
-      tdErr.appendChild(makeInlineBarCell(`${item.y.toFixed(1)}%`, item.y / maxErr));
-      tr.appendChild(tdErr);
-      if (isLetter) {
-        const wordStart = document.createElement('td');
-        wordStart.className = 'tnum sub';
-        wordStart.textContent = item.wordStart != null ? Math.round(item.wordStart) + 'ms' : '—';
-        tr.appendChild(wordStart);
-      }
-      const tdImp = document.createElement('td');
-      tdImp.appendChild(
-        makeInlineBarCell(`${(item.impact / 1000).toFixed(2)}s`, item.impact / maxImp)
-      );
-      tr.appendChild(tdImp);
-      const tdTrend = document.createElement('td');
-      tdTrend.className = 'tnum';
-      if (item.trend != null) {
-        const improved = item.trend < 0;
-        tdTrend.classList.add(improved ? 'good' : 'bad');
-        const n = Math.round(Math.abs(item.trend) * 100);
-        tdTrend.textContent = improved ? t('col.faster', { n }) : t('col.slower', { n });
-        tdTrend.title = (item.deltaMs >= 0 ? '+' : '') + Math.round(item.deltaMs) + ' ms';
-      } else {
-        tdTrend.className = 'sub';
-        tdTrend.textContent = '\u2014';
-      }
-      tr.appendChild(tdTrend);
-      const tdFocus = document.createElement('td');
-      const pickBtn = document.createElement('button');
-      pickBtn.type = 'button';
-      const isOn = manualSet.has(item.key);
-      pickBtn.className = `pick${isOn ? ' on' : ''}`;
-      pickBtn.textContent = isOn ? '\u2713' : '+';
-      pickBtn.setAttribute('aria-pressed', String(isOn));
-      pickBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        this.onTogglePin(mode, item.key, scope);
-      });
-      this.activeFocusButtons.set(item.key, pickBtn);
-      tdFocus.appendChild(pickBtn);
-      tr.appendChild(tdFocus);
-      tbody.appendChild(tr);
-    }
-    tbl.appendChild(tbody);
-    tblWrap.appendChild(tbl);
-    tblBox.appendChild(tblWrap);
-    if (sortedItems.length > TABLE_COLLAPSE_LIMIT) {
-      const moreBar = document.createElement('div');
-      moreBar.className = 'table-more-bar';
-      const moreBtn = document.createElement('button');
-      moreBtn.type = 'button';
-      moreBtn.className = 'btn btn-sm';
-      moreBtn.textContent = expanded
-        ? t('stats.show_less')
-        : t('stats.show_all', { n: sortedItems.length });
-      moreBtn.addEventListener('click', () => {
-        if (isLetter) this.showAllLetters = !this.showAllLetters;
-        else this.showAllBigrams = !this.showAllBigrams;
         this.render();
       });
       moreBar.appendChild(moreBtn);

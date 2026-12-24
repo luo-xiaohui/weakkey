@@ -138,21 +138,14 @@ export class StatsView {
     this.selectedRecordId = null;
     this.pendingDeleteId = null;
     this.deleting = false;
-    this.showAllLetters = false;
-    this.showAllBigrams = false;
     this.v3ShowAll = {};
     this.v3ScatterAll = {};
     this.hideLowSamples = false;
-    this.tableSort = {
-      letter: { col: 'impact', dir: -1 },
-      bigram: { col: 'impact', dir: -1 },
-    };
     this.v3TableSort = {};
     this.activeScatterMode = null;
     this.activeScatterCtrl = null;
     this.activeScatterScope = null;
-    this.activeFocusBtnKind = 'en';
-    this.activeV3FocusBar = null;
+    this.activeFocusBar = null;
     this.activeFocusButtons = new Map();
     this.activeFocusChips = new Map();
   }
@@ -174,7 +167,7 @@ export class StatsView {
     this.pendingDeleteId = null;
     this.activeScatterMode = null;
     this.activeScatterCtrl = null;
-    this.activeV3FocusBar = null;
+    this.activeFocusBar = null;
     this.activeFocusButtons.clear();
     this.activeFocusChips.clear();
   }
@@ -198,12 +191,11 @@ export class StatsView {
     const activeFocusList = this.getActiveFocus(mode, this.activeScatterScope) || [];
     const manualSet = new Set(manualList);
     this.activeScatterCtrl.updateFocus(manualList, activeFocusList);
-    if (this.activeV3FocusBar) this.activeV3FocusBar(manualList);
-    const isV3Btn = this.activeFocusBtnKind === 'v3';
+    if (this.activeFocusBar) this.activeFocusBar(manualList);
     for (const [key, btn] of this.activeFocusButtons.entries()) {
       const on = manualSet.has(key);
       btn.classList.toggle('on', on);
-      btn.textContent = isV3Btn ? t(on ? 'weakness.pin_on' : 'weakness.pin_add') : (on ? '\u2713' : '+');
+      btn.textContent = t(on ? 'weakness.pin_on' : 'weakness.pin_add');
       btn.setAttribute('aria-pressed', String(on));
     }
     for (const [key, chip] of this.activeFocusChips.entries()) {
@@ -239,8 +231,7 @@ export class StatsView {
     this._disposeActive();
     this.activeScatterMode = null;
     this.activeScatterCtrl = null;
-    this.activeV3FocusBar = null;
-    this.activeFocusBtnKind = 'en';
+    this.activeFocusBar = null;
     this.activeFocusButtons.clear();
     this.activeFocusChips.clear();
     const allSessions = this.getSessions();

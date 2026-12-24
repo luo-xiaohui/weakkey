@@ -1,5 +1,4 @@
 import { isAdaptiveSession } from '../core/constants.js';
-import { bigramCategory } from '../core/keyboard_layout.js';
 
 export const ERROR_KINDS = ['ahead', 'repeat', 'samefinger', 'adjacent', 'samehand', 'crosshand', 'other'];
 export const PHONETIC_GROUPS = ['flat_retroflex', 'front_back_nasal', 'initial_nl', 'initial_fh'];
@@ -49,24 +48,20 @@ export function probeProgress(sessions, summaries) {
   return { k, speed: change('probeSpeed', 1), acc: change('probeAcc', 100) };
 }
 
-export function tableRows(isLetter, agg, imp, minN, trends, layout) {
+// Rows of the built-in English deck.
+export function tableRows(isLetter, agg, imp, minN) {
   const raw = isLetter ? agg.letters : agg.bigrams;
   const model = isLetter ? imp.letters : imp.bigrams;
   const rows = [];
   for (const [key, stat] of Object.entries(raw)) {
     if (stat.n < minN || (isLetter ? !/^[a-z]$/.test(key) : key.length !== 2)) continue;
     const item = model[key];
-    const trend = trends.get(key);
     rows.push({
       key, n: stat.n,
       lat: stat.latN ? stat.latSum / stat.latN : null,
-      wordStart: stat.sLatN >= 3 ? stat.sLatSum / stat.sLatN : null,
       y: 100 * stat.err / stat.n,
       x: item?.latN > 0 && Number.isFinite(item.exLatSigned) ? item.exLatSigned : null,
-      impact: item?.impact ?? 0,
-      cat: isLetter ? null : item?.cat ?? bigramCategory(key[0], key[1], layout),
-      trend: trend?.change ?? null,
-      deltaMs: trend?.deltaMs,
+      impact: (item?.impact ?? 0) / 1000,
     });
   }
   return rows;

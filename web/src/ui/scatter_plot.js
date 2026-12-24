@@ -81,15 +81,11 @@ export function renderScatterSection(
     maxVisible = Infinity,
     manualList = [],
     activeFocusList = [],
-    maxPins = 4,
     headerExtraEl = null,
     formatLabel = null,
     unitSuffix = '',
-    impactIsSeconds = false,
     canPin = null,
-    hideHeadRight = false,
     onTogglePin,
-    onClearPins,
     onOpenDetail,
     showTip,
     hideTip,
@@ -136,50 +132,10 @@ export function renderScatterSection(
   }
   head.appendChild(headLeft);
 
-  // Always-mounted right-side focus status / pinned chips slot
-  const headRight = document.createElement('div');
-  headRight.className = 'scatter-head-right';
-  head.appendChild(headRight);
   box.appendChild(head);
 
   let currentManual = [...manualList];
   let currentActive = [...activeFocusList];
-
-  const renderHeadRight = () => {
-    headRight.replaceChildren();
-    if (hideHeadRight) return;
-    if (currentManual.length > 0) {
-      const wrap = document.createElement('div');
-      wrap.className = 'scatter-pinned-inline';
-      const lbl = document.createElement('span');
-      lbl.className = 'sub tnum';
-      lbl.textContent = t('scatter.pinned_count', { n: currentManual.length, max: maxPins });
-      wrap.appendChild(lbl);
-      for (const key of currentManual) {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'focus-chip on';
-        chip.textContent = `${labelOf(key)} \u00d7`;
-        chip.addEventListener('click', () => onTogglePin(key));
-        wrap.appendChild(chip);
-      }
-      const clearBtn = document.createElement('button');
-      clearBtn.type = 'button';
-      clearBtn.className = 'btn btn-sm';
-      clearBtn.textContent = t('scatter.clear');
-      clearBtn.addEventListener('click', onClearPins);
-      wrap.appendChild(clearBtn);
-      headRight.appendChild(wrap);
-    } else {
-      const span = document.createElement('span');
-      span.className = 'sub';
-      span.textContent = currentActive.length
-        ? t('scatter.auto_focus', { items: currentActive.map(labelOf).join(' ') })
-        : t('scatter.auto_hint');
-      headRight.appendChild(span);
-    }
-  };
-  renderHeadRight();
 
   // Single-line right-aligned legend matching Desktop
   const legend = document.createElement('div');
@@ -203,7 +159,6 @@ export function renderScatterSection(
         if (disposed) return;
         currentManual = [...(nextManual || [])];
         currentActive = [...(nextActive || [])];
-        renderHeadRight();
       },
       destroy() {
         disposed = true;
@@ -743,9 +698,7 @@ export function renderScatterSection(
       });
 
       g.addEventListener('mouseenter', (ev) => {
-        const impText = impactIsSeconds
-          ? (item.impact <= 0.005 ? '—' : item.impact < 0.1 ? `<0.1 ${savedUnit}` : `${item.impact.toFixed(1)} ${savedUnit}`)
-          : `${(item.impact / 1000).toFixed(2)} ${savedUnit}`;
+        const impText = item.impact <= 0.005 ? '—' : item.impact < 0.1 ? `<0.1 ${savedUnit}` : `${item.impact.toFixed(1)} ${savedUnit}`;
         showTip(
           ev,
           `${displayLabel} \u00b7 ${item.x >= 0 ? '+' : ''}${Math.round(item.x)} ms \u00b7 ${item.y.toFixed(1)}% \u00b7 ${impText}` +
@@ -783,7 +736,6 @@ export function renderScatterSection(
       if (disposed) return;
       currentManual = [...(nextManual || [])];
       currentActive = [...(nextActive || [])];
-      renderHeadRight();
       const nextSig = getVisibleItems().map((d) => d.key).join('\0');
       // A newly focused dot may be merged into a neighbour and needs its own place.
       const hidden = [...currentManual, ...currentActive].some((k) => !dotHandles.has(k) && allCleanItems.some((d) => d.key === k));

@@ -22,6 +22,9 @@ export function savedUnitKey(track = 'en') {
     : cap.isChinese ? 'metric.saved_per_1k_chars' : 'metric.saved_per_1k';
 }
 
+export const costKey = (track) =>
+  `col.cost_${track === 'keys' ? 'key' : track === 'code' ? 'char' : capabilities(track).isChinese ? 'hanzi' : 'word'}`;
+
 export function formatSavedSec(val, track) {
   if (track === 'keys') return val >= 0.5 ? `${Math.round(val)} ms` : '—';
   if (!Number.isFinite(val) || val <= 0.005) return '—';

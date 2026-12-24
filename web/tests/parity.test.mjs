@@ -750,7 +750,7 @@ test('8c. P1 regressions: i18n placeholder parity, scatter quadrants, replay ts 
   assert.deepEqual(unresolved, [], `Unresolved i18n placeholders:\n${unresolved.join('\n')}`);
 
   // Verify key rendered templates have zero leftover {placeholders}
-  assert.equal(/\{[^}]+\}/.test(EN['scatter.auto_focus'].replace('{items}', 'e t')), false);
+  assert.equal(/\{[^}]+\}/.test(EN['weakness.waiting'].replace('{n}', '2').replace('{state}', 'resting')), false);
   assert.equal(/\{[^}]+\}/.test(ZH['trend.zoom_badge'].replace('{n}', '5').replace('{total}', '20')), false);
   assert.equal(/\{[^}]+\}/.test(EN['records.replay_title'].replace('{mode}', 'Letter').replace('{date}', '2026-01-01')), false);
   assert.deepEqual(Object.keys(EN).filter(key => !(key in ZH)), [], 'missing Chinese text');
@@ -976,26 +976,19 @@ await uiTest('9i. Late IndexedDB completion cannot replace a restarted round', a
   assert.ok(!app.dom.textCanvas.hidden && app.dom.resultPanel.hidden);
 });
 
-test('9j. Raw observed table means and recent five trend exclude custom rows before splitting', () => {
+test('9j. Table means come from raw timings of ordinary rounds', () => {
   const round = (lat, n) => ({
     mode: 'letter', text: 'ab '.repeat(n),
     events: Array.from({ length: n }, (_, i) => ({ p: i * 3 + 1, t: 'b', k: 'b', ok: 1, ft: 1, lat })),
   });
-  const sessions = [round(200, 3), round(200, 3), round(200, 2), ...Array(5).fill(round(150, 1))];
-  const history = sessions.concat(Array(5).fill({ mode: 'custom', events: [] }));
+  const history = [round(200, 8), round(150, 5), { mode: 'custom', events: [] }];
   for (const isLetter of [true, false]) {
-    const trends = StatsView.prototype._computeTrendMap(history, isLetter);
-    const key = isLetter ? 'b' : 'ab';
-    assert.deepEqual(trends.get(key), { change: -0.25, deltaMs: -50 });
-    assert.equal(StatsView.prototype._computeTrendMap(history.slice(1), isLetter).size, 0);
-    const agg = aggregate(history);
     const imp = computeImpact(history);
-    const row = tableRows(isLetter, agg, imp, 1, trends, 'qwerty').find(x => x.key === key);
+    const key = isLetter ? 'b' : 'ab';
+    const row = tableRows(isLetter, aggregate(history), imp, 1).find(x => x.key === key);
     assert.equal(row.lat, 2350 / 13);
     assert.equal(row.n, 13);
     assert.notEqual(row.lat, (isLetter ? imp.letters : imp.bigrams)[key].lat);
-    const stable = [...sessions.slice(0, 3), ...Array(5).fill(round(198, 1))];
-    assert.equal(StatsView.prototype._computeTrendMap(stable, isLetter).size, 0);
   }
 });
 
@@ -1028,11 +1021,10 @@ await uiTest('9l. Demo statistics, four-pin labels, bar order, trend details and
       assert.ok(root.find(el => el.textContent === chip.textContent));
       app.settings.statsRange = 'all';
     }
-    if (tab === 'letters') assert.ok(root.find(el => el.textContent === 'Pinned 4/4'));
+    if (tab === 'letters') assert.ok(root.find(el => el.className?.includes('weak-focus-summary') && el.textContent.startsWith('4/4')));
     if (tab === 'letters' || tab === 'bigrams') {
       const bar = root.find(el => el.className === 'tbl-bar-cell');
       assert.deepEqual(bar.children.map(el => el.className), ['bar-track', 'tnum']);
-      assert.ok(root.find(el => el.title?.match(/^[+-]\d+ ms$/) && el.textContent.includes('%')));
     }
   }
 });
@@ -1267,8 +1259,8 @@ await uiTest('10f. Overview Top 5 + pills + jump links, Bigrams columns, Errors 
   assert.ok(bHead);
   for (const th of bHead.children[0].children) bigramHeaders.push(th.textContent.replace(/\s*[▴▾]$/, ''));
   assert.deepEqual(bigramHeaders, [
-    EN['col.bigram'], EN['col.type'], EN['col.count'], EN['overview.inword_lat'],
-    EN['col.vs_cat'], EN['metric.err_rate'], EN['col.sec_per_1k'], EN['col.trend'], EN['col.focus_btn'],
+    EN['stats.sub_bigrams'], EN['metric.samples'], EN['metric.avg_lat'], EN['col.vs_similar'],
+    EN['metric.err_rate'], EN['col.cost_word'], EN['col.status'], EN['col.focus_btn'],
   ]);
 
   // Errors: Other summary column, Relation column, and errorExamples hover tooltip

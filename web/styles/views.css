@@ -1167,6 +1167,12 @@ main.practice-wrap {
   white-space: nowrap;
 }
 
+/* A heading sits over its figures. */
+.tbl th.num,
+.tbl td.num {
+  text-align: right;
+}
+
 .tbl tr.click {
   cursor: pointer;
 }
@@ -1174,22 +1180,6 @@ main.practice-wrap {
 .tbl tr.click:hover td,
 .tbl tr.sel td {
   background: var(--sel);
-}
-
-.pick {
-  border: 1px solid var(--border);
-  background: var(--card);
-  border-radius: 5px;
-  padding: 1px 8px;
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.pick.on {
-  background: var(--accent);
-  color: var(--accent-ink);
-  border-color: var(--accent);
-  font-weight: 600;
 }
 
 .kindrow {
