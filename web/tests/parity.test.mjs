@@ -5044,5 +5044,103 @@ await uiTest('Live speed requires three correct keys spanning 300 ms', ({app,vie
   assert.equal(view.metricSlots.get('wpm').value.textContent,'40');
 });
 
+await uiTest('The pacer remains in the header throughout Chinese calibration', async ({app}) => {
+  Object.assign(app.settings, { track:'zh-quanpin', schemeId:'quanpin', mode:'letter', paceOn:true, paceLock:50 });
+  app.startNewSession();
+  const rec = app.engine.record;
+  assert.ok(rec.cold && rec.pace === 50);
+  const expected = `about ${Math.round(250 * rec.units.length / rec.text.length)} CPM`;
+  assert.ok(collectText(app.dom.statusLeft).includes(expected));
+  for (const ch of rec.text) app.engine.handlePrintableKey(ch);
+  await app._onSessionFinished();
+  assert.equal(collectText(app.dom.statusLeft).split(expected).length, 2);
+  assert.ok(!collectText(app.dom.resultPanel).includes(expected));
+});
+
+await uiTest('Why these opens the recommended pair, even after viewing another deck', ({app,view}) => {
+  window.__WEAKKEY_DEMO_FIXTURE__ = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/ui_demo.json')));
+  app.enterDemoMode();
+  app.startNewSession();
+  const record = {...app.engine.record, mode:'bigram', track:'en', schemeId:'none', layout:'qwerty'};
+  app.statsView.weaknessSubTab = 'letters';
+  view.setColdReveal({record,isLetter:false,items:[{key:'ly',excess:34}]});
+  app.dom.statusLeft.querySelector('.ov-jump-lnk').onclick();
+  assert.equal(app.statsView.weaknessSubTab, 'bigrams');
+  const isolated = {...app.activeSessions().at(-1),id:'isolated',bankId:'mine',bankHash:'h',source:'sandbox'};
+  app.activeSessions().push(isolated);
+  app.statsView.scopeDeck = 'standard';
+  view.setColdReveal({record:isolated,isLetter:true,items:[{key:'a',excess:12}]});
+  app.dom.statusLeft.querySelector('.ov-jump-lnk').onclick();
+  assert.equal(app.statsView.activeScatterScope.partitionId, 'h');
+});
+
+await uiTest('The minimum alone controls built-in bigrams after hiding sparse rows elsewhere', ({app}) => {
+  window.__WEAKKEY_DEMO_FIXTURE__ = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/ui_demo.json')));
+  app.enterDemoMode();
+  Object.assign(app.settings, {statsTab:'bigrams',minBigramN:1});
+  app.statsView.hideLowSamples = true;
+  app.statsView.v3ShowAll['en:bigrams'] = true;
+  app.setView('stats');
+  assert.ok(!collectText(app.dom.statsView).includes(EN['stats.hide_low_sample']));
+  const rows = findAll(app.dom.statsView, el=>el.tagName==='TR' && el.children.length===8);
+  assert.ok(rows.some(r => r.children[1].textContent === '1'));
+});
+
+await uiTest('A positive cost under five milliseconds survives the table and tooltip', ({app}) => {
+  window.__WEAKKEY_DEMO_FIXTURE__ = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/ui_demo.json')));
+  app.enterDemoMode();
+  app.settings.statsTab = 'bigrams';
+  app.statsView.v3ShowAll['en:bigrams'] = true;
+  app.setView('stats');
+  const ar = app.dom.statsView.find(el=>el.tagName==='TR' && collectText(el.children[0]).trim()==='ar');
+  assert.match(collectText(ar?.children[5]), /<0\.1 s/);
+  app.detailDialog.open(true,'e',{scope:{track:'en',schemeId:'none',layout:'qwerty'},
+    sessions:app.activeSessions(),impact:app.impactCache});
+  assert.match(collectText(app.dom.detailDialog), /pe <0\.1 s/);
+  const host = document.createElement('div');
+  let tip;
+  const ctrl = renderScatterSection(host, {items:[{key:'ar',x:1,y:1,impact:0.0048}],
+    showTip:(_,t)=>{tip=t;},hideTip:()=>{}});
+  host.find(el => el.class === 'pt scatter-dot').onmouseenter({});
+  assert.match(tip, /<0\.1/);
+  ctrl.destroy();
+});
+
+await uiTest('Pending keys keep their check count in results and the overview', ({app,view}) => {
+  const [,zh] = waveHistory();
+  const rec = {...zh,focus:['l']};
+  const eng = view.getProgress(rec);
+  eng.states.l = {phase:'PendingVerify', checks:[1,2]};
+  view.getProgress = () => eng;
+  view.renderResult(rec, computeSummary(rec));
+  assert.match(collectText(app.dom.resultPanel), /To check 2\/6/);
+  app.realSessions = [rec];
+  app._rebuildCaches();
+  app.settings.statsTab = 'overview';
+  const impact = structuredClone(eng.metrics.impact());
+  impact.units.l.savedSecPerK = 1;
+  eng.metrics.impact = () => impact;
+  app.statsView.getV3Engine = () => eng;
+  app.setView('stats');
+  assert.match(collectText(app.dom.statsView), /To check 2\/6/);
+});
+
+await uiTest('When unpinning merges the selected dot, keyboard focus follows its group', () => {
+  const host = document.createElement('div');
+  const make = document.createElementNS;
+  document.createElementNS = (...args) => {
+    const el = make(...args);
+    el.focus = () => { document.activeElement = el; };
+    return el;
+  };
+  const ctrl = renderScatterSection(host, {items:[{key:'a',x:0,y:1,impact:3},{key:'b',x:0,y:1,impact:1}],
+    manualList:['a','b'],hideTip:()=>{}});
+  const dot = key => host.find(el => el.class === 'pt scatter-dot' && el['aria-label'].startsWith(key + ':'));
+  dot('b').focus();
+  ctrl.updateFocus(['a'], []);
+  assert.ok(document.activeElement === dot('a'));
+  ctrl.destroy();
+});
+
 console.log('Including S5+S6+B2B: '+passed+' passed, '+failed+' failed.');
 if(failed) process.exit(1);

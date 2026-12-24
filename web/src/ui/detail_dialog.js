@@ -4,7 +4,7 @@ import { aggregate, asPlainRound, buildItemDetail } from '../core/metrics_engine
 import { computeFocusStatus,validFocus } from '../core/adaptive_engine.js';
 import { bigramCategory, fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
 import { getLang, t } from '../i18n/index.js';
-import { formatV3UnitLabel, normalizeFocusState, savedSuffix, savedUnitKey, savedValue } from './unit_label.js';
+import { formatSavedSec, formatV3UnitLabel, normalizeFocusState, savedSuffix, savedUnitKey, savedValue } from './unit_label.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -522,7 +522,7 @@ export class DetailDialog {
     this.el.appendChild(sparksWrap);
 
     // Letter-only: slowest incoming bigrams (clickable to drill down on stack)
-    const slowBigrams = detail.topSlowBigrams.filter(([, imp]) => imp >= 5); // Below 0.01 s it reads as zero.
+    const slowBigrams = detail.topSlowBigrams.filter(([, imp]) => imp > 0);
     if (isLetter && slowBigrams.length) {
       const h4 = document.createElement('h4');
       h4.textContent = t('detail.slow_bigrams');
@@ -534,7 +534,7 @@ export class DetailDialog {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'focus-chip';
-        btn.textContent = `${bg} ${(imp / 1000).toFixed(2)} s`;
+        btn.textContent = `${bg} ${formatSavedSec(imp / 1000)}`;
         btn.addEventListener('click', () => this.push(false, bg));
         row.appendChild(btn);
       }

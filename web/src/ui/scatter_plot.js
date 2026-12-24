@@ -207,6 +207,7 @@ export function renderScatterSection(
   let movedFocus = false;
   let badgeLayer = null;
   const dotHandles = new Map();
+  const mergedInto = new Map();
 
   const applyDotStyles = () => {
     const manualSet = new Set(currentManual);
@@ -296,6 +297,7 @@ export function renderScatterSection(
     const svg = svgEl('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, 'data-plotted': cleanItems.length });
     currentSvg = svg;
     dotHandles.clear();
+    mergedInto.clear();
 
     // Horizontal grid
     for (let v = 0; v <= maxY + 1e-6; v += stepY) {
@@ -411,8 +413,10 @@ export function renderScatterSection(
         cx = steps.find((x) => x >= padL && x <= W - padR && !near(x)) ?? cx;
         movedFocus ||= cx !== original;
       }
-      if (leader) merged.get(leader.item.key).push(item);
-      else {
+      if (leader) {
+        merged.get(leader.item.key).push(item);
+        mergedInto.set(item.key, leader.item.key);
+      } else {
         leaders.push({ item, cx, cy });
         merged.set(item.key, []);
       }
@@ -729,7 +733,7 @@ export function renderScatterSection(
       });
 
       g.addEventListener('mouseenter', (ev) => {
-        const impText = item.impact <= 0.005 ? '—' : savedUnit === 'ms' ? `${Math.round(item.impact)} ms`
+        const impText = item.impact <= 0 ? '—' : savedUnit === 'ms' ? `${Math.round(item.impact)} ms`
           : item.impact < 0.1 ? `<0.1 ${savedUnit}` : `${item.impact.toFixed(1)} ${savedUnit}`;
         showTip(
           ev,
@@ -778,7 +782,12 @@ export function renderScatterSection(
       } else {
         applyDotStyles();
       }
-      if (focused) dotHandles.get(focused)?.g.focus({ preventScroll: true });
+      if (focused) {
+        // Unpinning can merge a dot or drop it from the top 40.
+        const key = mergedInto.get(focused) ?? focused;
+        const target = dotHandles.get(key) ?? dotHandles.get(getVisibleItems()[0]?.key);
+        target?.g.focus({ preventScroll: true });
+      }
     },
     destroy() {
       disposed = true;

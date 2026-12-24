@@ -132,9 +132,9 @@ void repolishWidget(QWidget* w) {
   }
 }
 
-QString focusStatePill(core::FocusState st, const ThemePalette& pal) {
+QString focusStatePill(core::FocusState st, const ThemePalette& pal, std::size_t checks = 0) {
   return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>%2</span>")
-      .arg(fmt::focusStateColor(st, pal).name(), fmt::focusState(st));
+      .arg(fmt::focusStateColor(st, pal).name(), fmt::focusStateFull(st, checks));
 }
 
 QString buildReplayHtml(const core::SessionRecord& rec, const core::SessionSummary& summary,
@@ -581,7 +581,9 @@ void PracticeView::setupUi() {
   revealWhyBtn_->hide();
   repolishWidget(revealWhyBtn_);
   headerRow->addWidget(revealWhyBtn_);
-  connect(revealWhyBtn_, &QPushButton::clicked, this, [this]() { emit openStatsTabRequested(2); });
+  connect(revealWhyBtn_, &QPushButton::clicked, this, [this]() {
+    emit calibrationWeaknessRequested(revealWhyBtn_->property("firstKey").toString());
+  });
 
   headerRow->addStretch(1);
 
@@ -2456,7 +2458,7 @@ void PracticeView::renderStatusBanner() {
         QStringLiteral("<b>%1</b> · %2 · %3%4")
             .arg(L("History replay", "历史回放"),
                  QDateTime::fromMSecsSinceEpoch(hr.startedAtMs).toString(QStringLiteral("yyyy-MM-dd HH:mm")),
-                 fmt::mode(hr.mode), hr.drill ? L(" (drill)", "（纠错短训）") : QString()));
+                 fmt::modeForTrack(hr.mode, v3::parseTrack(hr.track).value_or(v3::Track::En)), hr.drill ? L(" (drill)", "（纠错短训）") : QString()));
     return;
   }
 
@@ -2613,6 +2615,7 @@ bool PracticeView::renderCalibrationDone(const core::SessionRecord& rec) {
   }
   statusLabel_->setText(QStringLiteral("<b>%1</b> · %2").arg(L("Calibration done", "已完成校准"),
       items.empty() ? L("no clear %1 yet", "暂时没有明显的%1").arg(fmt::weakUnit(v3::parseTrack(rec.track).value_or(v3::Track::En), rec.mode)) : L("start with these", "先练这几个")));
+  if (!items.empty()) revealWhyBtn_->setProperty("firstKey", QString::fromStdString(items.front().key));
   revealWhyBtn_->setVisible(!items.empty());
   return true;
 }
@@ -2734,7 +2737,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   };
   std::vector<AdviceCard> advice;
   const QString nextTitle = L("Next round", "下一组");
-  if (rec.pace && settings_.paceOn && !rec.drill) {
+  if (!isCodeTrack && rec.pace && settings_.paceOn && !rec.drill) {
     const int nextP = settings_.paceLock
                           ? *settings_.paceLock
                           : core::AdaptiveEngine::computeAutoPace(rec.mode, settings_, sessions_, summaries_);
@@ -2752,7 +2755,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
     advice.push_back({nextTitle,
                       settings_.paceLock ? L("Pacer locked: %1", "领跑锁定 %1").arg(fmt::paceText(nextP, rec))
                       : nextP == static_cast<int>(std::round(*rec.pace)) ? L("Pacer %1", "领跑 %1").arg(fmt::paceText(nextP, rec))
-                                         : L("Pacer up from %1 to %2", "领跑 %1 → %2")
+                                         : L("Pacer %1 → %2", "领跑 %1 → %2")
                                                .arg(fmt::paceText(*rec.pace, rec).remove(QRegularExpression(QStringLiteral(" (WPM|CPM|字/分)$"))),
                                                     fmt::paceText(nextP, rec).remove(QRegularExpression(QStringLiteral("^(about|约) ")))),
                       paceDesc});
@@ -2897,7 +2900,8 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
         const auto& u=it->second;
         const auto p=eng.progress(fk);
         val=(p?QStringLiteral("%1 → %2").arg(p->from,0,'f',0).arg(p->to,0,'f',0):QString::number(core::unitExcess(u),'f',0))+QStringLiteral(" ms");
-        if(eng.capsules().contains(fk))val+=QStringLiteral(" ")+focusStatePill(fmt::focusStateOf(eng.capsules().at(fk)), pal);
+        if (auto cap = eng.capsules().find(fk); cap != eng.capsules().end())
+          val += QStringLiteral(" ") + focusStatePill(fmt::focusStateOf(cap->second), pal, cap->second.checks.size());
       }
       const QString fkLabel = fmt::v3UnitLabel(fk,recTr);
       rows += QStringLiteral("<tr><td><a href='%1' style=\"font-family:%4;font-weight:700;color:%2;text-decoration:none;\">%5</a></td>"

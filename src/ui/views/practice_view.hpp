@@ -78,7 +78,7 @@ class PracticeView : public QWidget {
   void openUnitRequested(const QString& key,const core::ScopeKey& scope);
   void openDetailRequested(bool isLetter, const QString& key, const core::ScopeKey& scope);
   void openStatsRequested();
-  void openStatsTabRequested(int tabIndex);
+  void calibrationWeaknessRequested(const QString& firstKey);
   void clearManualFocusRequested(core::Mode mode, const core::ScopeKey& scope);
   void switchModeRequested(core::Mode mode);
   void editCustomTextRequested();

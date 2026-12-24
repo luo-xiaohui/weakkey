@@ -307,6 +307,23 @@ void checkFilteredFocus() {
     }
     require(pinnedOutsideFilter ? pixels == 0 : pixels > 60, "filtered manual focus overrides automatic dots");
   }
+  // 680 px chart, 610 px plot and 44.8 ms span. A label collision at 30 px
+  // must not add a count to the right-hand dot. A real merge at 18 px must.
+  const auto rightHalf = [&](double gap, const QString& label) {
+    ScatterDatum a, b;
+    a.key = QStringLiteral("zhuang");
+    b.key = label;
+    a.yErrPct = b.yErrPct = 1.5;
+    a.impactSec = 2;
+    b.impactSec = 1;
+    b.xMs = -gap * 44.8 / 610;
+    chart.setData({a,b}, {}, false);
+    const auto img = chart.grab().toImage();
+    return img.copy(img.width() * 355 / 680, 0, img.width() / 3, img.height());
+  };
+  const auto separate = rightHalf(30, QStringLiteral("a"));
+  require(rightHalf(30, QStringLiteral("shuang")) == separate, "a long label alone cannot increment the count");
+  require(rightHalf(18, QStringLiteral("shuang")) != separate, "a close dot increments the count");
 }
 
 void checkFocus(MainWindow& window, int subTab) {
@@ -1681,6 +1698,25 @@ void checkScopes() {
   view.replayHistoricalSession(completed);
   settle();
   require(shows(QStringLiteral("目标 90%")), "history uses the current track goal even for the latest ID");
+  auto keysReplay = completed;
+  keysReplay.track = "keys";
+  keysReplay.schemeId = "keys_random";
+  keysReplay.mode = Mode::Letter;
+  view.replayHistoricalSession(keysReplay);
+  settle();
+  require(shows(QStringLiteral("单键练习")), "replay names the recorded track's mode");
+  auto codeReplay = completed;
+  codeReplay.track = "code";
+  codeReplay.schemeId = "code_cpp";
+  codeReplay.mode = Mode::Letter;
+  codeReplay.pace = 60;
+  settings.paceOn = true;
+  view.refreshSettings(settings);
+  view.replayHistoricalSession(codeReplay);
+  settle();
+  require(shows(QStringLiteral("符号练习")) && !shows(QStringLiteral("领跑")), "code results omit the hidden pacer");
+  settings.paceOn = false;
+  view.refreshSettings(settings);
   view.startFreshSession(false);
 
   auto* hint = view.findChild<QLabel*>(QStringLiteral("heatmapHintLabel"));
@@ -1776,6 +1812,39 @@ void checkScopes() {
     return label->isVisible() && label->text().contains(L("45 s", "45 秒"));
   }), "sub-minute duration stays in seconds");
 
+  timed[history.back().id].durationMs = 45800;
+  stats.refreshData(settings, history, timed, MetricsEngine::aggregate(history), impact);
+  stats.setCurrentTab(0);
+  settle();
+  const auto rounded = stats.findChildren<QLabel*>();
+  require(std::any_of(rounded.begin(), rounded.end(), [](auto* label) {
+    return label->isVisible() && label->text().contains(L("46 s", "46 秒"));
+  }), "round sub-minute time to the nearest second as on the web");
+
+  auto quickStarts = MetricsEngine::aggregate(history);
+  quickStarts.startLat = 100;
+  quickStarts.meanLat = 150;
+  stats.refreshData(settings, history, timed, quickStarts, impact);
+  stats.setCurrentTab(0);
+  settle();
+  const auto gapLabels = stats.findChildren<QLabel*>();
+  require(std::none_of(gapLabels.begin(), gapLabels.end(), [](auto* label) {
+    return label->isVisible() && label->text().contains(L("first key", "首键多停"));
+  }), "a faster first key adds no pause");
+
+  auto small = impact;
+  small.letters.at('e').impact = 4.8;
+  StatsView cost;
+  auto onlyQwerty = history;
+  std::erase_if(onlyQwerty, [](const auto& rec) { return rec.layout != KeyboardLayoutId::QwertyUs; });
+  cost.refreshData(settings, onlyQwerty, summaries, MetricsEngine::aggregate(onlyQwerty), small);
+  cost.setCurrentTab(2);
+  auto* breakdown = cost.findChild<QTableWidget*>(QStringLiteral("v3WeaknessTable"));
+  bool tiny = false;
+  for (int i = 0; i < breakdown->rowCount(); ++i)
+    if (breakdown->item(i, 0)->text() == QStringLiteral("e")) tiny = breakdown->item(i, 5)->text() == QStringLiteral("<0.1 s");
+  require(tiny, "positive fractions below five milliseconds keep the less-than sign");
+
   // An isolated English deck has its own model.
   weakkey::core::ParseOptions options;
   options.sandbox = true;
@@ -1812,6 +1881,14 @@ void checkScopes() {
   settle();
   auto* table = own.findChild<QTableWidget*>(QStringLiteral("v3WeaknessTable"));
   require(table && table->isVisible() && table->rowCount() > 5, "an isolated deck lists its keys");
+  banks->setCurrentIndex(0);
+  own.showCalibrationWeakness(isolated.back(), QStringLiteral("ap"));
+  settle();
+  require(own.currentStatsScope() == engine.metrics.scope() &&
+          own.findChild<QPushButton*>(QStringLiteral("weaknessSub1"))->isChecked(),
+          "the calibration link selects the isolated deck and pair tab");
+  own.showCalibrationWeakness(isolated.back(), QStringLiteral("a"));
+  settle();
   DetailDialog::V3Context ctx;
   ctx.track = weakkey::v3::Track::En;
   ctx.scope = engine.metrics.scope();

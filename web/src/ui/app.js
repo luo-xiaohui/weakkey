@@ -246,7 +246,8 @@ export class WeakKeyApp {
       onNext: () => this.startNewSession(),
       onSaveCustom: (rec) => this._saveCustom(rec),
       onEditCustom: () => this.customDialog.open(),
-      onOpenWeakness: () => {
+      onOpenWeakness: (record, key) => {
+        this.statsView.calibrationTarget = {record, key};
         this._updateSettings({ statsTab: 'weakness' });
         this.setView('stats');
       },

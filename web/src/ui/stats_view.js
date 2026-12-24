@@ -1,6 +1,6 @@
 import { bankKey, targetFor } from '../storage/settings.js';
-import { HistoryCache, recordScope, aggregate, asPlainRound, computeImpact, filterSessions } from '../core/metrics_engine.js';
-import { TRACKS, VALID_TRACK_SCHEMES, defaultSchemeForTrack } from '../core/canonical_v3.js';
+import { HistoryCache, matchesWeaknessSubTab, recordScope, aggregate, asPlainRound, computeImpact, filterSessions } from '../core/metrics_engine.js';
+import { TRACKS, VALID_TRACK_SCHEMES, defaultSchemeForTrack, weaknessSubTabsForTrack } from '../core/canonical_v3.js';
 import { STATS_RANGES, modesForTrack } from '../core/constants.js';
 import { t } from '../i18n/index.js';
 import { renderTrendView } from './trend_chart.js';
@@ -124,6 +124,7 @@ export class StatsView {
     this._userPinnedTrack = false;
     this._userPinnedScheme = false;
     this.weaknessSubTab = null;
+    this.calibrationTarget = null;
     this.activeReplayTimer = null;
     this.activeDisposers = [];
     this.pendingScrollTop = null;
@@ -290,6 +291,20 @@ export class StatsView {
     const defaultTrack = trackSet.has(curTrack)
       ? curTrack
       : (presentTracks.length === 1 ? presentTracks[0] : 'all');
+    if (this.calibrationTarget && activeTab === 'weakness') {
+      const {record, key} = this.calibrationTarget;
+      this.calibrationTarget = null;
+      const scope = recordScope(record);
+      this.scopeTrack = scope.track;
+      this.scopePending = this._userPinnedTrack = this._userPinnedScheme = false;
+      this.scopeScheme = scope.schemeId;
+      this.scopeLayout = scope.layout;
+      this.pickedLayout = false;
+      const base = bankKey({id:record.bankId, hash:record.bankHash});
+      this.scopeDeck = scope.partitionId ? [...deckMap.values()].find(d =>
+        d.base === base && d.partitionId === scope.partitionId)?.id : 'standard';
+      this.weaknessSubTab = weaknessSubTabsForTrack(scope.track).find((_, i) => matchesWeaknessSubTab(scope.track, i, key));
+    }
     if (this.scopeTrack === null || (this.scopePending && trackSet.size)) {
       this.scopeTrack = defaultTrack;
       this._userPinnedTrack = false;

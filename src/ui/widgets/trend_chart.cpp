@@ -695,9 +695,7 @@ void TrendChartWidget::paintEvent(QPaintEvent* /*event*/) {
       if (pt.drill) {
         meta += L(" (drill)", "（纠错短训）");
       }
-      if (pt.paceWpm && std::isfinite(*pt.paceWpm)) {
-        meta += QStringLiteral(" · %1 %2 WPM").arg(T("metric.pacer")).arg(std::llround(*pt.paceWpm));
-      }
+      if (!pt.pace.isEmpty()) meta += QStringLiteral(" · %1 %2").arg(T("metric.pacer"), pt.pace);
       if (!meta.isEmpty()) {
         lines << meta;
       }

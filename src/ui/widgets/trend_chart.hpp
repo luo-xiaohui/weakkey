@@ -21,7 +21,7 @@ struct TrendPoint {
   int keys = 0;
   int errors = 0;
   QString focusSummary;
-  std::optional<double> paceWpm;
+  QString pace;
   QString modeLabel;
   QString contextLabel;
   QString pointSpeedUnit;

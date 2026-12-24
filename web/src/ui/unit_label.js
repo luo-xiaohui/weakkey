@@ -27,7 +27,7 @@ export const costKey = (track) =>
 
 export function formatSavedSec(val, track) {
   if (track === 'keys') return val >= 0.5 ? `${Math.round(val)} ms` : '—';
-  if (!Number.isFinite(val) || val <= 0.005) return '—';
+  if (!Number.isFinite(val) || val <= 0) return '—';
   if (val < 0.1) return '<0.1 s';
   return `${val.toFixed(1)} s`;
 }

@@ -466,7 +466,8 @@ export const overviewPage = {
             const norm = normalizeFocusState(st.status);
             const pill = document.createElement('span');
             pill.className = `ov-status-pill ${norm.state}`;
-            pill.textContent = norm.label;
+            pill.textContent = norm.full;
+            pill.title = norm.tip;
             tdKey.appendChild(pill);
           }
           const signedLat = item.exLatSigned != null && Number.isFinite(item.exLatSigned)
@@ -570,7 +571,8 @@ export const overviewPage = {
             const norm = normalizeFocusState(item.st);
             const pill = document.createElement('span');
             pill.className = `ov-status-pill ${norm.state}`;
-            pill.textContent = norm.label;
+            pill.textContent = norm.full;
+            pill.title = norm.tip;
             tdKey.appendChild(pill);
           }
           const tdLat = document.createElement('td');

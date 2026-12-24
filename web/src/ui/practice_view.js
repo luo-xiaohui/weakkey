@@ -296,7 +296,7 @@ export class PracticeView {
     why.type = 'button';
     why.className = 'ov-jump-lnk';
     why.textContent = t('focus.cold_why');
-    why.addEventListener('click', this.onOpenWeakness);
+    why.addEventListener('click', () => this.onOpenWeakness(record, items[0].key));
     left.appendChild(why);
   }
 
@@ -440,7 +440,7 @@ export class PracticeView {
       left.appendChild(warn);
     }
 
-    if (!rec.cold && !this._isCode() && rec.pace != null) {
+    if ((!rec.cold || capabilities(rec.track).isChinese) && !this._isCode() && rec.pace != null) {
       const paceBadge = document.createElement('span');
       paceBadge.className = 'tag';
       paceBadge.textContent = `${t('metric.pacer')} ${paceText(rec.pace, rec)}`;
@@ -1071,7 +1071,7 @@ export class PracticeView {
         if(unit?.hasSamples) {
           const p=eng.progress(fk);
           return {left:formatV3UnitLabel(fk,record.track),
-            right:(p?`${Math.round(p.from)} → ${Math.round(p.to)}`:Math.round(unitExcess(unit)))+' ms'+(eng.states[fk]?` · ${normalizeFocusState(eng.states[fk]).label}`:''),
+            right:(p?`${Math.round(p.from)} → ${Math.round(p.to)}`:Math.round(unitExcess(unit)))+' ms'+(eng.states[fk]?` · ${normalizeFocusState(eng.states[fk]).full}`:''),
             onClick:()=>this.onOpenDetail(isLetter,fk,record)};
         }
         const st = src && src[fk];

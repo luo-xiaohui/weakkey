@@ -267,6 +267,29 @@ void StatsView::populateWeaknessTab(bool focusOnly) {
   populateV3WeaknessTab(tr, weaknessSubIdx_, focusOnly);
 }
 
+void StatsView::showCalibrationWeakness(const core::SessionRecord& rec, const QString& firstKey) {
+  const auto scope = core::trainingScope(rec);
+  scopeTrack_ = scope.track;
+  scopeScheme_ = scope.schemeId;
+  scopeLayout_ = core::layoutToString(scope.layout);
+  pickedLayout_ = false;
+  scopeBank_ = "default";
+  if (!scope.partitionId.empty()) {
+    for (const auto& [id, bank] : bankScopes_) {
+      if (bank.first == core::bankKey(rec) && bank.second == scope.partitionId) scopeBank_ = id;
+    }
+  }
+  for (int i = 0; i < 3; ++i) {
+    if (core::matchesWeaknessSubTab(scope.track, i, firstKey.toStdString())) {
+      weaknessSubIdx_ = i;
+      break;
+    }
+  }
+  syncScopeCombos();
+  syncSourceCombos();
+  rebuildFilteredViews();
+}
+
 void StatsView::scrollWeaknessToTable() {
   auto* area = v3WeaknessScroll_;
   auto* tbl = v3WeaknessTable_;

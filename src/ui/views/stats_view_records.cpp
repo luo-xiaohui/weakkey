@@ -347,7 +347,7 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
       }
       tp.focusSummary = focusList.join(QStringLiteral(" · "));
     }
-    tp.paceWpm = s.pace;
+    if (s.pace && std::isfinite(*s.pace)) tp.pace = fmt::paceText(*s.pace, s);
     tp.modeLabel = fmt::modeForTrack(s.mode, tr);
     QStringList ctxParts;
     ctxParts << trackLabel(tr);

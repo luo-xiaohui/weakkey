@@ -38,7 +38,7 @@ QString htmlEsc(const QString& s) {
 }
 
 QString fmtDuration(int64_t totalMs) {
-  if (totalMs < 60000) return L("%1 s", "%1 秒").arg(totalMs / 1000);
+  if (totalMs < 60000) return L("%1 s", "%1 秒").arg(std::llround(totalMs / 1000.0));
   const int mins = static_cast<int>(std::round(static_cast<double>(totalMs) / 60000.0));
   if (mins >= 60) {
     return L("%1 h %2 min", "%1 小时 %2 分").arg(mins / 60).arg(mins % 60);
@@ -46,9 +46,9 @@ QString fmtDuration(int64_t totalMs) {
   return L("%1 min", "%1 分钟").arg(mins);
 }
 
-QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal) {
+QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal, std::size_t checks = 0) {
   return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>%2</span>")
-      .arg(fmt::focusStateColor(st, pal).name(), fmt::focusState(st));
+      .arg(fmt::focusStateColor(st, pal).name(), fmt::focusStateFull(st, checks));
 }
 
 // Compact wrapping flow layout for clickable focus progress keycap chips.
@@ -991,7 +991,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
         QString pill;
         if (auto cit = fullCapsules.find(k); cit != fullCapsules.end()) {
           const core::FocusState st = fmt::focusStateOf(cit->second);
-          if (st != core::FocusState::Past) pill = QStringLiteral(" ") + focusStatePillHtml(st, pal);
+          if (st != core::FocusState::Past) pill = QStringLiteral(" ") + focusStatePillHtml(st, pal, cit->second.checks.size());
         }
         // Put font styling inside <a> (not on <td>) so table.mini td border-top hairline stays unbroken.
         QString savedCompact = fmt::secondsPerThousand(vm.savedSecPerK, effTr);

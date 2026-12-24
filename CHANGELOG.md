@@ -28,6 +28,8 @@ The release workflow publishes the section that matches `VERSION`.
 - **Weak keys belong to a keyboard layout.** After a switch from QWERTY to Dvorak, English calibrates again and no longer suggests keys that were slow on the old layout. 弱点按键盘布局分开：换布局后英文会重新校准，不再推荐旧布局上的慢键。
 - **Settings take effect at the right time.** Pins, focus strength and the pacer reach a round that has not started, leave a drill alone, and never touch another track. Each track also keeps its own accuracy target and its own pasted text. 设置在该生效时生效：固定重点、重点强度和领跑会作用到还没开始的那一组，不会冲掉短训，也不会影响别的练习；准确率目标和粘贴的文本按练习分开保存。
 - Short English rounds keep at least six random words, so progress can always be measured, and Max packs clearly more letter pairs than Strong. 英文短组至少保留 6 个随机词，不会再看不到进步数据；练字母组合时，“专攻”比“加强”明显更密。
+- "Why these" after calibration opens the list that holds the suggested keys, in the right word list. 校准后点“为什么是它们”，会直接打开推荐内容所在的那一页和词库。
+- A replay on the desktop names the kind of practice it came from, and the trend chart shows a Chinese pacer in characters per minute. 桌面版历史回放写对了练习名称，趋势图里的中文领跑用“字/分”。
 - The checkbox above the weakness table is visible on the desktop. 桌面版弱点表上方的勾选框不再看不见。
 - The display menu of the Web edition shows the current automatic pace instead of an old one. 网页版“显示”菜单里的自动领跑速度不再是旧值。
 - An isolated English deck shows its own weak keys in the statistics and in the details of a key. 独立统计的英文词库现在能看到自己的弱点，单个键的详情也用它自己的数据。

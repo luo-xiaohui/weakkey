@@ -667,10 +667,7 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   const QFontMetricsF fmSmallDot(smallDotFont);
 
   // ---- Label & cluster-pill collision pass (dots themselves always stay at their true coordinates) ----
-  // Labels are accepted in priority order (hovered → focus/manual → impact). An interior label
-  // that would collide with an already accepted label or "+N" cluster pill is hidden and counted on
-  // that winner. Near the 0% horizontal axis / plot bottom, capsule labels shift upward above their
-  // dot so they never sit across the 0% axis line. Hover / click still surface the full group.
+  // Count only merged dots. A long label may be hidden without hiding the dot.
   const double y0 = Y(0.0);
   const size_t nPts = data_.size();
   std::vector<QRectF> labelRect(nPts);
@@ -717,8 +714,6 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
           blocker = aIdx;
           break;
         }
-        if (blocker < 0 && labelRect[ui].intersects(labelRect[static_cast<size_t>(aIdx)].adjusted(-2, -2, 2, 2)))
-          blocker = aIdx;
       }
       if (blocker >= 0) {
         showLabel[ui] = false;
@@ -729,8 +724,17 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     }
   }
 
-  // Place "+N" cluster pills in priority order and reserve their rectangles in the collision set so
-  // no secondary label draws on top of a "+N" bubble (and no pill overlaps the 0% axis or another pill).
+  // Resolve label overlap before placing badges so their widths and counts stay fixed.
+  std::vector<size_t> confirmedLabels;
+  for (auto it = order.rbegin(); it != order.rend(); ++it) {
+    const auto i = static_cast<size_t>(*it);
+    if (merged[i]) continue;
+    showLabel[i] = std::none_of(confirmedLabels.begin(), confirmedLabels.end(), [&](size_t j) {
+      return labelRect[i].intersects(labelRect[j].adjusted(-2, -2, 2, 2));
+    });
+    if (showLabel[i]) confirmedLabels.push_back(i);
+  }
+
   QFont pillFont;
   pillFont.setPixelSize(11);
   pillFont.setWeight(QFont::DemiBold);
@@ -741,28 +745,8 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   };
   std::vector<PlacedPill> placedPills;
   {
-    std::vector<size_t> confirmedLabels;
-    confirmedLabels.reserve(nPts);
     for (auto it = order.rbegin(); it != order.rend(); ++it) {
-      const int idx = *it;
-      const auto ui = static_cast<size_t>(idx);
-      if (!showLabel[ui]) continue;
-      if (!plotted_[ui].clamped && idx != active) {
-        int pillBlocker = -1;
-        for (const auto& ppill : placedPills) {
-          if (labelRect[ui].intersects(ppill.rect.adjusted(-1.5, -1.5, 1.5, 1.5))) {
-            pillBlocker = static_cast<int>(ppill.owner);
-            break;
-          }
-        }
-        if (pillBlocker >= 0) {
-          showLabel[ui] = false;
-          hiddenCount[static_cast<size_t>(pillBlocker)] += 1 + hiddenCount[ui];
-          hiddenCount[ui] = 0;
-          continue;
-        }
-      }
-      confirmedLabels.push_back(ui);
+      const auto ui = static_cast<size_t>(*it);
       if (hiddenCount[ui] <= 0) continue;
 
       const auto& pp = plotted_[ui];
@@ -824,7 +808,10 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
           break;
         }
       }
-      if (chosen.isEmpty()) inlineCount[ui] = true;
+      if (chosen.isEmpty()) {
+        inlineCount[ui] = showLabel[ui] = true;
+        capsule[ui] = false;
+      }
       else placedPills.push_back({ui, chosen});
     }
   }
@@ -960,12 +947,12 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
                disp);
   }
 
-  // "+N" pills for dots that absorbed hidden neighbour labels (already collision-resolved above)
+  // Counts of merged dots.
   {
     p.setFont(pillFont);
     for (const auto& placed : placedPills) {
       const size_t i = placed.owner;
-      if (hiddenCount[i] <= 0 || !showLabel[i]) continue;
+      if (hiddenCount[i] <= 0) continue;
       const QString t = QStringLiteral("+%1").arg(hiddenCount[i]);
       const double w = fmP.horizontalAdvance(t) + 8.0;
       const double h = placed.rect.height();

@@ -34,7 +34,7 @@ It covers English, Chinese pinyin and code. It is free, works offline and needs 
 1. **Type three rounds.** They use ordinary words, so WeakKey can learn how you type.
 2. **See what costs you time.** Each key is compared with similar finger movements, then weighted by how often it comes up. You get a plain number, such as "`y` costs you 2.7 seconds per 1,000 words".
 3. **Practise in real words.** About 80% of the words in an English round target your weak keys. The rest is random, which shows whether you are getting faster in general or only on the drill. You choose how densely the weak keys are packed.
-4. **Move on.** Once a key has been fast and accurate lately, it is checked in words you have not practised, and again some days later. A key that stops improving rests for a few rounds, so you don't grind on it.
+4. **Move on.** In the built-in English deck, recent speed and accuracy decide when you have mastered a key. Everywhere else a key is then checked on material you have not practised, and again some days later. A key that stops improving rests for a few rounds, so you don't grind on it.
 
 ![The weakness map. Keys further right are slower and keys higher up are missed more often.](docs/screenshots/weakness-en.png)
 

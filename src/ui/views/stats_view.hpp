@@ -60,6 +60,7 @@ class StatsView : public QWidget {
   void jumpToRecord(const QString& sessionId);
   std::vector<core::SessionRecord> activeFilteredSessions() const;
   void setCurrentTab(int index);
+  void showCalibrationWeakness(const core::SessionRecord& rec, const QString& firstKey);
   int currentTab() const;
   // Shared cache; only ever synced against the full (unfiltered) history.
   void setHistoryCache(core::HistoryCache* cache) { historyCache_ = cache; }

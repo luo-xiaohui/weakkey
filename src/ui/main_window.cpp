@@ -743,7 +743,10 @@ void MainWindow::setupUi() {
   connect(practiceView_, &PracticeView::openDetailRequested, this,
           [this](bool isLetter, const QString& key, const core::ScopeKey& scope) { openDetailDialogFor(isLetter, key, {}, scope); });
   connect(practiceView_, &PracticeView::openStatsRequested, this, [this]() { switchToStatsTab(0); });
-  connect(practiceView_, &PracticeView::openStatsTabRequested, this, &MainWindow::switchToStatsTab);
+  connect(practiceView_, &PracticeView::calibrationWeaknessRequested, this, [this](const QString& key) {
+    switchToStatsTab(2);
+    statsView_->showCalibrationWeakness(practiceView_->currentRound(), key);
+  });
   connect(practiceView_, &PracticeView::clearManualFocusRequested, this,
           [this](core::Mode mode, const core::ScopeKey& scope) { clearManualFocus(mode, scope); });
   connect(practiceView_, &PracticeView::switchModeRequested, this, &MainWindow::selectMode);

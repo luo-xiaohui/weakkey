@@ -491,7 +491,7 @@ export const weaknessPage = {
       container.appendChild(tblBox);
       return;
     }
-    const hasLowSamples = rows.some((r) => r.n < 5);
+    const hasLowSamples = (track !== 'en' || !!scope.partitionId) && rows.some((r) => r.n < 5);
     if (hasLowSamples) {
       const ctlRow = document.createElement('div');
       ctlRow.className = 'row2';
@@ -516,7 +516,7 @@ export const weaknessPage = {
       ctlRow.appendChild(lbl);
       tblBox.appendChild(ctlRow);
     }
-    const filteredRows = this.hideLowSamples ? rows.filter((r) => r.n >= 5) : rows;
+    const filteredRows = hasLowSamples && this.hideLowSamples ? rows.filter((r) => r.n >= 5) : rows;
     if (!this.v3TableSort[subKey]) {
       this.v3TableSort[subKey] = { col: 'impact', dir: -1 };
     }
