@@ -1,3 +1,4 @@
+import { targetFor } from '../storage/settings.js';
 import {
   compareImpact,
   computeTrackBaseStats,
@@ -71,7 +72,7 @@ export const overviewPage = {
     const avgKpc = zhCharsTotal > 0 ? zhKeysTotal / zhCharsTotal : 0;
     const avgAcc = totalKeystrokes > 0 ? (totalFirstTryOk / totalKeystrokes) * 100 : 0;
     const avgIqrPct = iqrCount ? Math.round((iqrSum / iqrCount) * 100) : 0;
-    const targetAcc = this.getSettings().targetAcc;
+    const targetAcc = targetFor(this.getSettings(), effectiveTrack === 'multi' ? this.getSettings().track : effectiveTrack);
     const accOk = isAccOk(avgAcc / 100, targetAcc);
     const totalMin = Math.max(1, Math.round(totalDurMs / 60000));
     const avgHes = n ? (totalHes / n).toFixed(1) : '0.0';
@@ -239,7 +240,7 @@ export const overviewPage = {
       container.appendChild(progBox);
     }
     const isKeys = effectiveTrack === 'keys';
-    const isV3Track = isZh || isCode || isKeys;
+    const isV3Track = isZh || isCode || isKeys || Boolean(detailSnapshot.scope.partitionId);
     const fullScope = detailSnapshot.scope;
     const focusBox = document.createElement('div');
     focusBox.className = 'box';
@@ -308,9 +309,8 @@ export const overviewPage = {
     let v3Impact = null;
     let v3States = null;
     if (!isV3Track) {
-      const useGlobalCache = this.historyCache && scopedAll.length === allSessions.length;
-      const focusCache = useGlobalCache ? this.historyCache : null;
-      const focusImpact = focusCache ? computeImpact(scopedAll, focusCache) : computeImpact(scopedAll);
+      const focusCache = this._englishCache(scopedAll, allSessions);
+      const focusImpact = computeImpact(scopedAll, focusCache);
       const focusSnapshot = { ...detailSnapshot, sessions: scopedAll, impact: focusImpact };
       enFocusMaps = {
         letter: computeFocusStatus('letter', scopedAll, focusImpact, focusCache),
@@ -588,7 +588,8 @@ export const overviewPage = {
           const tdSav = document.createElement('td');
           tdSav.className = 'tnum sub';
           tdSav.style.textAlign = 'right';
-          tdSav.textContent = (effectiveTrack === 'keys' ? '+' : '') + formatSavedSec(savedValue(item.u, effectiveTrack), effectiveTrack);
+          const saved = formatSavedSec(savedValue(item.u, effectiveTrack), effectiveTrack);
+          tdSav.textContent = effectiveTrack === 'keys' && saved !== '—' ? `+${saved}` : saved;
           tr.append(tdKey, tdLat, tdSav);
           tbl.appendChild(tr);
         }

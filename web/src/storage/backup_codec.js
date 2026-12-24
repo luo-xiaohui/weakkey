@@ -1,3 +1,4 @@
+import { fromStored, toStored } from './stored_mode.js';
 import {
   HALF_LIFE_SESSIONS,
   SMOOTHING_K,
@@ -539,7 +540,8 @@ export function parseBackupJson(jsonText) {
 
   const seenIds = new Map();
   const processList = (list, forceCustom) => {
-    for (const entry of list) {
+    for (const raw of list) {
+      const entry = v3 ? fromStored(raw) : raw;
       if(v3 && typeof entry?.track==='string' && entry.track && !V3_CHOICES.track.includes(entry.track)) {
         result.unknownTracksSkipped++;continue;
       }
@@ -675,7 +677,7 @@ function v3Session(session) {
     if (s.events[i].sh !== undefined) ev.sh = s.events[i].sh;
     if (s.events[i].up !== undefined) ev.up = s.events[i].up;
   });
-  return { ...row, ...metadata(s, text), targetKeys: text };
+  return toStored({ ...row, ...metadata(s, text), targetKeys: text });
 }
 
 export function canonicalSession(s) {

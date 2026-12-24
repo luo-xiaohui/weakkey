@@ -3558,6 +3558,9 @@ import {buildV3ItemDetail} from '../src/ui/detail_dialog.js';
 import {computeTrackBaseStats,matchesWeaknessSubTab,recordScope} from '../src/core/metrics_engine.js';
 import {selectFocusV3Filtered} from '../src/core/adaptive_engine.js';
 import {decodeTextFile} from '../src/ui/lexicon_dialog.js';
+import {fromStored,toStored} from '../src/storage/stored_mode.js';
+import {AFFIXES} from '../src/core/affixes.js';
+import {bankKey} from '../src/storage/settings.js';
 
 function waveHistory() {
   const row=(track,schemeId,text)=>({id:schemeId,mode:'letter',track,schemeId,layout:'qwerty',
@@ -4647,6 +4650,211 @@ await uiTest('3.0.1 Caps Lock warns and is not scored; Tab asks twice only in a 
   assert.equal(app.engine.record.id,id,'typing again disarms the second press');
   key('Tab');
   assert.notEqual(app.engine.record.id,id);
+});
+
+// A round typed without pauses, except for what `lat` and `miss` say.
+function typeOut(gen,{layout='qwerty',lat=()=>150,miss=()=>false}={}) {
+  let now=0;
+  const e=new TypingEngine(()=>now);
+  e.startNewSession(gen,null,layout);
+  for(const [p,ch] of [...gen.text].entries()) {
+    now+=lat(ch,p);
+    if(miss(ch,p)) {e.handlePrintableKey(ch==='x'?'z':'x');now+=100;}
+    e.handlePrintableKey(ch);
+  }
+  return e.record;
+}
+
+test('a slow Space or Enter does not hide a slow symbol',()=>{
+  const delay=gap=>{
+    const e=new TrainingEngineV3({track:'code',schemeId:'code_symbols'});
+    for(let seed=1;seed<=14;seed++) {
+      const g=nextSessionV3(e,{seed,count:120,focus:['sym:=']});
+      e.append({...g,pos:g.text.length,events:[...g.text].map((t,p)=>({p,t,k:t,ft:1,ok:1,lat:!p?0:t<=' '?gap:t==='='?208:160}))});
+      assert.notEqual(e.states['sym:='].phase,'Done');
+    }
+    return e.metrics.impact().units['sym:='].latencyDeltaMs;
+  };
+  assert.equal(delay(320),delay(160));
+});
+
+test('four slips in 36 are too many for one key, whatever the usual rate',()=>{
+  const phase=slips=>{
+    const e=new TrainingEngineV3({track:'keys',schemeId:'keys_random'});
+    const add=(text,focus,bad)=>e.append({track:'keys',schemeId:'keys_random',mode:'letter',layout:'qwerty',focus,text,
+      parts:(focus.length?'t':'p').repeat(text.length),pos:text.length,
+      events:[...text].map((t,p)=>({p,t,k:bad(p)?'z':t,ft:1,ok:bad(p)?0:1,lat:p?150:0}))});
+    for(let i=0;i<5;i++) add('bcdf ghjk lmnp '.repeat(8).trim(),[],p=>p%10===3);
+    add('ba'.repeat(36),['a'],p=>p%2===1&&p>=71-16*(slips-1)&&(71-p)%16===0);
+    return e.states.a.phase;
+  };
+  assert.equal(phase(3),'PendingVerify');
+  assert.equal(phase(4),'Active');
+});
+
+test('words picked as checks do not count as natural frequency, and a failed check hides progress',()=>{
+  const e=new EngineV3({track:'en',schemeId:'none',partitionId:'deck'});
+  const text='alpha xenon';
+  const round={track:'en',schemeId:'none',mode:'letter',source:'sandbox',bankHash:'deck',layout:'qwerty',focus:[],text,parts:'p'.repeat(text.length),pos:text.length,
+    events:[...text].map((t,p)=>({p,t,k:t,ft:1,ok:1,lat:p?150:0})),
+    probePlan:[{start:0,end:5,part:'p',holdout:false},{start:6,end:11,part:'p',holdout:true,verifyKey:'x'}]};
+  assert.ok(e.append(round));
+  assert.deepEqual([e.freeDone,e.free.get('a'),e.free.get('x')],[1,2,undefined]);
+  assert.ok(e.append({...round,pos:8,events:round.events.slice(0,8),probePlan:[]}));
+  assert.deepEqual([e.freeDone,e.free.get('x')],[2,undefined],'an unfinished word does not count either');
+  const t=new TrainingEngineV3({track:'keys',schemeId:'keys_random'});
+  t.runs.set('a',{seen:99,first:[],recent:[]});
+  assert.equal(t.progress('a'),null);
+});
+
+test('affix rounds are stored as custom text that every version accepts, and come back',()=>{
+  const rec=typeOut(generateAffixRound({seed:1}));
+  rec.legacy={source:'elsewhere'};
+  const json=exportBackupJson([rec]);
+  const row=JSON.parse(json).sessions[0];
+  assert.equal(row.mode,'custom');
+  assert.deepEqual(row.legacy,{source:'elsewhere',weakkey:{mode:'affix'}});
+  const [back]=parseBackupJson(json).sessions;
+  assert.equal(back.mode,'affix');
+  assert.deepEqual(back.legacy,{source:'elsewhere'});
+  assert.deepEqual(JSON.parse(exportBackupJson([back])).sessions,[row]);
+  const plain=typeOut(generateCustomSession('plain custom text here',{}));
+  assert.equal(fromStored(toStored(plain)),plain);
+});
+
+test('an affix error belongs to the affix that is highlighted, and affix drills stay out of the model',()=>{
+  for(let seed=1;seed<=300;seed++) {
+    const g=generateAffixRound({seed});
+    const events=[...g.text].map((t,p)=>({p,t,ft:1,ok:0}));
+    const assigned=[...affixStats({...g,events}).values()].reduce((n,s)=>n+s.err,0);
+    assert.equal(assigned,g.highlightMask.filter(Boolean).length,'seed '+seed);
+  }
+  const all=AFFIXES.map(r=>r.kind+':'+r.affix);
+  assert.equal(generateAffixRound({seed:3,sessions:[{mode:'affix',focus:all}]}).focus.length,4,'a round never lacks affixes');
+  assert.ok(!isAdaptiveSession({mode:'letter',drill:true,focus:['prefix:pro']}));
+  assert.ok(isAdaptiveSession({mode:'letter',drill:true,focus:['a']}));
+});
+
+test('the English model and the pacer know one keyboard layout',()=>{
+  const rounds=Array.from({length:6},(_,i)=>({...typeOut(generatePractice('letter',{settings:{len:12},rng:makeSeededRng(i+1)})),id:'q'+i}));
+  const cache=new HistoryCache('dvorak');
+  assert.deepEqual(Object.keys(computeImpact(rounds,cache).letters),[]);
+  assert.equal(cache.summaries.size,6,'summaries cover every round');
+  cache.setLayout('qwerty');
+  assert.ok(Object.keys(computeImpact(rounds,cache).letters).length>5);
+  assert.deepEqual(computeImpact(rounds,cache).letters,computeImpact(rounds).letters);
+  const settings={layout:'dvorak',track:'en',len:12};
+  assert.equal(generatePractice('letter',{settings,sessions:rounds,impact:computeImpact(rounds,new HistoryCache('dvorak')),cache:new HistoryCache('dvorak')}).cold,true);
+  const sums=new Map(rounds.map(s=>[s.id,computeSummary(s)]));
+  assert.equal(computeAutoPace('letter',settings,rounds,sums),computeAutoPace('letter',settings,[],new Map()));
+});
+
+test('meeting the accuracy target for four rounds raises the pace by one step',()=>{
+  const settings={layout:'qwerty',track:'en',targetAcc:96};
+  const pace=(n,acc,wpm=50)=>{
+    const rounds=Array.from({length:n},(_,i)=>({id:'r'+i,mode:'letter',track:'en',schemeId:'none',layout:'qwerty',pace:48}));
+    return computeAutoPace('letter',settings,rounds,new Map(rounds.map(r=>[r.id,{wpm,acc}])));
+  };
+  assert.equal(pace(3,.963,48),48);
+  assert.equal(pace(4,.963,48),49);
+  assert.equal(pace(4,.963,47.5),48,'falling behind the pacer is not keeping up');
+  assert.ok(pace(2,.98,48)>49);
+});
+
+test('a restored backup leaves no track in custom mode',()=>{
+  const base=migrateSettings({}),custom=updateTrackSettings(base,{mode:'custom'});
+  const patch=restorablePreferences(parseBackupJson(exportBackupJson([typeOut(generateAffixRound({seed:1}))],custom)).preferences,base);
+  assert.equal(patch.trackPrefs.en.mode,'letter');
+  assert.equal(updateTrackSettings(base,patch).mode,'letter');
+});
+
+await uiTest('a round keeps the track, target and scheme it began with',({app,key,tick})=>{
+  let now=0;
+  app.engine.nowFn=()=>now;
+  app.selectTrack('keys');
+  app._updateSettings({targetAcc:99,len:10});
+  app.startNewSession();
+  const rec=app.engine.record;
+  key(rec.text[0]);
+  key('!');
+  app.selectTrack('en');
+  app._updateSettings({targetAcc:90});
+  for(const c of rec.text.slice(1)) {now+=100;key(c);}
+  assert.equal(rec.track,'keys');
+  assert.ok(computeSummary(rec).acc<.99);
+  assert.ok(collectText(app.dom.resultPanel).includes(EN['result.acc_miss'].replace('{t}',99)),'the target of the track that was practised');
+
+  app._updateSettings({mode:'test'});
+  app.startNewSession();
+  key(app.engine.record.text[0]);
+  app.selectTrack('keys');
+  now+=60000;
+  tick();
+  assert.equal(app.engine.state,'ready');
+  assert.deepEqual([app.engine.record.track,app.engine.record.mode],['keys','letter'],'a test that is too short leaves nothing behind');
+});
+
+await uiTest('changes reach rounds that have not started, and only those they concern',({app,key})=>{
+  const source=typeOut(generatePractice('letter',{settings:{len:10}}),{layout:'dvorak',miss:(_,p)=>p%9===4});
+  app.realSessions=[source];
+  app._rebuildCaches();
+  app._refreshChrome();
+  app.startDrillSession(source,computeSummary(source));
+  const drill=app.engine.record;
+  assert.equal(drill.layout,'dvorak','a drill keeps the layout of its round');
+  const strongest=app.dom.dispMenu.find(el=>el.textContent===EN['strength.max']);
+  strongest.onclick();
+  assert.equal(app.engine.record,drill,'strength leaves a drill alone');
+  const affix=typeOut(generateAffixRound({seed:1}),{miss:(_,p)=>p===1});
+  app.startDrillSession(affix,computeSummary(affix));
+  assert.equal(app.engine.record,drill,'affix rounds have no drill');
+
+  app.selectTrack('keys');
+  app.setView('stats');
+  app.toggleManualFocus('letter','q',{track:'keys',layout:'qwerty',schemeId:'keys_random',partitionId:''});
+  app.setView('practice');
+  assert.deepEqual(app.engine.record.focus,['q'],'a pin from the statistics page reaches the next round');
+  const waiting=app.engine.record;
+  app.toggleManualFocus('letter','z',{track:'keys',layout:'dvorak',schemeId:'keys_random',partitionId:''});
+  assert.equal(app.engine.record,waiting,'another layout does not concern this round');
+  key(waiting.text[0]);
+  key('Backspace');
+  for(let i=0;i<5;i++) key('Backspace',{repeat:true});
+  assert.equal(computeSummary(app.engine.record).backspaces,1,'a held Backspace is one press');
+
+  app.startNewSession();
+  app.selectTrack('code');
+  app.startCustomSession('if (a) {\n    b = 1;\n}');
+  app._updateSettings({layout:'dvorak',codeAutoSkipIndent:!app.settings.codeAutoSkipIndent});
+  const before=app.engine.record.text;
+  app._applyNextSettings();
+  assert.equal(app.engine.record.layout,'dvorak');
+  assert.notEqual(app.engine.record.text,before,'pasted code follows the indent setting');
+});
+
+await uiTest('an isolated English deck shows its own model',({app})=>{
+  const bank=parseBankV3('apple\nbanana\npeople\ncandle\nmarble',{sandbox:true,bankId:'sb'}).wordBankRecord;
+  const e=new TrainingEngineV3({track:'en',schemeId:'none',layout:'qwerty',partitionId:bank.hash});
+  app.customDecks=[bank];
+  app.realSessions=[];
+  for(let i=1;i<=5;i++) {
+    const rec={...typeOut(nextSessionV3(e,{bank,seed:i,count:40,focus:['a']}),{lat:c=>c==='a'?380:150}),id:'s'+i,startedAt:i*1e6,bankId:bank.id,bankHash:bank.hash};
+    e.append(rec);
+    app.realSessions.push(rec);
+  }
+  app._rebuildCaches();
+  const last=app.realSessions.at(-1);
+  app.practiceView.renderResult(last,computeSummary(last));
+  const p=e.progress('a');
+  assert.ok(collectText(app.dom.resultPanel).includes(`${Math.round(p.from)} → ${Math.round(p.to)} ms`));
+  app.statsView.scopeTrack='en';
+  app.statsView.scopeDeck=bankKey(bank);
+  app.view='stats';
+  for(const tab of ['weakness','overview']) {
+    app.settings.statsTab=tab;
+    app.statsView.render();
+    assert.match(collectText(app.dom.statsView),/\+2\d\d ms/,tab);
+  }
 });
 
 console.log('Including S5+S6+B2B: '+passed+' passed, '+failed+' failed.');

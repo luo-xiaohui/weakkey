@@ -1,3 +1,4 @@
+import { fromStored, toStored } from './stored_mode.js';
 import { attachBackupExtras, backupExtras, canonicalSession, upgradeSession } from './backup_codec.js';
 import { migrateSettings } from './settings.js';
 
@@ -125,7 +126,7 @@ export class IdbRepo {
     const list = await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const req = tx.objectStore(STORE_NAME).getAll();
-      req.onsuccess = () => resolve(req.result || []);
+      req.onsuccess = () => resolve((req.result || []).map(fromStored));
       req.onerror = () => reject(req.error || new Error('IndexedDB read failed'));
     });
     list.sort((a, b) => {
@@ -152,7 +153,7 @@ export class IdbRepo {
     try {
       await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).put(upgradeSession(session));
+        tx.objectStore(STORE_NAME).put(toStored(upgradeSession(session)));
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
         tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
@@ -175,7 +176,7 @@ export class IdbRepo {
       await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
-        for (const item of items) store.put(upgradeSession(item));
+        for (const item of items) store.put(toStored(upgradeSession(item)));
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error || new Error('Retry failed'));
         tx.onabort = () => reject(tx.error || new Error('Retry aborted'));
@@ -249,10 +250,10 @@ export class IdbRepo {
         for (const row of incoming.values()) {
           const req = sessions.get(row.id);
           req.onsuccess = () => {
-            if (req.result) duplicate(upgradeSession(req.result), row);
+            if (req.result) duplicate(upgradeSession(fromStored(req.result)), row);
             else if (existingIds.has(row.id)) result.skippedDuplicate++;
             else {
-              sessions.add(row);
+              sessions.add(toStored(row));
               result.inserted.push(row);
             }
           };

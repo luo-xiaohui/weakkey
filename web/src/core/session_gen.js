@@ -221,7 +221,7 @@ function buildTargetPool(mode, focusKey, impact, focus, power) {
 export function generatePractice(mode, ctx) {
   const rng = ctx.rng || Math.random;
   const lang = ctx.lang || 'zh';
-  const adaptive = (ctx.sessions || []).filter(s => isAdaptiveSession(s) && isEnBaselineSession(s));
+  const adaptive = (ctx.sessions || []).filter(s => ctx.cache ? ctx.cache.covers(s) : isAdaptiveSession(s) && isEnBaselineSession(s));
   const bankSize = WORDS.length;
   const rawLen = ctx.settings && ctx.settings.len ? ctx.settings.len : 40;
   const length = Math.max(10, Math.min(200, Math.round(rawLen)));
@@ -617,6 +617,13 @@ export function affixStart(id, word) {
   return kind === 'prefix' ? (word.startsWith(affix) ? 0 : -1)
     : kind === 'suffix' ? (word.endsWith(affix) ? word.length - affix.length : -1) : word.indexOf(affix);
 }
+// The one affix a word stands for: the word itself, then the longest match, then the first in the list.
+export function affixOwner(word, focus) {
+  const length = (id) => id.length - id.indexOf(':') - 1;
+  let best = null;
+  for (const id of focus) if (affixStart(id, word) >= 0 && (best === null || length(id) > length(best))) best = id;
+  return best;
+}
 // English affixes and roots. Each one is typed alone twice, then in words. The round ends with a mix, so
 // the hand has to switch. Slow letter pairs decide half of the choice, the rest rotates.
 export function generateAffixRound({ seed = 1, count = 40, impact, sessions = [] } = {}) {
@@ -632,12 +639,19 @@ export function generateAffixRound({ seed = 1, count = 40, impact, sessions = []
   });
   rng.shuffle(rows);
   // An affix rests for two rounds. Never practised ones come first among the rotating half.
-  const free = rows.filter((row) => (last.get(affixId(row)) ?? 99) > 2);
+  let free = rows.filter((row) => (last.get(affixId(row)) ?? 99) > 2);
+  if (free.length < many) free = rows;
   const chosen = free.filter((row) => row.slow > 0).sort((a, b) => b.slow - a.slow).slice(0, Math.floor(many / 2));
   const rest = free.filter((row) => !chosen.includes(row))
     .sort((a, b) => (last.get(affixId(b)) ?? 99) - (last.get(affixId(a)) ?? 99));
   chosen.push(...rest.slice(0, many - chosen.length));
   rng.shuffle(chosen);
+  // A word that also carries another affix of this round would be scored for the wrong one.
+  const names = chosen.map(affixId);
+  for (const row of chosen) {
+    const own = row.words.filter((w) => affixOwner(w, names) === affixId(row));
+    if (own.length) row.words = own;
+  }
 
   const items = [], used = new Set(), block = Math.max(4, Math.floor(count * 0.7 / many));
   const take = (row, repeat) => {
@@ -662,13 +676,13 @@ export function generateAffixRound({ seed = 1, count = 40, impact, sessions = []
   }
   items.push(...mix);
   const mask = [];
-  for (const { word, id } of items) {
+  for (const { word } of items) {
     if (mask.length) mask.push(false);
-    const at = affixStart(id, word), size = id.length - id.indexOf(':') - 1;
+    const id = affixOwner(word, names), at = affixStart(id, word), size = id.length - id.indexOf(':') - 1;
     for (let j = 0; j < word.length; j++) mask.push(j >= at && j < at + size);
   }
   const text = items.map((item) => item.word).join(' ');
-  return { mode: 'affix', text, parts: 't'.repeat(text.length), focus: chosen.map(affixId), highlightMask: mask,
+  return { mode: 'affix', text, parts: 't'.repeat(text.length), focus: names, highlightMask: mask,
     cold: false, manual: false, drill: false, idle: null, drillWords: [], why: Object.create(null), seed: seed >>> 0 };
 }
 // How the affixes of a round went: time per key and mistakes inside each of them.
@@ -677,20 +691,17 @@ export function affixStats(record) {
   const owner = [];
   let start = 0;
   for (const word of record.text.split(' ')) {
-    for (const id of stats.keys()) {
-      const at = affixStart(id, word);
-      if (at >= 0) for (let j = 0; j < id.length - id.indexOf(':') - 1; j++) (owner[start + at + j] ??= []).push([id, j]);
-    }
+    const id = affixOwner(word, record.focus || []);
+    if (id) for (let j = 0, at = affixStart(id, word); j < id.length - id.indexOf(':') - 1; j++) owner[start + at + j] = [id, j];
     start += word.length + 1;
   }
   for (const e of record.events) {
     if (!e.ft || e.bs) continue;
-    for (const [id, j] of owner[e.p] || []) {
-      const st = stats.get(id);
-      st.n++;
-      if (!e.ok) st.err++;
-      else if (j > 0 && e.lat > 0 && e.lat < 2000) { st.latSum += e.lat; st.latN++; }
-    }
+    if (!owner[e.p]) continue;
+    const [id, j] = owner[e.p], st = stats.get(id);
+    st.n++;
+    if (!e.ok) st.err++;
+    else if (j > 0 && e.lat > 0 && e.lat < 2000) { st.latSum += e.lat; st.latN++; }
   }
   return stats;
 }

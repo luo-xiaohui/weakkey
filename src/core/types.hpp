@@ -608,7 +608,7 @@ enum class Phase { Active, PendingVerify, Done, ReviewDue, Relapsed };
 // One appearance of a unit: sums over its keys, so a long syllable counts once.
 struct FocusLook {
   int n=0, wrong=0, round=0, available=3;
-  double log=0, ease=0, mu=0, clean=1;
+  double log=0, ease=0, mu=0, clean=1, fair=1;
   bool start=false;
 };
 struct FocusCapsuleVM {

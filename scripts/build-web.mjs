@@ -40,6 +40,7 @@ const JS_MODULES = [
   'core/adaptive_engine.js',
   'core/session_gen.js',
   'core/typing_engine.js',
+  'storage/stored_mode.js',
   'storage/idb_repo.js',
   'storage/settings.js',
   'storage/backup_codec.js',

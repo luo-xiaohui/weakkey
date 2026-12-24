@@ -1,6 +1,6 @@
 import {zhErrorCounts,sessionChannels,matchesUnitEvent,recordScope} from '../core/metrics_engine.js';
 import {capabilities,defaultSchemeForTrack} from '../core/canonical_v3.js';
-import { buildItemDetail } from '../core/metrics_engine.js';
+import { HistoryCache, buildItemDetail, computeImpact } from '../core/metrics_engine.js';
 import { computeFocusStatus,validFocus } from '../core/adaptive_engine.js';
 import { fingerInfoOf, visibleChar } from '../core/keyboard_layout.js';
 import { getLang, t } from '../i18n/index.js';
@@ -311,7 +311,9 @@ export class DetailDialog {
     if (v3State) {
       badgeNorm = normalizeFocusState(v3State);
     } else if (!isV3) {
-      const focusMap = computeFocusStatus(isLetter ? 'letter' : 'bigram', allSessions, allImpact, this.historyCache);
+      const own = !this.historyCache || (scope.layout || 'qwerty') === this.historyCache.layout;
+      const cache = own ? this.historyCache : new HistoryCache(scope.layout);
+      const focusMap = computeFocusStatus(isLetter ? 'letter' : 'bigram', allSessions, own ? allImpact : computeImpact(allSessions, cache), cache);
       const focusSt = focusMap && focusMap[key];
       if (focusSt && focusSt.status) badgeNorm = normalizeFocusState(focusSt);
     }

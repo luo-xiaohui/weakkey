@@ -566,8 +566,22 @@ function sortedLatencies(features, start = 0, previous = null) {
 // Completed records are immutable. Object identity also detects replacement
 // by an imported record with the same id. Prefix lengths include custom rows.
 export class HistoryCache {
-  constructor() {
+  // The English model covers one layout: a key that is weak on Dvorak says nothing about QWERTY.
+  // Summaries still cover every round. Without a layout all of them count.
+  constructor(layout = null) {
+    this.layout = layout;
     this.clear();
+  }
+
+  setLayout(layout) {
+    if (layout === this.layout) return;
+    this.layout = layout;
+    this.clear();
+  }
+
+  covers(session) {
+    return isAdaptiveSession(session) && isEnBaselineSession(session) &&
+      (!this.layout || normalizeLayout(session.layout) === this.layout);
   }
 
   clear() {
@@ -586,7 +600,7 @@ export class HistoryCache {
     let common = 0;
     while (common < this.records.length && common < sessions.length &&
            this.records[common] === sessions[common] &&
-           Boolean(this.features[common]) === (isAdaptiveSession(sessions[common]) && isEnBaselineSession(sessions[common])) &&
+           Boolean(this.features[common]) === this.covers(sessions[common]) &&
            this.eventCounts[common] === sessions[common].events.length) common++;
     if (common === this.records.length && common === sessions.length) return;
     this.previous = common === this.records.length && this.current ? { end: common, model: this.current } : null;
@@ -603,7 +617,7 @@ export class HistoryCache {
       this.records.push(s);
       this.eventCounts.push(s.events.length);
       this.summaries.set(s.id, computeSummary(s));
-      const f = isAdaptiveSession(s) && isEnBaselineSession(s) ? featuresOf(s) : null;
+      const f = this.covers(s) ? featuresOf(s) : null;
       this.features.push(f);
     }
     this.sorted = sortedLatencies(this.features, this.sorted ? common : 0, this.sorted);
@@ -1340,13 +1354,22 @@ export class EngineV3 {
     h.maxObservedDay=Math.max(h.maxObservedDay,Math.floor((ts+(s.utcOffsetMin||0)*60000)/86400000));
     if(!s.drill) h.regularSeq++;
     const index=new Int32Array(s.text.length).fill(-1);
-    // Untargeted text tells how often a unit turns up when nothing favours it.
     const targeted=p=>s.parts?.[p]==='t'&&focus.size>0;
-    const done=p=>{this.completed++;if(!s.drill&&!targeted(p)) this.freeDone++;};
+    // Finished text that nobody picked for a unit tells how often each unit turns up by itself.
+    const free=new Uint8Array(s.text.length),checks=(s.probePlan||[]).filter(e=>e?.holdout);
+    const done=(start,end=start)=>{
+      this.completed++;
+      if(s.drill||targeted(start)||checks.some(e=>e.start<=start&&start<e.end)) return;
+      this.freeDone++;
+      free.fill(1,start,end+1);
+    };
     if(track==='en'||track==='keys') {
-      for(let j=0;j<Math.min(s.pos,s.text.length);j++)
-        if(s.text[j]!==' ' && (!s.text[j+1]||s.text[j+1]===' ')) done(j);
-    } else if(s.units?.length) for(const u of s.units) {if(finished(s,u)) done(u.start);}
+      let start=0;
+      for(let j=0;j<Math.min(s.pos,s.text.length);j++) {
+        if(s.text[j]===' ') start=j+1;
+        else if(!s.text[j+1]||s.text[j+1]===' ') done(start,j);
+      }
+    } else if(s.units?.length) for(const u of s.units) {if(finished(s,u)) done(u.start,(u.end??u.start+u.length)-1);}
     else for(let j=0;j<completedUnits(s);j++) done(j);
     if(capabilities(track).isChinese) s.units?.forEach((u,i)=>index.fill(i,u.start,(u.end??u.start+u.length)));
     const round=[];
@@ -1361,9 +1384,9 @@ export class EngineV3 {
     const place=p=>{
       const t=s.text[p],a=s.text[p-1],u=s.units?.[index[p]],prev=s.units?.[index[p]-1];
       const first=code?!a||a==='\n':a===' ' || (u && u.start===p && prev?.word!==u.word) || !d.contains(a);
-      const ids=channelsAt(track,s.text,p,u);
+      const ids=channelsAt(track,s.text,p,u),hit=focus.has(t)||ids.some(id=>focus.has(id));
       return {k:h.keystrokes,p,t,ids,unit:index[p],first,start:first||a===' ',
-        aimed:Boolean(s.drill)||(targeted(p)&&(focus.has(t)||ids.some(id=>focus.has(id)))),
+        hit,aimed:Boolean(s.drill)||(targeted(p)&&hit),
         context:contextOf(track,layout,a,t,first,Boolean(u&&u.start===p))};
     };
     let dirty=-2,swap=-2,positions;
@@ -1411,21 +1434,23 @@ export class EngineV3 {
         const pair=(first?' ':a)+t;
         if(!ids.includes(pair)) ids.push(pair);
       }
-      if(!s.drill&&!targeted(p)) for(const id of ids) this.free.set(id,(this.free.get(id)||0)+1);
+      if(free[p]) for(const id of ids) this.free.set(id,(this.free.get(id)||0)+1);
       pool(context,t,y,error,aimed);
       if(y&&!first&&!aimed&&t>' '&&a!==' ') this.lat[Math.max(20,Math.min(2000,Math.round(e.lat)))]++;
-      round.push({...o,y,error,wrong:!e.ok});
+      o.y=y; o.error=error; o.wrong=!e.ok;
+      round.push(o);
     }
     // Judge the round once its own pools are complete. The first round has nothing earlier to lean on.
     const cache=new Map(),median=logLatency(this.medianLatency());
     // On a fast or slow day every key moves together. That shift says nothing about a single key.
+    // The focus is slow for reasons of its own, and Space and Enter have no pool, so neither tells the day.
     let moved=0,steady=0;
     for(const o of round) {
       const key=o.context[0][0]+'|'+o.t;
       let base=cache.get(key);
       if(!base) cache.set(key,base=this.expected(o.context,o.t,median));
       [o.mu,o.rate]=base;
-      if(o.y&&!o.aimed&&!o.start) {moved+=o.y-o.mu;steady++;}
+      if(o.y&&!o.aimed&&!o.hit&&!o.start&&o.t>' ') {moved+=o.y-o.mu;steady++;}
     }
     const shift=steady>=15?moved/(steady+10):0;
     for(const o of round) {

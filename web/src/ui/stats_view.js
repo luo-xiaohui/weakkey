@@ -1,5 +1,5 @@
-import { bankKey } from '../storage/settings.js';
-import { recordScope, aggregate, asPlainRound, computeImpact, filterSessions } from '../core/metrics_engine.js';
+import { bankKey, targetFor } from '../storage/settings.js';
+import { HistoryCache, recordScope, aggregate, asPlainRound, computeImpact, filterSessions } from '../core/metrics_engine.js';
 import { TRACKS, VALID_TRACK_SCHEMES, defaultSchemeForTrack } from '../core/canonical_v3.js';
 import { STATS_RANGES, modesForTrack } from '../core/constants.js';
 import { t } from '../i18n/index.js';
@@ -345,7 +345,9 @@ export class StatsView {
       : trackDeckPool;
     const isNonEnSingle = resolvedTrack !== 'all' && resolvedTrack !== 'en';
     const scopeLayouts = [...new Set(schemePool.map((s) => s.layout || 'qwerty'))];
-    const lockNonEnLayout = isNonEnSingle && scopeLayouts.length >= 1;
+    // Weak keys belong to a layout. English results and trends may span several.
+    const oneLayout = isNonEnSingle || (resolvedTrack === 'en' && activeTab === 'weakness' && scopeLayouts.length > 1);
+    const lockNonEnLayout = oneLayout && scopeLayouts.length >= 1;
     const defaultLayout = lockNonEnLayout
       ? (scopeLayouts.length === 1
           ? scopeLayouts[0]
@@ -658,9 +660,9 @@ export class StatsView {
       panel.appendChild(empty);
       return;
     }
-    const cache = scoped.length === allSessions.length && effectiveTrack === 'en' ? this.historyCache : null;
+    const cache = effectiveTrack === 'en' ? this._englishCache(scoped, allSessions) : null;
     const imp = computeImpact(scoped, cache);
-    const agg = cache ? cache.aggregate() : aggregate(effectiveTrack === 'keys' ? scoped.map(asPlainRound) : scoped);
+    const agg = cache === this.historyCache && cache ? cache.aggregate() : aggregate(effectiveTrack === 'keys' ? scoped.map(asPlainRound) : scoped);
     const sampleRec = localFiltered.at(-1) || scopedAll.at(-1);
     const scope = {
       track: effectiveTrack === 'multi' ? 'en' : effectiveTrack,
@@ -691,7 +693,7 @@ export class StatsView {
           sessions: localFiltered,
           summaries,
           basis: settings.basis,
-          targetAcc: settings.targetAcc,
+          targetAcc: targetFor(settings, effectiveTrack),
           track: effectiveTrack,
           state: this.trendState,
           onBasisChange: (nextBasis) => {
@@ -714,5 +716,12 @@ export class StatsView {
     }
   }
 }
+
+// The shared cache knows the full history on the layout being practised. Any other view gets its own.
+StatsView.prototype._englishCache = function (sessions, allSessions) {
+  const layout = this.scopeLayout !== 'all' ? this.scopeLayout : this.getSettings().layout || 'qwerty';
+  return this.historyCache && sessions.length === allSessions.length && this.historyCache.layout === layout
+    ? this.historyCache : new HistoryCache(layout);
+};
 
 Object.assign(StatsView.prototype, overviewPage, weaknessPage, errorsPage, recordsPage);

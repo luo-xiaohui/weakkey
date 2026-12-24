@@ -99,7 +99,9 @@ export function isEnBaselineSession(s) {
 
 export function isAdaptiveSession(session) {
   // Pasted text and repeated affixes say little about how someone types ordinary words.
-  return Boolean(session) && session.mode !== 'custom' && session.mode !== 'affix';
+  return Boolean(session) && session.mode !== 'custom' && session.mode !== 'affix' &&
+    // A drill of an affix round repeats the same affixes.
+    !(session.drill && /^(prefix|suffix|root):/.test(session.focus?.[0] ?? ''));
 }
 
 export const V3 = Object.freeze({sigma0:.35,latSeScale:1.075});

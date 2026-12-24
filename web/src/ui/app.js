@@ -241,7 +241,7 @@ export class WeakKeyApp {
         const rows=this.activeSessions();
         return this._buildV3Engine(recordScope(rec),rows.some(s=>s.id===rec.id)?rows:[...rows,rec]);
       },
-      onClearManual: (mode) => this.clearManualFocus(mode),
+      onClearManual: (rec) => this.clearManualFocus(rec.mode, recordScope(rec)),
       onApplyPending: () => this.startNewSession(),
       onStartDrill: (rec, sum) => this.startDrillSession(rec, sum),
       onRestart: () => this.restartCurrentSession(),
@@ -606,6 +606,11 @@ export class WeakKeyApp {
     this._showToast(t('detail.sp_reset_done'));
   }
 
+  // The keyboard hints belong to the text on screen until that round ends.
+  _roundInProgress() {
+    return this.engine.state === 'running' ? this.engine.record : null;
+  }
+
   selectTrack(track) {
     if (!isTrack(track)) return;
     const prevTrack = this.settings.track || 'en';
@@ -618,7 +623,7 @@ export class WeakKeyApp {
     const nextBankId = activeBank && activeBank.lang === expectedLang ? activeBank.id : '';
     this._updateSettings({ track, schemeId, activeBankHash:nextBankId?activeBank.hash:'',activeBankId: nextBankId });
     this.statsView?.syncPracticeScope?.(prevTrack, prevScheme, track, schemeId);
-    this._syncShuangpinKeyboard();
+    this._syncShuangpinKeyboard(this._roundInProgress());
     this._refreshChrome();
     this._applyNextSettings();
     if (this.view === 'stats') this.statsView.render();
@@ -631,7 +636,7 @@ export class WeakKeyApp {
     const prevScheme = this.settings.schemeId || defaultSchemeForTrack(prevTrack);
     this._updateSettings({ track, schemeId });
     this.statsView?.syncPracticeScope?.(prevTrack, prevScheme, track, schemeId);
-    this._syncShuangpinKeyboard();
+    this._syncShuangpinKeyboard(this._roundInProgress());
     this._refreshChrome();
     this._applyNextSettings();
     if (this.view === 'stats') this.statsView.render();
@@ -651,7 +656,7 @@ export class WeakKeyApp {
     this._updateSettings(patch);
     // Standard tests and pasted prompts cannot consume an installed deck.
     if(deck&&['affix','test','custom'].includes(this.settings.mode))this._updateSettings({mode:'letter'});
-    this._syncShuangpinKeyboard();
+    this._syncShuangpinKeyboard(this._roundInProgress());
     this._refreshChrome();
     this._applyNextSettings();
     if (this.view === 'stats') this.statsView.render();
@@ -680,6 +685,7 @@ export class WeakKeyApp {
 
   _rebuildCaches() {
     const list = this.activeSessions();
+    this.historyCache.setLayout(this.settings.layout || 'qwerty');
     this.impactCache = computeImpact(list, this.historyCache);
     this.summaries = this.historyCache.summaries;
     this.aggCache = this.historyCache.aggregate();
@@ -956,8 +962,7 @@ export class WeakKeyApp {
       this.settings.focusStrength, (v) => {
         if (v === this.settings.focusStrength) return;
         this._updateSettings({ focusStrength: v });
-        // Drills, tests and custom text do not follow the focus.
-        if (['letter', 'bigram'].includes(this.settings.mode)) this._applyNextSettings();
+        this._applyFocusChange();
       });
     addSwitch('disp.highlight_focus', this.settings.highlightFocus, (next) => {
       this._updateSettings({ highlightFocus: next });
@@ -975,7 +980,7 @@ export class WeakKeyApp {
     // 4. Pacer switch + speed stepper (code rounds have no pacer)
     if (!curCaps.isCode) addSwitch('disp.pace', this.settings.paceOn, (next) => {
       this._updateSettings({ paceOn: next });
-      if (this.engine.state === 'ready') {
+      if (this.engine.state === 'ready' && !this.engine.record.drill) {
         this.startNewSession();
       } else {
         if (this.engine.state === 'running') {
@@ -1002,7 +1007,7 @@ export class WeakKeyApp {
 
       const applyPaceLock = (nextLock) => {
         this._updateSettings({ paceLock: nextLock });
-        if (this.engine.state === 'ready') {
+        if (this.engine.state === 'ready' && !this.engine.record.drill) {
           this.startNewSession();
         } else if (this.engine.state === 'running') {
           this.practiceView.setPendingChanges(true);
@@ -1075,6 +1080,7 @@ export class WeakKeyApp {
       this.settings.layout,
       (v) => {
         this._updateSettings({ layout: v });
+        this._rebuildCaches();
         this._applyNextSettings();
         if (this.view === 'stats') this.statsView.render();
       }
@@ -1180,8 +1186,21 @@ export class WeakKeyApp {
     this._closeDisplayMenu();
     this._setTypingFocusMode(false);
     this._refreshChrome();
+    if (nextView === 'practice' && this.staleRound) this.startNewSession();
     if (prevView !== nextView) this.practiceView.setVisible(nextView === 'practice');
     if (nextView === 'stats') this.statsView.render();
+  }
+
+  // A new focus or strength reaches a round that has not started. A drill keeps the words it was made for,
+  // a finished round keeps its result, and on the statistics page the change waits for the way back.
+  _applyFocusChange() {
+    const { state, record } = this.engine;
+    if (!record || record.drill || !['letter', 'bigram'].includes(record.mode)) return;
+    if (state === 'running') this.practiceView.setPendingChanges(true);
+    else if (state === 'ready') {
+      if (this.view === 'practice') this.startNewSession();
+      else this.staleRound = true;
+    }
   }
 
   _applyNextSettings() {
@@ -1193,12 +1212,9 @@ export class WeakKeyApp {
     this.currentSessionOrigin = this.demoMode ? 'demo' : 'real';
     this.engine.startNewSession(gen, pace, layout);
     this.tabArmedAt = null;
+    this.staleRound = false;
     if (this.engine.record) {
       this.engine.record.utcOffsetMin = -new Date().getTimezoneOffset();
-      if (!this.engine.record.track) {
-        this.engine.record.track = gen.track || 'en';
-        this.engine.record.schemeId = gen.schemeId || defaultSchemeForTrack(this.engine.record.track);
-      }
     }
     if (this.keyboard.layoutId !== layout) this.keyboard.renderLayout(layout);
     this._syncShuangpinKeyboard(this.engine.record);
@@ -1220,7 +1236,7 @@ export class WeakKeyApp {
       ? scopeOverride.partitionId
       : (activeBank?.sandbox ? activeBank.hash : '');
     if (track === 'en' && !activeBank && !partitionId) {
-      return sessions.filter((s) => isEnBaselineSession(s));
+      return sessions.filter((s) => isEnBaselineSession(s) && (s.layout || 'qwerty') === layout);
     }
     return sessions.filter((s) => {
       if (!s || s.mode === 'custom') return false;
@@ -1248,7 +1264,8 @@ export class WeakKeyApp {
     const mode = this.settings.mode;
     if (mode === 'custom') {
       const saved = this.customSessions.get(this._customSessionKey());
-      if (saved) this._beginSession(saved, null);
+      // Code is prepared anew, because layout and indent settings may have changed.
+      if (saved) this._beginSession(saved.rawText === undefined ? saved : this._customCode(saved.rawText, saved.schemeId), null);
       else this.customDialog.open();
       return;
     }
@@ -1314,9 +1331,7 @@ export class WeakKeyApp {
       : defaultSchemeForTrack(track);
     let gen;
     if(track==='code') {
-      const prepared=prepareCodeText(rawText,Boolean(this.settings.codeAutoSkipIndent));
-      gen={mode:'custom',prepared,text:prepared.targetKeys,parts:'c'.repeat(prepared.targetKeys.length),
-        track:'code',layout:this.settings.layout,schemeId,source:'temporary',probePlan:[],seed:0};
+      gen=this._customCode(rawText,schemeId);
     } else {
       gen=generateCustomSession(rawText,opts);
       gen.track='en';
@@ -1330,7 +1345,15 @@ export class WeakKeyApp {
     this._applyNextSettings();
   }
 
+  _customCode(rawText,schemeId) {
+    const prepared=prepareCodeText(rawText,Boolean(this.settings.codeAutoSkipIndent));
+    return {mode:'custom',rawText,prepared,text:prepared.targetKeys,parts:'c'.repeat(prepared.targetKeys.length),
+      track:'code',layout:this.settings.layout,schemeId,source:'temporary',probePlan:[],seed:0};
+  }
+
+  // A drill belongs to the round it came from, so it keeps that layout.
   startDrillSession(sourceRecord, sourceSummary) {
+    if (sourceRecord?.mode === 'affix') return;
     const sessions = this.activeSessions();
     const srcTrack = sourceRecord?.track || 'en';
     if (srcTrack !== 'en' || Boolean(sourceRecord?.bankId)) {
@@ -1345,7 +1368,7 @@ export class WeakKeyApp {
       impact: this.impactCache,
       lang: getLang(),
     });
-    this._beginSession(gen, null);
+    this._beginSession(gen, null, sourceRecord.layout || 'qwerty');
   }
 
   restartCurrentSession() {
@@ -1379,10 +1402,6 @@ export class WeakKeyApp {
     if (!rec) return;
     rec.utcOffsetMin = -new Date().getTimezoneOffset();
     if(this.activeSessions().some(s=>s.id===rec.id))return;
-    if (!rec.track) {
-      rec.track = this.settings.track || 'en';
-      rec.schemeId = this.settings.schemeId || defaultSchemeForTrack(rec.track);
-    }
     this.practiceView.renderResult(rec, computeSummary(rec));
     if (rec.mode === 'custom') return;
 
@@ -1549,18 +1568,10 @@ export class WeakKeyApp {
       if (this.view === 'stats') {
         if (this.statsView.refreshFocusState) this.statsView.refreshFocusState(mode);
         else this.statsView.render();
-      } else if (this.engine.state === 'ready') {
-        this.startNewSession();
-      } else if (this.engine.state === 'running') {
-        this.practiceView.setPendingChanges(true);
       }
+      if (this._concernsRound(source)) this._applyFocusChange();
     });
-
-    if (this.engine.state === 'running') {
-      this.practiceView.setPendingChanges(true);
-    } else if (this.view === 'practice') {
-      this.startNewSession();
-    }
+    if (this._concernsRound(source)) this._applyFocusChange();
   }
 
   clearManualFocus(mode, source) {
@@ -1573,11 +1584,13 @@ export class WeakKeyApp {
       if (this.statsView.refreshFocusState) this.statsView.refreshFocusState(mode);
       else this.statsView.render();
     }
-    if (this.engine.state === 'running') {
-      this.practiceView.setPendingChanges(true);
-    } else if (this.view === 'practice') {
-      this.startNewSession();
-    }
+    if (this._concernsRound(source)) this._applyFocusChange();
+  }
+
+  // Pins of another track, layout or deck do not touch the round on screen.
+  _concernsRound(source) {
+    const { record } = this.engine;
+    return Boolean(record) && (!source || this._manualKey(record.mode, source) === this._manualKey(record.mode, recordScope(record)));
   }
 
   _setTypingFocusMode(active) {
@@ -1734,14 +1747,18 @@ export class WeakKeyApp {
         if (this.engine.state === 'done') {
           this._onSessionFinished();
         } else {
-          this._setTypingFocusMode(false);
-          this.practiceView.renderSession();
-          this._showToast(t('practice.test_too_short'));
+          this._discardShortTest();
         }
         return;
       }
       if(this.view==='practice')this.practiceView.tickMetrics();
     }, 100);
+  }
+
+  // Settings may have changed during the minute, so the next test is made from scratch.
+  _discardShortTest() {
+    this.startNewSession();
+    this._showToast(t('practice.test_too_short'));
   }
 
   _anyDialogOpen() {
@@ -1883,7 +1900,7 @@ export class WeakKeyApp {
         return;
       }
       if (ev.repeat && !editing && this.view === 'practice' &&
-          (ev.key.length === 1 || ev.key === 'Escape' || ev.key === 'Enter')) {
+          (ev.key.length === 1 || ['Escape', 'Enter', 'Backspace'].includes(ev.key))) {
         ev.preventDefault();
         return;
       }
@@ -1945,9 +1962,7 @@ export class WeakKeyApp {
         const out = this.engine.handleBackspace();
         if (out.finished) {
           if (out.discardedTooShort) {
-            this._setTypingFocusMode(false);
-            this.practiceView.renderSession();
-            this._showToast(t('practice.test_too_short'));
+            this._discardShortTest();
           } else {
             this._onSessionFinished();
           }
@@ -1982,9 +1997,7 @@ export class WeakKeyApp {
         }
         if (out.finished) {
           if (out.discardedTooShort) {
-            this._setTypingFocusMode(false);
-            this.practiceView.renderSession();
-            this._showToast(t('practice.test_too_short'));
+            this._discardShortTest();
           } else {
             this._onSessionFinished();
           }

@@ -47,12 +47,13 @@ export function rankImpact(mode, impact) {
 
 export function computeFocusStatus(mode, sessions, currentImpact, cache = null) {
   if (mode === 'custom' || mode === 'affix') return Object.create(null);
+  cache ??= new HistoryCache();
   const modeSessions = [];
   const runs = new Map();
 
   for (let i = 0; i < sessions.length; i++) {
     const session = sessions[i];
-    if (!isEnBaselineSession(session) || session.drill || session.mode !== mode) continue;
+    if (!cache.covers(session) || session.drill || session.mode !== mode) continue;
     const idx = modeSessions.length;
     modeSessions.push(i);
     for (const key of session.focus || []) {
@@ -68,7 +69,6 @@ export function computeFocusStatus(mode, sessions, currentImpact, cache = null) 
 
   const result = Object.create(null);
   if (!runs.size) return result;
-  cache ??= new HistoryCache();
   cache.sync(sessions);
   for (const [key, run] of runs) {
     const end = modeSessions[run.start];
@@ -184,7 +184,8 @@ export function computeAutoPace(mode, settings, sessions, summaries) {
     return settings.paceLock;
   }
   const adaptive = sessions.filter(s => isAdaptiveSession(s) &&
-    ((!settings?.track || settings.track==='en')&&!settings?.activeBankId?isEnBaselineSession(s):
+    ((!settings?.track || settings.track==='en')&&!settings?.activeBankId?
+      isEnBaselineSession(s)&&(!settings?.layout||(s.layout??'qwerty')===settings.layout):
       s.track===settings.track && s.schemeId===settings.schemeId && s.layout===settings.layout &&
       (!settings.activeBankHash||s.bankHash===settings.activeBankHash)&&
       (s.source==='sandbox'?s.bankId===settings.activeBankId:!settings.activeBankId||s.bankId===settings.activeBankId)));
@@ -225,13 +226,11 @@ export function computeAutoPace(mode, settings, sessions, summaries) {
     } else if (previous < paceAsInt(base) && last.summary.wpm >= base) {
       candidate = paceAsInt(base);
     } else {
-      const strong = (sample) =>
-        Math.abs(sample.record.pace - previous) < 0.5 &&
-        accTenths(sample.summary.acc) >= target + 10;
-      candidate =
-        paced.length >= 2 && strong(last) && strong(paced[paced.length - 2])
-          ? paceAsInt(Math.max(previous + 2, previous * 1.05))
-          : paceAsInt(previous);
+      const kept = (n, margin) => paced.length >= n && paced.slice(-n).every((sample) =>
+        Math.abs(sample.record.pace - previous) < 0.5 && accTenths(sample.summary.acc) >= target + margin);
+      // Two rounds clearly above the target raise the pace. Just meeting it takes four, and then one step.
+      candidate = paceAsInt(kept(2, 10) ? Math.max(previous + 2, previous * 1.05)
+        : kept(4, 0) && paced.slice(-4).every((sample) => sample.summary.wpm >= previous) ? previous + 1 : previous);
     }
   }
 
@@ -282,27 +281,30 @@ function easeOf(ch,layout) {
   const reach=getLayoutSpec(layout).keyToCoord.get(unshift(ch))?.[0]===2?0:.04;
   return Math.min(EASE_MAX,(info.finger.endsWith('pinky')?.08:info.finger.endsWith('ring')?.04:0)+reach);
 }
-// One appearance of a unit: sums over its keys, so a long syllable counts once.
-const emptyLook=()=>({n:0,log:0,ease:0,mu:0,clean:1,wrong:0,start:false});
+// One appearance of a unit: sums over its keys, so a long syllable counts once. `clean` is the usual chance of
+// typing it without a slip. `fair` is the same with a limit per key: careless typing is no excuse.
+const SLIP_MAX=.055;
+const emptyLook=()=>({n:0,log:0,ease:0,mu:0,clean:1,fair:1,wrong:0,start:false});
 function addKey(look,o,wrong,ease) {
   look.clean*=1-o.rate;
+  look.fair*=1-Math.min(SLIP_MAX,o.rate);
   if(wrong) look.wrong=1;
   if(o.start) look.start=true;
   if(o.y>0) {look.n++; look.log+=o.y-o.mu; look.ease+=ease; look.mu+=o.mu;}
 }
 function tally(looks) {
-  let timed=0,log=0,eased=0,mu=0,wrong=0,rate=0;
+  let timed=0,log=0,eased=0,mu=0,wrong=0,rate=0,fair=0;
   for(const l of looks) {
-    wrong+=l.wrong; rate+=1-l.clean;
+    wrong+=l.wrong; rate+=1-l.clean; fair+=1-l.fair;
     if(l.n) {timed++; log+=l.log/l.n; eased+=(l.log-l.ease)/l.n; mu+=l.mu/l.n;}
   }
-  return {count:looks.length,timed,log,eased,mu,wrong,rate};
+  return {count:looks.length,timed,log,eased,mu,wrong,rate,fair};
 }
 // Slips up to one and a half times the usual rate are normal, and one slip always is. The pause before a word
 // hides how slow its first key is, so later keys decide when there are enough.
 function passes(looks,minTimed,speed) {
   const all=tally(looks),inside=tally(looks.filter(l=>!l.start)),t=inside.timed>=minTimed?inside:all;
-  return all.wrong<=Math.max(1,Math.floor(all.rate*1.5+.5)) && t.timed>=minTimed && speed(t);
+  return all.wrong<=Math.max(1,Math.floor(all.fair*1.5+.5)) && t.timed>=minTimed && speed(t);
 }
 // The window is looked at after every round, so half a standard error keeps a slow key from passing by luck.
 const trained=t=>t.eased/t.timed+.15/Math.sqrt(t.timed)<=PASS_LOG;
@@ -388,7 +390,7 @@ export class TrainingEngineV3 {
   // Extra time per key when the current run of practice began and now, once both ends hold different evidence.
   progress(key) {
     const run=this.runs.get(key);
-    if(!run||run.seen<PROGRESS_MIN) return null;
+    if(!run||run.seen<PROGRESS_MIN||run.recent.length<MIN_WINDOW) return null;
     const cost=this.metrics.impact().health.errCost;
     return {from:excessOf(run.first,cost),to:excessOf(run.recent,cost)};
   }
@@ -447,13 +449,14 @@ export class TrainingEngineV3 {
           // An untimed key says nothing about speed, and a familiar word must not fill the whole test.
           const seen=timesSeen(state.words,word);
           if((!look.n&&!look.wrong)||seen>=checksPerWord(look.available)) continue;
-          // Six checks decide, and the last one waits for another round.
+          // Six checks decide, together with the latest window: six presses alone let too many slow keys pass.
+          // The last check waits for another round.
           if(state.checks.length>=CHECKS || (state.checks.length===CHECKS-1&&state.checks[0].round===look.round)) break;
           state.words[word]=seen+1;
           state.checks=[...state.checks,look];
         }
         if(state.checks.length>=CHECKS)
-          verdict=passes(state.checks,CHECKS-1,verified)?'pass':'fail';
+          verdict=passes(state.checks,CHECKS-1,verified)&&passes(run.recent,15,trained)?'pass':'fail';
         this.states[key]=state;
       }
       if(verdict) {

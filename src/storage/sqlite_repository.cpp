@@ -1,4 +1,5 @@
 #include "storage/sqlite_repository.hpp"
+#include "storage/stored_mode.hpp"
 
 #include "storage/mini_json.hpp"
 #include "storage/track_settings.hpp"
@@ -147,7 +148,7 @@ void decodeItems(const std::string& text, std::vector<T>& items) {
 
 void bindSession(SqliteStmt& stmt, const SessionRecord& session) {
   stmt.bind(1, session.id);
-  stmt.bind(2, modeToString(session.mode));
+  stmt.bind(2, storedMode(session));
   stmt.bind(3, session.startedAtMs);
   stmt.bind(4, session.text);
   stmt.bind(5, session.parts);
@@ -172,7 +173,7 @@ void bindSession(SqliteStmt& stmt, const SessionRecord& session) {
   stmt.bind(24, session.policyVersion);
   stmt.bind(25, session.probeVersion);
   stmt.bind(26, encodeItems(session.probePlan));
-  stmt.bind(27, session.legacyJson);
+  stmt.bind(27, storedLegacy(session));
 }
 
 class SessionWriter {
@@ -288,6 +289,7 @@ std::vector<SessionRecord> readRows(SqliteStmt& stmt) {
       record.probeVersion = stmt.columnInt(34);
       decodeItems(stmt.columnText(35), record.probePlan);
       record.legacyJson = stmt.columnText(36);
+      restoreMode(record);
     }
     if (!stmt.isNull(12)) {
       const auto target = stmt.columnInt64(14);
@@ -713,7 +715,8 @@ void SqliteSessionRepository::initializeSchema() {
       throw std::runtime_error("Cannot enable SQLite WAL, journal_mode: " + mode);
     }
   }
-
+  // Early builds stored the mode itself, which older versions cannot read.
+  db_->exec(R"(UPDATE sessions SET mode='custom', legacy_json='{"weakkey":{"mode":"affix"}}' WHERE mode='affix')");
 }
 
 std::vector<SessionRecord> SqliteSessionRepository::loadAllSessions() {

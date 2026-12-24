@@ -262,6 +262,9 @@ constexpr std::size_t kWindow=36,kMinWindow=20,kChecks=6;
 constexpr int kProgressMin=48;
 // Even with its allowance no finger may be more than 16% slower than similar movements: ln(1.16) is .15.
 constexpr double kPassLog=.1,kEaseMax=.05,kCheckLog=.15;
+// `clean` is the usual chance of typing a unit without a slip. `fair` is the same with a limit per key:
+// careless typing is no excuse.
+constexpr double kSlipMax=.055;
 int checksPerWord(int available) {return available>=3?2:available==2?3:static_cast<int>(kChecks);}
 // Little fingers, ring fingers and rows away from home may stay a little slower.
 double easeOf(char ch,KeyboardLayoutId layout) {
@@ -273,6 +276,7 @@ double easeOf(char ch,KeyboardLayoutId layout) {
 }
 void addKey(FocusLook& look,const Observation& o,bool wrong,double ease) {
   look.clean*=1-o.rate;
+  look.fair*=1-std::min(kSlipMax,o.rate);
   if(wrong) look.wrong=1;
   if(o.start) look.start=true;
   if(o.y>0) {
@@ -282,7 +286,7 @@ void addKey(FocusLook& look,const Observation& o,bool wrong,double ease) {
     look.mu+=o.mu;
   }
 }
-struct Tally {int count=0,timed=0,wrong=0; double log=0,eased=0,mu=0,rate=0;};
+struct Tally {int count=0,timed=0,wrong=0; double log=0,eased=0,mu=0,rate=0,fair=0;};
 Tally tally(const std::vector<FocusLook>& looks,bool inside=false) {
   Tally t;
   for(const auto& l:looks) {
@@ -290,6 +294,7 @@ Tally tally(const std::vector<FocusLook>& looks,bool inside=false) {
     ++t.count;
     t.wrong+=l.wrong;
     t.rate+=1-l.clean;
+    t.fair+=1-l.fair;
     if(!l.n) continue;
     ++t.timed;
     t.log+=l.log/l.n;
@@ -303,7 +308,7 @@ Tally tally(const std::vector<FocusLook>& looks,bool inside=false) {
 bool passes(const std::vector<FocusLook>& looks,int minTimed,auto speed) {
   const auto all=tally(looks),inside=tally(looks,true);
   const auto& t=inside.timed>=minTimed?inside:all;
-  return all.wrong<=std::max(1.,std::floor(all.rate*1.5+.5)) && t.timed>=minTimed && speed(t);
+  return all.wrong<=std::max(1.,std::floor(all.fair*1.5+.5)) && t.timed>=minTimed && speed(t);
 }
 // The window is looked at after every round, so half a standard error keeps a slow key from passing by luck.
 bool trained(const Tally& t) {return t.eased/t.timed+.15/std::sqrt(static_cast<double>(t.timed))<=kPassLog;}
@@ -424,7 +429,7 @@ void TrainingEngineV3::advanceClock(std::int64_t tsMs,int day) {
 
 std::optional<FocusProgress> TrainingEngineV3::progress(const std::string& key) const {
   const auto it=runs_.find(key);
-  if(it==runs_.end() || it->second.seen<kProgressMin) return std::nullopt;
+  if(it==runs_.end() || it->second.seen<kProgressMin || it->second.recent.size()<kMinWindow) return std::nullopt;
   const double cost=metrics.errorCost();
   return FocusProgress{excessOf(it->second.first,cost),excessOf(it->second.recent,cost)};
 }
@@ -504,13 +509,14 @@ bool TrainingEngineV3::append(const SessionRecord& s) {
         // An untimed key says nothing about speed, and a familiar word must not fill the whole test.
         const auto seen=state.words.find(word);
         if((!look.n && !look.wrong) || (seen!=state.words.end() && seen->second>=checksPerWord(look.available))) continue;
-        // Six checks decide, and the last one waits for another round.
+        // Six checks decide, together with the latest window: six presses alone let too many slow keys pass.
+        // The last check waits for another round.
         if(state.checks.size()>=kChecks || (state.checks.size()==kChecks-1 && state.checks.front().round==look.round)) break;
         ++state.words[word];
         state.checks.push_back(look);
       }
       if(state.checks.size()>=kChecks)
-        verdict=passes(state.checks,static_cast<int>(kChecks)-1,verified)?Verdict::Pass:Verdict::Fail;
+        verdict=passes(state.checks,static_cast<int>(kChecks)-1,verified) && passes(run.recent,15,trained)?Verdict::Pass:Verdict::Fail;
     }
     if(verdict!=Verdict::None) {
       state=reduceFocus(state,{h.maxObservedDay,h.regularSeq,h.maxObservedTsMs,verdict});

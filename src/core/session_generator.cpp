@@ -1043,6 +1043,14 @@ std::size_t affixStart(std::string_view id,std::string_view word) {
   return word.find(affix);
 }
 std::size_t affixSize(std::string_view id) {return id.size()-id.find(':')-1;}
+// The one affix a word stands for: the word itself, then the longest match, then the first in the list.
+std::optional<std::size_t> affixOwner(std::string_view word,const std::vector<std::string>& focus) {
+  std::optional<std::size_t> best;
+  for(std::size_t i=0;i<focus.size();++i)
+    if(focus[i].find(':')!=focus[i].npos && affixStart(focus[i],word)!=word.npos &&
+       (!best || affixSize(focus[i])>affixSize(focus[*best]))) best=i;
+  return best;
+}
 }
 // session_gen.js builds the same rounds.
 GeneratedSession generateAffixRound(std::uint32_t seed,int count,const ImpactModel* impact,std::span<const SessionRecord> sessions) {
@@ -1070,6 +1078,8 @@ GeneratedSession generateAffixRound(std::uint32_t seed,int count,const ImpactMod
   shuffle(rows);
   // An affix rests for two rounds. Never practised ones come first among the rotating half.
   std::vector<Row> slow,rest,chosen;
+  if(std::count_if(rows.begin(),rows.end(),[](const Row& row){return row.seen>2;})<static_cast<std::ptrdiff_t>(many))
+    for(auto& row:rows) row.seen+=3;
   for(auto& row:rows) if(row.seen>2) (row.slow>0?slow:rest).push_back(row);
   std::stable_sort(slow.begin(),slow.end(),[](const Row& a,const Row& b){return a.slow>b.slow;});
   const auto weak=std::min(slow.size(),many/2);
@@ -1079,6 +1089,14 @@ GeneratedSession generateAffixRound(std::uint32_t seed,int count,const ImpactMod
   std::stable_sort(rest.begin(),rest.end(),[](const Row& a,const Row& b){return a.seen>b.seen;});
   for(auto& row:rest) if(chosen.size()<many) chosen.push_back(row);
   shuffle(chosen);
+  // A word that also carries another affix of this round would be scored for the wrong one.
+  std::vector<std::string> names;
+  for(const auto& row:chosen) names.push_back(row.id);
+  for(std::size_t i=0;i<chosen.size();++i) {
+    std::vector<std::string> own;
+    for(const auto& w:chosen[i].words) if(affixOwner(w,names)==i) own.push_back(w);
+    if(!own.empty()) chosen[i].words=std::move(own);
+  }
 
   struct Item { std::string word,id; };
   std::vector<Item> items,mix;
@@ -1112,8 +1130,10 @@ GeneratedSession generateAffixRound(std::uint32_t seed,int count,const ImpactMod
   GeneratedSession g;
   g.mode=Mode::Affix;
   g.seed=seed;
-  for(const auto& row:chosen) g.focus.push_back(row.id);
-  for(const auto& [word,id]:items) {
+  g.focus=names;
+  for(const auto& item:items) {
+    const auto& word=item.word;
+    const auto& id=names[*affixOwner(word,names)];
     if(!g.text.empty()) {g.text+=' ';g.highlightMask.push_back(false);}
     const auto at=affixStart(id,word),size=affixSize(id);
     for(std::size_t j=0;j<word.size();++j) g.highlightMask.push_back(j>=at && j<at+size);
@@ -1125,21 +1145,24 @@ GeneratedSession generateAffixRound(std::uint32_t seed,int count,const ImpactMod
 std::vector<std::pair<std::string,AffixStat>> affixStats(const SessionRecord& record) {
   std::vector<std::pair<std::string,AffixStat>> stats;
   for(const auto& id:record.focus) if(id.find(':')!=id.npos) stats.emplace_back(id,AffixStat{});
-  std::vector<std::vector<std::pair<std::size_t,std::size_t>>> owner(record.text.size());
+  std::vector<std::string> names;
+  for(const auto& [id,stat]:stats) names.push_back(id);
+  std::vector<std::optional<std::pair<std::size_t,std::size_t>>> owner(record.text.size());
   std::size_t start=0;
   std::istringstream in(record.text);
   for(std::string word;std::getline(in,word,' ');start+=word.size()+1)
-    for(std::size_t k=0;k<stats.size();++k)
-      if(const auto at=affixStart(stats[k].first,word);at!=word.npos)
-        for(std::size_t j=0;j<affixSize(stats[k].first);++j) owner[start+at+j].emplace_back(k,j);
+    if(const auto k=affixOwner(word,names)) {
+      const auto at=affixStart(names[*k],word);
+      for(std::size_t j=0;j<affixSize(names[*k]);++j) owner[start+at+j]=std::pair{*k,j};
+    }
   for(const auto& e:record.events) {
     if(!e.firstTry || e.isBackspace || e.pos<0 || static_cast<std::size_t>(e.pos)>=owner.size()) continue;
-    for(const auto& [k,j]:owner[static_cast<std::size_t>(e.pos)]) {
-      auto& st=stats[k].second;
-      ++st.n;
-      if(!e.ok) ++st.err;
-      else if(j>0 && e.latMs && *e.latMs>0 && *e.latMs<kLatencyCapMs) {st.latSum+=*e.latMs;++st.latN;}
-    }
+    const auto& place=owner[static_cast<std::size_t>(e.pos)];
+    if(!place) continue;
+    auto& st=stats[place->first].second;
+    ++st.n;
+    if(!e.ok) ++st.err;
+    else if(place->second>0 && e.latMs && *e.latMs>0 && *e.latMs<kLatencyCapMs) {st.latSum+=*e.latMs;++st.latN;}
   }
   return stats;
 }

@@ -217,7 +217,7 @@ void StatsView::updateRecordActions() {
   if (!id.isEmpty() && it!=cachedFiltered_.end()) {
     const auto& session=*it;
     const auto summary = summaries_.find(session.id);
-    if (session.mode != core::Mode::Custom && summary != summaries_.end()) {
+    if (session.mode != core::Mode::Custom && session.mode != core::Mode::Affix && summary != summaries_.end()) {
       const std::string recTrack = session.track.empty() ? "en" : session.track;
       if (recTrack == "en" && !session.bankId) {
         hasDrill = !core::MetricsEngine::extractDrillWords(session, summary->second).empty();

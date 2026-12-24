@@ -561,7 +561,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
       const double impSec = fmt::savedValue(r.causal.savedSecPerK, track);
       QString impText;
       bool impNull = false;
-      if (impSec <= 0.0) {
+      if (impSec <= (track == v3::Track::Keys ? 0.5 : 0.0)) {
         impText = QStringLiteral("—");
         impNull = true;
       } else if (track == v3::Track::Keys) {

@@ -101,7 +101,7 @@ export const recordsPage = {
       const sel = getSelected();
       const sum = sel ? summaries.get(sel.id) : null;
       replayBtn.disabled = !sel;
-      if (sel && sum && sel.mode !== 'custom') {
+      if (sel && sum && sel.mode !== 'custom' && sel.mode !== 'affix') {
         const useV3Drill = (sel.track || 'en') !== 'en' || Boolean(sel.bankId);
         const words = useV3Drill
           ? (generateDrillV3(sel, sum).drillWords || [])

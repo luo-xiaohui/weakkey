@@ -60,7 +60,8 @@ export const weaknessPage = {
     }
     if (subTabs.length > 1) container.appendChild(subBar);
     const settings = this.getSettings();
-    if (track === 'en') {
+    // An isolated deck has a model of its own, like the other tracks.
+    if (track === 'en' && !detailSnapshot.scope.partitionId) {
       this.activeFocusBtnKind = 'en';
       this.activeV3FocusBar = null;
       const isLetter = this.weaknessSubTab === 'letters';
@@ -277,7 +278,7 @@ export const weaknessPage = {
       return;
     }
 
-    const focusMode = (subTab === 'syllables' || subTab === 'sp_pairs' || subTab === 'cross_char' || subTab === 'operators') ? 'bigram' : 'letter';
+    const focusMode = (subTab === 'bigrams' || subTab === 'syllables' || subTab === 'sp_pairs' || subTab === 'cross_char' || subTab === 'operators') ? 'bigram' : 'letter';
     this.activeScatterScope = scope;
     this.activeScatterMode = focusMode;
     this.activeFocusBtnKind = 'v3';
@@ -395,7 +396,7 @@ export const weaknessPage = {
     });
 
     const subKey = `${track}:${subTab}`;
-    const isDense = subTab === 'syllables' || subTab === 'sp_pairs' || subTab === 'cross_char' || subTab === 'operators';
+    const isDense = subTab === 'bigrams' || subTab === 'syllables' || subTab === 'sp_pairs' || subTab === 'cross_char' || subTab === 'operators';
     const scatterShowAll = Boolean(this.v3ScatterAll[subKey]);
     let headerExtraEl = null;
     if (isDense && allRows.length > BIGRAM_SCATTER_TOP) {
@@ -659,7 +660,7 @@ export const weaknessPage = {
     this.activeScatterScope = scope;
     const activeFocusList = this.getActiveFocus(mode,this.activeScatterScope) || [];
     const trendMap = this._computeTrendMap(sessions, isLetter);
-    const allItems = tableRows(isLetter, agg, imp, minN, trendMap, this.getSettings().layout);
+    const allItems = tableRows(isLetter, agg, imp, minN, trendMap, scope?.layout || this.getSettings().layout);
     const scatterItems = allItems.filter((x) => x.x != null);
     let headerExtraEl = null;
     if (!isLetter) {

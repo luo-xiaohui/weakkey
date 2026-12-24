@@ -1,3 +1,4 @@
+import { targetFor } from '../storage/settings.js';
 import {capabilities} from '../core/canonical_v3.js';
 import { COLD_SESSIONS, LATENCY_CAP_MS, isAccOk } from '../core/constants.js';
 import { visibleChar } from '../core/keyboard_layout.js';
@@ -415,7 +416,7 @@ export class PracticeView {
         backBtn.type = 'button';
         backBtn.className = 'btn btn-sm';
         backBtn.textContent = t('focus.back_to_auto');
-        backBtn.addEventListener('click', () => this.onClearManual(rec.mode));
+        backBtn.addEventListener('click', () => this.onClearManual(rec));
         left.appendChild(backBtn);
       }
     } else {
@@ -811,7 +812,8 @@ export class PracticeView {
 
     const settings = this.getSettings();
     const accPct = summary.acc * 100;
-    const accPass = isAccOk(summary.acc, settings.targetAcc);
+    const targetAcc = targetFor(settings, record.track);
+    const accPass = isAccOk(summary.acc, targetAcc);
     const avgLatMs =
       summary.inLat != null && Number.isFinite(summary.inLat)
         ? summary.inLat
@@ -870,7 +872,7 @@ export class PracticeView {
     addKpi(
       t('metric.acc'),
       `${accPct.toFixed(1)}%`,
-      accPass ? t('result.acc_pass') : t('result.acc_miss', { t: settings.targetAcc }),
+      accPass ? t('result.acc_pass') : t('result.acc_miss', { t: targetAcc }),
       accPass ? 'ok' : 'no'
     );
     const base=(isCode||isZh)?computeTrackBaseStats([record]):null;
@@ -937,13 +939,13 @@ export class PracticeView {
     if (!accPass) {
       addAdvice(
         t('result.advice_acc_title'),
-        t('result.advice_acc_body', { t: settings.targetAcc })
+        t('result.advice_acc_body', { t: targetAcc })
       );
     } else {
       addAdvice(
         t('result.advice_acc_ok_title'),
         t('result.advice_acc_ok_body', {
-          t: settings.targetAcc,
+          t: targetAcc,
           err: summary.errors,
           bs: summary.backspaces,
         })
@@ -1108,7 +1110,7 @@ export class PracticeView {
     } else if (hasFocus) {
       const isLetter = record.mode === 'letter';
       const src = isLetter ? agg.letters : agg.bigrams;
-      const eng=(isZh||isCode||isKeys)?this.getProgress?.(record):null;
+      const eng=(isZh||isCode||isKeys||record.source==='sandbox')?this.getProgress?.(record):null;
       const units=eng?.metrics.impact().units;
       const focusRows = record.focus.slice(0, 5).map((fk) => {
         const unit=units?.[fk];
@@ -1153,7 +1155,7 @@ export class PracticeView {
     const drillWords = useV3Drill
       ? (generateDrillV3(record, summary).drillWords || [])
       : extractDrillWords(record, summary);
-    if (drillWords.length > 0 && record.mode !== 'custom') {
+    if (drillWords.length > 0 && record.mode !== 'custom' && record.mode !== 'affix') {
       const drillBtn = document.createElement('button');
       drillBtn.type = 'button';
       drillBtn.className = 'btn';

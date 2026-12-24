@@ -1,4 +1,5 @@
 #include "storage/backup_codec.hpp"
+#include "storage/stored_mode.hpp"
 #include "storage/track_settings.hpp"
 
 #include "core/adaptive_engine.hpp"
@@ -511,7 +512,8 @@ Value sessionJson(const SessionRecord& session, bool v3 = true) {
     out["seed"] = session.seed;
     out["policyVersion"] = session.policyVersion;
     out["probeVersion"] = session.probeVersion;
-    if (!session.legacyJson.empty()) out["legacy"] = json::parse(session.legacyJson, {}, true);
+    out["mode"] = storedMode(session);
+    if (const auto legacy = storedLegacy(session); !legacy.empty()) out["legacy"] = json::parse(legacy, {}, true);
   }
   return out;
 }
@@ -828,6 +830,7 @@ ImportResult BackupCodec::parseBackupJson(std::string_view jsonText) {
         const auto* mode = textField(entry, "mode");
         const bool bareCustom = (legacy || v3) && mode && *mode == "custom";
         if (auto session = readSession(entry, legacy, isCustom || bareCustom, v3)) {
+          if (v3) restoreMode(*session);
           auto& rows = seen.insert(session->id).second ? result.sessions : result.duplicates;
           rows.push_back(std::move(*session));
         } else {

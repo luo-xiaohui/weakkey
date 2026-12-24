@@ -65,8 +65,10 @@ export class TypingEngine {
       mode: gen.mode,
       layout,
       startedAt: 0,
+      track: gen.track ?? 'en',
+      schemeId: gen.schemeId ?? 'none',
       ...(gen.prepared ? {
-        displayText:gen.prepared.displayText,units:gen.prepared.units,track:gen.track,schemeId:gen.schemeId,
+        displayText:gen.prepared.displayText,units:gen.prepared.units,
         partitionId:gen.partitionId,policyVersion:3,probeVersion:3,probePlan:gen.probePlan,seed:gen.seed,
         schemeVersion:1,utcOffsetMin:0,bankId:gen.bankId??null,bankHash:gen.bankHash??null,source:gen.source,
       } : {}),

@@ -3314,7 +3314,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
 
   // Drill / save buttons (use Wave A generateDrillV3 for ZH / Code / custom lexicons)
   bool hasDrill = false;
-  if (rec.mode != core::Mode::Custom) {
+  if (rec.mode != core::Mode::Custom && rec.mode != core::Mode::Affix) {
     if (recTrack == "en" && !rec.bankId) {
       hasDrill = !core::MetricsEngine::extractDrillWords(rec, sum).empty();
     } else {

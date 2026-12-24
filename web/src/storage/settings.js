@@ -159,6 +159,7 @@ export function restorablePreferences(raw, current) {
   if (patch.mode === 'custom') delete patch.mode;
   const clean = migrateSettings({ ...current, ...patch, codeLenMigrated: raw.codeLenMigrated === true });
   for (const k of Object.keys(patch)) if (k in clean) patch[k] = clean[k];
+  for (const pref of Object.values(patch.trackPrefs ?? {})) if (pref.mode === 'custom') pref.mode = 'letter';
   return patch;
 }
 
@@ -207,6 +208,9 @@ export function cleanTrackSettings(s) {
 }
 const family=t=>capabilities(t).isChinese?'zh':t;
 const hintKey=t=>t==='zh-shuangpin'?'spHintMode':'zhHintMode';
+// The accuracy goal of a track, which need not be the one being practised.
+export const targetFor=(s,track)=>family(track||'en')===family(s.track||'en')?s.targetAcc:
+  s.trackPrefs?.[family(track||'en')]?.targetAcc??DEFAULT_SETTINGS.targetAcc;
 export function updateTrackSettings(s,patch) {
   const prefs={...s.trackPrefs,...patch.trackPrefs};
   function remember(v) {

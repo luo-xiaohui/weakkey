@@ -1153,22 +1153,31 @@ bool EngineV3::append(const SessionRecord& s) {
   if (!s.drill) ++h.regularSeq;
   const auto d=domainOf(s);
   const bool code=s.track=="code";
-  // Untargeted text tells how often a unit turns up when nothing favours it.
   const auto targeted=[&](int p) {
     return static_cast<std::size_t>(p)<s.parts.size() && s.parts[static_cast<std::size_t>(p)]=='t' && !s.focus.empty();
   };
-  const auto done=[&](int p) {
+  // Finished text that nobody picked for a unit tells how often each unit turns up by itself.
+  std::vector<char> free(s.text.size());
+  std::vector<ProbeRange> checks;
+  for(const auto& entry:s.probePlan) if(const auto row=decodeProbe(entry);row.held) checks.push_back(row);
+  const auto done=[&](int start,int length=1) {
     ++completed_;
-    if(!s.drill && !targeted(p)) ++freeDone_;
+    if(s.drill || targeted(start) || std::any_of(checks.begin(),checks.end(),
+        [&](const auto& e){return e.start<=start && start<e.end;})) return;
+    ++freeDone_;
+    std::fill_n(free.begin()+start,length,char{1});
   };
   if(s.track=="en" || s.track=="keys") {
-    for(int j=0;j<std::min(s.pos,static_cast<int>(s.text.size()));++j)
-      if(charAt(s.text,j)!=' ' && (j+1==static_cast<int>(s.text.size()) || charAt(s.text,j+1)==' ')) done(j);
+    int start=0;
+    for(int j=0;j<std::min(s.pos,static_cast<int>(s.text.size()));++j) {
+      if(charAt(s.text,j)==' ') start=j+1;
+      else if(j+1==static_cast<int>(s.text.size()) || charAt(s.text,j+1)==' ') done(start,j+1-start);
+    }
   } else if(!s.units.empty()) {
     for(const auto& raw:s.units) {
       const auto u=decodeUnit(raw);
       if(u.start>=0 && u.length>0 && static_cast<std::size_t>(u.start)+static_cast<std::size_t>(u.length)<=s.text.size() &&
-         u.start+u.length<=s.pos) done(u.start);
+         u.start+u.length<=s.pos) done(u.start,u.length);
     }
   } else for(int j=0;j<completedUnits(s);++j) done(j);
   std::vector<PreparedUnit> units;
@@ -1203,7 +1212,8 @@ bool EngineV3::append(const SessionRecord& s) {
     o.first=code?p==0 || a=='\n':a==' ' || (u && u->start==p && (!prev || prev->word!=u->word)) || !d.contains(a);
     o.start=o.first || a==' ';
     o.ids=channelsAt(s.track,s.text,p,u);
-    o.aimed=s.drill || (targeted(p) && (focused(std::string(1,t)) || std::any_of(o.ids.begin(),o.ids.end(),focused)));
+    o.hit=focused(std::string(1,t)) || std::any_of(o.ids.begin(),o.ids.end(),focused);
+    o.aimed=s.drill || (targeted(p) && o.hit);
     o.context=contextOf(s.track,s.layout,a,t,o.first,u && u->start==p);
     return o;
   };
@@ -1264,7 +1274,7 @@ bool EngineV3::append(const SessionRecord& s) {
       const std::string pair{o.first?' ':a,t};
       if(std::find(o.ids.begin(),o.ids.end(),pair)==o.ids.end()) o.ids.push_back(pair);
     }
-    if(!s.drill && !targeted(p)) for(const auto& id:o.ids) ++free_[id];
+    if(free[static_cast<std::size_t>(p)]) for(const auto& id:o.ids) ++free_[id];
     pool(o.context,t,y,error,o.aimed);
     if (y>0 && !o.first && !o.aimed && t>' ' && a!=' ')
       ++lat_[static_cast<std::size_t>(std::clamp(std::round(lat),20.,2000.))];
@@ -1277,6 +1287,7 @@ bool EngineV3::append(const SessionRecord& s) {
   std::unordered_map<std::string,Base> cache;
   const double median=logLatency(medianLatency());
   // On a fast or slow day every key moves together. That shift says nothing about a single key.
+  // The focus is slow for reasons of its own, and Space and Enter have no pool, so neither tells the day.
   double moved=0;
   int steady=0;
   for(auto& o:round) {
@@ -1287,7 +1298,7 @@ bool EngineV3::append(const SessionRecord& s) {
     }
     o.mu=it->second.mu;
     o.rate=it->second.p;
-    if(o.y>0 && !o.aimed && !o.start) {
+    if(o.y>0 && !o.aimed && !o.hit && !o.start && o.t>' ') {
       moved+=o.y-o.mu;
       ++steady;
     }

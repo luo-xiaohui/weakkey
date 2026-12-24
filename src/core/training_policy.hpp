@@ -21,6 +21,9 @@ constexpr TrainingPolicy trainingPolicy(Mode mode, bool drill = false) {
 }
 
 inline TrainingPolicy trainingPolicy(const SessionRecord& session) {
+  // A drill of an affix round repeats the same affixes.
+  if (session.drill && !session.focus.empty() && (session.focus.front().starts_with("prefix:") ||
+      session.focus.front().starts_with("suffix:") || session.focus.front().starts_with("root:"))) return {};
   return trainingPolicy(session.mode, session.drill);
 }
 

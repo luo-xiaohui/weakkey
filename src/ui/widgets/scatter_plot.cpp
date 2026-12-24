@@ -1049,8 +1049,9 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
     }
     lines.push_back({L("Samples", "样本"), groupedNumber(d.sampleN)});
     if (!d.unitSuffix.isEmpty()) {
-      lines.push_back({L("Time lost", "额外耗时"),
-                       QStringLiteral("%1 %2").arg(d.impactSec, 0, 'f', 1).arg(d.unitSuffix)});
+      const bool perKey = d.unitSuffix == QStringLiteral("ms");
+      lines.push_back({perKey ? L("Extra per key", "综合多耗时") : L("Time lost", "额外耗时"),
+                       QStringLiteral("%1 %2").arg(d.impactSec, 0, 'f', perKey ? 0 : 1).arg(d.unitSuffix)});
     } else {
       lines.push_back({L("Time lost / 1k words", "每千词多花"), L("%1 s", "%1 秒").arg(d.impactSec, 0, 'f', 1)});
     }

@@ -180,7 +180,7 @@ struct Observation {
   char t=0;
   std::vector<std::string> ids{};
   double y=0;
-  bool error=false,wrong=false,start=false,aimed=false,first=false;
+  bool error=false,wrong=false,start=false,aimed=false,hit=false,first=false;
   std::vector<ContextPool> context{};
   int unit=-1;
   double mu=0,rate=0;
