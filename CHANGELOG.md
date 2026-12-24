@@ -38,6 +38,7 @@ The release workflow publishes the section that matches `VERSION`.
 - The automatic pacer rises by 1 WPM after four rounds at the accuracy target. It used to wait for 1% above it. 自动领跑：连续 4 组达标就提高 1 WPM，不再要求超出目标 1%。
 - A restored backup no longer opens a track in custom-text mode without a text. 恢复备份后，不会再停在没有内容的“自定义文本”。
 - A 60-second test with fewer than 10 characters leaves nothing behind. 不足 10 字的 60 秒测试不会留下痕迹。
+- Opening or closing a keystroke replay on the desktop no longer makes the page jump. 桌面版打开或收起逐键回放时，页面不再先往上闪一下。
 - An open keystroke replay fits on the result page without scrolling or an empty box. 展开逐键回放后整页不再需要滚动，也没有大片空白。
 - The macOS icon matches the size of other apps in the Dock. macOS 图标大小与其他应用一致。
 

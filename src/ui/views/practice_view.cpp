@@ -3364,6 +3364,9 @@ void PracticeView::toggleInlineReplay() {
     return;
   }
   replayExpanded_ = !replayExpanded_;
+  setUpdatesEnabled(false);  // The page takes several layout passes to settle. Only the last one is shown.
+  // Showing or hiding a widget lays out the whole page at once. One time for all of them is enough.
+  resultContainer_->layout()->setEnabled(false);
   if (replayExpanded_) {
     const int total = static_cast<int>(lastCompletedRecord_->events.size());
     replayToggleBtn_->setText(L("Hide replay", "收起逐键回放"));
@@ -3389,13 +3392,9 @@ void PracticeView::toggleInlineReplay() {
       replayTimer_->stop();
     }
     updateReplayPlayPauseLabel();
-    fitReplayBrowser();
-    updateKeyboardFit();
+    resultContainer_->layout()->setEnabled(true);
+    settleResultLayout();
     if (auto* scroll = dynamic_cast<ResultScrollArea*>(resultScroll_)) scroll->setAnchor(replayBrowser_);
-    QTimer::singleShot(0, this, [this]() {  // after the first layout pass
-      fitReplayBrowser();
-      updateKeyboardFit();
-    });
   } else {
     replayTimer_->stop();
     replayToggleBtn_->setText(L("Keystroke replay", "逐键回放"));
@@ -3405,8 +3404,27 @@ void PracticeView::toggleInlineReplay() {
     replayBrowser_->hide();
     if (auto* scroll = dynamic_cast<ResultScrollArea*>(resultScroll_)) scroll->setAnchor(nullptr);
     updateReplayPlayPauseLabel();
+    resultContainer_->layout()->setEnabled(true);
     updateKeyboardFit();
     fitSummaryBrowser();  // the window may have been resized while the table was folded
+    settleResultLayout();
+  }
+  setUpdatesEnabled(true);
+}
+
+// Runs the pending layout passes now. The content, the card around it and the keyboard depend on each other,
+// and a change needs up to four passes to climb from the content to the page.
+void PracticeView::settleResultLayout() {
+  resultContainer_->layout()->invalidate();
+  int measured = -1;
+  for (int pass = 0; pass < 6; ++pass) {
+    // Laying out the whole round is the slow part, and only a new width changes the result.
+    if (const int width = replayBrowser_->viewport()->width(); width != measured) {
+      measured = width;
+      fitReplayBrowser();
+    }
+    updateKeyboardFit();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
   }
 }
 

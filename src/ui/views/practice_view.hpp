@@ -129,6 +129,7 @@ class PracticeView : public QWidget {
   void completeSession();
   void fitSummaryBrowser();
   void fitReplayBrowser();
+  void settleResultLayout();
   void fitReplayRoom(int natural, int room, int kbMax);
   bool renderCalibrationDone(const core::SessionRecord& rec);
   core::ScopeKey currentScope() const;

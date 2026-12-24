@@ -2060,8 +2060,15 @@ void checkReplayLayout() {
       settle();
       const int before = keyboardHeight();
       const int table = details->height();
+      // Whatever is laid out when the click returns is what gets painted first.
+      const auto place = [&] {
+        return std::array{area->height(), area->verticalScrollBar()->value(), keyboardHeight(),
+                          keyboard->mapTo(&win, QPoint()).y()};
+      };
       toggle->click();
+      const auto opened = place();
       settle();
+      require(opened == place(), "opening the replay shows no intermediate layout");
       for (auto* slider : win.findChildren<QSlider*>()) {
         if (slider->isVisible() && slider->maximum() > 50) slider->setValue(slider->maximum());
       }
@@ -2085,7 +2092,9 @@ void checkReplayLayout() {
         if (b->isVisible()) require(b->height() >= b->sizeHint().height() - 1, "replay buttons are not cut off");
       }
       toggle->click();
+      const auto closed = place();
       settle();
+      require(closed == place(), "closing the replay shows no intermediate layout");
       require(details->isVisible() && details->height() == table && keyboardHeight() == before,
               "closing the replay restores the page");
     }
