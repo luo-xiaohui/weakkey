@@ -130,23 +130,9 @@ void repolishWidget(QWidget* w) {
   }
 }
 
-QString focusStatePill(core::FocusState st, const ThemePalette& pal, const QColor& /*bgBase*/) {
-  QColor fg;
-  switch (st) {
-    case core::FocusState::Done:
-      fg = pal.ok;
-      break;
-    case core::FocusState::Rest:
-      fg = pal.textMuted;
-      break;
-    case core::FocusState::Active:
-      fg = pal.text;
-      break;
-    case core::FocusState::Past:
-      return {};
-  }
+QString focusStatePill(core::FocusState st, const ThemePalette& pal) {
   return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>%2</span>")
-      .arg(fg.name(), fmt::focusState(st));
+      .arg(fmt::focusStateColor(st, pal).name(), fmt::focusState(st));
 }
 
 QString buildReplayHtml(const core::SessionRecord& rec, const core::SessionSummary& summary,
@@ -1651,7 +1637,7 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
       showPendingSettingsHint([] { return L("Pinned focus updated — starts with the next round", "手动专练已更新，将从下一组生效"); });
     } else if (indentChanged) {
       showPendingSettingsHint([] { return L("Indent setting changed — starts with the next round", "缩进设置已更改，将从下一组生效"); });
-    } else if (paceChanged && controller_.generated().mode != core::Mode::Test && !gen.drill) {
+    } else if (paceChanged && gen.mode != core::Mode::Test && gen.mode != core::Mode::Custom && !gen.drill) {
       showPendingSettingsHint([] { return L("Pacer changed — starts with the next round", "领跑设置已更改，将从下一组生效"); });
     } else if (strengthChanged && followsFocus) {
       showPendingSettingsHint([] { return L("Focus strength changed — starts with the next round", "重点强度已更改，将从下一组生效"); });
@@ -2491,7 +2477,7 @@ void PracticeView::renderStatusBanner() {
     statusLabel_->setToolTip(QString());
     return;
   } else if (gen.cold) {
-    const int current = std::min(calibrationRoundsDone(currentScope()) + 1, core::kColdSessions);
+    const int current = std::min(calibrationRoundsDone(core::trainingScope(controller_.currentRecord())) + 1, core::kColdSessions);
     if (calibrationBar_) {
       calibrationBar_->setProperty("done", current);
       calibrationBar_->setProperty("total", core::kColdSessions);
@@ -2917,13 +2903,13 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
         val = QStringLiteral("%1%2 ms %3")
                   .arg(startStr)
                   .arg(std::round(it->second.excess), 0, 'f', 0)
-                  .arg(focusStatePill(it->second.status, pal, pal.surface));
+                  .arg(focusStatePill(it->second.status, pal));
       }
       if(auto it=progress.units.find(fk);it!=progress.units.end() && it->second.hasSamples) {
         const auto& u=it->second;
         const auto p=eng.progress(fk);
         val=(p?QStringLiteral("%1 → %2").arg(p->from,0,'f',0).arg(p->to,0,'f',0):QString::number(core::unitExcess(u),'f',0))+QStringLiteral(" ms");
-        if(eng.capsules().contains(fk))val+=QStringLiteral(" · ")+fmt::capsuleState(eng.capsules().at(fk));
+        if(eng.capsules().contains(fk))val+=QStringLiteral(" ")+focusStatePill(fmt::focusStateOf(eng.capsules().at(fk)), pal);
       }
       const QString fkLabel = fmt::v3UnitLabel(fk,recTr);
       rows += QStringLiteral("<tr><td><a href='%1' style=\"font-family:%4;font-weight:700;color:%2;text-decoration:none;\">%5</a></td>"

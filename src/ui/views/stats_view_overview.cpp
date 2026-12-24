@@ -49,21 +49,8 @@ QString fmtDuration(int64_t totalMs) {
 }
 
 QString focusStatePillHtml(core::FocusState st, const ThemePalette& pal) {
-  switch (st) {
-    case core::FocusState::Active:
-      return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>%2</span>")
-          .arg(pal.accent.name(), L("Practicing", "练习中"));
-    case core::FocusState::Done:
-      return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>&#10003;&nbsp;%2</span>")
-          .arg(pal.ok.name(), L("Mastered", "已攻克"));
-    case core::FocusState::Rest:
-      return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>%2</span>")
-          .arg(pal.text2.name(), L("Retest", "待复测"));
-    case core::FocusState::Past:
-      break;
-  }
-  return QStringLiteral("<span style='color:%1;font-size:11px;'>%2</span>")
-      .arg(pal.textMuted.name(), L("Past", "以前练过"));
+  return QStringLiteral("<span style='color:%1;font-size:11px;font-weight:600;'>%2</span>")
+      .arg(fmt::focusStateColor(st, pal).name(), fmt::focusState(st));
 }
 
 // Compact wrapping flow layout for clickable focus progress keycap chips.
@@ -270,7 +257,8 @@ class FocusProgressGroupWidget final : public QWidget {
     root_->addWidget(hdr);
 
     const core::FocusState order[] = {
-        core::FocusState::Active, core::FocusState::Done, core::FocusState::Rest, core::FocusState::Past};
+        core::FocusState::Active, core::FocusState::Rest, core::FocusState::Verify,
+        core::FocusState::Review, core::FocusState::Done, core::FocusState::Past};
     constexpr std::size_t kMaxChipsPerRow = 6;
     int addedRows = 0;
 
@@ -294,33 +282,13 @@ class FocusProgressGroupWidget final : public QWidget {
       rowLay->setContentsMargins(0, 2, 0, 2);
       rowLay->setSpacing(10);
 
-      QString pillText;
-      QString pillBgCss = QStringLiteral("transparent");
-      QColor pillFg = pal.textMuted;
-      int pillWeight = 600;
-      switch (st) {
-        case core::FocusState::Active:
-          pillText = L("Practicing", "练习中");
-          pillBgCss = ThemeManager::blendOver(pal.accentSoft, pal.surface).name();
-          pillFg = pal.accent;
-          break;
-        case core::FocusState::Done:
-          pillText = L("Mastered", "已攻克");
-          pillBgCss = ThemeManager::blendOver(pal.okSoft, pal.surface).name();
-          pillFg = pal.ok;
-          break;
-        case core::FocusState::Rest:
-          pillText = L("Retest", "待复测");
-          pillBgCss = pal.pill.name();
-          pillFg = pal.text2;
-          break;
-        case core::FocusState::Past:
-          pillText = L("Past", "以前练过");
-          pillBgCss = QStringLiteral("transparent");
-          pillFg = pal.textMuted;
-          pillWeight = 500;
-          break;
-      }
+      const QString pillText = fmt::focusState(st);
+      const QString pillBgCss = st == core::FocusState::Active ? ThemeManager::blendOver(pal.accentSoft, pal.surface).name()
+                                : st == core::FocusState::Done ? ThemeManager::blendOver(pal.okSoft, pal.surface).name()
+                                : st == core::FocusState::Past ? QStringLiteral("transparent")
+                                                               : pal.pill.name();
+      const QColor pillFg = fmt::focusStateColor(st, pal);
+      const int pillWeight = st == core::FocusState::Past ? 500 : 600;
 
       const int badgeW = I18n::instance().isChinese() ? 60 : 72;
       auto* pillHost = new QWidget(rowWidget);
@@ -760,7 +728,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     };
 
     for (const auto& [k, cap] : capsules) {
-      classifyAndPush(k, capsuleFocusState(cap));
+      classifyAndPush(k, fmt::focusStateOf(cap));
     }
     for (const auto& s : scopeAllSessions) {
       if (s.mode == core::Mode::Custom) continue;
@@ -1027,10 +995,8 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       for (const auto& [k, vm] : topWeak) {
         QString pill;
         if (auto cit = fullCapsules.find(k); cit != fullCapsules.end()) {
-          const core::FocusState st = capsuleFocusState(cit->second);
-          if (st == core::FocusState::Active || st == core::FocusState::Rest) {
-            pill = QStringLiteral(" ") + focusStatePillHtml(st, pal);
-          }
+          const core::FocusState st = fmt::focusStateOf(cit->second);
+          if (st != core::FocusState::Past) pill = QStringLiteral(" ") + focusStatePillHtml(st, pal);
         }
         // Put font styling inside <a> (not on <td>) so table.mini td border-top hairline stays unbroken.
         QString savedCompact = fmt::secondsPerThousand(vm.savedSecPerK, effTr);

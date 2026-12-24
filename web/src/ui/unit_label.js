@@ -42,23 +42,15 @@ export function modeLabelForTrack(mode, track = 'en') {
   return t(`mode.${mode}`);
 }
 
+// One name for each state on every page. The built-in English deck has no checks, so it uses only four.
+export const FOCUS_STATES = ['active', 'rest', 'pending_verify', 'review_due', 'done', 'past'];
+const PHASE_STATE = { Active: 'active', Relapsed: 'active', PendingVerify: 'pending_verify', ReviewDue: 'review_due', Done: 'done' };
+
 export function normalizeFocusState(st) {
   if (!st) return null;
-  if (typeof st === 'string') {
-    if (st === 'done' || st === 'Done') return { state: 'done', label: t('focus.state_mastered') };
-    if (st === 'pending_verify' || st === 'review_due' || st === 'PendingVerify' || st === 'ReviewDue' || st === 'rest' || st === 'retest') {
-      return { state: 'rest', label: t('focus.state_retest') };
-    }
-    if (st === 'past' || st === 'stale') return { state: 'past', label: t('focus.past') };
-    return { state: 'active', label: t('focus.state_practicing') };
-  }
-  if (st.flags?.stale) return { state: 'past', label: t('focus.past') };
-  if (st.flags?.resting) return { state: 'rest', label: t('focus.state_retest') };
-  if (st.phase === 'PendingVerify' || st.phase === 'ReviewDue') return { state: 'rest', label: t('focus.state_retest') };
-  if (st.phase === 'Done') return { state: 'done', label: t('focus.state_mastered') };
-  if (st.phase === 'Active' || st.phase === 'Relapsed') return { state: 'active', label: t('focus.state_practicing') };
-  if (st.status) return normalizeFocusState(st.status);
-  return { state: 'active', label: t('focus.state_practicing') };
+  const state = typeof st === 'string' ? st
+    : st.flags?.stale ? 'past' : st.flags?.resting ? 'rest' : PHASE_STATE[st.phase] ?? st.status ?? 'active';
+  return { state, label: t(`focus.state_${state}`), tip: t(`focus.tip_${state}`, { n: st.checks?.length ?? 0 }) };
 }
 
 export function formatV3UnitLabel(id, track = 'en') {

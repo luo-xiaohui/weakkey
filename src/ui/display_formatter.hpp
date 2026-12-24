@@ -8,9 +8,14 @@
 #include "core/types.hpp"
 #include "storage/backup_codec.hpp"
 
+#include <QColor>
 #include <QString>
 #include <optional>
 #include <string>
+
+namespace weakkey::ui {
+struct ThemePalette;
+}
 
 namespace weakkey::ui::fmt {
 
@@ -30,7 +35,11 @@ QString errorKindTip(core::ErrorKind kind);
 QString category(core::BigramCategory category);
 QString layout(core::KeyboardLayoutId layout);
 QString statsRange(core::StatsRange range);
+// One name, tip and colour for each state on every page.
 QString focusState(core::FocusState state);
+QString focusStateTip(core::FocusState state, std::size_t checks = 0);
+QColor focusStateColor(core::FocusState state, const ThemePalette& palette);
+core::FocusState focusStateOf(const core::FocusCapsuleVM& capsule);
 // One-line "why this focus" tooltip for a focus chip.
 QString focusExplanation(const core::FocusExplanation& why);
 // "the → tje" style example ("word: expected → typed").
@@ -41,7 +50,6 @@ QString visibleChar(char32_t c);
 // Seconds saved per 1000 words (EN) or 1000 characters (ZH).
 QString secondsPerThousand(double seconds, bool isChineseTrack = false);
 // 6-state v3 focus capsule label.
-QString capsuleState(const core::FocusCapsuleVM& capsule);
 // Human-readable display label for a v3 weakness unit key.
 QString v3UnitLabel(const std::string& unitKey,v3::Track track=v3::Track::En);
 // Compact dot label for scatter plots (e.g. "s", "zh", "ing", "∅"); tooltips still use v3UnitLabel.

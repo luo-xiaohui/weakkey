@@ -235,22 +235,6 @@ inline QString fmtSignedMs(double ms) {
       .arg(static_cast<int>(std::abs(r)));
 }
 
-inline core::FocusState capsuleFocusState(const core::FocusCapsuleVM& cap) {
-  if (cap.flags.stale) return core::FocusState::Past;
-  if (cap.flags.resting) return core::FocusState::Rest;
-  switch (cap.phase) {
-    case core::Phase::Active:
-    case core::Phase::Relapsed:
-      return core::FocusState::Active;
-    case core::Phase::Done:
-      return core::FocusState::Done;
-    case core::Phase::PendingVerify:
-    case core::Phase::ReviewDue:
-      return core::FocusState::Rest;
-  }
-  return core::FocusState::Past;
-}
-
 inline int tabNameToIndex(const std::string& name) {
   if (name == "overview") return 0;
   if (name == "trend") return 1;

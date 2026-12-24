@@ -66,78 +66,16 @@ QString shuangpinHintStateLabel(int level) {
   }
 }
 
-enum class UnifiedBadgeTone { None, Practicing, PendingVerify, Mastered };
-
-struct BadgeSpec {
-  UnifiedBadgeTone tone = UnifiedBadgeTone::None;
-  QString text;
-};
-
-BadgeSpec badgeForFocusState(core::FocusState st) {
-  switch (st) {
-    case core::FocusState::Active:
-      return {UnifiedBadgeTone::Practicing, L("Practicing", "练习中")};
-    case core::FocusState::Rest:
-      return {UnifiedBadgeTone::PendingVerify, L("Pending verify", "待复测")};
-    case core::FocusState::Done:
-      return {UnifiedBadgeTone::Mastered, L("Mastered", "已攻克")};
-    case core::FocusState::Past:
-      return {};
-  }
-  return {};
-}
-
-BadgeSpec badgeForCapsule(const core::FocusCapsuleVM& cap) {
-  if (cap.flags.stale) {
-    return {};
-  }
-  if (cap.flags.resting) {
-    return {UnifiedBadgeTone::PendingVerify, L("Pending verify", "待复测")};
-  }
-  switch (cap.phase) {
-    case core::Phase::Done:
-      return {UnifiedBadgeTone::Mastered, L("Mastered", "已攻克")};
-    case core::Phase::PendingVerify:
-    case core::Phase::ReviewDue:
-      return {UnifiedBadgeTone::PendingVerify, L("Pending verify", "待复测")};
-    case core::Phase::Active:
-    case core::Phase::Relapsed:
-      return {UnifiedBadgeTone::Practicing, L("Practicing", "练习中")};
-  }
-  return {};
-}
-
-void applyUnifiedStateBadge(QLabel* label, const BadgeSpec& spec, const ThemePalette& pal) {
+void applyStateBadge(QLabel* label, std::optional<core::FocusState> state, std::size_t checks, const ThemePalette& pal) {
   if (!label) return;
-  if (spec.tone == UnifiedBadgeTone::None || spec.text.isEmpty()) {
-    label->hide();
-    return;
-  }
-  QColor bg;
-  QColor fg;
-  switch (spec.tone) {
-    case UnifiedBadgeTone::Practicing:
-      bg = ThemeManager::blendOver(pal.accentSoft, pal.surface);
-      fg = pal.text;
-      break;
-    case UnifiedBadgeTone::PendingVerify:
-      bg = ThemeManager::blendOver(pal.focusSoft, pal.surface);
-      fg = pal.focus;
-      break;
-    case UnifiedBadgeTone::Mastered:
-      bg = ThemeManager::blendOver(pal.okSoft, pal.surface);
-      fg = pal.ok;
-      break;
-    case UnifiedBadgeTone::None:
-      label->hide();
-      return;
-  }
-  label->setText(spec.text);
-  label->setStyleSheet(
-      QStringLiteral("QLabel { background: %1; color: %2; border-radius: 10px; "
-                     "padding: 2px 9px; font-size: 11px; font-weight: 600; }")
-          .arg(bg.name(), fg.name()));
-  label->show();
+  label->setVisible(state.has_value());
+  if (!state) return;
+  const QColor bg = *state == core::FocusState::Active ? pal.accentSoft : *state == core::FocusState::Done ? pal.okSoft : pal.pill;
+  label->setText(fmt::focusState(*state));
+  label->setToolTip(fmt::focusStateTip(*state, checks));
+  label->setStyleSheet(QStringLiteral("QLabel { background: %1; color: %2; border-radius: 10px; "
+                                      "padding: 2px 9px; font-size: 11px; font-weight: 600; }")
+                           .arg(ThemeManager::blendOver(bg, pal.surface).name(), fmt::focusStateColor(*state, pal).name()));
 }
 
 } // namespace
@@ -520,12 +458,12 @@ void DetailDialog::loadKey() {
     metaBadge = fmt::category(core::KeyboardLayout::bigramCategory(keyStd[0], keyStd[1], layoutId));
   }
 
-  BadgeSpec badgeSpec;
+  std::optional<core::FocusState> state;
   if (v3Ctx_ && v3Ctx_->capsule) {
-    badgeSpec = badgeForCapsule(*v3Ctx_->capsule);
+    state = fmt::focusStateOf(*v3Ctx_->capsule);
   } else if (!isV3Unit) {
     if (auto it = globalFocus_.find(keyStd); it != globalFocus_.end()) {
-      badgeSpec = badgeForFocusState(it->second.status);
+      state = it->second.status;
     }
   }
 
@@ -546,7 +484,8 @@ void DetailDialog::loadKey() {
                                : (isLetter_ ? L("Letter detail", "字母详情") : L("Bigram detail", "组合详情")));
   metaLabel_->setText(metaBadge);
   metaLabel_->setVisible(!metaBadge.isEmpty());
-  applyUnifiedStateBadge(stateBadgeLabel_, badgeSpec, pal);
+  const auto checks = v3Ctx_ && v3Ctx_->capsule ? v3Ctx_->capsule->checks.size() : 0;
+  applyStateBadge(stateBadgeLabel_, state, checks, pal);
 
   refreshFocusButton();
 
@@ -731,9 +670,7 @@ void DetailDialog::loadKey() {
         parts << L("Error penalty +%1 ms", "错误折合 +%1 ms").arg(std::round(c.errorCostMs), 0, 'f', 0);
       }
       parts << fmt::secondsPerThousand(c.savedSecPerK,v3Ctx_->track);
-      if (v3Ctx_->capsule) {
-        parts << L("State: %1", "当前状态：%1").arg(badgeSpec.text.isEmpty() ? fmt::capsuleState(*v3Ctx_->capsule) : badgeSpec.text);
-      }
+      if (state) parts << fmt::focusState(*state) + L(": ", "：") + fmt::focusStateTip(*state, checks);
       html += QStringLiteral("<div class='muted'>%1</div>").arg(htmlEsc(parts.join(QStringLiteral(" · "))));
     }
 

@@ -9,7 +9,7 @@ import { COLD_SESSIONS, isAdaptiveSession, MAX_MANUAL_FOCUS } from '../core/cons
 import { selectFocusV3Filtered, validFocus } from '../core/adaptive_engine.js';
 import { t } from '../i18n/index.js';
 import { renderScatterSection } from './scatter_plot.js';
-import { formatV3UnitLabel, formatShortV3Label, formatSavedSec, normalizeFocusState, savedSuffix, savedUnitKey, savedValue } from './unit_label.js';
+import { FOCUS_STATES, formatV3UnitLabel, formatShortV3Label, formatSavedSec, normalizeFocusState, savedSuffix, savedUnitKey, savedValue } from './unit_label.js';
 import { makeInlineBarCell, tableRows } from './stats_shared.js';
 
 const LETTER_MIN_N = 10;
@@ -480,14 +480,13 @@ export const weaknessPage = {
       this.v3TableSort[subKey] = { col: 'impact', dir: -1 };
     }
     const sortState = this.v3TableSort[subKey];
-    const STATE_RANK = { active: 4, rest: 3, done: 2, past: 1 };
     const sortedRows = [...filteredRows].sort((a, b) => {
       const dir = sortState.dir;
       const col = sortState.col;
       if (col === 'label') return a.label.localeCompare(b.label) * dir;
       if (col === 'status') {
-        const ra = a.norm ? (STATE_RANK[a.norm.state] || 0) : 0;
-        const rb = b.norm ? (STATE_RANK[b.norm.state] || 0) : 0;
+        const ra = a.norm ? FOCUS_STATES.length - FOCUS_STATES.indexOf(a.norm.state) : 0;
+        const rb = b.norm ? FOCUS_STATES.length - FOCUS_STATES.indexOf(b.norm.state) : 0;
         if (ra !== rb) return (ra - rb) * dir;
         return compareImpact(a.u, a.id, b.u, b.id);
       }
@@ -580,6 +579,7 @@ export const weaknessPage = {
           const pill = document.createElement('span');
           pill.className = `ov-status-pill ${r.norm.state}`;
           pill.textContent = r.norm.label;
+          pill.title = r.norm.tip;
           tdSt.appendChild(pill);
         }
         if (r.spLvl != null) {

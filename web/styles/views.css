@@ -1551,6 +1551,8 @@ main.practice-wrap {
 }
 
 .focus-status-lbl.st-retest,
+.focus-status-lbl.st-pending_verify,
+.focus-status-lbl.st-review_due,
 .focus-status-lbl.st-rest {
   background: var(--pill);
   color: var(--text2);
@@ -1581,7 +1583,8 @@ main.practice-wrap {
 .focus-chip.fc-active,
 .focus-chip.fc-done,
 .focus-chip.fc-rest,
-.focus-chip.fc-retest,
+.focus-chip.fc-pending_verify,
+.focus-chip.fc-review_due,
 .focus-chip.fc-past {
   background: transparent;
   border: 0;
@@ -1590,7 +1593,8 @@ main.practice-wrap {
 .focus-chip.fc-active .fc-d,
 .focus-chip.fc-done .fc-d,
 .focus-chip.fc-rest .fc-d,
-.focus-chip.fc-retest .fc-d,
+.focus-chip.fc-pending_verify .fc-d,
+.focus-chip.fc-review_due .fc-d,
 .focus-chip.fc-past .fc-d {
   color: var(--muted);
   font-weight: 400;

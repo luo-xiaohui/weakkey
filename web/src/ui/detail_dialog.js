@@ -317,6 +317,7 @@ export class DetailDialog {
       const stBadge = document.createElement('span');
       stBadge.className = `detail-badge ${badgeNorm.state}`;
       stBadge.textContent = badgeNorm.label;
+      stBadge.title = badgeNorm.tip;
       badges.appendChild(stBadge);
     }
     if (v3State?.flags?.limitedCoverage) {

@@ -4044,11 +4044,12 @@ await uiTest('Wave 3B (P1-07): Active + resting unifies to rest (Needs Retest) a
   try {
     setLang('zh');
     const restNorm = normalizeFocusState({ phase: 'Active', flags: { resting: true } });
-    assert.deepEqual(restNorm, { state: 'rest', label: ZH['focus.state_retest'] });
+    assert.deepEqual([restNorm.state, restNorm.label], ['rest', '休息中']);
     const staleNorm = normalizeFocusState({ phase: 'Active', flags: { stale: true } });
-    assert.deepEqual(staleNorm, { state: 'past', label: ZH['focus.past'] });
+    assert.deepEqual([staleNorm.state, staleNorm.label], ['past', '曾练过']);
     const pvNorm = normalizeFocusState({ phase: 'PendingVerify', flags: {} });
-    assert.deepEqual(pvNorm, { state: 'rest', label: ZH['focus.state_retest'] });
+    assert.deepEqual([pvNorm.state, pvNorm.label], ['pending_verify', '待检验']);
+    assert.match(normalizeFocusState({ phase: 'PendingVerify', flags: {}, checks: [1, 2, 3, 4] }).tip, /4\/6/);
 
     // Verify DetailDialog renders unified rest badge for Active + resting
     app.detailDialog.open(true, 'dim:0', {
@@ -4059,7 +4060,7 @@ await uiTest('Wave 3B (P1-07): Active + resting unifies to rest (Needs Retest) a
       v3Unit: { latencyDeltaMs: 35, savedSecPerK: 1.2 },
     });
     const badge = app.dom.detailDialog.find(el => el.classList?.contains('detail-badge') && el.classList?.contains('rest'));
-    assert.ok(badge && badge.textContent === ZH['focus.state_retest'], 'DetailDialog must render rest / 待复测 for Active + resting');
+    assert.ok(badge && badge.textContent === ZH['focus.state_rest'], 'DetailDialog must render rest / 休息中 for Active + resting');
   } finally {
     setLang(prevLang);
   }

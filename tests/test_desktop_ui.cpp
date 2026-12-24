@@ -275,8 +275,8 @@ void checkFilteredFocus() {
   auto* stateBadge = detail.findChild<QLabel*>(QStringLiteral("detailStateBadge"));
   require(keyBadge && keyBadge->text() == QStringLiteral("th") &&
               stateBadge && !stateBadge->isHidden() &&
-              (stateBadge->text().contains(QStringLiteral("Retest")) ||
-               stateBadge->text().contains(QStringLiteral("待复测"))),
+              (stateBadge->text().contains(QStringLiteral("Resting")) ||
+               stateBadge->text().contains(QStringLiteral("休息中"))),
           "detail uses global focus state independently of filtered metrics");
   ScatterPlotWidget chart;
   chart.resize(680, 320);
@@ -1380,7 +1380,7 @@ void checkUiPolishRegressions() {
     require(!active.isEmpty(), "demo history has active units");
     QString expected = QStringLiteral("正在练 ") + active.mid(0, 3).join(QStringLiteral("、"));
     if (active.size() > 3) expected += QStringLiteral(" 等 %1 项").arg(active.size());
-    if (rest > 0) expected += QStringLiteral(" · %1 项待复测").arg(rest);
+    if (rest > 0) expected += QStringLiteral(" · %1 项休息中").arg(rest);
     require(summary->text() == expected, "weakness summary matches the overview focus status");
   }
 
@@ -2521,7 +2521,7 @@ void checkWave3ABlindAuditRegressions() {
             "P1-06: DetailDialog displays Mastered badge under Today range");
   }
 
-  // P1-07: Active + resting capsule displays "待复测" consistently across Overview, Weakness table, and DetailDialog.
+  // P1-07: Active + resting capsule displays "休息中" consistently across Overview, Weakness table, and DetailDialog.
   {
     auto repo = std::make_unique<weakkey::storage::InMemorySessionRepository>();
     auto& storage = *repo;
@@ -2545,15 +2545,15 @@ void checkWave3ABlindAuditRegressions() {
     win.switchToStatsTab(0);
     settle();
 
-    // Overview focus progress should show "待复测" (Rest), not "练习中".
+    // Overview focus progress should show "休息中" (Rest), not "练习中".
     bool overviewHasRetest = false;
     for (auto* lbl : win.findChildren<QLabel*>()) {
-      if (lbl->isVisible() && lbl->text().contains(QStringLiteral("待复测"))) {
+      if (lbl->isVisible() && lbl->text().contains(QStringLiteral("休息中"))) {
         overviewHasRetest = true;
         break;
       }
     }
-    require(overviewHasRetest, "P1-07: Overview shows 待复测 for Active + resting capsule");
+    require(overviewHasRetest, "P1-07: Overview shows 休息中 for Active + resting capsule");
 
     win.switchToStatsTab(2);
     settle();
@@ -2561,8 +2561,8 @@ void checkWave3ABlindAuditRegressions() {
     auto* summary = win.findChild<QLabel*>(QStringLiteral("weaknessSummaryLabel"));
     auto* table = win.findChild<QTableWidget*>(QStringLiteral("v3WeaknessTable"));
     require(stats && summary && table, "P1-07: weakness widgets exist");
-    require(summary->isVisible() && summary->text().contains(QStringLiteral("待复测")),
-            "P1-07: Weakness summary shows 待复测 for Active + resting capsule");
+    require(summary->isVisible() && summary->text().contains(QStringLiteral("休息中")),
+            "P1-07: Weakness summary shows 休息中 for Active + resting capsule");
 
     int zRow = -1;
     for (int r = 0; r < table->rowCount(); ++r) {
@@ -2572,8 +2572,8 @@ void checkWave3ABlindAuditRegressions() {
         break;
       }
     }
-    require(zRow >= 0 && table->item(zRow, 6) && table->item(zRow, 6)->text() == QStringLiteral("待复测"),
-            "P1-07: Weakness table Col 6 shows 待复测 for Active + resting capsule");
+    require(zRow >= 0 && table->item(zRow, 6) && table->item(zRow, 6)->text() == QStringLiteral("休息中"),
+            "P1-07: Weakness table Col 6 shows 休息中 for Active + resting capsule");
 
     bool captured = false;
     DetailDialog::V3Context capturedCtx;
@@ -2613,8 +2613,8 @@ void checkWave3ABlindAuditRegressions() {
     require(captured && capturedCtx.capsule && capturedCtx.capsule->phase == Phase::Active &&
                 capturedCtx.capsule->flags.resting,
             "P1-07: Detail context carries Active + resting capsule");
-    require(dialogBadgeVisible && dialogBadgeText == QStringLiteral("待复测"),
-            "P1-07: DetailDialog displays 待复测 badge for Active + resting capsule");
+    require(dialogBadgeVisible && dialogBadgeText == QStringLiteral("休息中"),
+            "P1-07: DetailDialog displays 休息中 badge for Active + resting capsule");
   }
 
   // P1-08: Dvorak history viewed while active practice layout is QWERTY classifies confusion pairs using Dvorak.

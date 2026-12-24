@@ -40,7 +40,7 @@ using namespace stats;
 namespace {
 
 constexpr int kV3StatusColumn = 6;
-constexpr int kV3StatusRole = Qt::UserRole + 21;  // 0=none, 1=practicing, 2=retest, 3=mastered, 4=past
+constexpr int kV3StatusRole = Qt::UserRole + 21;  // core::FocusState, or -1 for none
 constexpr int kV3CanPinRole = Qt::UserRole + 22;
 constexpr int kV3LowSampleRole = Qt::UserRole + 23;
 
@@ -102,13 +102,18 @@ class V3WeaknessDelegate final : public QStyledItemDelegate {
     }
 
     if (isStatusCol) {
-      const int status = index.data(kV3StatusRole).toInt();
+      const int code = index.data(kV3StatusRole).toInt();
+      const auto status = static_cast<core::FocusState>(code);
       const QRectF area = QRectF(cell.rect).adjusted(8, 0, -8, 0);
       const qreal cy = area.center().y();
       QFont f = cell.font;
       f.setPixelSize(12);
 
-      if (status == 1) {  // Practicing: 6px solid accent dot
+      if (code < 0) {
+        painter->setFont(f);
+        painter->setPen(pal.textMuted);
+        painter->drawText(area, Qt::AlignLeft | Qt::AlignVCenter, text);
+      } else if (status == core::FocusState::Active) {  // 6px solid accent dot
         painter->setPen(Qt::NoPen);
         painter->setBrush(pal.accent);
         painter->drawEllipse(QPointF(area.left() + 4.0, cy), 3.0, 3.0);
@@ -116,7 +121,8 @@ class V3WeaknessDelegate final : public QStyledItemDelegate {
         painter->setFont(f);
         painter->setPen(lowSample ? pal.textMuted : pal.text);
         painter->drawText(area.adjusted(13, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, text);
-      } else if (status == 2) {  // Retest / Resting: 6px muted hollow ring
+      } else if (status == core::FocusState::Rest || status == core::FocusState::Verify || status == core::FocusState::Review) {
+        // Waiting for something: 6px muted hollow ring
         painter->setPen(QPen(pal.textMuted, 1.5));
         painter->setBrush(Qt::NoBrush);
         painter->drawEllipse(QPointF(area.left() + 4.0, cy), 3.0, 3.0);
@@ -124,7 +130,7 @@ class V3WeaknessDelegate final : public QStyledItemDelegate {
         painter->setFont(f);
         painter->setPen(lowSample ? pal.textMuted : pal.text2);
         painter->drawText(area.adjusted(13, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, text);
-      } else if (status == 3) {  // Mastered: green checkmark
+      } else if (status == core::FocusState::Done) {  // green checkmark
         QPainterPath check;
         const qreal cx = area.left() + 4.5;
         check.moveTo(cx - 3.5, cy + 0.2);
@@ -137,7 +143,7 @@ class V3WeaknessDelegate final : public QStyledItemDelegate {
         painter->setFont(f);
         painter->setPen(lowSample ? pal.textMuted : pal.ok);
         painter->drawText(area.adjusted(13, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, text);
-      } else if (status == 4) {  // Practiced before: muted dot
+      } else {  // Practiced before: muted dot
         painter->setPen(Qt::NoPen);
         painter->setBrush(pal.textMuted);
         painter->drawEllipse(QPointF(area.left() + 4.0, cy), 2.5, 2.5);
@@ -145,10 +151,6 @@ class V3WeaknessDelegate final : public QStyledItemDelegate {
         painter->setFont(f);
         painter->setPen(pal.textMuted);
         painter->drawText(area.adjusted(13, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, text);
-      } else {
-        painter->setFont(f);
-        painter->setPen(pal.textMuted);
-        painter->drawText(area, Qt::AlignLeft | Qt::AlignVCenter, text);
       }
       painter->restore();
       return;
@@ -574,44 +576,18 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
       }
       auto* impItem = new NumericTableItem(impText, impNull ? 0.0 : impSec, impNull);
 
-      // Col 6: Status (from fullHistoryEngine capsules; 4 unified states + Shuangpin L0-L3)
-      int statusCode = 0;
-      QString stStr = QStringLiteral("—");
-      if (r.capsule) {
-        if (r.capsule->flags.stale) {
-          statusCode = 4;
-          stStr = L("Practiced before", "以前练过");
-        } else if (r.capsule->flags.resting) {
-          statusCode = 2;
-          stStr = L("Retest", "待复测");
-        } else {
-          switch (r.capsule->phase) {
-            case core::Phase::Active:
-            case core::Phase::Relapsed:
-              statusCode = 1;
-              stStr = L("Practicing", "练习中");
-              break;
-            case core::Phase::PendingVerify:
-            case core::Phase::ReviewDue:
-              statusCode = 2;
-              stStr = L("Retest", "待复测");
-              break;
-            case core::Phase::Done:
-              statusCode = 3;
-              stStr = L("Mastered", "已攻克");
-              break;
-          }
-        }
-      } else if (r.wasPastFocus) {
-        statusCode = 4;
-        stStr = L("Practiced before", "以前练过");
-      }
+      // Col 6: Status from the full history, plus the Shuangpin hint level L0-L3
+      std::optional<core::FocusState> state;
+      if (r.capsule) state = fmt::focusStateOf(*r.capsule);
+      else if (r.wasPastFocus) state = core::FocusState::Past;
+      QString stStr = state ? fmt::focusState(*state) : QStringLiteral("—");
       if (r.fadeLevel) {
         const QString lvl = QStringLiteral("L%1").arg(std::clamp(*r.fadeLevel, 0, 3));
-        stStr = (statusCode == 0) ? lvl : (stStr + QStringLiteral(" · ") + lvl);
+        stStr = !state ? lvl : (stStr + QStringLiteral(" · ") + lvl);
       }
       auto* stItem = NumericTableItem::makeText(stStr, stStr);
-      stItem->setData(kV3StatusRole, statusCode);
+      stItem->setData(kV3StatusRole, state ? static_cast<int>(*state) : -1);
+      if (state) stItem->setToolTip(fmt::focusStateTip(*state, r.capsule ? r.capsule->checks.size() : 0));
 
       v3WeaknessTable_->setItem(i, 0, kItem);
       v3WeaknessTable_->setItem(i, 1, nItem);

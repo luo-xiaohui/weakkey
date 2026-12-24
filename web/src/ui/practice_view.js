@@ -6,7 +6,7 @@ import { completedUnits, computeSummary, computeTrackBaseStats, extractDrillWord
 import { affixStats, generateDrillV3 } from '../core/session_gen.js';
 import { TypingMotion } from './typing_motion.js';
 import { getLang, t } from '../i18n/index.js';
-import { drillLabelKey, formatV3UnitLabel } from './unit_label.js';
+import { normalizeFocusState, drillLabelKey, formatV3UnitLabel } from './unit_label.js';
 
 const REPLAY_SPEEDS = [0.5, 1, 2, 4];
 
@@ -278,7 +278,7 @@ export class PracticeView {
     title.className = 'sub';
     const strong = document.createElement('b');
     strong.textContent = t('focus.cold_done');
-    title.append(strong, ` · ${t(items.length ? 'focus.cold_start_with' : 'focus.cold_none')}`);
+    title.append(strong, document.createTextNode(` · ${t(items.length ? 'focus.cold_start_with' : 'focus.cold_none')}`));
     left.appendChild(title);
     for (const { key, excess } of items) {
       const chip = document.createElement('button');
@@ -1103,7 +1103,7 @@ export class PracticeView {
         if(unit?.hasSamples) {
           const p=eng.progress(fk);
           return {left:formatV3UnitLabel(fk,record.track),
-            right:(p?`${Math.round(p.from)} → ${Math.round(p.to)}`:Math.round(unitExcess(unit)))+' ms',
+            right:(p?`${Math.round(p.from)} → ${Math.round(p.to)}`:Math.round(unitExcess(unit)))+' ms'+(eng.states[fk]?` · ${normalizeFocusState(eng.states[fk]).label}`:''),
             onClick:()=>this.onOpenDetail(isLetter,fk,record)};
         }
         const st = src && src[fk];

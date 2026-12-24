@@ -501,7 +501,7 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
   bool anyLimited = false;
   QStringList practicingUnits;
   int practicingCount = 0;
-  int retestCount = 0;
+  std::map<core::FocusState, int> waiting;  // resting, to check, to review
   constexpr int kSummaryUnits = 3;
   const auto addPracticing = [&](const QString& unit) {
     if (practicingCount++ < kSummaryUnits) practicingUnits << unit;
@@ -510,12 +510,9 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
     if (!core::matchesWeaknessSubTab(tr, weaknessSubIdx_, unitKey)) continue;
     if (cap.flags.limitedCoverage) anyLimited = true;
     if (!ownModel(tr)) continue;  // English status comes from computeFocusStatus below
-    const core::FocusState st = capsuleFocusState(cap);
-    if (st == core::FocusState::Rest) {
-      ++retestCount;
-    } else if (st == core::FocusState::Active) {
-      addPracticing(fmt::v3UnitLabel(unitKey, tr));
-    }
+    const core::FocusState st = fmt::focusStateOf(cap);
+    if (st == core::FocusState::Active) addPracticing(fmt::v3UnitLabel(unitKey, tr));
+    else ++waiting[st];
   }
   if (!ownModel(tr)) {
     // Same source as the overview's focus-progress card, so both pages always agree.
@@ -524,7 +521,7 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
         weaknessSubIdx_ == 0 ? core::Mode::Letter : core::Mode::Bigram, allSessions_, impact, cache);
     for (const auto& [key, info] : status) {
       if (info.status == core::FocusState::Active) addPracticing(QString::fromStdString(key));
-      else if (info.status == core::FocusState::Rest) ++retestCount;
+      else ++waiting[info.status];
     }
   }
   if (weaknessLimitedBadge_) {
@@ -550,9 +547,8 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
                      .arg(names);
       }
     }
-    if (retestCount > 0) {
-      parts << L("%1 to retest", "%1 项待复测").arg(retestCount);
-    }
+    for (const auto st : {core::FocusState::Rest, core::FocusState::Verify, core::FocusState::Review})
+      if (waiting[st] > 0) parts << L("%1 %2", "%1 项%2").arg(waiting[st]).arg(fmt::focusState(st).toLower());
     weaknessSummaryLabel_->setText(parts.join(QStringLiteral(" · ")));
     weaknessSummaryLabel_->setVisible(!parts.isEmpty());
   }

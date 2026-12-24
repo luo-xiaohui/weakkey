@@ -147,7 +147,9 @@ enum class FocusState {
   Active,
   Done,
   Rest,
-  Past
+  Past,
+  Verify,  // The next two exist only where mastery is checked, not in the built-in English deck.
+  Review
 };
 
 std::string modeToString(Mode mode);

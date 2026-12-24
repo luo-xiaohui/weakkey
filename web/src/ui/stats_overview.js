@@ -11,7 +11,7 @@ import { isAccOk } from '../core/constants.js';
 import { computeFocusStatus, rankImpact, validFocus } from '../core/adaptive_engine.js';
 import { visibleChar } from '../core/keyboard_layout.js';
 import { getLang, t } from '../i18n/index.js';
-import { formatV3UnitLabel, formatSavedSec, normalizeFocusState, savedValue } from './unit_label.js';
+import { FOCUS_STATES, formatV3UnitLabel, formatSavedSec, normalizeFocusState, savedValue } from './unit_label.js';
 import { flattenBaseConfusions, probeProgress, ERROR_KINDS, PHONETIC_GROUPS } from './stats_shared.js';
 
 // Overview page: key figures, focus progress and the three action cards.
@@ -254,7 +254,6 @@ export const overviewPage = {
     focusBox.appendChild(fh);
     const fGrid = document.createElement('div');
     fGrid.className = 'focus-status-grid';
-    const STATES_ORDER = ['active', 'done', 'rest', 'past'];
     const appendBreakthroughColumn = (colTitleText, entries, onChipClick) => {
       const col = document.createElement('div');
       col.className = 'focus-status-col';
@@ -268,41 +267,36 @@ export const overviewPage = {
         empty.textContent = t('overview.focus_none');
         col.appendChild(empty);
       } else {
-        for (const state of STATES_ORDER) {
+        for (const state of FOCUS_STATES) {
+          const group = entries.filter((e) => e.state === state);
+          if (!group.length) continue;
           const row = document.createElement('div');
           row.className = 'focus-status-row';
           const lbl = document.createElement('span');
           lbl.className = `focus-status-lbl st-${state}`;
           lbl.textContent = normalizeFocusState(state).label;
           row.appendChild(lbl);
-          const group = entries.filter((e) => e.state === state);
-          if (!group.length) {
-            const dash = document.createElement('span');
-            dash.className = 'sub';
-            dash.textContent = '\u2014';
-            row.appendChild(dash);
-          } else {
-            for (const item of group.slice(0, 6)) {
-              const chip = document.createElement('button');
-              chip.type = 'button';
-              chip.className = `focus-chip fc-${state}`;
-              const kEl = document.createElement('span');
-              kEl.className = 'fc-k';
-              kEl.textContent = item.label;
-              const dEl = document.createElement('span');
-              dEl.className = 'fc-d';
-              const before = Number.isFinite(item.startExcess) ? `${Math.round(item.startExcess)} \u2192 ` : '';
-              dEl.textContent = `${before}${Math.round(item.excess)} ms`;
-              chip.append(kEl, dEl);
-              chip.addEventListener('click', () => onChipClick(item));
-              row.appendChild(chip);
-            }
-            if (group.length > 6) {
-              const more = document.createElement('span');
-              more.className = 'fc-more';
-              more.textContent = `+${group.length - 6}`;
-              row.appendChild(more);
-            }
+          for (const item of group.slice(0, 6)) {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = `focus-chip fc-${state}`;
+            const kEl = document.createElement('span');
+            kEl.className = 'fc-k';
+            kEl.textContent = item.label;
+            const dEl = document.createElement('span');
+            dEl.className = 'fc-d';
+            const before = Number.isFinite(item.startExcess) ? `${Math.round(item.startExcess)} \u2192 ` : '';
+            dEl.textContent = `${before}${Math.round(item.excess)} ms`;
+            chip.append(kEl, dEl);
+            chip.title = normalizeFocusState(item.st || state).tip;
+            chip.addEventListener('click', () => onChipClick(item));
+            row.appendChild(chip);
+          }
+          if (group.length > 6) {
+            const more = document.createElement('span');
+            more.className = 'fc-more';
+            more.textContent = `+${group.length - 6}`;
+            row.appendChild(more);
           }
           col.appendChild(row);
         }

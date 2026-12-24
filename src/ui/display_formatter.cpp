@@ -1,4 +1,5 @@
 #include "ui/display_formatter.hpp"
+#include "ui/theme_manager.hpp"
 
 #include "core/keyboard_layout.hpp"
 #include "core/pinyin_tables.hpp"
@@ -175,8 +176,48 @@ QString focusState(core::FocusState s) {
     case core::FocusState::Done: return T("focus.done");
     case core::FocusState::Rest: return T("focus.rest");
     case core::FocusState::Past: return T("focus.past");
+    case core::FocusState::Verify: return T("focus.pending_verify");
+    case core::FocusState::Review: return T("focus.review_due");
   }
   return {};
+}
+
+core::FocusState focusStateOf(const core::FocusCapsuleVM& capsule) {
+  if (capsule.flags.stale) return core::FocusState::Past;
+  if (capsule.flags.resting) return core::FocusState::Rest;
+  switch (capsule.phase) {
+    case core::Phase::Active:
+    case core::Phase::Relapsed: return core::FocusState::Active;
+    case core::Phase::PendingVerify: return core::FocusState::Verify;
+    case core::Phase::ReviewDue: return core::FocusState::Review;
+    case core::Phase::Done: return core::FocusState::Done;
+  }
+  return core::FocusState::Past;
+}
+
+QString focusStateTip(core::FocusState s, std::size_t checks) {
+  switch (s) {
+    case core::FocusState::Active: return L("A focus of the current rounds", "正在重点练习");
+    case core::FocusState::Rest: return L("Off for a few rounds after several in a row", "连练几组后先歇一歇，再接着练");
+    case core::FocusState::Verify:
+      return L("On target lately. Other words show whether it holds, %1/6 checks done", "最近已达标，换一批内容检验是否练稳，已检验 %1/6 次").arg(checks);
+    case core::FocusState::Review: return L("Due for a review in the coming rounds", "到了复习时间，会安排抽查");
+    case core::FocusState::Done: return L("Reached its goal", "已达到训练目标");
+    case core::FocusState::Past: return L("Was a focus before, not now", "以前专练过，目前不是重点");
+  }
+  return {};
+}
+
+QColor focusStateColor(core::FocusState s, const ThemePalette& pal) {
+  switch (s) {
+    case core::FocusState::Active: return pal.accent;
+    case core::FocusState::Done: return pal.ok;
+    case core::FocusState::Rest:
+    case core::FocusState::Verify:
+    case core::FocusState::Review: return pal.text2;
+    case core::FocusState::Past: return pal.textMuted;
+  }
+  return pal.textMuted;
 }
 
 QString focusExplanation(const core::FocusExplanation& why) {
@@ -251,20 +292,6 @@ QString secondsPerThousand(double seconds, bool isChineseTrack) {
   return QStringLiteral("%1 %2")
       .arg(seconds, 0, 'f', 1)
       .arg(T(isChineseTrack ? "metric.saved_per_1k_zh" : "metric.saved_per_1k"));
-}
-
-QString capsuleState(const core::FocusCapsuleVM& capsule) {
-  if (capsule.flags.resting) {
-    return L("Resting", "休整中");
-  }
-  switch (capsule.phase) {
-    case core::Phase::Active: return L("Active", "进行中");
-    case core::Phase::PendingVerify: return L("Verifying", "待验证");
-    case core::Phase::Done: return L("Graduated", "毕业");
-    case core::Phase::ReviewDue: return L("Review Due", "待复查");
-    case core::Phase::Relapsed: return L("Relapsed", "回退复训");
-  }
-  return L("Active", "进行中");
 }
 
 // In letter groups every key counts the same, so the extra time of one press says it all.
