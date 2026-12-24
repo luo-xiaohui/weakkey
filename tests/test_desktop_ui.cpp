@@ -2941,10 +2941,7 @@ int main(int argc, char** argv) try {
   checkWave2Regressions();
   checkWaveB2QtPolishRegressions();
   checkWaveCFixQtRegressions();
-  checkReplayLayout();
-  checkScopes();
-  checkLetterGroups();
-  checkAffixRounds();
+  // --keys, --replay and --volumes run on their own, so slow machines stay within the time limit.
   checkUiPolishRegressions();
   checkOverviewSchemeFilterAndScopeCount();
   checkV3WeaknessWorkbench();

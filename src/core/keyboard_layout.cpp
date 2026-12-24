@@ -1,5 +1,6 @@
 #include "core/keyboard_layout.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <string_view>
