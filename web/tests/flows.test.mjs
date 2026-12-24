@@ -248,7 +248,7 @@ await flow('The first weak keys are revealed once, with the round that found the
       __app.startNewSession();
       typeRound({ miss: 9, slow: { r: 300, th: 200 } });
       await new Promise(r => setTimeout(r, 50));
-      seen.push(__app.dom.coldRevealCard.offsetHeight > 0);
+      seen.push(__app.dom.statusLeft.textContent.includes('Calibration done'));
     }
     return seen;
   })()`);

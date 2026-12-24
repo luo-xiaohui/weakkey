@@ -64,6 +64,7 @@ export class PracticeView {
       onToggleSessionHeatmap,
       onSaveCustom,
       onEditCustom,
+      onOpenWeakness,
       showTip,
       hideTip,
     }
@@ -81,6 +82,7 @@ export class PracticeView {
     this.onRestart = onRestart;
     this.onSaveCustom = onSaveCustom;
     this.onEditCustom = onEditCustom;
+    this.onOpenWeakness = onOpenWeakness;
     this.onNext = onNext;
     this.onToggleSessionHeatmap = onToggleSessionHeatmap || (() => {});
     this.showTip = showTip;
@@ -240,7 +242,7 @@ export class PracticeView {
 
   setColdReveal(data) {
     this.coldRevealData = data;
-    this._renderColdReveal();
+    this.renderStatusHeader();
   }
 
   _renderPendingBar() {
@@ -269,50 +271,33 @@ export class PracticeView {
     bar.appendChild(btn);
   }
 
-  _renderColdReveal() {
-    const card = this.dom.coldRevealCard;
-    if (!this.coldRevealData) {
-      card.hidden = true;
-      return;
-    }
-    card.hidden = false;
-    card.replaceChildren();
-
-    const { letters = [], bigrams = [], record } = this.coldRevealData;
-    const title = document.createElement('strong');
-    title.className = 'cold-reveal-title';
-    title.textContent = t('focus.cold_reveal_title');
-
-    const dismiss = document.createElement('button');
-    dismiss.type = 'button';
-    dismiss.className = 'cold-reveal-close';
-    dismiss.textContent = '×';
-    dismiss.setAttribute('aria-label', t('dlg.close'));
-    dismiss.addEventListener('click', () => {
-      this.coldRevealData = null;
-      card.hidden = true;
-    });
-
-    const desc = document.createElement('div');
-    desc.className = 'sub';
-    desc.textContent = t('focus.cold_reveal_desc');
-
-    const keys = document.createElement('div');
-    keys.className = 'cold-reveal-keys';
-    for (const item of [...letters, ...bigrams]) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'cold-reveal-key';
-      const cap = document.createElement('kbd');
-      cap.textContent = formatV3UnitLabel(item.key, record?.track);
+  // The round that ends calibration names the first weak keys in place of the progress.
+  _renderCalibrationDone(left) {
+    const { items, isLetter, record } = this.coldRevealData;
+    const title = document.createElement('span');
+    title.className = 'sub';
+    const strong = document.createElement('b');
+    strong.textContent = t('focus.cold_done');
+    title.append(strong, ` · ${t(items.length ? 'focus.cold_start_with' : 'focus.cold_none')}`);
+    left.appendChild(title);
+    for (const { key, excess } of items) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'focus-chip';
+      chip.textContent = formatV3UnitLabel(key, record.track);
+      chip.addEventListener('click', () => this.onOpenDetail(isLetter, key, record));
       const cost = document.createElement('span');
-      cost.className = 'tnum';
-      cost.textContent = `+${Math.round(item.excess)} ms`;
-      btn.append(cap, cost);
-      btn.addEventListener('click', () => this.onOpenDetail(letters.includes(item), item.key, record));
-      keys.appendChild(btn);
+      cost.className = 'sub tnum';
+      cost.textContent = `+${Math.round(excess)} ms`;
+      left.append(chip, cost);
     }
-    card.append(title, dismiss, desc, keys);
+    if (!items.length) return;
+    const why = document.createElement('button');
+    why.type = 'button';
+    why.className = 'ov-jump-lnk';
+    why.textContent = t('focus.cold_why');
+    why.addEventListener('click', this.onOpenWeakness);
+    left.appendChild(why);
   }
 
   renderSession() {
@@ -325,7 +310,6 @@ export class PracticeView {
     this.dom.resultPanel.hidden = true;
     this.dom.resultPanel.replaceChildren();
     this.coldRevealData = null; // Belongs to the result it was revealed with.
-    this._renderColdReveal();
     this.renderStatusHeader();
     this.refreshCanvas();
   }
@@ -371,7 +355,9 @@ export class PracticeView {
       left.appendChild(badge);
     }
 
-    if (gen.cold) {
+    if (this.coldRevealData) {
+      this._renderCalibrationDone(left);
+    } else if (gen.cold) {
       const count = Math.min(COLD_SESSIONS, this.getAdaptiveCount() + 1);
       const dots = document.createElement('span');
       dots.className = 'cold-dots';

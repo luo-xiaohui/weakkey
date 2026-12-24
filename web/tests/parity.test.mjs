@@ -3662,8 +3662,9 @@ await uiTest('Wave 1: special symbols, cold reveal, regular vs sandbox partition
   app.realSessions=[code,zh,alt,{...alt,id:'regular',source:'installed'}];
   assert.equal(app.practiceView.getProgress(focused).metrics.impact().units['sym::'].rawAttempts,1);
   app._rebuildCaches();
-  app.practiceView.setColdReveal({record:zh,letters:[{key:'dim:11',excess:23}]});
-  const text=collectText(app.dom.coldRevealCard);
+  app.startNewSession();
+  app.practiceView.setColdReveal({record:zh,isLetter:true,items:[{key:'dim:11',excess:23}]});
+  const text=collectText(app.dom.statusLeft);
   assert.match(text,/Initial j/);assert.doesNotMatch(text,/NaN|dim:/);
   for(const id of ['sym::','sym:#','sym:?']){
     app.practiceView.onOpenDetail(true,id,code);

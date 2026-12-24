@@ -471,8 +471,7 @@ void PracticeView::retranslateUi() {
     backToAutoBtn_->setToolTip(L("Clear pinned focus and let WeakKey pick again", "清除手动专练，改回自动选择重点"));
   }
   if (editTextBtn_) editTextBtn_->setText(L("Edit text…", "编辑文本…"));
-  if (revealStartBtn_) revealStartBtn_->setText(L("Start focused practice", "开始针对练习"));
-  if (revealWhyBtn_) revealWhyBtn_->setText(L("See why →", "查看原因 →"));
+  if (revealWhyBtn_) revealWhyBtn_->setText(L("Why these →", "为什么是它们 →"));
   if (drillBtn_) drillBtn_->setText(T("mode.drill"));
   if (replaySpeedBtn_) replaySpeedBtn_->setToolTip(L("Replay speed: 0.5× / 1× / 2× / 4×", "回放倍速：0.5× / 1× / 2× / 4×"));
   if (replayRestartBtn_) replayRestartBtn_->setText(L("Replay", "重播"));
@@ -587,6 +586,15 @@ void PracticeView::setupUi() {
   headerRow->addWidget(editTextBtn_);
   connect(editTextBtn_, &QPushButton::clicked, this, &PracticeView::editCustomTextRequested);
 
+  revealWhyBtn_ = new QPushButton(card);
+  revealWhyBtn_->setProperty("variant", QStringLiteral("link"));
+  revealWhyBtn_->setFocusPolicy(Qt::NoFocus);
+  revealWhyBtn_->setCursor(Qt::PointingHandCursor);
+  revealWhyBtn_->hide();
+  repolishWidget(revealWhyBtn_);
+  headerRow->addWidget(revealWhyBtn_);
+  connect(revealWhyBtn_, &QPushButton::clicked, this, [this]() { emit openStatsTabRequested(2); });
+
   headerRow->addStretch(1);
 
   liveStatsLabel_ = new QLabel(card);
@@ -664,51 +672,6 @@ void PracticeView::setupUi() {
   auto* resLayout = new QVBoxLayout(resultContainer_);
   resLayout->setContentsMargins(2, 2, 2, 6);
   resLayout->setSpacing(8);
-
-  // Reveal card: shown once, right after the third calibration round.
-  revealCard_ = new QFrame(resultContainer_);
-  revealCard_->setObjectName(QStringLiteral("revealCard"));
-  auto* revealLay = new QVBoxLayout(revealCard_);
-  revealLay->setContentsMargins(16, 12, 16, 12);
-  revealLay->setSpacing(6);
-  revealTitle_ = new QLabel(revealCard_);
-  revealTitle_->setObjectName(QStringLiteral("revealTitle"));
-  revealBody_ = new QLabel(revealCard_);
-  revealBody_->setObjectName(QStringLiteral("revealBody"));
-  revealBody_->setWordWrap(true);
-  revealKeys_ = new QWidget(revealCard_);
-  auto* revealKeysRow = new QHBoxLayout(revealKeys_);
-  revealKeysRow->setContentsMargins(0, 0, 0, 0);
-  revealKeysRow->setSpacing(8);
-  auto* revealBtns = new QHBoxLayout();
-  revealBtns->setSpacing(10);
-  revealStartBtn_ = new QPushButton(revealCard_);
-  revealStartBtn_->setProperty("variant", QStringLiteral("primary"));
-  revealStartBtn_->setFocusPolicy(Qt::NoFocus);
-  revealStartBtn_->setCursor(Qt::PointingHandCursor);
-  revealWhyBtn_ = new QPushButton(revealCard_);
-  revealWhyBtn_->setProperty("variant", QStringLiteral("link"));
-  revealWhyBtn_->setFocusPolicy(Qt::NoFocus);
-  revealWhyBtn_->setCursor(Qt::PointingHandCursor);
-  repolishWidget(revealStartBtn_);
-  repolishWidget(revealWhyBtn_);
-  revealBtns->addWidget(revealKeys_);
-  revealBtns->addStretch(1);
-  revealBtns->addWidget(revealWhyBtn_);
-  revealBtns->addWidget(revealStartBtn_);
-  revealLay->addWidget(revealTitle_);
-  revealLay->addWidget(revealBody_);
-  revealLay->addLayout(revealBtns);
-  revealCard_->hide();
-  resLayout->addWidget(revealCard_);
-  connect(revealStartBtn_, &QPushButton::clicked, this, [this]() {
-    if (settings_.mode == core::Mode::Letter) {
-      startFreshSession(false);
-    } else {
-      emit switchModeRequested(core::Mode::Letter);
-    }
-  });
-  connect(revealWhyBtn_, &QPushButton::clicked, this, [this]() { emit openStatsTabRequested(2); });
 
   auto* tileRow = new QHBoxLayout();
   tileRow->setSpacing(8);
@@ -1065,19 +1028,6 @@ void PracticeView::applyThemeStyles() {
   if (auto* summaryBrowser = findChild<QTextBrowser*>(QStringLiteral("resultSummaryBrowser"))) {
     repolishWidget(summaryBrowser);
   }
-  if (revealCard_) {
-    revealCard_->setStyleSheet(
-        QStringLiteral("QFrame#revealCard { background: %1; border: none; border-radius: 10px; }"
-                       "QLabel#revealTitle { color: %2; font-size: 14px; font-weight: 600; background: transparent; }"
-                       "QLabel#revealBody { color: %3; font-size: 12px; background: transparent; }"
-                       "QLabel#revealCost { color: %4; font-size: 13px; background: transparent; padding-right: 14px; }"
-                       "QPushButton#revealKey { background: %5; color: %2; border: 1px solid %6; border-radius: 7px; "
-                       "font-family: %8; font-size: 15px; font-weight: 600; min-width: 14px; min-height: 30px; "
-                       "max-height: 30px; padding: 0 8px; }"
-                       "QPushButton#revealKey:hover { border-color: %7; }")
-            .arg(pal.surfaceAlt.name(), pal.text.name(), pal.textMuted.name(), pal.text2.name(), pal.surface.name(),
-                 pal.borderStrong.name(), pal.accent.name(), ThemeManager::monoCss()));
-  }
   if (heatmapHintLabel_) {
     heatmapHintLabel_->setStyleSheet(
         QStringLiteral("color: %1; font-size: 11px; padding-left: 2px;").arg(pal.textFaint.name()));
@@ -1267,7 +1217,6 @@ void PracticeView::fitReplayRoom(int natural, int room, int kbMax) {
     const int avail = natural + (kbShown ? std::max(0, room - kbMax) : room + 12);
     const int give = kbShown ? std::max(0, kbMax - kReplayKeyboardPx) : 0;
     int need = natural + replayControlBar_->sizeHint().height() + replayTextPx_ + 2 * gap;
-    if (revealCard_ && !revealCard_->isHidden()) need += revealCard_->sizeHint().height() + gap;
     if (need > avail + give) {
       foldDetails = true;
       need -= details->height() + gap;
@@ -1304,8 +1253,8 @@ void PracticeView::scheduleKeyboardFit() {
 }
 
 // Height of the always-present summary (KPI tiles, footnote, advice, detail table) at the current
-// viewport width. The reveal card and the inline replay are excluded: when they open, the content
-// area scrolls instead of evicting the keyboard.
+// viewport width. The inline replay is excluded: when it opens, the content area scrolls instead of
+// evicting the keyboard.
 int PracticeView::resultSummaryNaturalHeight() const {
   QLayout* lay = resultContainer_ ? resultContainer_->layout() : nullptr;
   if (lay == nullptr || resultScroll_ == nullptr) {
@@ -1321,7 +1270,7 @@ int PracticeView::resultSummaryNaturalHeight() const {
       continue;
     }
     QWidget* w = item->widget();
-    if (w && (w == revealCard_ || w == replayControlBar_ || w == replayBrowser_)) {
+    if (w && (w == replayControlBar_ || w == replayBrowser_)) {
       continue;
     }
     if (item->isEmpty()) {
@@ -2487,6 +2436,7 @@ void PracticeView::renderStatusBanner() {
   }
   if (editTextBtn_) editTextBtn_->setVisible(!historyReplay_ && gen.mode == core::Mode::Custom);
   if (calibrationBar_) calibrationBar_->hide();
+  revealWhyBtn_->hide();
   auto setStatusPill = [this, &pal](const QString& text, bool warmAccent = false) {
     if (!statusBadgePill_) return;
     if (text.isEmpty()) {
@@ -2537,6 +2487,9 @@ void PracticeView::renderStatusBanner() {
                                    : genTrack == v3::Track::Keys ? L("all keys in turn", "26 个键轮流出现")
                                                                : L("Standard Chinese benchmark", "中文常用词标准测试")));
     if (isSandbox) setStatusPill(T("sandbox.badge"), false);
+  } else if (gen.cold && stageStack_->currentIndex() == 1 && lastCompletedRecord_ && renderCalibrationDone(*lastCompletedRecord_)) {
+    statusLabel_->setToolTip(QString());
+    return;
   } else if (gen.cold) {
     const int current = std::min(calibrationRoundsDone(currentScope()) + 1, core::kColdSessions);
     if (calibrationBar_) {
@@ -2620,20 +2573,15 @@ void PracticeView::renderStatusBanner() {
   statusLabel_->setToolTip(QString());
 }
 
-void PracticeView::renderRevealCard(const core::SessionRecord& rec) {
-  if (!revealCard_) return;
-  // Exactly the round that completes calibration (and only while it is the latest result).
-  const bool reveal = !historyReplay_ && rec.cold && core::trainingPolicy(rec).contributesColdStart &&
-                      calibrationRoundsDone(core::trainingScope(rec)) == core::kColdSessions;
-  if (!reveal) {
-    revealCard_->hide();
-    return;
-  }
+// The round that ends calibration names the first weak keys in place of the progress.
+bool PracticeView::renderCalibrationDone(const core::SessionRecord& rec) {
+  if (historyReplay_ || !rec.cold || !core::trainingPolicy(rec).contributesColdStart ||
+      calibrationRoundsDone(core::trainingScope(rec)) != core::kColdSessions) return false;
   struct Item { std::string key; double excess; };
   std::vector<Item> items;
   const auto scope = core::trainingScope(rec);
   const bool own = rec.track != "en" || rec.source == "sandbox";
-  const bool letters = own ? rec.mode != core::Mode::Bigram : true;
+  const bool letters = rec.mode != core::Mode::Bigram;
   if (own) {
     core::TrainingEngineV3 eng(scope);
     for (const auto& s : sessions_) eng.append(s);
@@ -2643,43 +2591,36 @@ void PracticeView::renderRevealCard(const core::SessionRecord& rec) {
       items.push_back({k, std::max(0.0, u.latencyDeltaMs) + u.errorCostMs});
     }
   } else {
-    for (const auto& r : core::AdaptiveEngine::rankImpact(core::Mode::Letter,
+    for (const auto& r : core::AdaptiveEngine::rankImpact(letters ? core::Mode::Letter : core::Mode::Bigram,
              rec.layout == settings_.layout ? impact_ : core::MetricsEngine::computeImpact(sessions_, rec.layout))) items.push_back({r.key, r.excess});
   }
   if (items.size() > 3) items.resize(3);
 
-  auto* row = static_cast<QHBoxLayout*>(revealKeys_->layout());
-  while (QLayoutItem* old = row->takeAt(0)) {
-    if (QWidget* w = old->widget()) {
-      w->hide();
-      w->deleteLater();
-    }
-    delete old;
-  }
+  auto* row = static_cast<QHBoxLayout*>(focusChipBar_->layout());
   for (const auto& item : items) {
     const QString key = QString::fromStdString(item.key);
-    auto* cap = new QPushButton(fmt::v3UnitLabel(item.key, v3::parseTrack(scope.track).value_or(v3::Track::En)), revealKeys_);
+    auto* cap = new QPushButton(fmt::v3UnitLabel(item.key, v3::parseTrack(scope.track).value_or(v3::Track::En)), focusChipBar_);
     cap->setObjectName(QStringLiteral("revealKey"));
     cap->setCursor(Qt::PointingHandCursor);
     cap->setFocusPolicy(Qt::NoFocus);
+    cap->setMaximumHeight(24);
+    cap->setFont(ThemeManager::monoFont(12, QFont::Bold));
+    cap->setProperty("variant", QStringLiteral("chip"));
+    repolishWidget(cap);
     connect(cap, &QPushButton::clicked, this, [this, key, scope, own, letters]() {
       if (own) emit openUnitRequested(key, scope);
       else emit openDetailRequested(letters, key, scope);
     });
-    auto* cost = new QLabel(QStringLiteral("+%1 ms").arg(std::round(item.excess), 0, 'f', 0), revealKeys_);
-    cost->setObjectName(QStringLiteral("revealCost"));
+    auto* cost = new QLabel(QStringLiteral("+%1 ms").arg(std::round(item.excess), 0, 'f', 0), focusChipBar_);
+    cost->setProperty("role", QStringLiteral("muted"));
+    repolishWidget(cost);
     row->addWidget(cap);
     row->addWidget(cost);
   }
-  revealKeys_->setVisible(!items.empty());
-  revealTitle_->setText(items.empty() ? L("Calibration done", "校准完成")
-                                      : L("Calibration done. Start with these", "校准完成，先练这几个"));
-  revealBody_->setText(items.empty()
-      ? L("No clear weak key stood out yet. Keep going and WeakKey will keep looking.",
-          "暂时没有明显的弱键。继续练，WeakKey 会接着找。")
-      : L("How much slower they are than your similar keys, errors included. The next round focuses on them.",
-          "数字表示比你打同类按键慢多少，出错也折算在内。下一组会重点练它们。"));
-  revealCard_->show();
+  statusLabel_->setText(QStringLiteral("<b>%1</b> · %2").arg(L("Calibration done", "已完成校准"),
+      items.empty() ? L("no clear weak key yet", "暂时没有明显的弱键") : L("start with these", "先练这几个")));
+  revealWhyBtn_->setVisible(!items.empty());
+  return true;
 }
 
 void PracticeView::renderResultPanel(const core::SessionRecord& rec,
@@ -3341,8 +3282,6 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
     saveCustomBtn_->setToolTip(L("Custom rounds stay in memory unless you save them. Saved rounds still don't affect your weak-key model.",
                                  "自定义文本默认只在内存中；保存后也不会影响弱点模型。"));
   }
-  renderRevealCard(rec);
-
   // History replay re-labels the actions; a fresh result keeps the usual ones.
   updateResultActionLabels();
 

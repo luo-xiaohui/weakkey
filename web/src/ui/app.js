@@ -194,7 +194,6 @@ export class WeakKeyApp {
         if (this.demoMode) return;
         if(!await this.repo.clearSessions())throw Error(t('storage.unavailable'));
         this.realSessions = [];
-        this.practiceView.setColdReveal(null);
         this._updateSettings({ spMasteryResets:{} });
         this._syncShuangpinKeyboard();
         this._rebuildCaches();
@@ -206,7 +205,6 @@ export class WeakKeyApp {
         if (this.demoMode) return;
         if(!await this.repo.clearAll())throw Error(t('storage.unavailable'));
         this.realSessions = [];
-        this.practiceView.setColdReveal(null);
         this.customDecks = [];
         this.repo.extras = { wordBanks: [], extensions: {}, clockWatermarks: {} };
         this._updateSettings({ backupTs: 0, backupDirty: false, activeBankId: '',activeBankHash:'',spMasteryResets:{} });
@@ -248,6 +246,10 @@ export class WeakKeyApp {
       onNext: () => this.startNewSession(),
       onSaveCustom: (rec) => this._saveCustom(rec),
       onEditCustom: () => this.customDialog.open(),
+      onOpenWeakness: () => {
+        this._updateSettings({ statsTab: 'weakness' });
+        this.setView('stats');
+      },
       onToggleSessionHeatmap: (rec) => this._updateSessionHeatmap(rec),
       showTip: (ev, text) => this._showTip(ev, text),
       hideTip: () => this._hideTip(),
@@ -334,7 +336,6 @@ export class WeakKeyApp {
       pendingHintBar: $('pendingHintBar'),
       storageBanner: $('storageBanner'),
       imeBanner: $('imeBanner'),
-      coldRevealCard: $('coldRevealCard'),
       textCanvas: $('textCanvas'),
       resultPanel: $('resultPanel'),
       practiceHint: $('practiceHint'),
@@ -1441,13 +1442,12 @@ export class WeakKeyApp {
         const v3Impact = v3Eng.metrics.impact();
         const mode=rec.mode==='bigram'?'bigram':'letter';
         const picked=selectFocusV3Filtered(v3Impact,v3Eng.states,mode).slice(0,3);
-        const mapped=picked.map(key=>({key,excess:unitExcess(v3Impact.units[key])}));
-        if(mapped.length)this.practiceView.setColdReveal({record:rec,[mode==='letter'?'letters':'bigrams']:mapped});
+        const items=picked.map(key=>({key,excess:unitExcess(v3Impact.units[key])}));
+        this.practiceView.setColdReveal({record:rec,isLetter:mode==='letter',items});
       } else {
         const { impact } = this._englishModel(recScope.layout);
-        const letters = rankImpact('letter', impact).slice(0, 3);
-        const bigrams = rankImpact('bigram', impact).slice(0, 3);
-        if (letters.length || bigrams.length) this.practiceView.setColdReveal({record:rec,letters,bigrams});
+        const mode = rec.mode === 'bigram' ? 'bigram' : 'letter';
+        this.practiceView.setColdReveal({ record: rec, isLetter: mode === 'letter', items: rankImpact(mode, impact).slice(0, 3) });
       }
     }
   }

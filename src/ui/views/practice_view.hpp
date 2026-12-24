@@ -129,7 +129,7 @@ class PracticeView : public QWidget {
   void fitSummaryBrowser();
   void fitReplayBrowser();
   void fitReplayRoom(int natural, int room, int kbMax);
-  void renderRevealCard(const core::SessionRecord& rec);
+  bool renderCalibrationDone(const core::SessionRecord& rec);
   core::ScopeKey currentScope() const;
   int calibrationRoundsDone(const core::ScopeKey& scope) const;
   QString imeSwitchHint() const;
@@ -183,11 +183,6 @@ class PracticeView : public QWidget {
   QPushButton* editTextBtn_ = nullptr;
   QPushButton* pendingStartBtn_ = nullptr;
   QPushButton* pendingCloseBtn_ = nullptr;
-  QFrame* revealCard_ = nullptr;
-  QLabel* revealTitle_ = nullptr;
-  QLabel* revealBody_ = nullptr;
-  QWidget* revealKeys_ = nullptr;
-  QPushButton* revealStartBtn_ = nullptr;
   QPushButton* revealWhyBtn_ = nullptr;
   QPushButton* saveCustomBtn_ = nullptr;
   QLabel* statusLabel_ = nullptr;

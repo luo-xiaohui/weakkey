@@ -1538,11 +1538,10 @@ void checkLetterGroups() {
       type(c);
     }
     settle();
-    auto* reveal = win.findChild<QFrame*>(QStringLiteral("revealCard"));
-    require(reveal && reveal->isVisible() == (round == 2), "the first weak keys are shown once, after calibration");
+    QStringList keys;
+    for (auto* b : win.findChildren<QPushButton*>(QStringLiteral("revealKey"))) if (b->isVisible()) keys << b->text();
+    require(keys.isEmpty() == (round != 2), "the first weak keys are shown once, after calibration");
     if (round == 2) {
-      QStringList keys;
-      for (auto* b : reveal->findChildren<QPushButton*>(QStringLiteral("revealKey"))) if (b->isVisible()) keys << b->text();
       require((keys.contains(QStringLiteral("q")) || keys.contains(QStringLiteral("p"))) && keys.size() <= 3,
               ("missed keys are named: " + keys.join(QLatin1Char(',')).toStdString()).c_str());
       shot("reveal");
