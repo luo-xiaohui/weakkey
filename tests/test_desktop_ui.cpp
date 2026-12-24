@@ -2259,11 +2259,12 @@ void checkWave3ABlindAuditRegressions() {
     const std::vector<std::string> words = {
         "zhong", "guo", "zhe", "li", "zai", "na", "zhong", "zhe", "zai", "kai", "fa", "shi"};
 
-    // Day -4: Active -> PendingVerify (fast + ready), then Day -3: holdout verify -> Done (stage=1, dueDay=day-2).
-    // Day -2: ReviewDue -> holdout verify -> Done (stage=2, dueDay=day+1 -> still Done today!).
-    storage.saveSession(makeQpSession("p106_1", now - 4 * dayMs, {"z"}, words, 120.0, 140.0, 't', false));
-    storage.saveSession(makeQpSession("p106_2", now - 3 * dayMs, {"z"}, words, 120.0, 140.0, 'p', true));
-    storage.saveSession(makeQpSession("p106_3", now - 2 * dayMs, {"z"}, words, 120.0, 140.0, 'p', true));
+    // Day -6: enough steady practice -> PendingVerify. Days -5 and -4: held-out words -> Done, due on day -3.
+    // Days -3 and -2: the review passes -> Done until day +1, so still Done today.
+    for (int i = 0; i < 4; ++i)
+      storage.saveSession(makeQpSession("p106_a" + std::to_string(i), now - 6 * dayMs + i, {"z"}, words, 120.0, 122.0, 't', false));
+    for (int day = 5; day >= 2; --day)
+      storage.saveSession(makeQpSession("p106_v" + std::to_string(day), now - day * dayMs, {}, words, 120.0, 122.0, 'p', true));
     // Today: one regular session containing "z" (by itself in filteredEngine it would NOT be Done).
     storage.saveSession(makeQpSession("p106_today", now - 60000, {}, words, 125.0, 140.0, 'p', false));
 

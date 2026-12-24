@@ -2,6 +2,8 @@ import {
   MIN_EFFECTIVE_N,
   MIN_EXCESS_LOW_MS,
   thresholdMs,
+  LAT_SMOOTHING_K,
+  ERR_SMOOTHING_K,
   accTenths,
   isAdaptiveSession,
   isEnBaselineSession,
@@ -236,38 +238,69 @@ export function computeAutoPace(mode, settings, sessions, summaries) {
   return Math.max(lower, Math.min(upper, candidate));
 }
 
+// How much practice counts as evidence. A unit passes on its last 36 appearances, then on six held-out ones.
+const WINDOW=36,MIN_WINDOW=20,CHECKS=6,PROGRESS_MIN=48;
+// Even with its allowance no finger may be more than 16% slower than similar movements: ln(1.16) is .15.
+const PASS_LOG=.1,EASE_MAX=.05,CHECK_LOG=.15;
+const checksPerWord=available=>available>=3?2:available===2?3:CHECKS;
+export const checksLeft=state=>CHECKS-(state?.checks?.length??0);
+
+// `verdict` is 'ready' once training evidence suffices, then 'pass' or 'fail' for the held-out words.
 export function reduceFocus(state, e) {
-  const s = {phase:'Active',stage:0,slipRetries:0,errors:0,maxObservedDay:0,maxObservedTsMs:0,
-    pendingDay:0,pendingRound:0,dueDay:0,...state,
-    flags:{resting:false,stale:false,limitedCoverage:false,...state?.flags},words:{...state?.words}};
+  const s = {phase:'Active',stage:0,maxObservedDay:0,maxObservedTsMs:0,pendingDay:0,pendingRound:0,dueDay:0,...state,
+    flags:{resting:false,stale:false,limitedCoverage:false,...state?.flags},words:{...state?.words},checks:state?.checks??[]};
   s.maxObservedTsMs=Math.max(s.maxObservedTsMs,e.tsMs||0);
   const day=s.maxObservedDay=Math.max(s.maxObservedDay,e.currentDay||0);
   if (s.phase==='Done' && day>=s.dueDay) s.phase='ReviewDue';
-  if (!(e.attempts>0) || s.flags.resting || s.phase==='Done') return s;
+  if (!e.verdict || s.phase==='Done') return s;
   if (s.phase==='Active'||s.phase==='Relapsed') {
-    if (e.ready && e.speedPassed) Object.assign(s,{phase:'PendingVerify',pendingDay:day,
-      pendingRound:e.regularSeq||0,words:{},slipRetries:0,errors:0});
-    return s;
-  }
-  if (day<=s.pendingDay && (e.regularSeq||0)<s.pendingRound+3) return s;
-  s.flags.limitedCoverage=(e.availableWords??3)<3;
-  for (const w of e.holdout||[]) s.words[w]=Math.min(2,(s.words[w]||0)+1);
-  s.errors+=e.errors||0;
-  if (e.errors===1 && e.attempts>=4 && e.isolatedError && e.speedPassed && !s.slipRetries) {
-    s.slipRetries++;
-    return s;
-  }
-  const n=Object.values(s.words).reduce((a,b)=>a+b,0);
-  if (n<2*Math.max(2,Math.min(3,e.availableWords??3)) || !e.holdout?.length) return s;
-  if (!e.speedPassed || s.errors>s.slipRetries) {
-    s.phase=s.phase==='ReviewDue'?'Relapsed':'Active';
-    s.stage=0;
-  } else {
+    if (e.verdict==='ready') Object.assign(s,{phase:'PendingVerify',pendingDay:day,pendingRound:e.regularSeq||0});
+  } else if (e.verdict==='pass') {
     s.dueDay=day+[1,3,7,21][s.stage];
     s.stage=Math.min(3,s.stage+1);
     s.phase='Done';
+  } else if (e.verdict==='fail') {
+    s.phase=s.phase==='ReviewDue'?'Relapsed':'Active';
+    s.stage=0;
   }
-  return Object.assign(s,{words:{},errors:0,slipRetries:0});
+  return Object.assign(s,{words:{},checks:[]});
+}
+// Little fingers, ring fingers and rows away from home may stay a little slower.
+function easeOf(ch,layout) {
+  const info=fingerInfoOf(ch,layout);
+  if(!info) return 0;
+  const reach=getLayoutSpec(layout).keyToCoord.get(unshift(ch))?.[0]===2?0:.04;
+  return Math.min(EASE_MAX,(info.finger.endsWith('pinky')?.08:info.finger.endsWith('ring')?.04:0)+reach);
+}
+// One appearance of a unit: sums over its keys, so a long syllable counts once.
+const emptyLook=()=>({n:0,log:0,ease:0,mu:0,rate:0,keys:0,wrong:0,start:false});
+function addKey(look,o,wrong,ease) {
+  look.keys++; look.rate+=o.rate;
+  if(wrong) look.wrong=1;
+  if(o.start) look.start=true;
+  if(o.y>0) {look.n++; look.log+=o.y-o.mu; look.ease+=ease; look.mu+=o.mu;}
+}
+function tally(looks) {
+  let timed=0,log=0,eased=0,mu=0,wrong=0,rate=0;
+  for(const l of looks) {
+    wrong+=l.wrong; rate+=l.rate/l.keys;
+    if(l.n) {timed++; log+=l.log/l.n; eased+=(l.log-l.ease)/l.n; mu+=l.mu/l.n;}
+  }
+  return {count:looks.length,timed,log,eased,mu,wrong,rate};
+}
+// Slips up to one and a half times the usual rate are normal, and one slip always is. The pause before a word
+// hides how slow its first key is, so later keys decide when there are enough.
+function passes(looks,minTimed,speed) {
+  const all=tally(looks),inside=tally(looks.filter(l=>!l.start)),t=inside.timed>=minTimed?inside:all;
+  return all.wrong<=Math.max(1,Math.min(3,Math.floor(all.rate*1.5+.5))) && t.timed>=minTimed && speed(t);
+}
+// The window is looked at after every round, so half a standard error keeps a slow key from passing by luck.
+const trained=t=>t.eased/t.timed+.15/Math.sqrt(t.timed)<=PASS_LOG;
+const verified=t=>t.log/t.timed<=CHECK_LOG;
+function excessOf(looks,errCost) {
+  const t=tally(looks);
+  return (t.timed?expBounded(t.mu/t.timed)*Math.max(0,expm1Bounded(t.log/(t.timed+LAT_SMOOTHING_K))):0)+
+    Math.max(0,(t.wrong-t.rate)/(t.count+ERR_SMOOTHING_K))*errCost;
 }
 
 const isCodeSymbolChar = (c) => typeof c === 'string' && c.length === 1 && c > ' ' && c <= '~' && !/[a-z0-9]/i.test(c);
@@ -276,7 +309,7 @@ export function validFocus(track,mode,k) {
   if(typeof k!=='string'||!['letter','bigram'].includes(mode)) return false;
   const single=mode==='letter';
   if(track==='code') {
-    if(single) return k.length===5 && k.startsWith('sym:') && isCodeSymbolChar(k[4]);
+    if(single) return k.length===5 && k.startsWith('sym:') && (isCodeSymbolChar(k[4])||/[0-9]/.test(k[4]));
     return k.length===8 && k.startsWith('cpair:') && isCodeSymbolChar(k[6]) && isCodeSymbolChar(k[7]);
   }
   if(track==='keys') return single&&isLowerLetter(k);
@@ -314,15 +347,16 @@ export function selectFocusV3Filtered({units,health,scope},states={},mode='lette
   return keys.slice(0,cap);
 }
 
-import {EngineV3,compareImpact,sessionChannels,unitExcess} from './metrics_engine.js';
+import {EngineV3,compareImpact} from './metrics_engine.js';
+import {expBounded,expm1Bounded} from './deterministic_math.js';
+import {fingerInfoOf,getLayoutSpec,unshift} from './keyboard_layout.js';
 
 
 export class TrainingEngineV3 {
-  constructor(scope,source) {
-    this.metrics=new EngineV3(scope,source);
+  constructor(scope) {
+    this.metrics=new EngineV3(scope);
     this.states={};
     this.runs = new Map();
-    this.startExcess = {};
   }
   advanceClock(tsMs,day) {
     const h=this.metrics.health;
@@ -336,96 +370,100 @@ export class TrainingEngineV3 {
   at(tsMs,day) {
     this.metrics.impact();
     const view=Object.assign(Object.create(TrainingEngineV3.prototype),this,{states:{...this.states},
-      runs:new Map([...this.runs].map(([k,run])=>[k,{...run}])),startExcess:{...this.startExcess}});
+      runs:new Map([...this.runs].map(([k,run])=>[k,{...run}]))});
     view.metrics=Object.assign(Object.create(EngineV3.prototype),this.metrics,{health:{...this.metrics.health}});
     view.advanceClock(tsMs,day);
     return view;
   }
+  // Extra time per key when the current run of practice began and now, once both ends hold different evidence.
+  progress(key) {
+    const run=this.runs.get(key);
+    if(!run||run.seen<PROGRESS_MIN) return null;
+    const cost=this.metrics.errorCost();
+    return {from:excessOf(run.first,cost),to:excessOf(run.recent,cost)};
+  }
   append(s) {
-    const starts=s.drill?[]:(s.focus||[]).filter(k=>validFocus(s.track??'en',s.mode,k)&&!this.runs.get(k)?.rounds);
-    const prior=starts.length?this.metrics.impact().units:null;
     if(!this.metrics.append(s)) return false;
-    for(const k of starts) {
-      const u=prior[k];
-      if(u?.hasSamples)this.startExcess[k]=unitExcess(u);
-      else delete this.startExcess[k];
-    }
-    const h=this.metrics.health;
+    const h=this.metrics.health,layout=this.metrics.scope.layout;
     this.advanceClock(h.maxObservedTsMs,h.maxObservedDay);
     if(s.drill || !['letter','bigram'].includes(s.mode)) return true;
-    for(const k of s.focus||[]) if(validFocus(s.track??"en",s.mode,k)) this.states[k]??=reduceFocus(null,{});
+    const focus=(s.focus||[]).filter(k=>validFocus(s.track??'en',s.mode,k));
+    for(const k of focus) this.states[k]??=reduceFocus(null,{});
     if(!Object.keys(this.states).length) return true;
-    // Track all focused attempts independently of holdout-only verification.
-    const focused = new Map();
-    for (const key of s.focus || []) {
-      if (this.states[key]) focused.set(key, { attempts: 0, errors: 0, timed: 0, sum: 0 });
-    }
-    const median=this.metrics.medianLatency(),samples={};
-    const channels=sessionChannels(s);
-    let plan=0,dirty=-2;
-    for(const ev of s.events) {
-      const p=ev.p;
-      if(ev.bs || !ev.ft || p<0 || p>=s.text.length) continue;
-      while(s.probePlan?.[plan]?.end<=p) plan++;
-      const entry=s.probePlan?.[plan];
-      const held=entry?.holdout && p>=entry.start && p<entry.end;
-      for(const key of channels[p]) {
-        const state=this.states[key];
-        if(!state) continue;
-        const verifying=['PendingVerify','ReviewDue'].includes(state.phase);
-        const timed = ev.ok && dirty !== p-1 && ev.lat > 0;
-        const latency = timed ? Math.max(20,Math.min(2000,ev.lat)) : 0;
-        const stats = focused.get(key);
-        if (stats) {
-          stats.attempts++;
-          if (!ev.ok) stats.errors++;
-          if (timed) stats.timed++;
-          stats.sum += latency;
+    const looks=new Map(),held=new Map(),open=new Map();
+    let plan=0;
+    for(const o of this.metrics.lastRound) {
+      while(s.probePlan?.[plan]?.end<=o.p) plan++;
+      const entry=s.probePlan?.[plan],check=entry?.holdout && o.p>=entry.start?entry:null;
+      for(const key of o.ids) {
+        if(!this.states[key]) continue;
+        const wrong=key.length>2?o.wrong:o.error,ease=easeOf(o.t,layout);
+        const last=open.get(key);
+        let look=last && o.unit>=0 && last.unit===o.unit && last.p===o.p-1?last.look:null;
+        if(!look) {
+          look=emptyLook();
+          if(!looks.has(key)) looks.set(key,[]);
+          looks.get(key).push(look);
         }
-        if (verifying ? (!held || (entry.verifyKey && entry.verifyKey!==key)) : !stats) continue;
-        const e=samples[key]??={attempts:0,errors:0,holdout:[],sum:0,n:0};
-        e.attempts++;
-        if(!ev.ok) e.errors++;
-        if(held) {
-          e.availableWords=entry.availableWords??3;
-          e.holdout.push(s.text.slice(entry.start,entry.end));
-        }
-        if(timed) {
-          e.sum+=latency;
-          e.n++;
-        }
+        addKey(look,o,wrong,ease);
+        open.set(key,{p:o.p,unit:o.unit,look});
+        // A held-out line can check every due unit it contains, not only the one it was picked for.
+        if(!check) continue;
+        const word=s.text.slice(check.start,check.end);
+        if(!held.has(key)) held.set(key,new Map());
+        const words=held.get(key);
+        if(!words.has(word)) words.set(word,{...emptyLook(),word,round:h.regularSeq,available:check.verifyKey&&check.verifyKey!==key?3:check.availableWords??3});
+        addKey(words.get(word),o,wrong,ease);
       }
-      if(!ev.ok) dirty=p;
     }
-    for(const [key,e] of Object.entries(samples)) {
-      this.states[key]=reduceFocus(this.states[key],{...e,currentDay:h.maxObservedDay,
-        tsMs:h.maxObservedTsMs,regularSeq:h.regularSeq,ready:e.attempts>=4&&!e.errors,
-        isolatedError:e.errors===1,speedPassed:e.n>0 && e.sum/e.n<=median+thresholdMs(median)});
-    }
-    for (const [key, state] of Object.entries(this.states)) {
-      const run = this.runs.get(key) ?? { rounds: 0, stalled: 0, away: 0, errorRate: -1, latency: 0 };
-      this.runs.set(key, run);
-      const stats = focused.get(key);
-      if (!stats) {
-        run.rounds = run.stalled = 0;
-        run.errorRate = -1;
-        if (++run.away >= 4) state.flags.resting = false;
+    const rateCost=this.metrics.errorCost()/this.metrics.medianLatency();
+    for(const key of Object.keys(this.states)) {
+      const run=this.runs.get(key)??{rounds:0,stalled:0,away:0,best:null,seen:0,first:[],recent:[]};
+      this.runs.set(key,run);
+      const mine=looks.get(key)??[],focused=focus.includes(key);
+      if(focused && !run.rounds) {run.seen=0; run.first=[]; run.recent=[];}
+      run.seen+=mine.length;
+      if(run.first.length<WINDOW) run.first=[...run.first,...mine].slice(0,WINDOW);
+      run.recent=[...run.recent,...mine].slice(-WINDOW);
+      let state=this.states[key],verdict=null;
+      const clock={currentDay:h.maxObservedDay,tsMs:h.maxObservedTsMs,regularSeq:h.regularSeq};
+      if(state.phase==='Active'||state.phase==='Relapsed') {
+        if(mine.length && run.recent.length>=MIN_WINDOW && passes(run.recent,15,trained)) verdict='ready';
+      } else if(state.phase!=='Done' && held.has(key) && (h.maxObservedDay>state.pendingDay||h.regularSeq>=state.pendingRound+3)) {
+        state=reduceFocus(state,{});
+        for(const [word,look] of held.get(key)) {
+          state.flags.limitedCoverage=look.available<3;
+          // An untimed key says nothing about speed, and a familiar word must not fill the whole test.
+          if((!look.n&&!look.wrong)||(state.words[word]??0)>=checksPerWord(look.available)) continue;
+          state.words[word]=(state.words[word]??0)+1;
+          state.checks=[...state.checks,look];
+        }
+        if(state.checks.length>=CHECKS && new Set(state.checks.map(c=>c.round)).size>1)
+          verdict=passes(state.checks,CHECKS-1,verified)?'pass':'fail';
+        this.states[key]=state;
+      }
+      if(verdict) {
+        state=this.states[key]=reduceFocus(state,{...clock,verdict});
+        // A failed check needs new evidence before the next one.
+        if(verdict==='fail') run.recent=[];
+      }
+      if(!focused) {
+        run.rounds=run.stalled=0;
+        run.best=null;
+        if(++run.away>=4) state.flags.resting=false;
         continue;
       }
-      run.away = 0;
+      run.away=0;
       run.rounds++;
       run.stalled++;
-      if (stats.attempts) {
-        const rate = stats.errors / stats.attempts;
-        const latency = stats.timed ? stats.sum / stats.timed : 0;
-        if (run.errorRate < 0 || rate < run.errorRate ||
-            (rate === run.errorRate && latency > 0 && (run.latency === 0 || latency < run.latency))) {
-          if (run.errorRate >= 0) run.stalled = 0;
-          run.errorRate = rate;
-          run.latency = latency;
+      if(mine.length&&run.recent.length) {
+        const t=tally(run.recent),score=(t.timed?t.log/t.timed:0)+t.wrong/t.count*rateCost;
+        if(run.best===null||score<run.best-.02) {
+          if(run.best!==null) run.stalled=0;
+          run.best=score;
         }
       }
-      if (run.rounds >= 8 || run.stalled >= 4) state.flags.resting = true;
+      if((state.phase==='Active'||state.phase==='Relapsed')&&(run.rounds>=8||run.stalled>=4)) state.flags.resting=true;
     }
     return true;
   }

@@ -1113,9 +1113,9 @@ export class PracticeView {
       const focusRows = record.focus.slice(0, 5).map((fk) => {
         const unit=units?.[fk];
         if(unit?.hasSamples) {
-          const start=eng.startExcess[fk];
+          const p=eng.progress(fk);
           return {left:formatV3UnitLabel(fk,record.track),
-            right:(start==null?'':Math.round(start)+' → ')+Math.round(unitExcess(unit))+' ms',
+            right:(p?`${Math.round(p.from)} → ${Math.round(p.to)}`:Math.round(unitExcess(unit)))+' ms',
             onClick:()=>this.onOpenDetail(isLetter,fk,record)};
         }
         const st = src && src[fk];

@@ -726,10 +726,10 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
         curExcess = std::max(0.0, uit->second.latencyDeltaMs) + uit->second.errorCostMs;
       }
       QString delta;
-      if (auto sit = fullEng.startExcess.find(k); sit != fullEng.startExcess.end()) {
+      if (const auto p = fullEng.progress(k)) {
         delta = QStringLiteral("%1→%2 ms")
-                    .arg(std::round(sit->second), 0, 'f', 0)
-                    .arg(std::round(curExcess), 0, 'f', 0);
+                    .arg(std::round(p->from), 0, 'f', 0)
+                    .arg(std::round(p->to), 0, 'f', 0);
       } else {
         delta = QStringLiteral("%1 ms").arg(std::round(curExcess), 0, 'f', 0);
       }

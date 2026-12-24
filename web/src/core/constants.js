@@ -4,11 +4,11 @@ export const COLD_SESSIONS = 3;
 // How hard automatic rounds push the focus. `target` and `probe` are shares of the round. `power` favours
 // words where the focus is dense. A long word with one common letter hardly trains it.
 // Letter groups are built key by key: `keys` is the chance that a key is a focus key, `boost` its weight
-// among the likely next letters.
+// among the likely next letters. `group` is the chance that a natural group must contain a focus key.
 export const FOCUS_STRENGTHS = Object.freeze({
-  standard: Object.freeze({ target: 0.7, probe: 0.2, power: 0, keys: 0.35, boost: 3 }),
-  strong: Object.freeze({ target: 0.8, probe: 0.1, power: 3, keys: 0.5, boost: 6 }),
-  max: Object.freeze({ target: 0.8, probe: 0.1, power: 5, keys: 0.65, boost: 12 }),
+  standard: Object.freeze({ target: 0.7, probe: 0.2, power: 0, keys: 0.35, boost: 3, group: 0.7 }),
+  strong: Object.freeze({ target: 0.8, probe: 0.1, power: 3, keys: 0.5, boost: 6, group: 0.85 }),
+  max: Object.freeze({ target: 0.8, probe: 0.1, power: 5, keys: 0.65, boost: 12, group: 1 }),
 });
 export const focusPlan = (strength) => FOCUS_STRENGTHS[strength] ?? FOCUS_STRENGTHS.standard;
 // Repeated multiplication keeps C++ and JavaScript bit-identical.
@@ -102,8 +102,7 @@ export function isAdaptiveSession(session) {
   return Boolean(session) && session.mode !== 'custom' && session.mode !== 'affix';
 }
 
-export const V3 = Object.freeze({sigma0:.35,latSeScale:1.075,transfer:10,
-  categoryLat:40,categoryErr:80,leafLat:60,leafErr:120});
+export const V3 = Object.freeze({sigma0:.35,latSeScale:1.075});
 
 // Minimal UTF-8 support for offline script hosts without the Encoding API.
 // The bundled word banks initialize their encoders at module load time.

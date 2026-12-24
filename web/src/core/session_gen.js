@@ -400,68 +400,16 @@ export function generateCustomSession(rawText, options = {}) {
 }
 
 import {ZH_WORDS} from './zh_word_bank.js';
-import {encodeShuangpin,lookupSyllable} from './pinyin_tables.js';
+import {prepareCodeText,prepareText} from './prepare_text.js';
+import {materialWeight} from './reference_frequency.js';
+export {prepareCodeText,prepareText};
 import {Lcg32,mixSeed} from './deterministic_math.js';
 import {computeEffectiveFrequencies,exportWordBankTsv} from './wordlist_codec.js';
 import {CODE_PACKS} from "./code_packs.js";
 import {channelsAt} from "./metrics_engine.js";
 import {isValidTrackScheme,defaultSchemeForTrack,capabilities,isTrack} from './canonical_v3.js';
-import {selectFocusV3Filtered,validFocus} from './adaptive_engine.js';
+import {checksLeft,selectFocusV3Filtered,validFocus} from './adaptive_engine.js';
 
-export function prepareCodeText(text,autoSkipIndent=false) {
-  const p={displayText:'',targetKeys:'',units:[],keyToUnit:[],unitToWord:[],skippedIndent:[],skippedWords:0};
-  let word=0,leading=true;
-  for(const c of text) {
-    if(p.targetKeys.length>=10000)break;
-    if(c==='\r') continue;
-    if(!/^[ -~\t\n]$/.test(c)) {p.skippedWords++;continue;}
-    p.displayText+=c;
-    if(autoSkipIndent&&leading&&(c===' '||c==='\t')) {
-      p.skippedIndent.push(p.displayText.length-1);
-      continue;
-    }
-    for(const k of c==='\t'?'    ':c) {
-      if(p.targetKeys.length>=10000)break;
-      const start=p.targetKeys.length;
-      p.keyToUnit.push(p.units.length);
-      p.unitToWord.push(word);
-      p.units.push({start,length:1,end:start+1,word,syllable:''});
-      p.targetKeys+=k;
-    }
-    if(c!==' '&&c!=='\t') leading=c==='\n';
-    if(c==='\n') word++;
-  }
-  if(text && !/\S/.test(p.targetKeys))return prepareCodeText('');
-  return p;
-}
-export function prepareText(words,schemeId='none',autoSkipIndent=false) {
-  if(!Array.isArray(words)) words=[];
-  if(isValidTrackScheme('code',schemeId)) return prepareCodeText(words.map(w=>w?.word??'').join('\n'),autoSkipIndent);
-  const p={displayText:'',targetKeys:'',units:[],keyToUnit:[],unitToWord:[],skippedWords:0};
-  if(isValidTrackScheme('keys',schemeId)) schemeId='none';
-  let i=0;
-  for(const row of words) {
-    const {word,syllables}=row||{};
-    const readings=schemeId==='none'?[word]:syllables;
-    let keys;
-    try {
-      keys=Array.isArray(readings)&&readings.map(s=>schemeId==='none'?s:
-        typeof s==='string'&&lookupSyllable(s)&&(schemeId==='quanpin'?s:encodeShuangpin(schemeId,s)?.keys));
-    } catch {keys=null;}
-    if(typeof word!=='string'||!word||!keys?.length||keys.some(k=>!k)||(schemeId!=='none'&&[...word].length!==keys.length)) {p.skippedWords++;continue;}
-    if(i) {p.targetKeys+=' ';p.displayText+=' ';p.keyToUnit.push(-1);}
-    p.displayText+=word;
-    keys.forEach((k,j)=>{
-      const start=p.targetKeys.length;
-      for(const ch of k) p.keyToUnit.push(p.units.length);
-      p.units.push({start,length:k.length,end:start+k.length,word:i,syllable:schemeId==='none'?'':readings[j]});
-      p.unitToWord.push(i);
-      p.targetKeys+=k;
-    });
-    i++;
-  }
-  return p;
-}
 function focusMask(track,prepared,focus) {
   const text=prepared.targetKeys,highlightMask=Array(text.length).fill(false),found=new Set();
   for(let p=0;p<text.length;p++) {
@@ -473,10 +421,21 @@ function focusMask(track,prepared,focus) {
   }
   return {highlightMask,limitedCoverage:found.size<focus.length};
 }
-export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',focus,states={},drillWords=[],autoSkipIndent=false,strength='standard'}={}) {
+const apart=items=>items.every((item,i)=>!i||item.word!==items[i-1].word);
+// Shuffles a round. The first key has no interval, so a round should not open with a verification.
+// A tiny deck may only work in the order it was drawn, forwards or backwards.
+function mixed(items,seed) {
+  const list=items.slice();
+  new Lcg32(mixSeed(seed>>>0,4)).shuffle(list);
+  separateAdjacent(list);
+  const at=list[0]?.verifyKey?list.findIndex(item=>!item.verifyKey):0;
+  if(at>0) [list[0],list[at]]=[list[at],list[0]];
+  return apart(list)?list:items[0]?.verifyKey?items.slice().reverse():items;
+}
+export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',focus,states={},drillWords=[],autoSkipIndent=false,strength='standard',cold}={}) {
   const track=isTrack(scope.track)?scope.track:'en',layout=scope.layout??'qwerty';
   const schemeId=isValidTrackScheme(track,scope.schemeId)?scope.schemeId:defaultSchemeForTrack(track);
-  if(track==='keys') return generateKeys({scope:{...scope,track,schemeId,partitionId:''},seed,count,impact,mode,focus,states,drillWords,strength});
+  if(track==='keys') return generateKeys({scope:{...scope,track,schemeId,partitionId:''},seed,count,impact,mode,focus,states,drillWords,strength,cold});
   let warning=scope.schemeId&&scope.schemeId!==schemeId?'default_scheme':'',skippedWords=0;
   count=Number.isSafeInteger(count)?Math.max(1,Math.min(count,10000)):40;
   const {isChinese:zh,isCode:code}=capabilities(track);
@@ -502,7 +461,9 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
   } else words=code?CODE_PACKS[schemeId].map(word=>({word})):zh?
     (mode==='test'?ZH_WORDS.slice(0,360):ZH_WORDS):WORDS.map((word,i)=>({word,holdout:i%5===0}));
   const manual=!!focus?.length;
-  if (!manual) focus=impact?selectFocusV3Filtered(impact,states,mode):[];
+  // The first rounds only measure, so an early slip cannot steer the material.
+  cold=!manual&&mode!=='test'&&!drillWords.length&&(cold??impact?.health.regularSeq<COLD_SESSIONS);
+  if (!manual) focus=impact&&!cold?selectFocusV3Filtered(impact,states,mode):[];
   if(schemeId==='code_symbols') for(const id of focus) {
     if(!validFocus('code',mode,id)) continue;
     const token=id.slice(id.indexOf(':')+1);
@@ -511,7 +472,7 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
   }
   const plan=focusPlan(strength);
   let idle=null;
-  if(!focus.length&&impact&&mode!=='test') {
+  if(!focus.length&&impact&&!cold&&mode!=='test') {
     idle={done:[],rest:[]};
     for(const k of Object.keys(states).sort()) {
       if(!validFocus(track,mode,k))continue;
@@ -522,16 +483,16 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
   const review=Object.keys(states).sort().filter(k=>!states[k].flags?.resting&&['ReviewDue','PendingVerify'].includes(states[k].phase));
   const retest=Object.keys(impact?.units||{}).filter(k=>impact.units[k].tier==='needsRetest');
   let pool=[];
-  const held=[],target=[],explore=[],drill=[],validRows=[];
-  const checks=new Map(code||bank?review.map(k=>[k,new Map()]):[]);
+  const target=[],explore=[],drill=[],validRows=[];
+  const checks=new Map(review.map(k=>[k,new Map()]));
   words.forEach((w,i)=>{
-    const prepared=prepareText([w],schemeId),keys=prepared.targetKeys;
+    const prepared=prepareText([w],schemeId,autoSkipIndent),keys=prepared.targetKeys;
     if(!keys || (bank&&!zh&&!/^[a-z]+$/.test(keys))) {skippedWords++;return;}
-    let weight=1/Math.sqrt(i+15);
+    let weight=materialWeight(track,i);
     if(freq) {
-      weight=.05;
-      if(zh) for(const s of w.syllables) weight+=freq[s]??.05;
-      else for(let j=1;j<keys.length;j++) weight+=freq[keys.slice(j-1,j+1)]??.05;
+      // The mean, not the sum: a long word is not a common one.
+      const rates=zh?w.syllables.map(s=>freq[s]??.05):Array.from({length:keys.length-1},(_,j)=>freq[keys.slice(j,j+2)]??.05);
+      weight=.05+(rates.length?rates.reduce((a,b)=>a+b,0)/rates.length:0);
     }
     const ids=new Set();
     let bias=0,hits=0;
@@ -545,12 +506,11 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
       }
       if(any) hits++;
     }
-    const item={w,weight,bias,keys,gain:focusGain(hits,keys.length,plan.power)};
+    const item={w,word:w.word,weight,bias,keys,gain:focusGain(hits,keys.length,plan.power)};
     const hit=k=>ids.has(k);
     if(drillWords.includes(keys)||drillWords.includes(w.word)) drill.push(item);
     validRows.push(item);
     for(const [id,rows] of checks)if(hit(id)&&!rows.has(keys))rows.set(keys,item);
-    if(!code&&!bank&&w.holdout&&review.some(hit))held.push(item);
     if(bank&&manual&&focus.some(hit))target.push(item);
     if(!w.holdout || words.length<3 || (bank&&words.length<=20) || mode==='test') {
       pool.push(item);
@@ -562,40 +522,49 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
   if(!pool.length) return fallback('empty_bank');
   if(drillWords.length&&!drill.length) warning='empty_drill';
   if(skippedWords&&!warning) warning='skipped_words';
-  const chosen=[],probePlan=[],frequency=new Map();
-  let parts='',used=0;
-  if(bank&&validRows.length>20)for(const rows of checks.values()){
+  let items=[];
+  const frequency=new Map(),last=()=>items.at(-1)?.word;
+  let used=0;
+  const cost=item=>zh?item.w.syllables.length:code?item.keys.length+Number(!!items.length):1;
+  // Prefer held-out entries. Supplement sparse sets only to reach three distinct prompts.
+  if(!bank||validRows.length>20)for(const rows of checks.values()){
     const extras=[...rows.keys()].filter(k=>!rows.get(k).w.holdout).sort();
     for(const k of extras.slice(Math.max(0,3-rows.size+extras.length)))rows.delete(k);
   }
   const due=[...checks.keys()].filter(k=>checks.get(k).size);
   const limited=[...checks.values()].some(rows=>rows.size<3);
   if(!drill.length&&due.length){
-    const id=due[(seed>>>0)%due.length],rows=checks.get(id),seen=states[id].words;
-    const keys=[...rows.keys()].sort().reduce((a,b)=>(seen?.[a]??0)<=(seen?.[b]??0)?a:b);
-    const {w}=rows.get(keys);
-    for(const list of [pool,target,explore]){
-      const i=list.findIndex(row=>row.w===w);
-      // Two words can still alternate. One alone would fill the round with itself.
-      if(i>=0&&list.length>(list===pool?2:1))list.splice(i,1);
+    // Units take turns. A backlog gets more room, up to a quarter of the round.
+    const size=zh?2:code?20:1,left=due.reduce((n,k)=>n+checksLeft(states[k]),0);
+    const slots=Math.max(1,Math.round(count*.1/size),Math.min(Math.ceil(left/15),Math.floor(count*.25/size)));
+    for(let i=0;i<slots;i++){
+      const id=due[((seed>>>0)+i)%due.length],rows=checks.get(id),seen=states[id].words;
+      const visits=k=>(seen?.[k]??0)*2+Number(!rows.get(k).w.holdout);
+      const keys=[...rows.keys()].sort().filter(k=>!frequency.has(rows.get(k).w.word));
+      if(!keys.length) continue;
+      const item=rows.get(keys.reduce((a,b)=>visits(a)<=visits(b)?a:b));
+      for(const list of [pool,target,explore]){
+        const at=list.findIndex(row=>row.w===item.w);
+        // Two words can still alternate. One alone would fill the round with itself.
+        if(at>=0&&list.length>(list===pool?2:1))list.splice(at,1);
+      }
+      used+=cost(item);
+      items.push({...item,part:'e',holdout:true,verifyKey:id,availableWords:rows.size});
+      frequency.set(item.w.word,1);
     }
-    chosen.push(w);frequency.set(w.word,1);
-    used=zh?w.syllables.length:code?keys.length:1;
-    parts='e'.repeat(keys.length);
-    probePlan.push({start:0,end:parts.length,part:'e',holdout:true,verifyKey:id,availableWords:rows.size});
   }
   function draw(limit,part,salt) {
     const rng=new Lcg32(mixSeed(seed>>>0,salt));
     for(let i=0;used<limit;i++) {
       const list=drill.length?drill:part==='p'?pool:part==='t'?(target.length?target:pool):
-        i%2===0?pool:held.length?held:explore.length?explore:pool;
+        i%2===0||!explore.length?pool:explore;
       // Only targeted lines favour the focus. Probes must sample the pack as it is.
       const mass=v=>v.weight+(part==='t'?v.bias:0);
       function pick(candidates,cap) {
         // Words without the focus only appear once the targets run out. Then their own weights decide.
         const value=v=>candidates===target?mass(v)*v.gain:mass(v);
         const valid=drill.length?candidates:candidates.filter(({w})=>
-          (frequency.get(w.word)||0)<cap&&chosen.at(-1)?.word!==w.word&&(!zh||used+w.syllables.length<=count+2));
+          (frequency.get(w.word)||0)<cap&&last()!==w.word&&(!zh||used+w.syllables.length<=count+2));
         if(!valid.length) return null;
         let x=rng.nextFloat()*valid.reduce((sum,v)=>sum+value(v),0);
         return valid.find(v=>(x-=value(v))<0);
@@ -607,26 +576,31 @@ export function generateV3({scope={},seed=1,count=40,bank,impact,mode='letter',f
       if(!selected&&zh&&used>=count-2&&used>0) break;
       const item=selected||pool[0];
       frequency.set(item.w.word,(frequency.get(item.w.word)||0)+1);
-      used+=zh?item.w.syllables.length:code?item.keys.length+Number(!!chosen.length):1;
-      const start=parts.length+(chosen.length?1:0);
-      if(chosen.length) parts+=part;
-      parts+=part.repeat(item.keys.length);
-      probePlan.push({start,end:parts.length,part,availableWords:words.length,holdout:list===held&&(code||!!item.w.holdout||words.length===2)});
-      chosen.push(item.w);
+      used+=cost(item);
+      items.push({...item,part,holdout:false,availableWords:words.length});
     }
   }
   const p=drill.length?0:Math.round(count*plan.probe), e=drill.length?0:Math.round(count*.1);
-  if(code&&!drill.length&&mode!=='test') {
-    // Lines are long and a verification line may already fill the budget. Every
-    // round still measures one random line and, once a focus exists, trains one.
-    const verified=used;
-    draw(verified+Math.max(1,p),'p',1);
-    if(!focus.length||count>48) draw(verified+p+e,'e',2);
-    draw(Math.max(count,focus.length?used+1:0),'t',3);
-  } else if(mode==='test') draw(count,'p',1);
-  else {draw(p,'p',1);draw(p+e,'e',2);draw(count,'t',3);}
-  const prepared=prepareText(chosen,schemeId,autoSkipIndent);
-  return {prepared,...prepared,...focusMask(track,prepared,focus),...(limited&&{limitedCoverage:true}),manual,warning,skippedWords,text:prepared.targetKeys,parts,probePlan,focus,idle,layout,mode,track,schemeId,
+  const verified=used;
+  if(mode==='test') draw(count,'p',1);
+  else {
+    // Lines are long and verification may already fill the budget. Every round still measures
+    // some random material and, once a focus exists, trains it.
+    draw(verified+(drill.length?0:Math.max(1,p)),'p',1);
+    if(!code||!focus.length||count>48) draw(Math.max(verified,e)+p,'e',2);
+    draw(Math.max(count,focus.length&&!drill.length?used+1:0),'t',3);
+    // Measuring only at the start would time the warm-up.
+    if(!drill.length) items=mixed(items,seed);
+  }
+  const prepared=prepareText(items.map(item=>item.w),schemeId,autoSkipIndent),probePlan=[];
+  let parts='';
+  for(const {keys,part,holdout,verifyKey,availableWords} of items) {
+    if(parts) parts+=part;
+    const start=parts.length;
+    parts+=part.repeat(keys.length);
+    probePlan.push({start,end:parts.length,part,availableWords,holdout,...(verifyKey&&{verifyKey})});
+  }
+  return {prepared,...prepared,...focusMask(track,prepared,focus),...(limited&&{limitedCoverage:true}),manual,warning,skippedWords,text:prepared.targetKeys,parts,probePlan,focus,idle,cold,layout,mode,track,schemeId,
     drillWords,drill:!!drill.length,seed:seed>>>0,policyVersion:3,probeVersion:3,
     source:bank?.sandbox||scope.partitionId?'sandbox':bank?'installed':'builtin',bankId:bank?.id,
     bankHash:bank?.sandbox?bank.hash:scope.partitionId||bank?.hash,
@@ -732,17 +706,31 @@ function letterChain() {
   });
   return _chain={start,next,words:new Set(WORDS)};
 }
-function generateKeys({scope,seed=1,count=40,impact,mode='letter',focus,states={},drillWords=[],strength}) {
+const _pieces=new Map();
+function piecesWith(code) {
+  if(_pieces.has(code)) return _pieces.get(code);
+  const list=[],key=String.fromCharCode(code+97);
+  WORDS.forEach((word,at)=>{
+    for(const size of [4,5]) for(let i=0;i+size<=word.length;i++) {
+      const text=word.slice(i,i+size);
+      if(text.includes(key)) list.push({text,weight:wordFreqWeight(at)});
+    }
+  });
+  _pieces.set(code,list);
+  return list;
+}
+function generateKeys({scope,seed=1,count=40,impact,mode='letter',focus,states={},drillWords=[],strength,cold}) {
   const track='keys',{schemeId}=scope,smooth=schemeId==='keys_smooth',test=mode==='test',plan=focusPlan(strength);
   mode=test?'test':'letter';
   count=test?360:Number.isSafeInteger(count)?Math.max(1,Math.min(count,10000)):40;
   focus=test?[]:(focus||[]).filter(k=>validFocus(track,mode,k));
   const manual=focus.length>0;
   if(test) drillWords=[];
-  if(!manual&&impact&&!test) focus=selectFocusV3Filtered(impact,states,mode);
+  cold=!manual&&!test&&!drillWords.length&&(cold??impact?.health.regularSeq<COLD_SESSIONS);
+  if(!manual&&impact&&!test&&!cold) focus=selectFocusV3Filtered(impact,states,mode);
   const mine=k=>validFocus(track,'letter',k);
   let idle=null;
-  if(!focus.length&&impact&&!test) {
+  if(!focus.length&&impact&&!test&&!cold) {
     idle={done:[],rest:[]};
     for(const k of Object.keys(states).sort()) {
       if(!mine(k)) continue;
@@ -788,7 +776,7 @@ function generateKeys({scope,seed=1,count=40,impact,mode='letter',focus,states={
     }
     return last;
   }
-  function smoothGroup(boost,must) {
+  function smoothGroup(boost) {
     const gain=c=>codes.includes(c)?boost:1;
     for(let attempt=0;attempt<60;attempt++) {
       const size=4+rng.nextInt(2);
@@ -800,15 +788,29 @@ function generateKeys({scope,seed=1,count=40,impact,mode='letter',focus,states={
         if(c<0) break;
         out.push(c);
       }
-      if(out.length===size&&(must<0||out.includes(must))&&out.some(c=>[0,4,8,14,20,24].includes(c))) return out;
+      if(out.length===size&&out.some(c=>[0,4,8,14,20,24].includes(c))) return out;
     }
-    return randomGroup(must<0&&boost>1?plan.keys:0,must);
+    return randomGroup(boost>1?plan.keys:0,-1);
+  }
+  // A piece of a real word is natural by construction, even around a rare key.
+  const boosted=new Map();
+  function pieceWith(must,boost) {
+    const id=must*2+Number(boost>1);
+    let list=boosted.get(id);
+    if(!list) {
+      list=piecesWith(must).map(({text,weight})=>{
+        for(let i=0;i<text.length;i++) if(codes.includes(text.charCodeAt(i)-97)) weight*=boost;
+        return {text,weight};
+      });
+      boosted.set(id,list);
+    }
+    return Array.from(list[weighted(list.length,i=>list[i].weight)].text,c=>c.charCodeAt(0)-97);
   }
   const used=new Set();
   function group(aim,must=-1) {
     let text='';
     for(let attempt=0;attempt<20;attempt++) {
-      const out=smooth?smoothGroup(aim?plan.boost:1,must):randomGroup(aim?plan.keys:0,must);
+      const out=!smooth?randomGroup(aim?plan.keys:0,must):must>=0?pieceWith(must,aim?plan.boost:1):smoothGroup(aim?plan.boost:1);
       text=String.fromCharCode(...out.map(c=>c+97));
       if(!used.has(text)&&!words.has(text)&&!LETTER_GROUP_BLOCK.test(text)) break;
     }
@@ -818,15 +820,24 @@ function generateKeys({scope,seed=1,count=40,impact,mode='letter',focus,states={
   const rows=[];
   if(drillWords.length) for(let i=0;i<count;i++) rows.push({word:drillWords[i%drillWords.length],part:'t'});
   else {
-    const extra=test?0:Math.round(count*.1),checks=due.length?Math.max(1,extra):0;
-    const probes=focus.length?Math.min(count-checks,Math.round(count*plan.probe)+(due.length?0:extra)):count-checks;
+    const extra=test?0:Math.round(count*.1),left=due.reduce((n,k)=>n+checksLeft(states[k]),0);
+    const checks=due.length?Math.max(1,extra,Math.min(Math.ceil(left/15),Math.floor(count*.25))):0;
+    // Natural groups hardly contain rare keys, so some groups go to the keys seen least.
+    const covers=!smooth||test?0:cold?Math.floor(count*.8):checks?0:extra;
+    const seen=k=>impact?.units?.[k]?.rawAttempts??0;
+    const scarce=covers?rng.shuffle(alphabet.map(c=>String.fromCharCode(c+97))).sort((a,b)=>seen(a)-seen(b)):[];
+    const probes=focus.length?Math.min(count-checks-covers,Math.round(count*plan.probe)+(checks||covers?0:extra)):count-checks-covers;
     for(let i=0;i<probes;i++) rows.push({word:group(false),part:'p'});
+    for(let i=0;i<covers;i++) rows.push({word:group(false,scarce[i%26].charCodeAt(0)-97),part:'e'});
     for(let i=0;i<checks;i++) {
       const id=due[((seed>>>0)+i)%due.length];
       rows.push({word:group(false,id.charCodeAt(0)-97),part:'e',verifyKey:id});
     }
-    while(rows.length<count) rows.push({word:group(true),part:'t'});
+    while(rows.length<count) rows.push({word:group(true,smooth&&rng.nextFloat()<plan.group?deal(aimed,codes,-1):-1),part:'t'});
     rng.shuffle(rows);
+    // The first key of a round has no interval, so it cannot verify anything.
+    const at=rows[0].verifyKey?rows.findIndex(row=>!row.verifyKey):0;
+    if(at>0) [rows[0],rows[at]]=[rows[at],rows[0]];
   }
   const prepared=prepareText(rows,schemeId),probePlan=[];
   let parts='';
@@ -836,7 +847,7 @@ function generateKeys({scope,seed=1,count=40,impact,mode='letter',focus,states={
     probePlan.push({start,end:parts.length,part:row.part,availableWords:3,holdout:!!row.verifyKey,...(row.verifyKey&&{verifyKey:row.verifyKey})});
   }
   return {prepared,...prepared,...focusMask(track,prepared,focus),manual,warning:'',skippedWords:0,text:prepared.targetKeys,parts,probePlan,
-    focus,idle,layout:scope.layout??'qwerty',mode,track,schemeId,drillWords,drill:!!drillWords.length,seed:seed>>>0,policyVersion:3,probeVersion:3,
+    focus,idle,cold,layout:scope.layout??'qwerty',mode,track,schemeId,drillWords,drill:!!drillWords.length,seed:seed>>>0,policyVersion:3,probeVersion:3,
     source:'builtin',partitionId:''};
 }
 

@@ -819,44 +819,31 @@ void materialize(RawMoment& m,int k) {
   m.attempts*=d;
   m.attemptW2*=d*d;
   m.errors*=d;
+  m.muSum*=d;
+  m.rateSum*=d;
   m.lastK=k;
-}
-RawMoment merge(RawMoment a,const RawMoment& b,double sign=1) {
-  a.latW+=sign*b.latW;
-  a.latW2+=sign*b.latW2;
-  a.logSum+=sign*b.logSum;
-  a.logSqSum+=sign*b.logSqSum;
-  a.attempts+=sign*b.attempts;
-  a.attemptW2+=sign*b.attemptW2;
-  a.errors+=sign*b.errors;
-  return a;
 }
 struct Base {double mu,p;};
 Base baseline(const RawMoment& m,Base parent,double lat,double err) {
   return {(m.logSum+lat*parent.mu)/(m.latW+lat),(m.errors+err*parent.p)/(m.attempts+err)};
 }
-RawMoment residual(RawMoment m,Base base) {
-  m.logSqSum+=base.mu*base.mu*m.latW-2*base.mu*m.logSum;
-  m.logSum-=base.mu*m.latW;
-  m.errors-=base.p*m.attempts;
-  return m;
-}
-CausalReasonVM reason(const RawMoment& m,Base base,const ScopeHealthVM& h,bool letter=false,double kLat=kLatSmoothingK) {
-  auto [w,w2,sum,sq,n,n2,errors,k,fresh]=letter?m:residual(m,base);
-  const double b=expBounded(base.mu),delta=sum/(w+kLat);
+CausalReasonVM reason(const RawMoment& m,Base common,const ScopeHealthVM& h,bool letter=false,double kLat=kLatSmoothingK) {
+  const double w=m.latW,n=m.attempts;
+  const double mu=w>0?m.muSum/w:common.mu,rate=n>0?m.rateSum/n:0;
+  const double b=expBounded(mu),delta=m.logSum/(w+kLat);
   const double latency=b*expm1Bounded(delta);
-  const double cost=std::max(0.,errors/(n+kErrSmoothingK))*h.errCost;
+  const double cost=std::max(0.,m.errors/(n+kErrSmoothingK))*h.errCost;
   constexpr double sigma=.35;
-  const double variance=(std::max(0.,sq-(w>0?sum*sum/w:0))+kLat*(sigma*sigma))/(w+kLat);
-  const double lm=(letter?kLetterLatZ:kBigramLatZ)*1.075*b*std::sqrt(variance*w2)/(w+kLat);
-  const double p=base.p+errors/(n+kErrSmoothingK);
-  const double em=kErrZ*h.errCost*std::sqrt(std::max(0.,p*(1-p))*n2)/(n+kErrSmoothingK);
+  const double variance=(std::max(0.,m.logSqSum-(w>0?m.logSum*m.logSum/w:0))+kLat*(sigma*sigma))/(w+kLat);
+  const double lm=(letter?kLetterLatZ:kBigramLatZ)*1.075*b*std::sqrt(variance*m.latW2)/(w+kLat);
+  const double p=rate+m.errors/(n+kErrSmoothingK);
+  const double em=kErrZ*h.errCost*std::sqrt(std::max(0.,p*(1-p))*m.attemptW2)/(n+kErrSmoothingK);
   const double excess=std::max(0.,latency)+cost;
   const double low=std::max(0.,excess-std::sqrt(lm*lm+em*em));
-  const double eff=n2>0?n*n/n2:0;
+  const double eff=m.attemptW2>0?n*n/m.attemptW2:0;
   const char* tier=excess<thresholdMs(h.medIn)?"explore":
       eff>=kMinEffectiveN && low>=kMinExcessLowMs?"train":"needsRetest";
-  return {b,expBounded(base.mu+delta),latency,cost,low,eff,n,letter?errors+n*base.p:m.errors,tier};
+  return {b,expBounded(mu+delta),latency,cost,low,eff,n,m.errors+m.rateSum,tier};
 }
 double medianBin(const auto& hist,double fallback) {
   auto n=std::accumulate(hist.begin(),hist.end(),std::int64_t{});
@@ -1087,38 +1074,76 @@ bool impactBefore(const CausalReasonVM& a,std::string_view ka,const CausalReason
   if(a.savedSecPerK!=b.savedSecPerK) return a.savedSecPerK>b.savedSecPerK;
   return a.excessLowMs!=b.excessLowMs?a.excessLowMs>b.excessLowMs:ka<kb;
 }
-EngineV3::EngineV3(ScopeKey scope,const EngineV3* source):scope_(std::move(scope)) {
+double unitExcess(const CausalReasonVM& u) {return std::max(0.,u.latencyDeltaMs)+u.errorCostMs;}
+namespace {
+std::vector<ContextPool> contextOf(std::string_view track,KeyboardLayoutId layout,char a,char t,bool first,bool crossing) {
+  if(first) return {{"initial",1,1}};
+  if(track=="code") {
+    const bool shift=physical(t)!=t;
+    const std::string kind=shift?"shift":t>='0'&&t<='9'?"digit":symbol(t)?"plain":"";
+    // After a space comes the next token, and reading it takes time.
+    if(a==' ') {
+      if(kind.empty()) return {{"gap",1,1}};
+      return {{"gap:"+kind,10,40},{"gap",1,1}};
+    }
+    if(kind.empty()) return {{"global",1,1}};
+    // Two symbols in a row also depend on whether Shift has to change in between.
+    const std::string pool=!symbol(a)?"symbol:"+kind:
+        std::string(shift?"pair:shift":"pair:plain")+(shift==(physical(a)!=a)?"":":switch");
+    return {{pool,10,80},{"symbol",1,1},{"global",1,1}};
+  }
+  const int leaf=physicalLeaf(a,t,layout);
+  const auto c=std::to_string(leafCategory(leaf));
+  if(crossing) return {{"cross:"+c,40,80},{"cross",20,40},{"global",1,1}};
+  return {{"leaf:"+std::to_string(leaf),60,120},{"cat:"+c,40,80},{"global",1,1}};
+}
+}
+EngineV3::EngineV3(ScopeKey scope):scope_(std::move(scope)) {
   if (!isValidTrackScheme(scope_.track,scope_.schemeId)) {
     auto track=parseTrack(scope_.track);
     if(!track) throw std::invalid_argument("unknown track");
     scope_.schemeId=toString(defaultSchemeForTrack(*track));
   }
-  if (!source || scope_.layout!=source->scope_.layout || scope_.partitionId!=source->scope_.partitionId ||
-      scope_==source->scope_) return;
-  for (std::size_t i=0;i<4;++i) {
-    auto m=source->read("source:"+std::to_string(i));
-    if (m.freshCount>=30 && m.latW2>0 && std::round(m.latW*m.latW/m.latW2)>=30) transfer_[i]=m.logSum/m.latW;
-  }
+  // An isolated deck has its own frequencies. Only untargeted keys can tell them.
+  if(scope_.partitionId.empty()) reference_=referenceFrequency(scope_.track,scope_.schemeId);
 }
-RawMoment EngineV3::read(const std::string& id) const {
-  auto it=raw_.find(id);
-  auto m=it==raw_.end()?RawMoment{}:it->second;
+RawMoment EngineV3::read(const Moments& from,const std::string& id) const {
+  auto it=from.find(id);
+  auto m=it==from.end()?RawMoment{}:it->second;
   materialize(m,health_.keystrokes);
   return m;
 }
-void EngineV3::add(const std::string& id,double y,bool error) {
-  auto& m=raw_[id];
-  materialize(m,health_.keystrokes);
+void EngineV3::add(Moments& to,const std::string& id,int k,double y,bool error,double mu,double rate) {
+  auto& m=to[id];
+  materialize(m,k);
   ++m.attempts;
   ++m.attemptW2;
-  m.errors+=error;
+  m.errors+=static_cast<double>(error)-rate;
   ++m.freshCount;
+  m.rateSum+=rate;
   if (y>0) {
+    const double r=y-mu;
     ++m.latW;
     ++m.latW2;
-    m.logSum+=y;
-    m.logSqSum+=y*y;
+    m.logSum+=r;
+    m.logSqSum+=r*r;
+    m.muSum+=mu;
   }
+}
+// Expected log latency and error rate for a key. Its own share of every pool is left out.
+void EngineV3::expect(Observation& o,double median) const {
+  Base base{median,0};
+  for(auto it=o.context.rbegin();it!=o.context.rend();++it) {
+    auto m=read(pools_,it->id);
+    const auto own=read(pools_,it->id+'|'+o.t);
+    m.latW=std::max(0.,m.latW-own.latW);
+    m.logSum=std::max(0.,m.logSum-own.logSum);
+    m.attempts=std::max(0.,m.attempts-own.attempts);
+    m.errors=std::max(0.,m.errors-own.errors);
+    base=baseline(m,base,it->lat,it->err);
+  }
+  o.mu=base.mu;
+  o.rate=base.p;
 }
 bool EngineV3::append(const SessionRecord& s) {
   if (!trainingPolicy(s).contributesImpact || trainingScope(s)!=scope_) return false;
@@ -1127,6 +1152,7 @@ bool EngineV3::append(const SessionRecord& s) {
   h.maxObservedDay=std::max(h.maxObservedDay,static_cast<int>((s.startedAtMs+60000LL*s.utcOffsetMin)/86400000));
   if (!s.drill) ++h.regularSeq;
   const auto d=domainOf(s);
+  const bool code=s.track=="code";
   if(s.track=="en" || s.track=="keys") {
     for(int j=0;j<std::min(s.pos,static_cast<int>(s.text.size()));++j)
       if(charAt(s.text,j)!=' ' && (j+1==static_cast<int>(s.text.size()) || charAt(s.text,j+1)==' ')) ++completed_;
@@ -1139,6 +1165,17 @@ bool EngineV3::append(const SessionRecord& s) {
       std::fill_n(index.begin()+u.start,u.length,static_cast<int>(units.size()));
     units.push_back(std::move(u));
   }
+  auto& round=lastRound_;
+  round.clear();
+  const auto focused=[&](const std::string& id){return std::find(s.focus.begin(),s.focus.end(),id)!=s.focus.end();};
+  // Drills and the focus inside targeted text would drag the pools towards the weak keys.
+  const auto pool=[&](const std::vector<ContextPool>& context,char t,double y,bool error,bool aimed) {
+    if(aimed || t<=' ') return;
+    for(const auto& c:context) {
+      add(pools_,c.id,h.keystrokes,y,error);
+      add(pools_,c.id+'|'+t,h.keystrokes,y,error);
+    }
+  };
   int dirty=-2,swap=-2;
   std::optional<FirstTryPositions> positions;
   for (const auto& e:s.events) {
@@ -1156,34 +1193,31 @@ bool EngineV3::append(const SessionRecord& s) {
     const auto i=index[static_cast<std::size_t>(p)];
     const auto* u=i<0?nullptr:&units[static_cast<std::size_t>(i)];
     const auto* prev=i<=0?nullptr:u-1;
-    const bool first=a==' ' || (u && u->start==p && (!prev || prev->word!=u->word));
+    const bool first=code?p==0 || a=='\n':a==' ' || (u && u->start==p && (!prev || prev->word!=u->word)) || !d.contains(a);
     const double y=e.ok && lat>0 && dirty!=p-1 && dirty!=p && p>0?logLatency(lat):0;
     auto ids=channelsAt(s.track,s.text,p,u);
-    for(auto& id:ids) {
-      if(p<s.pos && (!u || u->start+u->length<=s.pos)) ++occurrences_[id];
-      if(id.size()>2) add(id,y,!e.ok);
+    const bool targeted=static_cast<std::size_t>(p)<s.parts.size() && s.parts[static_cast<std::size_t>(p)]=='t' && !s.focus.empty();
+    const bool aimed=s.drill || (targeted && (focused(std::string(1,t)) || std::any_of(ids.begin(),ids.end(),focused)));
+    if(!s.drill && !targeted) {
+      ++freeKeys_;
+      for(const auto& id:ids) ++free_[id];
     }
-    if(s.track=="code") {
+    auto context=contextOf(s.track,s.layout,a,t,first,u && u->start==p);
+    bool error=swap==p;
+    if(code) {
+      error=!e.ok;
       const auto side=e.shift.value_or(ShiftSide::Unknown);
       if(side!=ShiftSide::Unknown && physical(t)!=t) {
-        const std::string id=side==ShiftSide::L?"shift:L":"shift:R";
-        add(id,y,!e.ok);
-        if(p<s.pos) ++occurrences_[id];
+        ids.push_back(side==ShiftSide::L?"shift:L":"shift:R");
         if(sameHandShift(t,side,s.layout)) {
           ++codeErrors_["same_hand_shift"];
-          add("shift:same_hand",y,false);
-          if(p<s.pos) ++occurrences_["shift:same_hand"];
+          ids.push_back("shift:same_hand");
         }
       }
       auto kind=classifyCodeError(t,e.typed);
       if(!kind.empty()) ++codeErrors_[kind];
       if(!e.ok) dirty=p;
-      add("global",y,!e.ok);
-      if(y>0) ++lat_[static_cast<std::size_t>(std::clamp(std::round(lat),20.,2000.))];
-      continue;
-    }
-    bool error=swap==p;
-    if (!e.ok) {
+    } else if (!e.ok) {
       dirty=p;
       auto diag=diagnosis(s,e,u,prev?std::string_view(prev->syllable):std::string_view{});
       if (diag.phonetic!=PhoneticErrorKind::None)
@@ -1193,103 +1227,75 @@ bool EngineV3::append(const SessionRecord& s) {
         if (!positions) positions.emplace(s);
         if (!positions->seen.contains(swap)) {
           const char b=charAt(s.text,swap);
-          const int l=physicalLeaf(t,b,s.layout);
-          add({t,b},0,true);
-          add("leaf:"+std::to_string(l),0,true);
-          add("cat:"+std::to_string(leafCategory(l)),0,true);
-          add("global",0,true);
+          auto next=contextOf(s.track,s.layout,t,b,false,false);
+          pool(next,b,0,true,aimed);
+          round.push_back({h.keystrokes,swap,b,{std::string(1,b),{t,b}},0,true,true,false,std::move(next),-1});
         }
       }
       else error=true;
     }
-    if (first || !d.contains(a)) {
-      add({' ',t},y,error);
-      add("initial",y,error);
-    } else {
-      const int leaf=physicalLeaf(a,t,s.layout);
-      auto c=std::to_string(leafCategory(leaf));
-      add({a,t},y,error);
-      add("leaf:"+std::to_string(leaf),y,error);
-      add("cat:"+c,y,error);
-      add("global",y,error);
-      if (!s.drill && y>0) add("source:"+c,y,false);
-      if (y>0) ++lat_[static_cast<std::size_t>(std::clamp(std::round(lat),20.,2000.))];
+    if(!code) {
+      // A pair needs both keys. The first key of a word forms one with the space.
+      const std::string pair{first?' ':a,t};
+      if(std::find(ids.begin(),ids.end(),pair)==ids.end()) ids.push_back(pair);
     }
-
+    pool(context,t,y,error,aimed);
+    if (y>0 && !first && !aimed && t>' ' && a!=' ')
+      ++lat_[static_cast<std::size_t>(std::clamp(std::round(lat),20.,2000.))];
+    round.push_back({h.keystrokes,p,t,std::move(ids),y,error,!e.ok,first || a==' ',std::move(context),i});
+  }
+  // Judge the round once its own pools are complete. The first round has nothing earlier to lean on.
+  std::unordered_map<std::string,Base> cache;
+  const double median=logLatency(medianLatency());
+  for(auto& o:round) {
+    const auto [it,fresh]=cache.try_emplace(o.context.front().id+'|'+o.t);
+    if(fresh) {
+      expect(o,median);
+      it->second={o.mu,o.rate};
+    }
+    o.mu=it->second.mu;
+    o.rate=it->second.p;
+    for(const auto& id:o.ids) add(raw_,id,o.k,o.y,id.size()>2?o.wrong:o.error,o.mu,o.rate);
   }
   return true;
+}
+double EngineV3::errorCost() const {
+  if(std::accumulate(recovery_.begin(),recovery_.end(),std::int64_t{})<5) return 450;
+  return std::min(1200.,std::max(150.,medianBin(recovery_,450)-medianLatency()));
+}
+double EngineV3::frequency(const std::string& id) const {
+  if(!completed_) return 0;
+  if(scope_.track=="keys") return 4.5/26;
+  if(reference_) if(auto it=reference_->find(id);it!=reference_->end()) return it->second;
+  const auto it=free_.find(id);
+  return ((it==free_.end()?0:it->second)+.5)/(freeKeys_+1)*(static_cast<double>(health_.keystrokes)/completed_);
 }
 ImpactV3 EngineV3::impact() const {
   ImpactV3 out;
   out.phonetic=phonetic_;
   auto& h=out.health=health_;
-  h.medIn=medianBin(lat_,190);
-  h.errCost=medianBin(recovery_,450);
-  const auto global=read("global"),initial=read("initial");
-  const Base fallback{logLatency(h.medIn),0};
-  const auto common=baseline(global,fallback,1,1);
-  struct Pool { RawMoment r; double expected=0,mu=0; };
-  std::map<char,Pool> letters;
-  // Only pooled letter sums are order sensitive. Use the same ASCII order as JS.
-  std::vector<std::string> pairs;
-  for (auto& [id,raw]:raw_) if (id.size()==2) pairs.push_back(id);
-  std::sort(pairs.begin(),pairs.end());
-  for (auto& id:pairs) {
-    auto m=read(id);
-    Base base;
-    if (id[0]==' ') base=baseline(merge(initial,m,-1),fallback,1,1);
-    else {
-      const int l=physicalLeaf(id[0],id[1],scope_.layout);
-      const auto c=static_cast<std::size_t>(leafCategory(l));
-      auto cat=read("cat:"+std::to_string(c)),other=merge(cat,m,-1);
-      const double weight=transfer_[c]==0?0:10*std::max(0.,1-h.keystrokes/800.)*
-          std::max(0.,1-static_cast<double>(cat.freshCount)/40);
-      other.latW+=weight;
-      other.logSum+=weight*transfer_[c];
-      auto parent=baseline(other,baseline(merge(global,m,-1),fallback,1,1),40,80);
-      base=baseline(merge(read("leaf:"+std::to_string(l)),m,-1),parent,60,120);
-    }
-    out.units[id]=reason(m,base,h);
-    auto& pool=letters[id[1]];
-    pool.r=merge(pool.r,residual(m,base));
-    pool.r.freshCount+=m.freshCount;
-    pool.expected+=base.p*m.attempts;
-    pool.mu+=base.mu*m.latW;
-  }
-  for (auto& [key,pool]:letters) {
-    auto& r=pool.r;
-    out.units[std::string(1,key)]=reason(r,{r.latW>0?pool.mu/r.latW:common.mu,r.attempts>0?pool.expected/r.attempts:0},h,true);
-  }
-  if (scope_.track=="zh-quanpin") for (std::size_t i=0;i<kQuanpinDimCount;++i) {
-    auto id="dim:"+std::to_string(i);
-    out.units[id]=reason(read(id),common,h);
-  }
-  for (auto& [id,raw]:raw_) {
-    if (!id.starts_with("sym:") && !id.starts_with("cpair:") && !id.starts_with("shift:") && !id.starts_with("syl:") && !id.starts_with("final:") &&
-        !id.starts_with("in_syllable:") && !id.starts_with("cross_syllable:")) continue;
-    auto parent=common;
-    auto m=read(id);
-    if (id.starts_with("syl:")) {
-      auto s=lookupSyllable(id.substr(4));
-      auto dims=merge(read("dim:"+std::to_string(s->initialId)),read("dim:"+std::to_string(24+s->finalId)));
-      parent=baseline(merge(dims,m,-1),common,12,12);
-    }
-    auto& u=out.units[id]=reason(m,parent,h,false,id.starts_with("syl:")?12:kLatSmoothingK);
+  h.medIn=medianLatency();
+  h.errCost=errorCost();
+  const auto common=baseline(read(pools_,"global"),{logLatency(h.medIn),0},1,1);
+  const auto judge=[&](const std::string& id) {
+    const auto m=read(raw_,id);
+    auto& u=out.units[id]=reason(m,common,h,id.size()==1,id.starts_with("syl:")?12:kLatSmoothingK);
     if (id.starts_with("final:"))
       out.mastery.levels[id]=m.latW<4?0:u.predicted>1.5*h.medIn?1:u.predicted>1.15*h.medIn?2:3;
-  }
+    u.rawAttempts=m.freshCount;
+    u.hasSamples=u.attempts>0;
+    // The lower bound decides whether a unit is weak. The estimate then says how much it costs, so a
+    // unit does not rise in the ranking just because it was practised more.
+    u.savedSecPerK=(u.excessLowMs>=kMinExcessLowMs?unitExcess(u):u.excessLowMs)*frequency(id);
+  };
+  if (scope_.track=="zh-quanpin") for (std::size_t i=0;i<kQuanpinDimCount;++i) judge("dim:"+std::to_string(i));
+  for (const auto& [id,raw]:raw_) judge(id);
   out.scope=scope_;
   out.codeErrors=codeErrors_;
-  for(auto& [id,u]:out.units) {
-    u.rawAttempts=id.size()==1?letters.at(id[0]).r.freshCount:read(id).freshCount;
-    u.hasSamples=u.attempts>0;
-    // ms per occurrence * occurrences per 1000 completed units / 1000 ms per second.
-    if(completed_ && occurrences_.contains(id)) u.savedSecPerK=u.excessLowMs*occurrences_.at(id)/completed_;
-  }
   return out;
 }
-ImpactV3 computeImpactV3(std::span<const SessionRecord> sessions,ScopeKey scope,const EngineV3* source) {
-  EngineV3 engine(std::move(scope),source);
+ImpactV3 computeImpactV3(std::span<const SessionRecord> sessions,ScopeKey scope) {
+  EngineV3 engine(std::move(scope));
   for (auto& s:sessions) engine.append(s);
   return engine.impact();
 }

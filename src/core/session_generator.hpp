@@ -49,7 +49,24 @@ class ISessionGenerator {
   virtual Mode mode() const = 0;
   virtual GeneratedSession generate(const GeneratorContext& ctx) const = 0;
 
-  static void separateAdjacent(std::vector<WordPiece>& items);
+  // Moves an equal neighbour elsewhere when another place allows it.
+  template <class T> static void separateAdjacent(std::vector<T>& items) {
+    for (std::size_t k = 1; k < items.size(); ++k) {
+      if (items[k].word != items[k - 1].word) continue;
+      for (std::size_t j = 0; j < items.size(); ++j) {
+        if (j == k || j == k - 1) continue;
+        const auto& duplicate = items[k].word;
+        const auto& candidate = items[j].word;
+        const bool prevOk = j == 0 || items[j - 1].word != duplicate;
+        const bool nextOk = j + 1 == items.size() || items[j + 1].word != duplicate;
+        if (candidate != duplicate && (k + 1 == items.size() || candidate != items[k + 1].word) &&
+            prevOk && nextOk) {
+          std::swap(items[k], items[j]);
+          break;
+        }
+      }
+    }
+  }
   static std::pair<std::string, std::string> buildTextAndParts(
       const std::vector<WordPiece>& items);
 };
@@ -103,6 +120,8 @@ struct GenerationV3 {
   std::vector<std::string> focus{},drillWords{};
   std::map<std::string,FocusCapsuleVM> states{};
   std::string strength="standard";
+  // The first rounds only measure. Unset means the history in `impact` decides.
+  std::optional<bool> cold{};
 };
 PreparedText prepareCodeText(std::string_view text,bool autoSkipIndent=false);
 GeneratedSession generateDrillV3(const SessionRecord&,const SessionSummary&);

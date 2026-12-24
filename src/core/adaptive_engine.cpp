@@ -3,6 +3,7 @@
 #include "core/adaptive_engine.hpp"
 
 #include "core/metrics_engine.hpp"
+#include "core/deterministic_math.hpp"
 #include "core/word_bank.hpp"
 #include "core/training_policy.hpp"
 
@@ -12,6 +13,13 @@
 #include <limits>
 #include <optional>
 #include <span>
+
+// Keep intermediate products rounded as in ES2022.
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize ("fp-contract=off")
+#endif
 
 namespace weakkey::core {
 namespace {
@@ -248,43 +256,89 @@ int AdaptiveEngine::computeAutoPace(
 } // namespace weakkey::core
 
 namespace weakkey::core {
+namespace {
+// How much practice counts as evidence. A unit passes on its last 36 appearances, then on six held-out ones.
+constexpr std::size_t kWindow=36,kMinWindow=20,kChecks=6;
+constexpr int kProgressMin=48;
+// Even with its allowance no finger may be more than 16% slower than similar movements: ln(1.16) is .15.
+constexpr double kPassLog=.1,kEaseMax=.05,kCheckLog=.15;
+int checksPerWord(int available) {return available>=3?2:available==2?3:static_cast<int>(kChecks);}
+// Little fingers, ring fingers and rows away from home may stay a little slower.
+double easeOf(char ch,KeyboardLayoutId layout) {
+  const auto at=KeyboardLayout::position(static_cast<unsigned char>(ch),layout);
+  if(!at || !at->finger) return 0;
+  const auto f=*at->finger;
+  const double finger=f==Finger::LeftPinky || f==Finger::RightPinky?.08:f==Finger::LeftRing || f==Finger::RightRing?.04:0;
+  return std::min(kEaseMax,finger+(at->row==2?0:.04));
+}
+void addKey(FocusLook& look,const Observation& o,bool wrong,double ease) {
+  ++look.keys;
+  look.rate+=o.rate;
+  if(wrong) look.wrong=1;
+  if(o.start) look.start=true;
+  if(o.y>0) {
+    ++look.n;
+    look.log+=o.y-o.mu;
+    look.ease+=ease;
+    look.mu+=o.mu;
+  }
+}
+struct Tally {int count=0,timed=0,wrong=0; double log=0,eased=0,mu=0,rate=0;};
+Tally tally(const std::vector<FocusLook>& looks,bool inside=false) {
+  Tally t;
+  for(const auto& l:looks) {
+    if(inside && l.start) continue;
+    ++t.count;
+    t.wrong+=l.wrong;
+    t.rate+=l.rate/l.keys;
+    if(!l.n) continue;
+    ++t.timed;
+    t.log+=l.log/l.n;
+    t.eased+=(l.log-l.ease)/l.n;
+    t.mu+=l.mu/l.n;
+  }
+  return t;
+}
+// Slips up to one and a half times the usual rate are normal, and one slip always is. The pause before a word
+// hides how slow its first key is, so later keys decide when there are enough.
+bool passes(const std::vector<FocusLook>& looks,int minTimed,auto speed) {
+  const auto all=tally(looks),inside=tally(looks,true);
+  const auto& t=inside.timed>=minTimed?inside:all;
+  return all.wrong<=std::max(1.,std::min(3.,std::floor(all.rate*1.5+.5))) && t.timed>=minTimed && speed(t);
+}
+// The window is looked at after every round, so half a standard error keeps a slow key from passing by luck.
+bool trained(const Tally& t) {return t.eased/t.timed+.15/std::sqrt(static_cast<double>(t.timed))<=kPassLog;}
+bool verified(const Tally& t) {return t.log/t.timed<=kCheckLog;}
+double excessOf(const std::vector<FocusLook>& looks,double errCost) {
+  const auto t=tally(looks);
+  return (t.timed?v3::expBounded(t.mu/t.timed)*std::max(0.,v3::expm1Bounded(t.log/(t.timed+kLatSmoothingK))):0)+
+      std::max(0.,(t.wrong-t.rate)/(t.count+kErrSmoothingK))*errCost;
+}
+bool learning(Phase p) {return p==Phase::Active || p==Phase::Relapsed;}
+}
+int checksLeft(const FocusCapsuleVM& state) {return static_cast<int>(kChecks)-static_cast<int>(state.checks.size());}
 FocusCapsuleVM reduceFocus(FocusCapsuleVM s, const FocusEvidence& e) {
   s.maxObservedTsMs = std::max(s.maxObservedTsMs,e.tsMs);
-  int day = s.maxObservedDay = std::max(s.maxObservedDay,e.currentDay);
+  const int day = s.maxObservedDay = std::max(s.maxObservedDay,e.currentDay);
   if (s.phase == Phase::Done && day >= s.dueDay) s.phase = Phase::ReviewDue;
-  if (e.attempts <= 0 || s.flags.resting || s.phase == Phase::Done) return s;
-  if (s.phase == Phase::Active || s.phase == Phase::Relapsed) {
-    if (e.ready && e.speedPassed) {
+  if (e.verdict==Verdict::None || s.phase == Phase::Done) return s;
+  if (learning(s.phase)) {
+    if (e.verdict==Verdict::Ready) {
       s.phase=Phase::PendingVerify;
       s.pendingDay=day;
       s.pendingRound=e.regularSeq;
-      s.words.clear();
-      s.slipRetries=s.errors=0;
     }
-    return s;
-  }
-  if (day <= s.pendingDay && e.regularSeq < s.pendingRound+3) return s;
-  s.flags.limitedCoverage=e.availableWords<3;
-  for (auto& word:e.holdout) if (s.words[word]<2) ++s.words[word];
-  s.errors+=e.errors;
-  if (e.errors==1 && e.attempts>=4 && e.isolatedError && e.speedPassed && !s.slipRetries) {
-    ++s.slipRetries;
-    return s;
-  }
-  int n=0;
-  for (auto& item:s.words) n+=item.second;
-  if (n<2*std::max(2,std::min(3,e.availableWords)) || e.holdout.empty()) return s;
-  if (!e.speedPassed || s.errors>s.slipRetries) {
-    s.phase=s.phase==Phase::ReviewDue ? Phase::Relapsed : Phase::Active;
-    s.stage=0;
-  } else {
+  } else if (e.verdict==Verdict::Pass) {
     constexpr int intervals[]={1,3,7,21};
     s.dueDay=day+intervals[s.stage];
     s.stage=std::min(3,s.stage+1);
     s.phase=Phase::Done;
+  } else if (e.verdict==Verdict::Fail) {
+    s.phase=s.phase==Phase::ReviewDue ? Phase::Relapsed : Phase::Active;
+    s.stage=0;
   }
   s.words.clear();
-  s.errors=s.slipRetries=0;
+  s.checks.clear();
   return s;
 }
 bool isCodeSymbolChar(char c) {
@@ -295,7 +349,7 @@ bool validFocus(std::string_view track,Mode mode,std::string_view k) {
   if(mode!=Mode::Letter && mode!=Mode::Bigram) return false;
   bool single=mode==Mode::Letter;
   if(track=="code") {
-    if(single) return k.starts_with("sym:") && k.size()==5 && isCodeSymbolChar(k[4]);
+    if(single) return k.starts_with("sym:") && k.size()==5 && (isCodeSymbolChar(k[4]) || (k[4]>='0' && k[4]<='9'));
     return k.starts_with("cpair:") && k.size()==8 && isCodeSymbolChar(k[6]) && isCodeSymbolChar(k[7]);
   }
   if(track=="keys") return single && k.size()==1 && isLowerLetter(k[0]);
@@ -364,107 +418,119 @@ void TrainingEngineV3::advanceClock(std::int64_t tsMs,int day) {
   }
 }
 
+std::optional<FocusProgress> TrainingEngineV3::progress(const std::string& key) const {
+  const auto it=runs_.find(key);
+  if(it==runs_.end() || it->second.seen<kProgressMin) return std::nullopt;
+  const double cost=metrics.errorCost();
+  return FocusProgress{excessOf(it->second.first,cost),excessOf(it->second.recent,cost)};
+}
+
 bool TrainingEngineV3::append(const SessionRecord& s) {
-  if(!trainingPolicy(s).contributesImpact || trainingScope(s)!=metrics.scope()) return false;
-  std::optional<ImpactV3> prior;
-  if(!s.drill) for(const auto& key:s.focus) {
-    if(!validFocus(s.track,s.mode,key) || (runs_.contains(key) && runs_.at(key).rounds)) continue;
-    if(!prior) prior=metrics.impact();
-    auto it=prior->units.find(key);
-    if(it!=prior->units.end() && it->second.hasSamples)
-      startExcess[key]=std::max(0.,it->second.latencyDeltaMs)+it->second.errorCostMs;
-    else startExcess.erase(key);
-  }
   if (!metrics.append(s)) return false;
   const auto& h=metrics.health();
+  const auto layout=metrics.scope().layout;
   advanceClock(h.maxObservedTsMs,h.maxObservedDay);
   if (s.drill || (s.mode!=Mode::Letter && s.mode!=Mode::Bigram)) return true;
-  for (auto& key:s.focus) if (validFocus(s.track,s.mode,key)) states_.try_emplace(key);
+  std::vector<std::string> focus;
+  for (const auto& key:s.focus) if (validFocus(s.track,s.mode,key)) {
+    focus.push_back(key);
+    states_.try_emplace(key);
+  }
   if (states_.empty()) return true;
-  const auto median=metrics.medianLatency();
-  // Track all focused attempts independently of holdout-only verification.
-  struct RoundStats { int attempts = 0, errors = 0, timed = 0; double sum = 0; };
-  std::map<std::string,RoundStats> focused;
-  for (const auto& key : s.focus) if (states_.contains(key)) focused.try_emplace(key);
-  std::map<std::string,FocusEvidence> samples;
-  std::map<std::string,std::pair<double,int>> speeds;
-  const auto channels=sessionChannels(s);
+  struct Open {int p=-2,unit=-1; std::size_t look=0;};
+  std::map<std::string,std::vector<FocusLook>> looks;
+  std::map<std::string,std::vector<std::pair<std::string,FocusLook>>> held;
+  std::map<std::string,Open> open;
   std::size_t plan=0;
   ProbeRange probe;
   if(!s.probePlan.empty()) probe=decodeProbe(s.probePlan.front());
-  int dirty=-2;
-  for (auto& ev:s.events) {
-    if (ev.isBackspace || !ev.firstTry || ev.pos<0 || static_cast<std::size_t>(ev.pos)>=s.text.size()) continue;
-    const auto p=static_cast<std::size_t>(ev.pos);
-    while(plan<s.probePlan.size() && probe.end<=ev.pos) {
+  for(const auto& o:metrics.lastRound()) {
+    while(plan<s.probePlan.size() && probe.end<=o.p)
       if(++plan<s.probePlan.size()) probe=decodeProbe(s.probePlan[plan]);
+    const bool check=plan<s.probePlan.size() && probe.held && o.p>=probe.start;
+    for(const auto& key:o.ids) {
+      if(!states_.contains(key)) continue;
+      const bool wrong=key.size()>2?o.wrong:o.error;
+      const double ease=easeOf(o.t,layout);
+      auto& mine=looks[key];
+      auto& last=open[key];
+      if(mine.empty() || o.unit<0 || last.unit!=o.unit || last.p!=o.p-1) {
+        mine.emplace_back();
+        last.look=mine.size()-1;
+      }
+      addKey(mine[last.look],o,wrong,ease);
+      last.p=o.p;
+      last.unit=o.unit;
+      // A held-out line can check every due unit it contains, not only the one it was picked for.
+      if(!check) continue;
+      auto word=s.text.substr(static_cast<std::size_t>(probe.start),static_cast<std::size_t>(probe.end-probe.start));
+      auto& words=held[key];
+      auto it=std::find_if(words.begin(),words.end(),[&](const auto& w){return w.first==word;});
+      if(it==words.end()) {
+        FocusLook look;
+        look.round=h.regularSeq;
+        look.available=probe.key.empty() || probe.key==key?probe.available:3;
+        it=words.insert(words.end(),{std::move(word),look});
+      }
+      addKey(it->second,o,wrong,ease);
     }
-    const bool held=plan<s.probePlan.size() && probe.held && ev.pos>=probe.start;
-    for (auto& key:channels[p]) {
-      auto it=states_.find(key);
-      if (it==states_.end()) continue;
-      const auto phase=it->second.phase;
-      const bool verifying=phase==Phase::PendingVerify || phase==Phase::ReviewDue;
-      const bool timed = ev.ok && dirty != ev.pos-1 && ev.latMs.value_or(0) > 0;
-      const double latency = timed ? std::clamp(*ev.latMs,20.,2000.) : 0;
-      auto focus = focused.find(key);
-      if (focus != focused.end()) {
-        auto& stats = focus->second;
-        ++stats.attempts;
-        stats.errors += !ev.ok;
-        stats.timed += timed;
-        stats.sum += latency;
-      }
-      if (verifying ? (!held || (!probe.key.empty() && probe.key!=key)) : focus == focused.end()) continue;
-      auto& e=samples[key];
-      ++e.attempts;
-      if (!ev.ok) ++e.errors;
-      if (held) {
-        e.availableWords=probe.available;
-        e.holdout.push_back(s.text.substr(static_cast<std::size_t>(probe.start),static_cast<std::size_t>(probe.end-probe.start)));
-      }
-      if (timed) {
-        auto& speed=speeds[key];
-        speed.first+=latency;
-        ++speed.second;
-      }
-    }
-    if (!ev.ok) dirty=ev.pos;
   }
-  for (auto& [key,e]:samples) {
-    auto [sum,n]=speeds[key];
-    e.currentDay=h.maxObservedDay;
-    e.tsMs=h.maxObservedTsMs;
-    e.regularSeq=h.regularSeq;
-    e.ready=e.attempts>=4 && !e.errors;
-    e.isolatedError=e.errors==1;
-    e.speedPassed=n>0 && sum/n<=median+thresholdMs(median);
-    states_[key]=reduceFocus(states_[key],e);
-  }
+  const double rateCost=metrics.errorCost()/metrics.medianLatency();
   for (auto& [key,state] : states_) {
     auto& run = runs_[key];
-    auto it = focused.find(key);
-    if (it == focused.end()) {
+    const auto& mine=looks[key];
+    const bool focused=std::find(focus.begin(),focus.end(),key)!=focus.end();
+    if(focused && !run.rounds) {
+      run.seen=0;
+      run.first.clear();
+      run.recent.clear();
+    }
+    run.seen+=static_cast<int>(mine.size());
+    for(const auto& look:mine) {
+      if(run.first.size()<kWindow) run.first.push_back(look);
+      run.recent.push_back(look);
+    }
+    if(run.recent.size()>kWindow) run.recent.erase(run.recent.begin(),run.recent.end()-static_cast<std::ptrdiff_t>(kWindow));
+    auto verdict=Verdict::None;
+    if(learning(state.phase)) {
+      if(!mine.empty() && run.recent.size()>=kMinWindow && passes(run.recent,15,trained)) verdict=Verdict::Ready;
+    } else if(state.phase!=Phase::Done && held.contains(key) &&
+              (h.maxObservedDay>state.pendingDay || h.regularSeq>=state.pendingRound+3)) {
+      for(const auto& [word,look]:held.at(key)) {
+        state.flags.limitedCoverage=look.available<3;
+        // An untimed key says nothing about speed, and a familiar word must not fill the whole test.
+        const auto seen=state.words.find(word);
+        if((!look.n && !look.wrong) || (seen!=state.words.end() && seen->second>=checksPerWord(look.available))) continue;
+        ++state.words[word];
+        state.checks.push_back(look);
+      }
+      if(state.checks.size()>=kChecks && std::any_of(state.checks.begin(),state.checks.end(),
+          [&](const auto& c){return c.round!=state.checks.front().round;}))
+        verdict=passes(state.checks,static_cast<int>(kChecks)-1,verified)?Verdict::Pass:Verdict::Fail;
+    }
+    if(verdict!=Verdict::None) {
+      state=reduceFocus(state,{h.maxObservedDay,h.regularSeq,h.maxObservedTsMs,verdict});
+      // A failed check needs new evidence before the next one.
+      if(verdict==Verdict::Fail) run.recent.clear();
+    }
+    if (!focused) {
       run.rounds = run.stalled = 0;
-      run.errorRate = -1;
+      run.best.reset();
       if (++run.away >= 4) state.flags.resting = false;
       continue;
     }
     run.away = 0;
     ++run.rounds;
     ++run.stalled;
-    const auto& stats = it->second;
-    if (stats.attempts) {
-      const double rate = double(stats.errors) / stats.attempts;
-      const double latency = stats.timed ? stats.sum / stats.timed : 0;
-      if (run.errorRate < 0 || rate < run.errorRate ||
-          (rate == run.errorRate && latency > 0 && (run.latency == 0 || latency < run.latency))) {
-        if (run.errorRate >= 0) run.stalled = 0;
-        run.errorRate = rate;
-        run.latency = latency;
+    if (!mine.empty() && !run.recent.empty()) {
+      const auto t=tally(run.recent);
+      const double score=(t.timed?t.log/t.timed:0)+static_cast<double>(t.wrong)/t.count*rateCost;
+      if(!run.best || score<*run.best-.02) {
+        if(run.best) run.stalled=0;
+        run.best=score;
       }
     }
-    if (run.rounds >= 8 || run.stalled >= 4) state.flags.resting = true;
+    if (learning(state.phase) && (run.rounds >= 8 || run.stalled >= 4)) state.flags.resting = true;
   }
   return true;
 }

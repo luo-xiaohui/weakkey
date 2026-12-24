@@ -1059,24 +1059,22 @@ export function filterSessions(sessions, range = 'all', mode = 'all', nowMs = Da
 
 import {V3,MIN_EFFECTIVE_N} from './constants.js';
 import {isValidTrackScheme,capabilities,defaultSchemeForTrack} from './canonical_v3.js';
+import {referenceFrequency} from './reference_frequency.js';
 
-// Nine Float64 slots. Reads materialize a decayed copy so polling cannot
-// change rounding or subsequent estimates.
-const emptyMoment=()=>new Float64Array(9);
+// Eleven Float64 slots: timed weight, its squares, log sum, log squares, attempts, their squares, errors,
+// clock, raw attempts, expected log sum, expected errors. A pool expects nothing, so it holds plain values.
+// Reads materialize a decayed copy so polling cannot change rounding or subsequent estimates.
+const emptyMoment=()=>new Float64Array(11);
 function materialize(m,k) {
   const d=decayByKeystrokes(k-m[7]);
-  for(let i=0;i<7;i++) m[i]*=i===1||i===5?d*d:d;
+  for(let i=0;i<11;i++) if(i!==7&&i!==8) m[i]*=i===1||i===5?d*d:d;
   m[7]=k;
   return m;
 }
-function observe(m,k,y,error) {
+function observe(m,k,y,error,mu=0,p=0) {
   materialize(m,k);
-  m[4]++; m[5]++; m[6]+=Number(error); m[8]++;
-  if(y>0) { m[0]++; m[1]++; m[2]+=y; m[3]+=y*y; }
-}
-function merge(a,b,sign=1) {
-  for(let i=0;i<7;i++) a[i]+=sign*b[i];
-  return a;
+  m[4]++; m[5]++; m[6]+=Number(error)-p; m[8]++; m[10]+=p;
+  if(y>0) { const r=y-mu; m[0]++; m[1]++; m[2]+=r; m[3]+=r*r; m[9]+=mu; }
 }
 function baseline(m,parent,lat,err) {
   return [(m[2]+lat*parent[0])/(m[0]+lat),(m[6]+err*parent[1])/(m[4]+err)];
@@ -1087,29 +1085,23 @@ function medianBin(hist,fallback) {
   if(!n) return fallback;
   for(let i=0;i<hist.length;i++) if((n-=2*hist[i])<=0) return i;
 }
-function residual(m,[mu,p]) {
-  const a=m.slice();
-  a[2]-=mu*m[0];
-  a[3]+=mu*mu*m[0]-2*mu*m[2];
-  a[6]-=p*m[4];
-  return a;
-}
-function reason(m,base,h,letter=false,centered=false,kLat=LAT_SMOOTHING_K) {
-  const [w,w2,sum,sq,n,n2,errors]=centered?m:residual(m,base);
-  const b=expBounded(base[0]), delta=sum/(w+kLat);
+function reason(m,common,h,letter=false,kLat=LAT_SMOOTHING_K) {
+  const [w,w2,sum,sq,n,n2,errors]=m;
+  const mu=w?m[9]/w:common[0],rate=n?m[10]/n:0;
+  const b=expBounded(mu), delta=sum/(w+kLat);
   const latencyDeltaMs=b*expm1Bounded(delta);
   const errorCostMs=Math.max(0,errors/(n+ERR_SMOOTHING_K))*h.errCost;
   const variance=(Math.max(0,sq-(w?sum*sum/w:0))+kLat*V3.sigma0**2)/(w+kLat);
   const latMargin=(letter?LETTER_LAT_Z:BIGRAM_LAT_Z)*V3.latSeScale*b*Math.sqrt(variance*w2)/(w+kLat);
-  const p=base[1]+errors/(n+ERR_SMOOTHING_K);
+  const p=rate+errors/(n+ERR_SMOOTHING_K);
   const errMargin=ERR_Z*h.errCost*Math.sqrt(Math.max(0,p*(1-p))*n2)/(n+ERR_SMOOTHING_K);
   const excess=Math.max(0,latencyDeltaMs)+errorCostMs;
   const excessLowMs=Math.max(0,excess-Math.sqrt(latMargin*latMargin+errMargin*errMargin));
   const effectiveN=n2?n*n/n2:0;
   const tier=excess<thresholdMs(h.medIn)?'explore':
     effectiveN>=MIN_EFFECTIVE_N && excessLowMs>=MIN_EXCESS_LOW_MS?'train':'needsRetest';
-  return {baseline:b,predicted:expBounded(base[0]+delta),latencyDeltaMs,errorCostMs,
-    excessLowMs,effectiveN,attempts:n,errors:centered?errors+n*base[1]:m[6],tier};
+  return {baseline:b,predicted:expBounded(mu+delta),latencyDeltaMs,errorCostMs,
+    excessLowMs,effectiveN,attempts:n,errors:errors+m[10],tier};
 }
 
 const plainKeys="\x601234567890-=[]\\;',./abcdefghijklmnopqrstuvwxyz";
@@ -1279,10 +1271,30 @@ export function compareImpact(a,ka,b,kb) {
   return Number(!!b.hasSamples)-Number(!!a.hasSamples)||b.savedSecPerK-a.savedSecPerK||
     b.excessLowMs-a.excessLowMs||(ka<kb?-1:ka>kb?1:0);
 }
+// Where a key stands decides what it is compared with. Each context names its pools from narrow to wide, with
+// the shrinkage of each step for latency and errors.
+const WORD_START=[['initial',1,1]];
+const symbolKey=c=>c>' ' && c<='~' && !/[a-z]/i.test(c);
+function contextOf(track,layout,a,t,first,crossing) {
+  if(first) return WORD_START;
+  if(track==='code') {
+    const kind=physical(t)!==t?'shift':/[0-9]/.test(t)?'digit':symbolKey(t)?'plain':'';
+    // After a space comes the next token, and reading it takes time.
+    if(a===' ') return kind?[['gap:'+kind,10,40],['gap',1,1]]:[['gap',1,1]];
+    if(!kind) return [['global',1,1]];
+    // Two symbols in a row also depend on whether Shift has to change in between.
+    const pool=!symbolKey(a)?'symbol:'+kind:
+      (kind==='shift'?'pair:shift':'pair:plain')+((kind==='shift')===(physical(a)!==a)?'':':switch');
+    return [[pool,10,80],['symbol',1,1],['global',1,1]];
+  }
+  const leaf=physicalLeaf(a,t,layout),c=leafCategory(leaf);
+  return crossing?[['cross:'+c,40,80],['cross',20,40],['global',1,1]]:
+    [['leaf:'+leaf,60,120],['cat:'+c,40,80],['global',1,1]];
+}
 export class EngineV3 {
-  constructor(scope={},source=null) {
+  constructor(scope={}) {
     this.scope=Object.freeze({layout:'qwerty',track:'en',schemeId:'none',partitionId:'',...scope});
-    const {track,schemeId,layout,partitionId}=this.scope;
+    const {track,schemeId,partitionId}=this.scope;
     if(!isValidTrackScheme(track,schemeId)) {
       const id=defaultSchemeForTrack(track);
       if(!id) throw new RangeError('unknown track');
@@ -1292,33 +1304,37 @@ export class EngineV3 {
     this.health={keystrokes:0,regularSeq:0,maxObservedTsMs:0,maxObservedDay:0};
     this.lat=new Uint32Array(2001);
     this.recovery=new Uint32Array(3001);
-    this.raw=new Map();
-    this.counts={};
-    this.codeErrors={}; this.occurrences=new Map(); this.completed=0;
-    this.transfer=[];
-    if(source && source.scope.layout===layout && source.scope.partitionId===partitionId &&
-      (source.scope.track!==track || source.scope.schemeId!==schemeId)) {
-      for(let c=0;c<4;c++) {
-        const m=source.read('source:'+c);
-        if(m[8]>=30 && m[1]>0 && Math.round(m[0]*m[0]/m[1])>=30) this.transfer[c]=m[2]/m[0];
-      }
+    this.raw=new Map(); this.pools=new Map();
+    this.counts={}; this.codeErrors={}; this.completed=0;
+    // An isolated deck has its own frequencies. Only untargeted keys can tell them.
+    this.reference=partitionId?null:referenceFrequency(this.scope.track,this.scope.schemeId,channelsAt);
+    this.free=new Map(); this.freeKeys=0;
+    this.lastRound=[];
+  }
+  read(id,from=this.raw) {
+    return materialize(from.get(id)?.slice()||emptyMoment(),this.health.keystrokes);
+  }
+  add(to,id,k,y,err,mu=0,p=0) {
+    let m=to.get(id);
+    if(!m) to.set(id,m=emptyMoment());
+    observe(m,k,y,err,mu,p);
+  }
+  // Expected log latency and error rate for key t. Its own share of every pool is left out.
+  expected(context,t,median) {
+    let base=[median,0];
+    for(let i=context.length-1;i>=0;i--) {
+      const [pool,lat,err]=context[i],m=this.read(pool,this.pools),own=this.read(pool+'|'+t,this.pools);
+      for(const j of [0,2,4,6]) m[j]=Math.max(0,m[j]-own[j]);
+      base=baseline(m,base,lat,err);
     }
-  }
-  read(id) {
-    return materialize(this.raw.get(id)?.slice()||emptyMoment(),this.health.keystrokes);
-  }
-  add(id,y,err) {
-    this.snapshot=null;
-    let m=this.raw.get(id);
-    if(!m) this.raw.set(id,m=emptyMoment());
-    observe(m,this.health.keystrokes,y,err);
+    return base;
   }
   append(s) {
     const {layout,track,schemeId,partitionId}=this.scope;
     if(!isAdaptiveSession(s)||(s.layout??'qwerty')!==layout||(s.track??'en')!==track||
       (s.schemeId??'none')!==schemeId||recordScope(s).partitionId!==partitionId) return false;
     this.snapshot=null;
-    const h=this.health,d=this.domain;
+    const h=this.health,d=this.domain,code=track==='code',focus=new Set(s.focus||[]);
     const ts=s.startedAt??0;
     h.maxObservedTsMs=Math.max(h.maxObservedTsMs,ts);
     h.maxObservedDay=Math.max(h.maxObservedDay,Math.floor((ts+(s.utcOffsetMin||0)*60000)/86400000));
@@ -1329,6 +1345,15 @@ export class EngineV3 {
         if(s.text[j]!==' ' && (!s.text[j+1]||s.text[j+1]===' ')) this.completed++;
     } else this.completed+=completedUnits(s);
     if(capabilities(track).isChinese) s.units?.forEach((u,i)=>index.fill(i,u.start,(u.end??u.start+u.length)));
+    const round=[];
+    // Drills and the focus inside targeted text would drag the pools towards the weak keys.
+    const pool=(context,t,y,error,aimed)=>{
+      if(aimed||t<=' ') return;
+      for(const [id] of context) {
+        this.add(this.pools,id,h.keystrokes,y,error);
+        this.add(this.pools,id+'|'+t,h.keystrokes,y,error);
+      }
+    };
     let dirty=-2,swap=-2,positions;
     for(const e of s.events) {
       const p=e.p,t=s.text[p],a=s.text[p-1];
@@ -1339,34 +1364,31 @@ export class EngineV3 {
       }
       if(!d.contains(t)) continue;
       h.keystrokes++;
-      const u=s.units?.[index[p]];
-      const first=a===' ' || (u && u.start===p && s.units[index[p]-1]?.word!==u.word);
+      const u=s.units?.[index[p]],prev=s.units?.[index[p]-1];
+      const first=code?!a||a==='\n':a===' ' || (u && u.start===p && prev?.word!==u.word) || !d.contains(a);
       const y=e.ok && e.lat>0 && dirty!==p-1 && dirty!==p && p>0?logLatency(e.lat):0;
-      for(const id of channelsAt(track,s.text,p,u)) {
-        if(p<s.pos && (!u || u.start+(u.length??u.end-u.start)<=s.pos)) this.occurrences.set(id,(this.occurrences.get(id)||0)+1);
-        if(id.length>2) this.add(id,y,!e.ok);
+      const ids=channelsAt(track,s.text,p,u);
+      const targeted=s.parts?.[p]==='t'&&focus.size>0;
+      const aimed=Boolean(s.drill)||(targeted&&(focus.has(t)||ids.some(id=>focus.has(id))));
+      if(!s.drill&&!targeted) {
+        this.freeKeys++;
+        for(const id of ids) this.free.set(id,(this.free.get(id)||0)+1);
       }
-      if(track==='code') {
-        const count=k=>this.codeErrors[k]=(this.codeErrors[k]||0)+1;
+      const context=contextOf(track,layout,a,t,first,Boolean(u&&u.start===p));
+      let error=swap===p;
+      if(code) {
+        error=!e.ok;
         if(['L','R'].includes(e.sh)&&physical(t)!==t) {
-          const shift=id=>{if(p<s.pos)this.occurrences.set(id,(this.occurrences.get(id)||0)+1);};
-          this.add('shift:'+e.sh,y,!e.ok);
-          shift('shift:'+e.sh);
+          ids.push('shift:'+e.sh);
           if(sameHandShift(t,e.sh,layout)) {
-            count('same_hand_shift');
-            this.add('shift:same_hand',y,false);
-            shift('shift:same_hand');
+            this.codeErrors.same_hand_shift=(this.codeErrors.same_hand_shift||0)+1;
+            ids.push('shift:same_hand');
           }
         }
         const kind=classifyCodeError(t,e.k);
-        if(kind) count(kind);
+        if(kind) this.codeErrors[kind]=(this.codeErrors[kind]||0)+1;
         if(!e.ok) dirty=p;
-        this.add('global',y,!e.ok);
-        if(y) this.lat[Math.max(20,Math.min(2000,Math.round(e.lat)))]++;
-        continue;
-      }
-      let error=swap===p;
-      if(!e.ok) {
+      } else if(!e.ok) {
         dirty=p;
         const diag=diagnosis(s,e,index[p]);
         if(diag.phonetic!=='none') this.counts[diag.phonetic]=(this.counts[diag.phonetic]||0)+1;
@@ -1374,32 +1396,46 @@ export class EngineV3 {
           swap=p+1;
           positions??=new FirstTryPositions(s);
           if(!positions.seen.has(swap)) {
-            const b=s.text[swap],l=physicalLeaf(t,b,layout);
-            this.add(t+b,0,true);
-            this.add('leaf:'+l,0,true);
-            this.add('cat:'+leafCategory(l),0,true);
-            this.add('global',0,true);
+            const b=s.text[swap],next=contextOf(track,layout,t,b,false,false);
+            pool(next,b,0,true,aimed);
+            round.push({k:h.keystrokes,p:swap,t:b,ids:[b,t+b],y:0,error:true,wrong:true,context:next,unit:-1,start:false});
           }
         }
         else error=true;
       }
-      if(first || !d.contains(a)) {
-        this.add(' '+t,y,error);
-        this.add('initial',y,error);
-      } else {
-        const leaf=physicalLeaf(a,t,layout),c=leafCategory(leaf);
-        this.add(a+t,y,error);
-        this.add('leaf:'+leaf,y,error);
-        this.add('cat:'+c,y,error);
-        this.add('global',y,error);
-        if(!s.drill && y) this.add('source:'+c,y,false);
-        if(y) this.lat[Math.max(20,Math.min(2000,Math.round(e.lat)))]++;
+      if(!code) {
+        // A pair needs both keys. The first key of a word forms one with the space.
+        const pair=(first?' ':a)+t;
+        if(!ids.includes(pair)) ids.push(pair);
       }
-
+      pool(context,t,y,error,aimed);
+      if(y&&!first&&!aimed&&t>' '&&a!==' ') this.lat[Math.max(20,Math.min(2000,Math.round(e.lat)))]++;
+      round.push({k:h.keystrokes,p,t,ids,y,error,wrong:!e.ok,context,unit:index[p],start:first||a===' '});
     }
+    // Judge the round once its own pools are complete. The first round has nothing earlier to lean on.
+    const cache=new Map(),median=logLatency(this.medianLatency());
+    for(const o of round) {
+      const key=o.context[0][0]+'|'+o.t;
+      let base=cache.get(key);
+      if(!base) cache.set(key,base=this.expected(o.context,o.t,median));
+      [o.mu,o.rate]=base;
+      for(const id of o.ids) this.add(this.raw,id,o.k,o.y,id.length>2?o.wrong:o.error,o.mu,o.rate);
+    }
+    this.lastRound=round;
     return true;
   }
   medianLatency() {return medianBin(this.lat,190);}
+  errorCost() {
+    let n=0;
+    for(const v of this.recovery) n+=v;
+    return n<5?450:Math.min(1200,Math.max(150,medianBin(this.recovery,450)-this.medianLatency()));
+  }
+  // Expected keystrokes of a unit per completed word, syllable, line character or letter group.
+  frequency(id) {
+    if(!this.completed) return 0;
+    if(this.scope.track==='keys') return 4.5/26;
+    return this.reference?.get(id)??((this.free.get(id)||0)+.5)/(this.freeKeys+1)*(this.health.keystrokes/this.completed);
+  }
   impact(rebuild=false) {
     if(!rebuild && this.snapshot) {
       const {maxObservedDay,maxObservedTsMs}=this.health,old=this.snapshot;
@@ -1407,64 +1443,28 @@ export class EngineV3 {
       // Appending clears the snapshot, so only the clock moved, and no unit depends on it.
       return this.snapshot=Object.freeze({...old,health:Object.freeze({...old.health,maxObservedDay,maxObservedTsMs})});
     }
-    const h={...this.health,medIn:medianBin(this.lat,190),errCost:medianBin(this.recovery,450)};
-    const units={},levels={},global=this.read('global'),initial=this.read('initial');
-    const fallback=[logLatency(h.medIn),0],letters=new Map();
-    const minus=(a,b)=>merge(a.slice(),b,-1);
-    const ids=Array.from(this.raw.keys()).sort();
-    const common=baseline(global,fallback,1,1);
-    const categories=[],leaves=[];
-    for(const id of ids) {
-      if(id.length!==2) continue;
+    const h={...this.health,medIn:this.medianLatency(),errCost:this.errorCost()};
+    const units={},levels={},common=baseline(this.read('global',this.pools),[logLatency(h.medIn),0],1,1);
+    const ids=new Set(this.raw.keys());
+    if(this.scope.track==='zh-quanpin') for(let i=0;i<58;i++) ids.add('dim:'+i);
+    for(const id of [...ids].sort()) {
       const m=this.read(id);
-      let base;
-      if(id[0]===' ') base=baseline(minus(initial,m),fallback,1,1);
-      else {
-        const l=physicalLeaf(id[0],id[1],this.scope.layout),c=leafCategory(l);
-        const cat=categories[c]??=this.read('cat:'+c),other=minus(cat,m);
-        const weight=this.transfer[c]===undefined?0:V3.transfer*Math.max(0,1-h.keystrokes/800)*Math.max(0,1-cat[8]/40);
-        other[0]+=weight;
-        other[2]+=weight*(this.transfer[c]||0);
-        const parent=baseline(other,baseline(minus(global,m),fallback,1,1),V3.categoryLat,V3.categoryErr);
-        base=baseline(minus(leaves[l]??=this.read('leaf:'+l),m),parent,V3.leafLat,V3.leafErr);
-      }
-      units[id]=reason(m,base,h);
-      let pool=letters.get(id[1]);
-      if(!pool) letters.set(id[1],pool={r:emptyMoment(),expected:0,mu:0});
-      merge(pool.r,residual(m,base));
-      pool.r[8]+=m[8];
-      pool.expected+=base[1]*m[4];
-      pool.mu+=base[0]*m[0];
-    }
-    for(const [id,{r,expected,mu}] of letters)
-      units[id]=reason(r,[r[0]?mu/r[0]:common[0],r[4]?expected/r[4]:0],h,true,true);
-    if(this.scope.track==='zh-quanpin') for(let i=0;i<58;i++) units['dim:'+i]=reason(this.read('dim:'+i),common,h);
-    for(const id of ids) {
-      if(id.length<=2 || !/^(sym|cpair|shift|syl|final|in_syllable|cross_syllable):/.test(id)) continue;
-      let parent=common;
-      const m=this.read(id);
-      if(id.startsWith('syl:')) {
-        const s=lookupSyllable(id.slice(4));
-        const dims=merge(this.read('dim:'+s.initialId),this.read('dim:'+(24+s.finalId)));
-        parent=baseline(minus(dims,m),common,12,12);
-      }
-      const u=units[id]=reason(m,parent,h,false,false,id.startsWith('syl:')?12:LAT_SMOOTHING_K);
+      const u=units[id]=reason(m,common,h,id.length===1,id.startsWith('syl:')?12:LAT_SMOOTHING_K);
       if(id.startsWith('final:')) levels[id]=m[0]<4?0:u.predicted>1.5*h.medIn?1:u.predicted>1.15*h.medIn?2:3;
-    }
-    for(const id in units) {
-      const unit=units[id];
-      unit.rawAttempts=id.length===1?letters.get(id).r[8]:(this.raw.get(id)?.[8]||0);
-      unit.hasSamples=unit.attempts>0;
-      unit.savedSecPerK=this.completed?unit.excessLowMs*(this.occurrences.get(id)||0)/this.completed:0;
-      Object.freeze(unit);
+      u.rawAttempts=m[8];
+      u.hasSamples=u.attempts>0;
+      // The lower bound decides whether a unit is weak. The estimate then says how much it costs, so a
+      // unit does not rise in the ranking just because it was practised more.
+      u.savedSecPerK=(u.excessLowMs>=MIN_EXCESS_LOW_MS?unitExcess(u):u.excessLowMs)*this.frequency(id);
+      Object.freeze(u);
     }
     return this.snapshot=Object.freeze({scope:this.scope,codeErrors:{...this.codeErrors},health:Object.freeze(h),units:Object.freeze(units),
       mastery:Object.freeze({levels:Object.freeze(levels)}),
       phonetic:Object.freeze({counts:Object.freeze({...this.counts})})});
   }
 }
-export function computeImpactV3(sessions,scope,source) {
-  const engine=new EngineV3(scope,source);
+export function computeImpactV3(sessions,scope) {
+  const engine=new EngineV3(scope);
   for(const s of sessions) engine.append(s);
   return engine.impact();
 }

@@ -34,6 +34,8 @@ const JS_MODULES = [
   'core/zh_fmm_annotator.js',
   'core/zh_error_classifier.js',
   'core/wordlist_codec.js',
+  'core/prepare_text.js',
+  'core/reference_frequency.js',
   'core/metrics_engine.js',
   'core/adaptive_engine.js',
   'core/session_gen.js',

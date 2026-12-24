@@ -19,6 +19,7 @@
 #include "storage/mini_json.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 
 using namespace weakkey::core;
@@ -170,11 +171,11 @@ void plateau() {
   for (int limit : {4, 8}) {
     TrainingEngineV3 engine;
     SessionRecord s;
-    s.text = "a";
+    s.text = "na";
     s.focus = {"a"};
-    s.events = {{0, 'a', U'a', true, true, false, 0, 300., 0}};
+    s.events = {{1, 'a', U'a', true, true, false, 0, 300., 0}};
     for (int i = 1; i <= limit; ++i) {
-      if (limit == 8) s.events.front().latMs = 300. - i;
+      if (limit == 8) s.events.front().latMs = 900. * std::pow(.7, i);
       require(engine.append(s) && engine.capsules().at("a").flags.resting == (i == limit),
               "plateau threshold");
     }
@@ -202,25 +203,6 @@ void testV3() {
   EngineV3 ordinary(custom.scope),sandbox(gCustom.scope);
   require(!ordinary.append(input.currentRecord()) && sandbox.append(input.currentRecord()),"bank partition");
   require(sandbox.impact().units.contains("in_syllable:l;"),"drill channel");
-  TrainingEngineV3 training;
-  for (unsigned i=0;i<6;++i) {
-    GenerationV3 r;
-    r.seed=i;
-    if (i==0) r.focus={"a"};
-    auto round=nextSessionV3(training,r);
-    input.startNewSession(round,{});
-    auto record=input.currentRecord();
-    for (std::size_t j=0;j<round.text.size();++j) {
-      const char ch=round.text[j];
-      record.events.push_back({static_cast<int>(j),ch,static_cast<char32_t>(ch),true,true,false,160.,160.,160.*static_cast<double>(j)});
-    }
-    require(training.append(record),"scoped append");
-    require(training.capsules().at("a").phase==(i<5?Phase::PendingVerify:Phase::Done),"holdout timing");
-  }
-  training.advanceClock(86400000,1);
-  training.advanceClock(0,0);
-  require(training.capsules().at("a").phase==Phase::ReviewDue,"clock watermark");
-
   std::ifstream file(std::filesystem::path(__FILE__).parent_path()/"fixtures/golden_v3_engine.json");
   require(file.good(),"open v3 fixture");
   std::map<std::string,std::string> expected;
@@ -319,6 +301,76 @@ void sharedRounds() {
   require(count==12,"small review deck fills the round");
 }
 
+// A whole course: each round depends on everything typed before it, so any drift between the clients shows.
+void sharedCourse() {
+  std::ifstream file(std::filesystem::path(__FILE__).parent_path()/"fixtures/golden_v3_course.json");
+  require(file.good(),"open course fixture");
+  const std::string raw((std::istreambuf_iterator<char>(file)),{});
+  const auto root=weakkey::storage::json::parse(raw);
+  const std::map<std::string,std::pair<int,char>> setup{{"keys_random/letter",{30,'q'}},{"keys_smooth/letter",{30,'j'}},
+      {"quanpin/letter",{30,'g'}},{"quanpin/bigram",{30,'g'}},{"xiaohe/letter",{30,'g'}},{"microsoft/bigram",{30,'k'}},
+      {"code_cpp/letter",{100,'('}},{"code_symbols/bigram",{80,'='}},{"none/letter",{30,'b'}}};
+  require(root.object()->size()==setup.size(),"course coverage");
+  const auto hex=[](double value){
+    std::ostringstream out;
+    out<<std::hex<<std::setfill('0')<<std::setw(16)<<weakkey::v3::doubleToBits(value);
+    return out.str();
+  };
+  constexpr const char* phases[]={"Active","PendingVerify","Done","ReviewDue","Relapsed"};
+  constexpr const char* strengths[]={"standard","strong","max"};
+  for(const auto& [name,rounds]:*root.object()) {
+    const auto slash=name.find('/');
+    const auto scheme=name.substr(0,slash);
+    const auto [count,slow]=setup.at(name);
+    ScopeKey scope{KeyboardLayoutId::QwertyUs,scheme=="none"?"en":scheme=="quanpin"?"zh-quanpin":scheme.starts_with("code_")?"code":
+        scheme.starts_with("keys_")?"keys":"zh-shuangpin",scheme,{}};
+    TrainingEngineV3 eng(scope);
+    int i=0;
+    for(const auto& row:*rounds.array()) {
+      ++i;
+      const auto where=name+" round "+std::to_string(i);
+      const auto expected=[&](std::size_t k){return *(*row.array())[k].string();};
+      GenerationV3 req;
+      req.mode=name.ends_with("letter")?Mode::Letter:Mode::Bigram;
+      req.seed=static_cast<std::uint32_t>(i*7919);
+      req.count=count;
+      req.strength=strengths[i%3];
+      const auto g=nextSessionV3(eng,req);
+      require(g.text==expected(0),(where+" text").c_str());
+      require(g.parts==expected(1),(where+" parts").c_str());
+      std::string focus;
+      for(const auto& k:g.focus) focus+=(focus.empty()?"":",")+k;
+      require(focus==expected(2),(where+" focus "+focus).c_str());
+      TypingController controller;
+      controller.startNewSession(g,{});
+      auto s=controller.currentRecord();
+      s.pos=static_cast<int>(g.text.size());
+      s.startedAtMs=i*43200000LL;
+      for(int p=0;p<s.pos;++p) {
+        const char t=g.text[static_cast<std::size_t>(p)],before=p?g.text[static_cast<std::size_t>(p)-1]:' ';
+        const double lat=120+(t*7+p*13+i*29)%60+(t==slow && i<10?110:0)+(before==' ' || before=='\n'?70:0);
+        const bool slip=(p*31+i*17)%41==0;
+        if(slip) s.events.push_back({p,t,U'~',false,true,false,0,{},0,ShiftSide::L});
+        s.events.push_back({p,t,static_cast<char32_t>(t),true,!slip,false,lat,slip?lat+400:lat,0,ShiftSide::L});
+      }
+      require(eng.append(s),(where+" append").c_str());
+      std::string states;
+      for(const auto& [k,c]:eng.capsules()) {
+        const auto p=eng.progress(k);
+        states+=(states.empty()?"":" ")+k+":"+phases[static_cast<int>(c.phase)]+":"+std::to_string(c.stage)+":"+std::to_string(c.dueDay)+
+            ":"+std::to_string(int(c.flags.resting))+":"+std::to_string(c.checks.size())+":"+(p?hex(p->from)+hex(p->to):"-");
+      }
+      require(states==expected(3),(where+" states\n"+states+"\n"+expected(3)).c_str());
+      const auto model=eng.metrics.impact();
+      std::string snapshot=hex(model.health.medIn)+","+hex(model.health.errCost);
+      for(const auto& [id,u]:model.units)
+        snapshot+=id+hex(u.baseline)+hex(u.latencyDeltaMs)+hex(u.errorCostMs)+hex(u.savedSecPerK)+u.tier;
+      require(sha256Hex(snapshot).substr(0,16)==expected(4),(where+" numbers").c_str());
+    }
+    require(i==18,"course length");
+  }
+}
+
 void codeLengthDefault() {
   AppSettings s;
   s.rememberTrack();
@@ -354,12 +406,15 @@ void releaseCoverage() {
   GenerationV3 req;
   for(const auto* pack:{"code_symbols","code_cpp","code_python","code_jsts","code_java"}) {
     TrainingEngineV3 engine({KeyboardLayoutId::QwertyUs,"code",pack,{}});
-    for(unsigned i=1;i<=12;++i) {
+    const auto verifies=[](const GeneratedSession& g){
+      return std::any_of(g.probePlan.begin(),g.probePlan.end(),[](const auto& e){return decodeProbe(e).held;});
+    };
+    for(unsigned i=1;i<=30 && (i<=3 || engine.capsules().at("sym:=").phase!=Phase::Done);++i) {
       req.seed=i;
-      req.count=i==1?200:40;
-      req.focus=i==1?std::vector<std::string>{"sym:="}:std::vector<std::string>{};
+      req.count=i<=3?200:40;
+      req.focus=i<=3?std::vector<std::string>{"sym:="}:std::vector<std::string>{};
       const auto g=nextSessionV3(engine,req);
-      if(i==2)require(decodeProbe(g.probePlan.front()).held,"reserved verification");
+      if(i==5)require(verifies(g),"reserved verification");
       TypingController::Clock::time_point now{};
       TypingController input([&]{return now;});
       input.startNewSession(g,{});
@@ -370,11 +425,11 @@ void releaseCoverage() {
       auto s=input.finalizeRecord();
       s.startedAtMs=i*100000;
       require(engine.append(s),"real verification record");
-      if(i==1)require(engine.capsules().at("sym:=").phase==Phase::PendingVerify,"pending");
+      if(i==3)require(engine.capsules().at("sym:=").phase==Phase::PendingVerify,"pending");
     }
     require(engine.capsules().at("sym:=").phase==Phase::Done,pack);
     engine.advanceClock(86400000,1);
-    require(decodeProbe(nextSessionV3(engine,req).probePlan.front()).held,"review due");
+    require(verifies(nextSessionV3(engine,req)),"review due");
   }
   req.scope={KeyboardLayoutId::QwertyUs,"code","code_cpp",{}};
   req.mode=Mode::Test;
@@ -497,7 +552,10 @@ void waveA() {
   }
   const auto scored=computeImpactV3(std::span(&slow,1),g.scope);
   const auto& pair=scored.units.at("cpair:->");
-  require(doubleToBits(pair.savedSecPerK)==0x404c29625609a8deULL && pair.savedSecPerK==pair.excessLowMs*100/900 &&
+  EngineV3 measured(g.scope);
+  measured.append(slow);
+  // The pack decides how common a pair is, not this lopsided round.
+  require(pair.savedSecPerK==unitExcess(pair)*measured.frequency("cpair:->") && measured.frequency("cpair:->")<.1 &&
           selectFocusV3(scored,Mode::Bigram)==std::vector<std::string>{"cpair:->"},"measured pair impact");
   auto other=r;
   other.source="sandbox";other.bankHash="other";
@@ -574,7 +632,7 @@ void waveA() {
     req.scope={layout,code?"code":sp?"zh-shuangpin":"zh-quanpin",code?"code_symbols":sp?"microsoft":"quanpin"};
     req.mode=key.starts_with("dim:")||key.starts_with("final:")||key.starts_with("sym:")?Mode::Letter:Mode::Bigram;
     ImpactV3 model; model.scope=req.scope;model.units[key].tier="train";
-    req.impact=&model;req.focus.clear();req.count=100;
+    req.impact=&model;req.cold=false;req.focus.clear();req.count=100;
     auto gen=generateV3(req);
     require(gen.focus==std::vector{key} && !gen.limitedCoverage && std::count(gen.highlightMask.begin(),gen.highlightMask.end(),true)>0,key.c_str());
     input.startNewSession(gen,{});
@@ -631,17 +689,11 @@ void waveOne() {
           matchesWeaknessSubTab("zh-quanpin",0,"v") && matchesWeaknessSubTab("code",1,"cpair:::"),"tabs");
   TrainingEngineV3 qp(trainingScope(zh));
   zh.focus={"dim:29"};
-  qp.append(zh);
-  require(!qp.startExcess.contains("dim:29"),"no fake baseline");
-  zh.focus.clear();qp.append(zh);
-  auto prior=qp.metrics.impact().units.at("dim:29");
-  zh.focus={"dim:29"};zh.events[1].ok=true;zh.events[1].typed='v';
-  qp.append(zh);
-  const double start=std::max(0.,prior.latencyDeltaMs)+prior.errorCostMs;
-  qp.append(zh);
-  const auto model=qp.metrics.impact();
-  require(start>0 && qp.startExcess.at("dim:29")==start && model.units.at("v").rawAttempts==4 &&
-          computeUnitRoundStats(zh,"v").latSum==100,"pre-append baseline and physical key");
+  for(int i=0;i<2;++i) qp.append(zh);
+  zh.events[1].ok=true;zh.events[1].typed='v';
+  for(int i=0;i<2;++i) qp.append(zh);
+  require(!qp.progress("dim:29"),"four looks are no trend");
+  require(qp.metrics.impact().units.at("v").rawAttempts==4 && computeUnitRoundStats(zh,"v").latSum==100,"physical key");
   AppSettings prefs;
   const auto scope=trainingScope(code);
   prefs.manualFor(scope,Mode::Letter)={"y","sym:#","dim:7"};
@@ -662,6 +714,7 @@ int main() {
     testV3();
     testV3Performance();
     sharedRounds();
+    sharedCourse();
     codeLengthDefault();
     focusSlots();
     releaseCoverage();

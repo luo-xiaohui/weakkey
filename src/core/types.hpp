@@ -22,12 +22,12 @@ constexpr int kColdSessions = 3;
 // How hard automatic rounds push the focus. `target` and `probe` are shares of the round. `power` favours
 // words where the focus is dense. A long word with one common letter hardly trains it.
 // Letter groups are built key by key: `keys` is the chance that a key is a focus key, `boost` its weight
-// among the likely next letters.
-struct FocusPlan { double target=0.7, probe=0.2; int power=0; double keys=0.35; int boost=3; };
+// among the likely next letters. `group` is the chance that a natural group must contain a focus key.
+struct FocusPlan { double target=0.7, probe=0.2; int power=0; double keys=0.35; int boost=3; double group=0.7; };
 constexpr bool isFocusStrength(std::string_view s) {return s=="standard" || s=="strong" || s=="max";}
 constexpr FocusPlan focusPlan(std::string_view strength) {
-  if(strength=="strong") return {0.8,0.1,3,0.5,6};
-  if(strength=="max") return {0.8,0.1,5,0.65,12};
+  if(strength=="strong") return {0.8,0.1,3,0.5,6,0.85};
+  if(strength=="max") return {0.8,0.1,5,0.65,12,1};
   return {};
 }
 // Repeated multiplication keeps C++ and JavaScript bit-identical.
@@ -605,21 +605,29 @@ inline bool isAccOk(double acc, int targetPercent) {
 namespace weakkey::core {
 struct FocusFlags { bool resting=false, stale=false, limitedCoverage=false; };
 enum class Phase { Active, PendingVerify, Done, ReviewDue, Relapsed };
+// One appearance of a unit: sums over its keys, so a long syllable counts once.
+struct FocusLook {
+  int n=0, keys=0, wrong=0, round=0, available=3;
+  double log=0, ease=0, mu=0, rate=0;
+  bool start=false;
+};
 struct FocusCapsuleVM {
   Phase phase = Phase::Active;
   FocusFlags flags{};
-  int pendingDay=0, pendingRound=0, dueDay=0, stage=0, slipRetries=0;
+  int pendingDay=0, pendingRound=0, dueDay=0, stage=0;
   int maxObservedDay=0;
   std::int64_t maxObservedTsMs=0;
   std::map<std::string,int> words{};
-  int errors=0;
+  std::vector<FocusLook> checks{};
 };
+// `Ready` once training evidence suffices, then `Pass` or `Fail` for the held-out words.
+enum class Verdict { None, Ready, Pass, Fail };
 struct FocusEvidence {
-  int currentDay=0, regularSeq=0, attempts=0, errors=0, availableWords=3;
+  int currentDay=0, regularSeq=0;
   std::int64_t tsMs=0;
-  bool speedPassed=false, isolatedError=false, ready=false;
-  std::vector<std::string> holdout{};
+  Verdict verdict=Verdict::None;
 };
+struct FocusProgress { double from=0, to=0; };
 struct CausalReasonVM {
   double baseline=0, predicted=0, latencyDeltaMs=0, errorCostMs=0, excessLowMs=0;
   double effectiveN=0, attempts=0, errors=0;

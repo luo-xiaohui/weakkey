@@ -17,6 +17,13 @@
 #include <span>
 #include <utility>
 
+// Keep intermediate products rounded as in ES2022.
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize ("fp-contract=off")
+#endif
+
 namespace weakkey::core {
 namespace {
 
@@ -292,24 +299,6 @@ GeneratedSession generatePractice(Mode mode, const GeneratorContext& ctx) {
 
 } // namespace
 
-void ISessionGenerator::separateAdjacent(std::vector<WordPiece>& items) {
-  for (std::size_t k = 1; k < items.size(); ++k) {
-    if (items[k].word != items[k - 1].word) continue;
-    for (std::size_t j = 0; j < items.size(); ++j) {
-      if (j == k || j == k - 1) continue;
-      const auto& duplicate = items[k].word;
-      const auto& candidate = items[j].word;
-      const bool prevOk = j == 0 || items[j - 1].word != duplicate;
-      const bool nextOk = j + 1 == items.size() || items[j + 1].word != duplicate;
-      if (candidate != duplicate && (k + 1 == items.size() || candidate != items[k + 1].word) &&
-          prevOk && nextOk) {
-        std::swap(items[k], items[j]);
-        break;
-      }
-    }
-  }
-}
-
 std::pair<std::string, std::string> ISessionGenerator::buildTextAndParts(
     const std::vector<WordPiece>& items) {
   std::pair<std::string, std::string> result;
@@ -526,12 +515,15 @@ class LetterGroups {
     for(int i=0;i<26;++i) alphabet_.push_back(i);
     for(const auto& k:focus) codes_.push_back(k[0]-'a');
   }
+  double nextFloat() {return rng_.nextFloat();}
+  int nextFocus() {return deal(aimed_,codes_,-1);}
   std::string group(bool aim,int must=-1) {
     const auto& words=chain().words;
     std::string text;
     for(int attempt=0;attempt<20;++attempt) {
       text.clear();
-      for(int c:smooth_?smoothGroup(aim?plan_.boost:1,must):randomGroup(aim?plan_.keys:0,must)) text+=static_cast<char>('a'+c);
+      const auto keys=!smooth_?randomGroup(aim?plan_.keys:0,must):must>=0?pieceWith(must,aim?plan_.boost:1):smoothGroup(aim?plan_.boost:1);
+      for(int c:keys) text+=static_cast<char>('a'+c);
       if(!used_.contains(text) && !words.contains(text) && !blockedGroup(text)) break;
     }
     used_.insert(text);
@@ -582,10 +574,38 @@ class LetterGroups {
     }
     return last;
   }
-  std::vector<int> smoothGroup(int boost,int must) {
+  struct Piece { std::string text; double weight; };
+  static const std::vector<Piece>& piecesWith(int code) {
+    static std::map<int,std::vector<Piece>> cache;
+    const auto [it,fresh]=cache.try_emplace(code);
+    if(!fresh) return it->second;
+    const auto& bank=WordBank::instance();
+    for(std::size_t at=0;at<bank.words().size();++at) {
+      const auto& word=bank.words()[at];
+      for(const std::size_t size:{4u,5u}) for(std::size_t i=0;i+size<=word.size();++i) {
+        auto text=word.substr(i,size);
+        if(text.find(static_cast<char>('a'+code))!=text.npos)
+          it->second.push_back({std::move(text),bank.wordFreqWeight(static_cast<int>(at))});
+      }
+    }
+    return it->second;
+  }
+  // A piece of a real word is natural by construction, even around a rare key.
+  std::vector<int> pieceWith(int must,int boost) {
+    auto [it,fresh]=boosted_.try_emplace(must*2+(boost>1));
+    auto& list=it->second;
+    if(fresh) for(auto piece:piecesWith(must)) {
+      for(char c:piece.text) if(std::find(codes_.begin(),codes_.end(),c-'a')!=codes_.end()) piece.weight*=boost;
+      list.push_back(std::move(piece));
+    }
+    const int at=weighted(static_cast<int>(list.size()),[&](int i){return list[static_cast<std::size_t>(i)].weight;});
+    std::vector<int> out;
+    for(char c:list[static_cast<std::size_t>(at)].text) out.push_back(c-'a');
+    return out;
+  }
+  std::vector<int> smoothGroup(int boost) {
     const auto& [start,next,words]=chain();
     const auto gain=[&](int c){return std::find(codes_.begin(),codes_.end(),c)!=codes_.end()?boost:1;};
-    const auto has=[](const std::vector<int>& list,int c){return std::find(list.begin(),list.end(),c)!=list.end();};
     for(int attempt=0;attempt<60;++attempt) {
       const auto size=static_cast<std::size_t>(4+rng_.nextInt(2));
       const int pair=weighted(676,[&](int i){return start[static_cast<std::size_t>(i)]*gain(i/26)*gain(i%26);});
@@ -596,10 +616,10 @@ class LetterGroups {
         if(c<0) break;
         out.push_back(c);
       }
-      if(out.size()==size && (must<0 || has(out,must)) &&
+      if(out.size()==size &&
          std::any_of(out.begin(),out.end(),[](int c){return c==0 || c==4 || c==8 || c==14 || c==20 || c==24;})) return out;
     }
-    return randomGroup(must<0 && boost>1?plan_.keys:0,must);
+    return randomGroup(boost>1?plan_.keys:0,-1);
   }
 
   v3::Lcg32 rng_;
@@ -607,7 +627,12 @@ class LetterGroups {
   FocusPlan plan_;
   std::vector<int> codes_,alphabet_,all_,aimed_;
   std::unordered_set<std::string> used_;
+  std::map<int,std::vector<Piece>> boosted_;
 };
+bool measuring(const GenerationV3& r,bool manual) {
+  return !manual && r.mode!=Mode::Test && r.drillWords.empty() &&
+      r.cold.value_or(r.impact && r.impact->health.regularSeq<kColdSessions);
+}
 GeneratedSession generateKeys(GenerationV3 r) {
   const bool test=r.mode==Mode::Test;
   r.mode=test?Mode::Test:Mode::Letter;
@@ -621,8 +646,9 @@ GeneratedSession generateKeys(GenerationV3 r) {
   g.seed=r.seed;
   g.manual=!r.focus.empty();
   g.focus=r.focus;
-  if(!g.manual && r.impact) g.focus=selectFocusV3Filtered(*r.impact,r.states,r.mode);
-  if(g.focus.empty() && r.impact) g.idle.emplace();
+  g.cold=measuring(r,g.manual);
+  if(!g.manual && r.impact && !g.cold) g.focus=selectFocusV3Filtered(*r.impact,r.states,r.mode);
+  if(g.focus.empty() && r.impact && !g.cold) g.idle.emplace();
   std::vector<std::string> due;
   for(const auto& [k,state]:r.states) {
     if(!validFocus("keys",Mode::Letter,k)) continue;
@@ -642,16 +668,42 @@ GeneratedSession generateKeys(GenerationV3 r) {
     g.drillWords=r.drillWords;
     for(int i=0;i<r.count;++i) rows.push_back({r.drillWords[static_cast<std::size_t>(i)%r.drillWords.size()],'t',{}});
   } else {
-    const int extra=test?0:static_cast<int>(std::round(r.count*.1)),checks=due.empty()?0:std::max(1,extra);
-    const int probes=g.focus.empty()?r.count-checks:
-        std::min(r.count-checks,static_cast<int>(std::round(r.count*plan.probe))+(due.empty()?extra:0));
+    const int extra=test?0:static_cast<int>(std::round(r.count*.1));
+    int left=0;
+    for(const auto& k:due) left+=checksLeft(r.states.at(k));
+    const int checks=due.empty()?0:std::max({1,extra,std::min((left+14)/15,static_cast<int>(std::floor(r.count*.25)))});
+    // Natural groups hardly contain rare keys, so some groups go to the keys seen least.
+    const int covers=r.scope.schemeId!="keys_smooth" || test?0:g.cold?static_cast<int>(std::floor(r.count*.8)):checks?0:extra;
+    std::vector<int> scarce;
+    if(covers) {
+      const auto seen=[&](int c)->std::int64_t {
+        if(!r.impact) return 0;
+        const auto it=r.impact->units.find(std::string(1,static_cast<char>('a'+c)));
+        return it==r.impact->units.end()?0:it->second.rawAttempts;
+      };
+      for(int i=0;i<26;++i) scarce.push_back(i);
+      groups.shuffle(scarce);
+      std::stable_sort(scarce.begin(),scarce.end(),[&](int a,int b){return seen(a)<seen(b);});
+    }
+    const int probes=g.focus.empty()?r.count-checks-covers:
+        std::min(r.count-checks-covers,static_cast<int>(std::round(r.count*plan.probe))+(checks || covers?0:extra));
     for(int i=0;i<probes;++i) rows.push_back({groups.group(false),'p',{}});
+    for(int i=0;i<covers;++i) rows.push_back({groups.group(false,scarce[static_cast<std::size_t>(i%26)]),'e',{}});
     for(int i=0;i<checks;++i) {
       const auto& id=due[(static_cast<std::size_t>(r.seed)+static_cast<std::size_t>(i))%due.size()];
       rows.push_back({groups.group(false,id[0]-'a'),'e',id});
     }
-    while(static_cast<int>(rows.size())<r.count) rows.push_back({groups.group(true),'t',{}});
+    while(static_cast<int>(rows.size())<r.count) {
+      const bool must=r.scope.schemeId=="keys_smooth" && groups.nextFloat()<plan.group;
+      const int key=must?groups.nextFocus():-1;
+      rows.push_back({groups.group(true,key),'t',{}});
+    }
     groups.shuffle(rows);
+    // The first key of a round has no interval, so it cannot verify anything.
+    if(!rows.front().verifyKey.empty()) {
+      auto at=std::find_if(rows.begin(),rows.end(),[](const Row& row){return row.verifyKey.empty();});
+      if(at!=rows.end()) std::swap(rows.front(),*at);
+    }
   }
   std::vector<ZhWordEntry> words;
   for(const auto& row:rows) {
@@ -671,6 +723,34 @@ GeneratedSession generateKeys(GenerationV3 r) {
 }
 }
 
+double materialWeight(std::string_view track,std::size_t index) {
+  return track=="code"?1:1/std::sqrt(static_cast<double>(index)+15);
+}
+const FrequencyTable* referenceFrequency(const std::string& track,const std::string& schemeId) {
+  static std::map<std::string,FrequencyTable> tables;
+  if(track=="keys") return nullptr;
+  const auto [it,fresh]=tables.try_emplace(track+'|'+schemeId);
+  auto& table=it->second;
+  if(!fresh) return &table;
+  std::vector<ZhWordEntry> rows;
+  if(track=="code") for(auto row:codePack(schemeId)) rows.push_back({std::string(row),{},{},false});
+  else if(track=="en") for(const auto& w:WordBank::instance().words()) rows.push_back({w,{},{},false});
+  else rows=ZhWordBank::instance().entries();
+  double total=0;
+  for(std::size_t i=0;i<rows.size();++i) {
+    const auto prepared=prepareText(std::span(&rows[i],1),schemeId);
+    const auto& text=prepared.targetKeys;
+    if(text.empty()) continue;
+    const double w=materialWeight(track,i);
+    total+=w*static_cast<double>(track=="en"?1:track=="code"?text.size():prepared.units.size());
+    for(std::size_t p=0;p<text.size();++p) {
+      const int u=prepared.keyToUnit[p];
+      for(const auto& id:channelsAt(track,text,static_cast<int>(p),u<0?nullptr:&prepared.units[static_cast<std::size_t>(u)])) table[id]+=w;
+    }
+  }
+  for(auto& [id,n]:table) n/=total;
+  return &table;
+}
 GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) {
   auto r=request;
   GeneratedSession g;
@@ -704,8 +784,9 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   std::erase_if(r.focus,[&](const auto& k){return !validFocus(r.scope.track,r.mode,k);});
   g.manual=!r.focus.empty();
   g.focus=r.focus;
-  if(r.impact && !g.manual) g.focus=selectFocusV3Filtered(*r.impact,r.states,r.mode);
-  if(g.focus.empty() && r.impact) {
+  g.cold=measuring(r,g.manual);
+  if(r.impact && !g.manual && !g.cold) g.focus=selectFocusV3Filtered(*r.impact,r.states,r.mode);
+  if(g.focus.empty() && r.impact && !g.cold) {
     g.idle.emplace();
     for(const auto& [k,state]:r.states) {
       if(!validFocus(r.scope.track,r.mode,k)) continue;
@@ -756,11 +837,10 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   if(r.mode==Mode::Test && zh && words.size()>360) words.resize(360);
   const auto plan=focusPlan(r.strength);
   struct Item { const ZhWordEntry* word; double weight, bias; std::size_t length; double gain; };
-  std::vector<Item> pool,held,target,explore,drill,valid;
+  std::vector<Item> pool,target,explore,drill,valid;
   std::map<std::string,std::map<std::string,Item>> checks;
-  const bool reserve=code || bank;
   for(const auto& [id,state]:r.states)
-    if(reserve && !state.flags.resting && (state.phase==Phase::ReviewDue || state.phase==Phase::PendingVerify))
+    if(!state.flags.resting && (state.phase==Phase::ReviewDue || state.phase==Phase::PendingVerify))
       checks.try_emplace(id);
   auto weightOf=[&](const auto& key){return freq.contains(key)?freq.at(key):.05;};
   for (std::size_t i=0;i<words.size();++i) {
@@ -768,11 +848,14 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
     auto prepared=prepareText(std::span(&w,1),scheme);
     auto& keys=prepared.targetKeys;
     if(keys.empty()) {++g.skippedWords;continue;}
-    double weight=1/std::sqrt(static_cast<double>(i)+15);
+    double weight=materialWeight(r.scope.track,i);
     if (bank) {
-      weight=.05;
-      if (zh) for (auto& s:w.syllables) weight+=weightOf(s);
-      else for (std::size_t j=1;j<keys.size();++j) weight+=weightOf(keys.substr(j-1,2));
+      // The mean, not the sum: a long word is not a common one.
+      double sum=0;
+      const auto n=zh?w.syllables.size():keys.size()-1;
+      if (zh) for (auto& s:w.syllables) sum+=weightOf(s);
+      else for (std::size_t j=0;j<n;++j) sum+=weightOf(keys.substr(j,2));
+      weight=.05+(n?sum/static_cast<double>(n):0);
     }
     std::unordered_set<std::string> ids;
     double bias=0;
@@ -794,9 +877,6 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
       drill.push_back(item);
     valid.push_back(item);
     for(auto& [id,materials]:checks) if(hit(id)) materials.emplace(keys,item);
-    if (!reserve && w.holdout && std::any_of(r.states.begin(),r.states.end(),[&](auto& it){
-      return (it.second.phase==Phase::ReviewDue || it.second.phase==Phase::PendingVerify) && hit(it.first);
-    })) held.push_back(item);
     if (bank && g.manual && std::any_of(g.focus.begin(),g.focus.end(),hit)) target.push_back(item);
     if (!w.holdout || words.size()<3 || (bank && words.size()<=20) || r.mode==Mode::Test) {
       pool.push_back(item);
@@ -822,14 +902,18 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
   if(g.skippedWords && g.warning.empty()) g.warning="skipped_words";
   g.drill=!drill.empty();
   g.drillWords=r.drillWords;
-  std::vector<ZhWordEntry> chosen;
+  struct Row { std::string word; const ZhWordEntry* entry; std::size_t length; char part; std::string verifyKey; int available; };
+  std::vector<Row> chosen;
   int used=0;
+  const auto cost=[&](const Item& item){
+    return zh?static_cast<int>(item.word->syllables.size()):code?static_cast<int>(item.length)+!chosen.empty():1;
+  };
   std::unordered_map<std::string,int> frequency;
   bool limited=false;
   std::vector<std::string> due;
   for(auto& [id,rows]:checks) {
     // Prefer held-out entries. Supplement sparse sets only to reach three distinct prompts.
-    if(bank && valid.size()>20) {
+    if(!bank || valid.size()>20) {
       const auto count=std::count_if(rows.begin(),rows.end(),[](const auto& row){return row.second.word->holdout;});
       auto needed=std::max<std::ptrdiff_t>(0,3-count);
       for(auto it=rows.begin();it!=rows.end();) {
@@ -841,32 +925,41 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
     if(rows.size()<3) limited=true;
     if(!rows.empty()) due.push_back(id);
   }
-  // Reserve a whole verification material before the character budget is consumed.
   if(!g.drill && !due.empty()) {
-    const auto& id=due[r.seed%due.size()];
-    const auto& seen=r.states.at(id).words;
-    const auto& rows=checks.at(id);
-    auto visits=[&](const auto& row){auto it=seen.find(row.first);return it==seen.end()?0:it->second;};
-    auto it=std::min_element(rows.begin(),rows.end(),[&](const auto& a,const auto& b){return visits(a)<visits(b);});
-    const auto& w=*it->second.word;
-    // Do not immediately reuse verification evidence as a training example.
-    for(auto* candidates:{&pool,&target,&explore}) {
-      // Two words can still alternate. One alone would fill the round with itself.
-      if(candidates->size()>(candidates==&pool?2u:1u))std::erase_if(*candidates,[&](const Item& row){return row.word==&w;});
+    // Units take turns. A backlog gets more room, up to a quarter of the round.
+    const int size=zh?2:code?20:1;
+    int left=0;
+    for(const auto& id:due) left+=checksLeft(r.states.at(id));
+    const int slots=std::max({1,static_cast<int>(std::round(r.count*.1/size)),
+        std::min((left+14)/15,static_cast<int>(std::floor(r.count*.25/size)))});
+    for(int i=0;i<slots;++i) {
+      const auto& id=due[(static_cast<std::size_t>(r.seed)+static_cast<std::size_t>(i))%due.size()];
+      const auto& seen=r.states.at(id).words;
+      const auto& rows=checks.at(id);
+      const Item* item=nullptr;
+      int fewest=0;
+      for(const auto& [keys,row]:rows) {
+        if(frequency.contains(row.word->word)) continue;
+        const auto it=seen.find(keys);
+        const int visits=(it==seen.end()?0:it->second)*2+!row.word->holdout;
+        if(!item || visits<fewest) {item=&row;fewest=visits;}
+      }
+      if(!item) continue;
+      const auto* w=item->word;
+      for(auto* candidates:{&pool,&target,&explore}) {
+        // Two words can still alternate. One alone would fill the round with itself.
+        if(candidates->size()>(candidates==&pool?2u:1u))std::erase_if(*candidates,[&](const Item& row){return row.word==w;});
+      }
+      used+=cost(*item);
+      chosen.push_back({w->word,w,item->length,'e',id,static_cast<int>(rows.size())});
+      frequency[w->word]=1;
     }
-    chosen.push_back(w);
-    ++frequency[w.word];
-    used=zh?static_cast<int>(w.syllables.size()):code?static_cast<int>(it->first.size()):1;
-    g.parts.assign(it->first.size(),'e');
-    g.probePlan.push_back({storage::json::stringify(storage::json::Value::Object{
-      {"start",0},{"end",static_cast<int>(g.parts.size())},{"part","e"},{"holdout",true},
-      {"verifyKey",id},{"availableWords",static_cast<int>(rows.size())}})});
   }
   auto draw=[&](int limit,char part,unsigned salt) {
     v3::Lcg32 rng(v3::mixSeed(r.seed,salt));
     for (int i=0;used<limit;++i) {
       const auto& list=g.drill?drill:part=='p'?pool:part=='t'?(!target.empty()?target:pool):
-          i%2==0?pool:!held.empty()?held:!explore.empty()?explore:pool;
+          i%2==0 || explore.empty()?pool:explore;
       // Only targeted lines favour the focus. Probes must sample the pack as it is.
       auto mass=[&](const Item& v){return v.weight+(part=='t'?v.bias:0);};
       auto pick=[&](const auto& candidates,int cap)->const Item* {
@@ -893,32 +986,46 @@ GeneratedSession generateV3(const GenerationV3& request,const BankDataV3* bank) 
       if(!selected && zh && used>=r.count-2 && used>0) break;
       const auto& item=selected?*selected:pool.front();
       ++frequency[item.word->word];
-      used+=zh?static_cast<int>(item.word->syllables.size()):code?static_cast<int>(item.length)+!chosen.empty():1;
-      if (!chosen.empty()) g.parts+=part;
-      const auto start=g.parts.size();
-      g.parts.append(item.length,part);
-      const bool verify=&list==&held && (code || item.word->holdout || words.size()==2);
-      g.probePlan.push_back({R"({"start":)"+std::to_string(start)+R"(,"end":)"+std::to_string(g.parts.size())+
-          R"(,"part":")"+part+R"(","availableWords":)"+std::to_string(words.size())+
-          R"(,"holdout":)"+(verify?"true}":"false}")});
-      chosen.push_back(*item.word);
+      used+=cost(item);
+      chosen.push_back({item.word->word,item.word,item.length,part,{},static_cast<int>(words.size())});
     }
   };
   int p=g.drill?0:static_cast<int>(std::round(r.count*plan.probe)),e=g.drill?0:static_cast<int>(std::round(r.count*.1));
-  if(code && !g.drill && r.mode!=Mode::Test) {
-    // Lines are long and a verification line may already fill the budget. Every
-    // round still measures one random line and, once a focus exists, trains one.
-    const int verified=used;
-    draw(verified+std::max(1,p),'p',1);
-    if(g.focus.empty() || r.count>48) draw(verified+p+e,'e',2);
-    draw(std::max(r.count,g.focus.empty()?0:used+1),'t',3);
-  } else if(r.mode==Mode::Test) draw(r.count,'p',1);
+  if(r.mode==Mode::Test) draw(r.count,'p',1);
   else {
-    draw(p,'p',1);
-    draw(p+e,'e',2);
-    draw(r.count,'t',3);
+    const int verified=used;
+    // Lines are long and verification may already fill the budget. Every round still measures
+    // some random material and, once a focus exists, trains it.
+    draw(verified+(g.drill?0:std::max(1,p)),'p',1);
+    if(!code || g.focus.empty() || r.count>48) draw(std::max(verified,e)+p,'e',2);
+    draw(std::max(r.count,!g.focus.empty() && !g.drill?used+1:0),'t',3);
+    // Measuring only at the start would time the warm-up. The first key has no interval, so a round
+    // should not open with a verification. A tiny deck may only work as drawn, forwards or backwards.
+    if(!g.drill && !chosen.empty()) {
+      auto list=chosen;
+      v3::Lcg32(v3::mixSeed(r.seed,4)).shuffleRange(list.begin(),list.end());
+      ISessionGenerator::separateAdjacent(list);
+      if(!list.front().verifyKey.empty()) {
+        const auto at=std::find_if(list.begin(),list.end(),[](const Row& row){return row.verifyKey.empty();});
+        if(at!=list.end()) std::swap(list.front(),*at);
+      }
+      if(std::adjacent_find(list.begin(),list.end(),[](const Row& a,const Row& b){return a.word==b.word;})==list.end())
+        chosen=std::move(list);
+      else if(!chosen.front().verifyKey.empty()) std::reverse(chosen.begin(),chosen.end());
+    }
   }
-  g.prepared=prepareText(chosen,scheme);
+  std::vector<ZhWordEntry> material;
+  for(const auto& row:chosen) {
+    if(!g.parts.empty()) g.parts+=row.part;
+    const auto start=g.parts.size();
+    g.parts.append(row.length,row.part);
+    storage::json::Value::Object entry{{"start",static_cast<int>(start)},{"end",static_cast<int>(g.parts.size())},
+        {"part",std::string(1,row.part)},{"availableWords",row.available},{"holdout",!row.verifyKey.empty()}};
+    if(!row.verifyKey.empty()) entry["verifyKey"]=row.verifyKey;
+    g.probePlan.push_back({storage::json::stringify(std::move(entry))});
+    material.push_back(*row.entry);
+  }
+  g.prepared=prepareText(material,scheme);
   g.text=g.prepared->targetKeys;
   markFocus(g);
   g.limitedCoverage|=limited;

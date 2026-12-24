@@ -3,6 +3,7 @@
 #include "core/types.hpp"
 
 #include <map>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -47,6 +48,8 @@ class AdaptiveEngine {
 
 namespace weakkey::core {
 FocusCapsuleVM reduceFocus(FocusCapsuleVM state, const FocusEvidence& evidence);
+// Held-out words a unit still needs before it can pass.
+int checksLeft(const FocusCapsuleVM& state);
 bool validFocus(std::string_view track,Mode mode,std::string_view key);
 std::vector<std::string> selectFocusV3Filtered(const ImpactV3& impact,
     const std::map<std::string,FocusCapsuleVM>& states,Mode mode);
@@ -58,17 +61,18 @@ namespace weakkey::core {
 // Scope-local orchestration. A snapshot can be restored alongside the raw cache.
 class TrainingEngineV3 {
  public:
-  explicit TrainingEngineV3(ScopeKey scope={},const EngineV3* source=nullptr):metrics(std::move(scope),source){}
+  explicit TrainingEngineV3(ScopeKey scope={}):metrics(std::move(scope)){}
   bool append(const SessionRecord& session);
   void advanceClock(std::int64_t tsMs,int day);
   const auto& capsules() const {return states_;}
-  // Session-derived only. Missing entries have no observed pre-focus baseline.
-  std::map<std::string,double> startExcess;
+  // Extra time per key when the current run of practice began and now, once both ends hold different evidence.
+  std::optional<FocusProgress> progress(const std::string& key) const;
   EngineV3 metrics;
  private:
   struct FocusRun {
-    int rounds = 0, stalled = 0, away = 0;
-    double errorRate = -1, latency = 0;
+    int rounds = 0, stalled = 0, away = 0, seen = 0;
+    std::optional<double> best;
+    std::vector<FocusLook> first, recent;
   };
   std::map<std::string,FocusRun> runs_;
   std::map<std::string,FocusCapsuleVM> states_;

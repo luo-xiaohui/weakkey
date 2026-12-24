@@ -14,6 +14,11 @@ The release workflow publishes the section that matches `VERSION`.
 
 - The card after calibration shows your first weak keys as key caps. 校准后的弱点卡片改为键帽样式。
 
+- **Every track now finds weak keys by its own rules.** Chinese initials are no longer blamed for the pause before a word, and symbols that need Shift are compared with each other instead of with letters. Letter groups treat all 26 keys equally. Practising a unit no longer pushes it up the ranking. 每种练习改用适合自己的弱点算法：全拼不再把词首想拼音的时间算成声母慢，编程里要按 Shift 的符号只跟同类比，字母组的 26 个键同等对待，练得多也不会让排名变高。
+- **Weak spots can be mastered.** A key passes on its recent practice across rounds, then on held-out words. One slip no longer resets it. 弱点能练好了：看最近多组的整体表现，再用没练过的词验收，偶尔手滑不会前功尽弃。
+- Natural letter groups train rare keys such as `q` and `j` as often as common ones. 字母组的“自然”也能充分练到 `q`、`j` 这类冷门键。
+- The first three rounds of every track only measure, and random words are spread over the round instead of coming first. 每种练习的前 3 组只摸底；随机内容分散在整组里，不再集中在开头。
+
 ### Fixed
 
 - An open keystroke replay fits on the result page without scrolling or an empty box. 展开逐键回放后整页不再需要滚动，也没有大片空白。

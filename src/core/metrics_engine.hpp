@@ -6,11 +6,13 @@
 #include <array>
 #include <cstdint>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -155,35 +157,64 @@ bool impactBefore(const CausalReasonVM&,std::string_view,const CausalReasonVM&,s
 struct RawMoment {
   double latW=0, latW2=0, logSum=0, logSqSum=0, attempts=0, attemptW2=0, errors=0;
   std::int64_t lastK=0, freshCount=0;
+  double muSum=0, rateSum=0;  // What was expected. A pool expects nothing, so it holds plain values.
 };
-static_assert(sizeof(RawMoment)==72);
+static_assert(sizeof(RawMoment)==88);
 struct ProbeRange {
   int start=-1,end=-1,available=3;
   bool held=false;
   std::string key{};
 };
 ProbeRange decodeProbe(const ProbePlanEntry&);
+// How often each unit turns up in untargeted text, in keystrokes per completed word, syllable or character.
+// It comes from the built-in material, so practising a unit cannot make it look more important.
+using FrequencyTable=std::unordered_map<std::string,double>;
+const FrequencyTable* referenceFrequency(const std::string& track,const std::string& schemeId);
+// Lines of code have no order of importance. Words are listed by how common they are.
+double materialWeight(std::string_view track,std::size_t index);
+// Where a key stands decides what it is compared with. Each context names its pools from narrow to wide,
+// with the shrinkage of each step for latency and errors.
+struct ContextPool { std::string id; double lat,err; };
+struct Observation {
+  int k=0,p=0;
+  char t=0;
+  std::vector<std::string> ids{};
+  double y=0;
+  bool error=false,wrong=false,start=false;
+  std::vector<ContextPool> context{};
+  int unit=-1;
+  double mu=0,rate=0;
+};
 class EngineV3 {
  public:
-  explicit EngineV3(ScopeKey scope={}, const EngineV3* source=nullptr);
+  explicit EngineV3(ScopeKey scope={});
   bool append(const SessionRecord&);
   ImpactV3 impact() const;
   const ScopeHealthVM& health() const {return health_;}
   double medianLatency() const;
+  double errorCost() const;
+  // Expected keystrokes of a unit per completed word, syllable, line character or letter group.
+  double frequency(const std::string& id) const;
   void advanceClock(std::int64_t tsMs,int day);
-  RawMoment read(const std::string& id) const;
+  const std::vector<Observation>& lastRound() const {return lastRound_;}
   const ScopeKey& scope() const {return scope_;}
  private:
-  void add(const std::string& id,double y,bool error);
+  using Moments=std::unordered_map<std::string,RawMoment>;
+  RawMoment read(const Moments& from,const std::string& id) const;
+  static void add(Moments& to,const std::string& id,int k,double y,bool error,double mu=0,double rate=0);
+  void expect(Observation& o,double median) const;
   ScopeKey scope_;
   ScopeHealthVM health_;
   std::array<unsigned,2001> lat_{};
   std::array<unsigned,3001> recovery_{};
-  std::unordered_map<std::string,RawMoment> raw_;
+  Moments raw_,pools_;
   PhoneticConfusionSummaryVM phonetic_;
-  std::map<std::string,int> codeErrors_,occurrences_;
-  int completed_=0;
-  std::array<double,4> transfer_{};
+  std::map<std::string,int> codeErrors_;
+  int completed_=0,freeKeys_=0;
+  std::unordered_map<std::string,int> free_;
+  const FrequencyTable* reference_=nullptr;
+  std::vector<Observation> lastRound_;
 };
-ImpactV3 computeImpactV3(std::span<const SessionRecord>,ScopeKey scope={},const EngineV3* source=nullptr);
+double unitExcess(const CausalReasonVM&);
+ImpactV3 computeImpactV3(std::span<const SessionRecord>,ScopeKey scope={});
 }

@@ -1916,22 +1916,6 @@ void PracticeView::startFreshSession(bool sameText) {
     }
     gen.layout = genSettings.layout;
     gen.mode = genSettings.mode;
-    int scopeNonDrill = 0;
-    for (const auto& s : sessions_) {
-      if (s.drill || s.mode == core::Mode::Custom) continue;
-      if (s.layout != scope.layout) continue;
-      const std::string sTrack = s.track.empty() ? "en" : s.track;
-      const std::string sScheme = s.schemeId.empty() ? "none" : s.schemeId;
-      const std::string sPart =
-          (s.source == "sandbox") ? ((s.bankHash && !s.bankHash->empty()) ? *s.bankHash : s.bankId.value_or(""))
-                                  : std::string{};
-      if (sTrack == scope.track && sScheme == scope.schemeId && sPart == scope.partitionId) {
-        ++scopeNonDrill;
-      }
-    }
-    if (scopeNonDrill < core::kColdSessions) {
-      gen.cold = true;
-    }
   } else {
     auto generator = core::createSessionGenerator(genSettings.mode, customRequest_);
     core::GeneratorContext ctx{genSettings, sessions_, agg_, impact_, sharedRng(), historyCache_};
@@ -2986,8 +2970,8 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
       }
       if(auto it=progress.units.find(fk);it!=progress.units.end() && it->second.hasSamples) {
         const auto& u=it->second;
-        val=QString::number(std::max(0.,u.latencyDeltaMs)+u.errorCostMs,'f',0)+QStringLiteral(" ms");
-        if(eng.startExcess.contains(fk))val=QString::number(eng.startExcess.at(fk),'f',0)+QStringLiteral(" → ")+val;
+        const auto p=eng.progress(fk);
+        val=(p?QStringLiteral("%1 → %2").arg(p->from,0,'f',0).arg(p->to,0,'f',0):QString::number(core::unitExcess(u),'f',0))+QStringLiteral(" ms");
         if(eng.capsules().contains(fk))val+=QStringLiteral(" · ")+fmt::capsuleState(eng.capsules().at(fk));
       }
       const QString fkLabel = fmt::v3UnitLabel(fk,recTr);

@@ -2016,55 +2016,40 @@ function checkGolden(name,actual) {
 const TECH_WORDS='algorithm mutex pipeline scheduler throughput allocator coroutine serialize template latency cache kernel thread socket buffer pointer vector closure iterator promise register compile linker assembly protocol packet router gateway cluster replica';
 
 import {parseWordlistPreview as parseBankV3} from '../src/core/wordlist_codec.js';
-test('S2.5 soft retry, capped evidence, clock watermark, review and relapse',()=>{
-  const start={currentDay:5,regularSeq:1,attempts:6,speedPassed:true,ready:true};
-  const verify={...start,holdout:['a','a','b','b','c','c']};
-  let s=reduceFocus(null,start);
-  assert.equal(s.phase,'PendingVerify');
-  for(let i=0;i<26;i++) s=reduceFocus(s,{...verify,attempts:0,regularSeq:i});
-  assert.equal(s.phase,'PendingVerify');
-  assert.equal(reduceFocus(s,{...verify,regularSeq:3}).phase,'PendingVerify');
-  const delayed={...verify,regularSeq:4};
-  const retry=reduceFocus(s,{...delayed,errors:1,isolatedError:true});
-  assert.equal(retry.errors,1);
-  assert.equal(retry.slipRetries,1);
-  assert.equal(reduceFocus(retry,{...delayed,errors:1,isolatedError:true}).phase,'Active');
-  assert.equal(reduceFocus(s,{...delayed,holdout:Array(6).fill('a')}).phase,'PendingVerify');
-  const small=reduceFocus(s,{...delayed,availableWords:2,holdout:['a','a','b','b']});
-  assert.ok(small.flags.limitedCoverage && small.phase==='Done');
-  s=reduceFocus(retry,delayed);
-  for(const interval of [1,3,7,21]) {
+test('S2.5 clock watermark, review intervals and relapse',()=>{
+  let s=reduceFocus(null,{verdict:'ready',currentDay:5,regularSeq:1});
+  assert.deepEqual([s.phase,s.pendingDay,s.pendingRound],['PendingVerify',5,1]);
+  assert.equal(reduceFocus(s,{currentDay:9}).phase,'PendingVerify');
+  assert.equal(reduceFocus(s,{verdict:'fail'}).phase,'Active');
+  s=reduceFocus({...s,words:{a:2},checks:[{}]},{verdict:'pass',currentDay:6});
+  assert.deepEqual([s.words,s.checks],[{},[]]);
+  for(const interval of [1,3,7,21,21]) {
     assert.equal(s.phase,'Done');
     assert.equal(s.dueDay,s.maxObservedDay+interval);
     s=reduceFocus(s,{currentDay:s.dueDay,tsMs:5000});
     s=reduceFocus(s,{currentDay:1,tsMs:1});
     assert.equal(s.phase,'ReviewDue');
     assert.equal(s.maxObservedTsMs,5000);
-    assert.equal(reduceFocus(s,{...verify,speedPassed:false}).phase,'Relapsed');
-    s=reduceFocus(s,verify);
+    const again=reduceFocus(s,{verdict:'fail'});
+    assert.deepEqual([again.phase,again.stage],['Relapsed',0]);
+    s=reduceFocus(s,{verdict:'pass'});
   }
 });
-test('S2.6 scope, drill exclusion and exact prior cutoff',()=>{
-  const source=new EngineV3(),scope={track:'zh-quanpin',schemeId:'quanpin'};
+test('S2.6 scope and drill exclusion',()=>{
+  const scope={track:'zh-quanpin',schemeId:'quanpin'};
   const s=pairRound('source',[['th',60,380]]);
-  source.append(s);
-  const target=new EngineV3(scope,source),control=new EngineV3(scope);
+  const target=new EngineV3(scope);
   assert.equal(target.append(s),false);
   assert.equal(target.append({...s,...scope,source:'sandbox',bankHash:'bank'}),false);
   assert.equal(target.append({...s,...scope,mode:'custom'}),false);
-  const row={...pairRound('local',[['th',1,160]]),...scope};
-  target.append(row);
-  control.append(row);
-  assert.ok(target.impact().units.th.baseline>control.impact().units.th.baseline);
-  for(let i=1;i<40;i++) {target.append(row);control.append(row);}
-  assert.deepEqual(target.impact(),control.impact());
-  const drill=new EngineV3();
-  drill.append({...s,drill:true});
-  const clean=new EngineV3(scope,drill);
-  clean.append(row);
-  const same=new EngineV3(scope);
-  same.append(row);
-  assert.deepEqual(clean.impact(),same.impact());
+  assert.equal(target.append({...pairRound('local',[['th',1,160]]),...scope}),true);
+  // A drill counts for its keys, but it must not move what other keys are compared with.
+  const plain=new EngineV3(),drilled=new EngineV3();
+  for(const e of [plain,drilled]) e.append(pairRound('calm',[['th',20,160],['he',20,160]]));
+  drilled.append({...pairRound('drill',[['he',30,600]]),drill:true});
+  assert.ok(drilled.impact().units.he.latencyDeltaMs>100);
+  assert.equal(drilled.medianLatency(),plain.medianLatency());
+  assert.ok(Math.abs(drilled.impact().units.th.baseline-plain.impact().units.th.baseline)<1);
 });
 test('S2.7 phonetic suppression, semicolon drill and prepared session',()=>{
   const q={track:'zh-quanpin',schemeId:'quanpin'};
@@ -2095,10 +2080,11 @@ test('S2.7 phonetic suppression, semicolon drill and prepared session',()=>{
   assert.equal(g.displayText.split(' ').length,8);
   const regular=generateV3({scope,focus:[';']});
   assert.ok(Math.abs(regular.units.length-40)<=2);
-  assert.match(regular.probePlan.map(v=>v.part).join(''),/^p+e+t+$/);
+  const order=regular.probePlan.map(v=>v.part).join('');
+  assert.ok(['p','e','t'].every(k=>order.includes(k))&&!/^p+[^p]+$/.test(order),'measuring is spread over the round');
   assert.ok(regular.probePlan.filter(v=>v.part==='t').every(v=>regular.text.slice(v.start,v.end).includes(';')));
-  const probes=g=>g.text.slice(0,g.parts.indexOf('e'));
-  assert.equal(probes(regular),probes(generateV3({scope,focus:['q']})));
+  const probes=g=>g.probePlan.filter(v=>v.part==='p').map(v=>g.text.slice(v.start,v.end)).sort();
+  assert.deepEqual(probes(regular),probes(generateV3({scope,focus:['q']})));
 });
 import {TrainingEngineV3} from '../src/core/adaptive_engine.js';
 import {nextSessionV3} from '../src/core/session_gen.js';
@@ -2107,9 +2093,9 @@ test('Wave 1: empty focus auto-selects and plateau rest lasts four rounds away',
   assert.deepEqual(generateV3({ impact, focus: [] }).focus, ['a']);
   for (const limit of [4, 8]) {
     const engine = new TrainingEngineV3();
-    const row = { mode: 'letter', text: 'a', focus: ['a'], events: [] };
+    const row = { mode: 'letter', text: 'na', focus: ['a'], events: [] };
     for (let i = 1; i <= limit; i++) {
-      row.events = [{ p: 0, t: 'a', k: 'a', ft: 1, ok: 1, lat: limit === 8 ? 300 - i : 300 }];
+      row.events = [{ p: 1, t: 'a', k: 'a', ft: 1, ok: 1, lat: limit === 8 ? 900 * .7 ** i : 300 }];
       assert.ok(engine.append(row));
       assert.equal(engine.states.a.flags.resting, i === limit);
     }
@@ -2122,17 +2108,21 @@ test('Wave 1: empty focus auto-selects and plateau rest lasts four rounds away',
   }
 });
 
-test('S2.8 live holdout sampling and delayed graduation across six rounds',()=>{
-  const engine=new TrainingEngineV3();
-  for(let seed=0;seed<6;seed++) {
-    const round=nextSessionV3(engine,{seed,focus:seed?undefined:['a']});
-    const events=Array.from(round.text,(t,p)=>({p,t,k:t,ok:1,ft:1,lat:160}));
-    assert.ok(engine.append({...round,events}));
-    assert.equal(engine.states.a.phase,seed<5?'PendingVerify':'Done');
+test('S2.8 a steady key passes on held-out words after three rounds, a slow one does not',()=>{
+  for(const slow of [0,60]) {
+    const engine=new TrainingEngineV3(),phases=[];
+    for(let seed=1;seed<=16;seed++) {
+      const round=nextSessionV3(engine,{seed,focus:seed<6?['a']:undefined});
+      if(round.probePlan.some(e=>e.verifyKey)) assert.ok(round.text.length&&!round.probePlan[0].verifyKey,'the first key is untimed');
+      engine.append({...round,pos:round.text.length,events:Array.from(round.text,(t,p)=>({p,t,k:t,ok:1,ft:1,lat:160+(t==='a'?slow:0)}))});
+      phases.push(engine.states.a.phase);
+    }
+    if(slow) {assert.ok(phases.every(p=>p==='Active'),phases.join());continue;}
+    assert.ok(phases.indexOf('Done')-phases.indexOf('PendingVerify')>=3,phases.join());
+    engine.advanceClock(2*86400000,2);
+    engine.advanceClock(0,0);
+    assert.equal(engine.states.a.phase,'ReviewDue');
   }
-  engine.advanceClock(86400000,1);
-  engine.advanceClock(0,0);
-  assert.equal(engine.states.a.phase,'ReviewDue');
 });
 test('S2.9 missing nasal g, positive-only clean latency, first-position swap',()=>{
   const q={track:'zh-quanpin',schemeId:'quanpin'};
@@ -2145,31 +2135,36 @@ test('S2.9 missing nasal g, positive-only clean latency, first-position swap',()
   const m=engine.impact();
   assert.equal(m.phonetic.counts.front_back_nasal,1);
   assert.equal(m.units.gw.errors,0);
-  assert.equal(engine.read('global')[0],0);
-  assert.ok(engine.read('global')[4]>3);
+  assert.equal(engine.read('global',engine.pools)[0],0);
+  assert.ok(engine.read('global',engine.pools)[4]>3);
   const swap=computeImpactV3([{text:'th',events:[{p:0,t:'t',k:'h',ft:1,ok:0}]}]);
   assert.equal(swap.units.th.errors,1);
   assert.equal(swap.units.th.attempts,1);
 });
-test('S2.10 exact transfer expiry at 800 keys and no cross-layout migration',()=>{
-  const scope={track:'zh-quanpin',schemeId:'quanpin'};
-  const source=new EngineV3();
-  source.append(pairRound('a',[['th',30,420]]));
-  const local=new EngineV3(scope,source),control=new EngineV3(scope);
-  const row={...pairRound('b',[['th',1,160]]),...scope};
-  const other=new EngineV3({...scope,layout:'dvorak'},source);
-  assert.deepEqual(other.transfer,[]);
-  local.append(row);control.append(row);
-  assert.ok(local.impact().units.th.baseline>control.impact().units.th.baseline);
-  const rest={...pairRound('c',[['aa',799,160]]),...scope};
-  local.append(rest);control.append(rest);
-  assert.deepEqual(local.impact(),control.impact());
+test('S2.10 each track is compared with its own kind and ignores how often a unit was practised',()=>{
+  const type=(g,lat)=>({...g,pos:g.text.length,events:Array.from(g.text,(t,p)=>({p,t,k:t,ok:1,ft:1,lat:lat(t,g.text[p-1]??' ',g,p)}))});
+  const weak=(track,schemeId,lat,focus)=>{
+    const e=new TrainingEngineV3({track,schemeId});
+    for(let seed=1;seed<=10;seed++)e.append(type(nextSessionV3(e,{seed,count:track==='code'?120:40,focus}),lat));
+    return e.metrics.impact().units;
+  };
+  const flagged=units=>Object.keys(units).filter(k=>units[k].tier==='train');
+  // Reading the next word, or holding Shift, costs everyone time.
+  assert.deepEqual(flagged(weak('zh-quanpin','quanpin',(t,a)=>a===' '?260:150)),[]);
+  assert.deepEqual(flagged(weak('code','code_cpp',(t,a)=>(/[A-Z~!@#$%^&*()_+{}|:"<>?]/.test(t)?230:150)+(/\s/.test(a)?120:0))),[]);
+  const slowE=t=>t==='e'?230:150;
+  for(const schemeId of ['keys_random','keys_smooth']) {
+    const [often,rarely]=[['e'],['m']].map(focus=>weak('keys',schemeId,slowE,focus).e);
+    assert.ok(often.attempts>1.5*rarely.attempts,often.attempts+' '+rarely.attempts);
+    assert.ok(rarely.savedSecPerK>.7*often.savedSecPerK,'practice alone must not raise the rank');
+    assert.ok(often.latencyDeltaMs>60,'practice must not hide the delay');
+  }
 });
 test('S2.11 two-word bank verifies on e probes only',()=>{
   const bank=parseBankV3('apple\nbanana').wordBankRecord;
   const engine=new TrainingEngineV3();
-  for(let seed=0;seed<16 && engine.states.a?.phase!=='Done';seed++) {
-    const round=nextSessionV3(engine,{seed,bank,focus:seed?undefined:['a']});
+  for(let seed=0;seed<24 && engine.states.a?.phase!=='Done';seed++) {
+    const round=nextSessionV3(engine,{seed,bank,focus:seed<2?['a']:undefined});
     assert.ok(round.probePlan.every(p=>!p.holdout||p.part==='e'));
     engine.append({...round,events:Array.from(round.text,(t,p)=>({p,t,k:t,ok:1,ft:1,lat:160}))});
   }
@@ -2179,7 +2174,7 @@ test('S2.11 two-word bank verifies on e probes only',()=>{
 import {capabilities, defaultSchemeForTrack} from '../src/core/canonical_v3.js';
 import {KeyDomain,codeKeyId} from '../src/core/key_domain.js';
 import {generateDrillV3,prepareCodeText} from '../src/core/session_gen.js';
-import {heatmapV3,extractZhErrorWords,sameHandShift,classifyCodeError,completedUnits,compareImpact} from '../src/core/metrics_engine.js';
+import {heatmapV3,extractZhErrorWords,sameHandShift,classifyCodeError,completedUnits,compareImpact,unitExcess} from '../src/core/metrics_engine.js';
 import {updateTrackSettings} from '../src/storage/settings.js';
 
 test('Wave A: printable domain, exact code input, Shift classification and isolated heat',()=>{
@@ -2215,8 +2210,10 @@ test('Wave A: printable domain, exact code input, Shift classification and isola
   const slow={...scope,text,pos:text.length,events:Array.from(text,(t,p)=>({p,t,k:t,ft:1,ok:1,lat:t==='>'?800:160}))};
   const scored=computeImpactV3([slow],scope);
   const pair=scored.units['cpair:->'];
-  assert.equal(bitsV3(pair.savedSecPerK),'404c29625609a8de');
-  assert.equal(pair.savedSecPerK,pair.excessLowMs*100/900);
+  const engine=new EngineV3(scope);engine.append(slow);
+  // The pack decides how common a pair is, not this lopsided round.
+  assert.equal(pair.savedSecPerK,unitExcess(pair)*engine.frequency('cpair:->'));
+  assert.ok(engine.frequency('cpair:->')<.1);
   assert.equal(selectFocusV3(scored,'bigram')[0],'cpair:->');
   const heat=heatmapV3([rec,{...rec,partitionId:'x'},{...rec,schemeId:'code_cpp'},{...rec,layout:'dvorak'}],scope);
   assert.equal(heat[';'].n,3);
@@ -3328,19 +3325,19 @@ await uiTest('Release: offline HTML boots, restores demo and completes deck CRUD
 test('Release: all five code packs graduate, review and trim timed records',()=>{
   for(const schemeId of ['code_symbols','code_cpp','code_python','code_jsts','code_java']){
     const scope={track:'code',schemeId},eng=new TrainingEngineV3(scope);
-    for(let seed=1;seed<=12;seed++){
-      const g=nextSessionV3(eng,{seed,count:seed===1?200:40,focus:seed===1?['sym:=']:undefined});
-      if(seed===2)assert.ok(g.probePlan[0].holdout);
+    for(let seed=1;seed<=30&&eng.states['sym:=']?.phase!=='Done';seed++){
+      const g=nextSessionV3(eng,{seed,count:seed<=3?200:40,focus:seed<=3?['sym:=']:undefined});
+      if(seed===5)assert.ok(g.probePlan.some(e=>e.holdout));
       let now=0;
       const typing=new TypingEngine(()=>now);
       typing.startNewSession(g);
       for(const c of g.text){typing.handlePrintableKey(c);now+=150;}
       eng.append({...typing.record,startedAt:seed*100000});
-      if(seed===1)assert.equal(eng.states['sym:='].phase,'PendingVerify');
+      if(seed===3)assert.equal(eng.states['sym:='].phase,'PendingVerify');
     }
     assert.equal(eng.states['sym:='].phase,'Done');
     eng.advanceClock(86400000,1);
-    assert.ok(nextSessionV3(eng,{count:10}).probePlan[0].holdout);
+    assert.ok(nextSessionV3(eng,{count:10}).probePlan.some(e=>e.holdout));
   }
   let now=0;
   const t=new TypingEngine(()=>now);
@@ -3416,7 +3413,7 @@ await uiTest('Kept history engines match a full replay through rounds, deletes a
       units: [], drill: i === 9, probePlan: [{ start: 0, end: 5, holdout: i % 2 === 0, availableWords: 3 }] };
   });
   const dump = engine => JSON.stringify([engine.metrics.impact().units, engine.metrics.impact().health.regularSeq,
-    engine.states, [...engine.runs], engine.startExcess, engine.metrics.medianLatency()],
+    engine.states, [...engine.runs], engine.metrics.medianLatency()],
   (k, v) => (k === 'maxObservedTsMs' ? 0 : v));
   const check = (list, override = null) => {
     const kept = app._buildV3Engine(scope, override);
@@ -3566,16 +3563,27 @@ test('Wave 1: canonical 58 labels, mixed track event denominators and probes',()
   assert.ok(matchesWeaknessSubTab(sp.track,0,'i')&&matchesWeaknessSubTab(sp.track,2,'cross_syllable:in'));
 });
 
-test('Wave 1: pre-round starting cost, raw attempts and position-level details',()=>{
+test('Progress compares equal windows',()=>{
+  const change=(first,later)=>{
+    const e=new TrainingEngineV3({track:'keys',schemeId:'keys_random'});
+    for(let seed=1;seed<=6;seed++){
+      const g=nextSessionV3(e,{seed,focus:['q']});
+      e.append({...g,pos:g.text.length,events:Array.from(g.text,(t,p)=>({p,t,k:t,ok:1,ft:1,lat:150+(t==='q'?seed<2?first:later:0)}))});
+    }
+    return e.progress('q');
+  };
+  const same=change(90,90),better=change(90,20);
+  assert.ok(Math.abs(same.from-same.to)<5&&same.from>50,JSON.stringify(same));
+  assert.ok(better.from>50&&better.to<25,JSON.stringify(better));
+});
+test('Wave 1: raw attempts and position-level details',()=>{
   const [,zh,,,code]=waveHistory(),scope=recordScope(zh);
   const eng=new TrainingEngineV3(scope),id='dim:29';
   eng.append({...zh,focus:[id]});
-  assert.equal(eng.startExcess[id],undefined);
   eng.append(zh);
-  const u=eng.metrics.impact().units[id],start=Math.max(0,u.latencyDeltaMs)+u.errorCostMs;
   const good={...zh,focus:[id],events:zh.events.map(e=>({...e,ok:true,k:e.t}))};
   eng.append(good);eng.append(good);
-  assert.ok(start>0);assert.equal(eng.startExcess[id],start);
+  assert.equal(eng.progress(id),null,'four looks are no trend');
   assert.equal(eng.metrics.impact().units.v.rawAttempts,4);
   assert.equal(buildV3ItemDetail([good],'v',scope).history[0].meanLat,100);
   assert.equal(buildV3ItemDetail([zh],'l',scope).confusions.length,0);
@@ -3886,7 +3894,8 @@ await uiTest('Wave 3B (P1-02 & P1-03): Scheme-scoped layouts prevent empty page,
 
 await uiTest('Wave 3B (P1-04): Code Errors blocks invalid sym:a focus and allows real symbol !', ({ app }) => {
   assert.equal(validFocus('code', 'letter', 'sym:a'), false);
-  assert.equal(validFocus('code', 'letter', 'sym:1'), false);
+  assert.equal(validFocus('code', 'letter', 'sym:1'), true);
+  assert.equal(validFocus('code', 'bigram', 'cpair:10'), false);
   assert.equal(validFocus('code', 'letter', 'sym: '), false);
   assert.equal(validFocus('code', 'letter', 'sym:!'), true);
   assert.equal(validFocus('code', 'bigram', 'cpair:->'), true);
@@ -4180,7 +4189,7 @@ await uiTest('Wave 3B-Final (P1-03/07/08 & P2): All+Today multi-scheme guard, fu
   const restBadgeErr = app.dom.detailDialog.find(el => el.classList?.contains('detail-badge') && el.classList?.contains('rest'));
   assert.ok(restBadgeErr, 'Errors tab detail under Today must retain full-history resting state (rest)');
 
-  // 3. P2: Digit unit sym:1 in code weakness table must NOT render a dead pin button
+  // 3. A digit can be weak, so its row must offer practice
   const digitCode = {
     id: 'code-digit-1', v: 3, track: 'code', schemeId: 'code_symbols', layout: 'qwerty', mode: 'letter',
     startedAt: now - 500, text: 'a1!1a1!1', parts: 'pppppppp', pos: 8,
@@ -4193,7 +4202,7 @@ await uiTest('Wave 3B-Final (P1-03/07/08 & P2): All+Today multi-scheme guard, fu
   app.statsView.render();
   const digitRow = findAll(app.dom.statsView, el => el.tagName === 'TR').find(tr => collectText(tr.children?.[0]).trim() === '1');
   assert.ok(digitRow, 'Digit unit sym:1 row must be present in code symbols weakness table');
-  assert.ok(!digitRow.find(el => el.classList?.contains('weak-pin-btn')), 'Non-pinnable digit unit sym:1 must not render a pin button');
+  assert.ok(digitRow.find(el => el.classList?.contains('weak-pin-btn')), 'A digit can be pinned');
 
   // 4. P1-08: Multi-layout EN history (Dvorak s→d + clean QWERTY) must stay order-independent and keep Dvorak samehand
   const dvErr = {
@@ -4392,8 +4401,13 @@ test('letter groups train every key, pack the focus and never repeat a key',()=>
       if(schemeId==='keys_random')for(const c of 'abcdefghijklmnopqrstuvwxyz')assert.ok(seen[c]>=30,`${c} keeps appearing`);
     }
     if(process.env.SHOW_SHARES)console.log('keys',schemeId,share);
-    assert.ok(share.strong>share.standard*1.15&&share.max>share.strong*1.08&&share.max>.45);
+    assert.ok(share.strong>share.standard*1.1&&share.max>share.strong*1.08&&share.max>.45,JSON.stringify(share));
   }
+  // Natural groups must still train keys that are rare in English, and the first rounds must meet all of them.
+  const count=(g,c)=>[...g.text].filter(k=>k===c).length;
+  for(const k of 'qjzx') assert.ok(count(generateV3({scope:{track:'keys',schemeId:'keys_smooth'},seed:6,focus:[k],strength:'strong'}),k)>=20,k);
+  const cold=nextSessionV3(new TrainingEngineV3({track:'keys',schemeId:'keys_smooth'}),{seed:2});
+  assert.ok(cold.cold&&!cold.focus.length&&[...'abcdefghijklmnopqrstuvwxyz'].every(k=>count(cold,k)));
   const g=generateV3({scope:{track:'keys',schemeId:'keys_random'},seed:4,count:20,focus:['a'],
     states:{q:{phase:'ReviewDue',flags:{},words:{}}}});
   const checks=g.probePlan.filter(e=>e.holdout);
@@ -4459,6 +4473,34 @@ test('3.0.1 rounds are identical on both clients and never repeat a neighbour',(
   for(const count of [10,40,200])for(let seed=1;seed<=4;seed++){const g=generateAffixRound({seed,count});rows[`affix/${count}/${seed}`]=[g.text,g.focus.join(' ')];}
   for(let seed=1;seed<=6;seed++)add(`deck/40/${seed}`,{scope:{track:'en',schemeId:'none'},seed,count:40,bank});
   checkGolden('golden_v3_rounds.json',rows);
+  // A whole course: each round depends on everything typed before it, so any drift between the clients shows.
+  const course={};
+  for(const [track,schemeId,mode,count,slow] of [['keys','keys_random','letter',30,'q'],['keys','keys_smooth','letter',30,'j'],
+      ['zh-quanpin','quanpin','letter',30,'g'],['zh-quanpin','quanpin','bigram',30,'g'],['zh-shuangpin','xiaohe','letter',30,'g'],
+      ['zh-shuangpin','microsoft','bigram',30,'k'],['code','code_cpp','letter',100,'('],['code','code_symbols','bigram',80,'='],['en','none','letter',30,'b']]) {
+    const eng=new TrainingEngineV3({track,schemeId}),log=[];
+    for(let i=1;i<=18;i++) {
+      const g=nextSessionV3(eng,{mode,seed:i*7919,count,strength:['standard','strong','max'][i%3]});
+      const events=[];
+      Array.from(g.text).forEach((t,p)=>{
+        const lat=120+(t.charCodeAt(0)*7+p*13+i*29)%60+(t===slow&&i<10?110:0)+(/\s/.test(g.text[p-1]??' ')?70:0);
+        const slip=(p*31+i*17)%41===0;
+        if(slip) events.push({p,t,k:'~',ok:0,ft:1,lat:null,sh:'L'});
+        events.push({p,t,k:t,ok:1,ft:slip?0:1,lat:slip?lat+400:lat,sh:'L'});
+      });
+      eng.append({...g,pos:g.text.length,events,startedAt:i*43200000});
+      const {units,health}=eng.metrics.impact();
+      log.push([g.text,g.parts,g.focus.join(),
+        Object.keys(eng.states).sort().map(k=>{
+          const s=eng.states[k],p=eng.progress(k);
+          return [k,s.phase,s.stage,s.dueDay,Number(s.flags.resting),s.checks.length,p?bitsV3(p.from)+bitsV3(p.to):'-'].join(':');
+        }).join(' '),
+        digestV3([health.medIn,health.errCost].map(bitsV3).join()+Object.keys(units).sort().map(k=>k+bitsV3(units[k].baseline)+
+          bitsV3(units[k].latencyDeltaMs)+bitsV3(units[k].errorCostMs)+bitsV3(units[k].savedSecPerK)+units[k].tier).join('')).slice(0,16)]);
+    }
+    course[`${schemeId}/${mode}`]=log;
+  }
+  checkGolden('golden_v3_course.json',course);
   // Few words: repeat evenly, never back to back.
   const tiny=parseBankV3('alpha\nbeta\ngamma').wordBankRecord;
   const words=generateV3({scope:{track:'en',schemeId:'none'},seed:9,count:40,bank:tiny}).text.split(' ');

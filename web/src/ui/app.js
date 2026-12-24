@@ -1283,8 +1283,6 @@ export class WeakKeyApp {
         focus: manual && manual.length ? manual : undefined,
         autoSkipIndent: Boolean(this.settings.codeAutoSkipIndent),
       });
-      const adaptiveN = scopeSessions.filter((s) => isAdaptiveSession(s) && !s.drill).length;
-      gen.cold = adaptiveN < COLD_SESSIONS;
     } else if (mode === 'test') {
       gen = generateStandardTest();
     } else {

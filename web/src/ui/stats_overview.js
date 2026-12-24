@@ -341,14 +341,13 @@ export const overviewPage = {
       for (const [uid, st] of Object.entries(fullV3States || {})) {
         const norm = normalizeFocusState(st);
         const u = fullV3Impact.units?.[uid];
-        const startEx = fullV3Eng?.startExcess?.[uid] ?? st.startExcess;
-        const curEx = u?.hasSamples ? unitExcess(u) : (Number.isFinite(st.lastExcess) ? st.lastExcess : 0);
+        const progress = fullV3Eng.progress(uid);
         const entry = {
           key: uid,
           label: formatV3UnitLabel(uid, effectiveTrack),
           state: norm.state,
-          startExcess: Number.isFinite(startEx) ? startEx : null,
-          excess: Number.isFinite(curEx) ? curEx : 0,
+          startExcess: progress?.from ?? null,
+          excess: progress?.to ?? (u?.hasSamples ? unitExcess(u) : 0),
           u,
           st,
         };
