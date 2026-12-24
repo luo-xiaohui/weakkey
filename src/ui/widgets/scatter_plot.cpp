@@ -59,6 +59,8 @@ double quantileSorted(const std::vector<double>& s, double q) {
   return s[lo] + (s[hi] - s[lo]) * frac;
 }
 
+constexpr double kMinReachMs = 20.0;
+
 double niceStep(double range, int count) {
   if (range <= 0.0 || count <= 0) {
     return 1.0;
@@ -419,10 +421,11 @@ void ScatterPlotWidget::computeProjection() {
     xhi = std::min(xhi, b + sp * kPinMargin);
     yhi = std::min(yhi, yb + ysp * kPinMargin);
   }
-  // Always keep the 0 ms reference in view: it splits faster/slower than the category baseline.
-  xlo = std::min(xlo, 0.0);
-  xhi = std::max(xhi, 0.0);
-  const double xsp = (xhi - xlo) > 0 ? (xhi - xlo) : 20.0;
+  // Keep the 0 ms reference in view. Differences of a few milliseconds are noise: a narrower axis would blow
+  // them up and repeat its ticks.
+  xlo = std::min(xlo, -kMinReachMs);
+  xhi = std::max(xhi, kMinReachMs);
+  const double xsp = xhi - xlo;
   xMin_ = xlo - xsp * 0.06;
   xMax_ = xhi + xsp * 0.06;
   yMax_ = std::max(3.0, yhi * 1.08);
@@ -550,8 +553,8 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   // Keep the legend on one line. The subtitle gives up space first.
   {
     const QString legend = hasManual_
-        ? L("Pinned only · Redder = bigger slowdown", "仅手动专练 · 越红越拖速")
-        : L("Auto focus · Redder = bigger slowdown", "自动推荐 · 越红越拖速");
+        ? L("Pinned only · Redder = bigger slowdown", "手动专练，其余越红越拖慢")
+        : L("Auto focus · Redder = bigger slowdown", "自动推荐，其余越红越拖慢");
     const double legendW = fmS.horizontalAdvance(legend);
     const double legendX = width() - kPadR - legendW;
     p.setPen(Qt::NoPen);
@@ -632,7 +635,7 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   p.setFont(small);
   p.setPen(pal.textMuted);
   {
-    const QString xl = L("Time vs. similar keys (ms, slower →)", "相对同类耗时（ms，右侧更慢）");
+    const QString xl = L("vs. similar keys (ms, slower to the right)", "比同类（ms，越靠右越慢）");
     p.drawText(QPointF(a.center().x() - fmS.horizontalAdvance(xl) / 2.0, height() - 6.0), xl);
     p.save();
     p.translate(13.0, a.center().y());
@@ -673,6 +676,7 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   std::vector<QRectF> labelRect(nPts);
   std::vector<bool> capsule(nPts, false);
   std::vector<bool> showLabel(nPts, true);
+  std::vector<bool> merged(nPts, false);  // covered by another dot, which counts it
   std::vector<int> hiddenCount(nPts, 0);
   for (size_t i = 0; i < nPts; ++i) {
     const auto& pp = plotted_[i];
@@ -707,7 +711,10 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
       int blocker = -1;
       if (!plotted_[ui].clamped && idx != active) {
         for (int aIdx : accepted) {
-          if (labelRect[ui].intersects(labelRect[static_cast<size_t>(aIdx)].adjusted(-2.0, -2.0, 2.0, 2.0))) {
+          const auto& other = plotted_[static_cast<size_t>(aIdx)];
+          const auto gap = plotted_[ui].screenPos - other.screenPos;
+          if (std::hypot(gap.x(), gap.y()) < plotted_[ui].radius + other.radius) merged[ui] = true;
+          if (merged[ui] || labelRect[ui].intersects(labelRect[static_cast<size_t>(aIdx)].adjusted(-2.0, -2.0, 2.0, 2.0))) {
             blocker = aIdx;
             break;
           }
@@ -865,6 +872,7 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
   pending.reserve(nPts);
   for (int idx : order) {
     const auto& pp = plotted_[static_cast<size_t>(idx)];
+    if (merged[static_cast<size_t>(idx)]) continue;
     const auto& d = data_[static_cast<size_t>(idx)];
     const bool isHover = idx == hoveredIdx_;
     const double r = pp.radius + (isHover ? 1.5 : 0.0);
@@ -1042,7 +1050,7 @@ void ScatterPlotWidget::paintEvent(QPaintEvent* /*event*/) {
                           : L("Auto recommendation", "自动推荐");
     }
     if (!status.isEmpty()) lines.push_back({status, {}});
-    lines.push_back({L("Time vs. similar keys", "相对同类"), signedMs(d.xMs)});
+    lines.push_back({L("vs. similar", "比同类"), signedMs(d.xMs)});
     lines.push_back({L("Error rate", "出错率"), QStringLiteral("%1%").arg(d.yErrPct, 0, 'f', 1)});
     if (d.errPenaltyMs > 0.0) {
       lines.push_back({L("Correction penalty", "纠错折算"), signedMs(d.errPenaltyMs)});

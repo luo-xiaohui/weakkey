@@ -73,6 +73,9 @@ function impactHeatFill(ratio, ramp) {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
+// Differences of a few milliseconds are noise. A narrower axis would blow them up and repeat its ticks.
+const MIN_REACH_MS = 20;
+
 export function renderScatterSection(
   container,
   {
@@ -255,8 +258,8 @@ export function renderScatterSection(
     // Compute robust axis bounds (p5-p95 with 0ms always visible)
     const xs = cleanItems.map((d) => d.x).sort((a, b) => a - b);
     const ys = cleanItems.map((d) => d.y).sort((a, b) => a - b);
-    const minX = Math.min(-10, q(xs, 0.05) * 1.1);
-    const maxX = Math.max(20, q(xs, 0.95) * 1.15);
+    const minX = Math.min(-MIN_REACH_MS, q(xs, 0.05) * 1.1);
+    const maxX = Math.max(MIN_REACH_MS, q(xs, 0.95) * 1.15);
     const minY = 0;
     // An error rate cannot pass 100%, and the top tick should be a round number.
     const wantY = Math.min(100, Math.max(6, q(ys, 0.95) * 1.1));

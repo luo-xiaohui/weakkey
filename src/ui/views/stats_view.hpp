@@ -45,11 +45,6 @@ class ShiftDiagnosticsCard;
 class TrendChartWidget;
 class FocusProgressGroupWidget;
 
-struct LatencyTrend {
-  double change = 0.0;
-  double deltaMs = 0.0;
-};
-
 class StatsView : public QWidget {
   Q_OBJECT
 
@@ -100,9 +95,7 @@ class StatsView : public QWidget {
   QWidget* buildOverviewPage();
   QWidget* buildTrendPage();
   QWidget* buildWeaknessPage();
-  QWidget* buildLettersPage();
-  QWidget* buildBigramsPage();
-  QWidget* buildV3WeaknessPage();
+  QWidget* buildV3WeaknessPage(QWidget* parent);
   QWidget* buildErrorsPage();
   QWidget* buildRecordsPage();
 
@@ -130,9 +123,7 @@ class StatsView : public QWidget {
                            const core::AggregateStats& agg,
                            const core::ImpactModel& imp);
   void populateTrendTab(const std::vector<core::SessionRecord>& filtered);
-  void populateWeaknessTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly = false);
-  void populateLettersTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly = false);
-  void populateBigramsTab(const core::AggregateStats& agg, const core::ImpactModel& imp, bool focusOnly = false);
+  void populateWeaknessTab(bool focusOnly = false);
   void populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnly = false);
   void populateErrorsTab(const core::AggregateStats& agg);
   void populateRecordsTab(const std::vector<core::SessionRecord>& filtered);
@@ -151,10 +142,8 @@ class StatsView : public QWidget {
   void refreshNavIcons();
   void updateScatterHeights();
   void fitTableHeight(QTableWidget* table);
-  void applyBigramRowLimit();
   void applyV3RowLimit();
   void updateErrorsLayoutDirection();
-  void rebuildFocusChips(bool isLetter, const std::vector<std::string>& recommended);
   void rebuildV3FocusBar(v3::Track track, int subTab, const core::ScopeKey& scope,
                          const std::vector<std::string>& recommended);
   void updateV3FocusCells(v3::Track track, core::Mode subMode, const std::unordered_set<std::string>& manual);
@@ -185,7 +174,18 @@ class StatsView : public QWidget {
   core::ImpactModel viewImpact_;
   // An isolated deck has a model of its own, like every track but English.
   bool ownModel(v3::Track track) const { return track != v3::Track::En || !bankPartition_.empty(); }
-  void openScopedDetail(const QString& key);
+  void openScopedDetail(const QString& key, const QStringList& nearby = {});
+  // One line of the weakness table, whichever model it comes from.
+  struct WeakRow {
+    std::string key;
+    QString label;
+    core::CausalReasonVM causal;
+    std::optional<core::FocusState> state;
+    std::size_t checks = 0;
+    std::optional<int> fadeLevel;
+    bool compared = true, canPin = false;
+  };
+  std::vector<WeakRow> englishWeakRows(core::Mode mode);
   int weaknessSubIdx_ = 0;
   std::vector<core::SessionRecord> allSessions_;
   std::unordered_map<std::string, core::SessionSummary> summaries_;
@@ -197,13 +197,9 @@ class StatsView : public QWidget {
   std::size_t cachedScopeTotal_ = 0;
   core::AggregateStats cachedAgg_;
   core::ImpactModel cachedImp_;
-  std::map<std::string, LatencyTrend> letterTrends_;
-  std::map<std::string, LatencyTrend> bigramTrends_;
   std::array<bool, kTabCount> tabDirty_{};
 
   bool resetRecordScroll_ = false;
-  static constexpr int kBigramRowLimit = 60;
-  bool bigramShowAll_ = false;
 
   QStackedWidget* rootStack_ = nullptr;
   QLabel* firstRunTitle_ = nullptr;
@@ -269,7 +265,6 @@ class StatsView : public QWidget {
   std::array<QPushButton*, 3> weaknessSubBtns_{};
   QLabel* weaknessLimitedBadge_ = nullptr;
   QLabel* weaknessSummaryLabel_ = nullptr;
-  QStackedWidget* weaknessStack_ = nullptr;
   QScrollArea* v3WeaknessScroll_ = nullptr;
   QFrame* v3FocusBarCard_ = nullptr;
   QWidget* v3FocusChipsHost_ = nullptr;
@@ -292,24 +287,8 @@ class StatsView : public QWidget {
   Qt::SortOrder v3SortOrder_ = Qt::DescendingOrder;
   std::map<std::string, DetailDialog::V3Context> cachedV3Details_;
 
-  // Letters sub-view (inside Weakness tab)
-  QScrollArea* lettersScroll_ = nullptr;
-  QLabel* letterMapTitle_ = nullptr;
-  QLabel* letterTableTitle_ = nullptr;
-  QStackedWidget* letterChipsStack_ = nullptr;
-  ScatterPlotWidget* letterScatter_ = nullptr;
-  QTableWidget* letterTable_ = nullptr;
-
-  // Bigrams tab
-  QScrollArea* bigramsScroll_ = nullptr;
-  QLabel* bigramMapTitle_ = nullptr;
-  QLabel* bigramTableTitle_ = nullptr;
   QLabel* minBigramLabel_ = nullptr;
   QSpinBox* minBigramNSpin_ = nullptr;
-  QStackedWidget* bigramChipsStack_ = nullptr;
-  ScatterPlotWidget* bigramScatter_ = nullptr;
-  QTableWidget* bigramTable_ = nullptr;
-  QPushButton* bigramShowAllBtn_ = nullptr;
 
   // Errors tab
   QScrollArea* errorsScroll_ = nullptr;

@@ -251,11 +251,6 @@ void StatsView::retranslateUi() {
   trendResetZoomBtn_->setText(L("Reset zoom", "重置缩放"));
   updateTrendHint();
 
-  letterMapTitle_->setText(L("Letter map", "字母分布"));
-  letterTableTitle_->setText(L("All letters", "全部字母"));
-  bigramMapTitle_->setText(L("Bigram map", "组合分布"));
-  bigramMapTitle_->setToolTip(L("Top 40 by impact and pinned bigrams", "按影响取前 40 项及手动专练组合"));
-  bigramTableTitle_->setText(L("Bigram details", "组合明细"));
   minBigramLabel_->setText(L("Samples ≥", "样本 ≥"));
   minBigramNSpin_->setSuffix(I18n::instance().isChinese() ? QStringLiteral(" 次") : QStringLiteral("×"));
   minBigramNSpin_->setToolTip(L("Only bigrams typed at least this many times", "只显示样本数不少于此值的组合"));
@@ -672,47 +667,11 @@ void StatsView::setupUi() {
           });
   connect(trendResetZoomBtn_, &QPushButton::clicked, trendChart_, &TrendChartWidget::resetZoom);
 
-  connect(letterScatter_, &ScatterPlotWidget::itemToggledFocus, this,
-          [this](const QString& key) { emit toggleManualFocusRequested(true, key, currentStatsScope()); });
-  connect(letterScatter_, &ScatterPlotWidget::itemClicked, this,
-          [this](const QString& key, const QStringList& nearby) {
-            emit openDetailRequested(true, key, nearby);
-          });
-  connect(letterTable_, &QTableWidget::cellClicked, this, [this](int row, int column) {
-    if (auto* item = letterTable_->item(row, 0)) {
-      const QString key = item->data(kKeyIdRole).toString();
-      if (!key.isEmpty()) {
-        if (column == kFocusColumn) emit toggleManualFocusRequested(true, key, currentStatsScope());
-        else emit openDetailRequested(true, key, {});
-      }
-    }
-  });
-
   connect(minBigramNSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
     settings_.minBigramN = val;
-    bigramShowAll_ = false;
     emitFilterChanges();
-    populateBigramsTab(cachedAgg_, cachedImp_);
+    populateWeaknessTab();
     tabDirty_[2] = false;
-  });
-  connect(bigramScatter_, &ScatterPlotWidget::itemToggledFocus, this,
-          [this](const QString& key) { emit toggleManualFocusRequested(false, key, currentStatsScope()); });
-  connect(bigramScatter_, &ScatterPlotWidget::itemClicked, this,
-          [this](const QString& key, const QStringList& nearby) {
-            emit openDetailRequested(false, key, nearby);
-          });
-  connect(bigramTable_, &QTableWidget::cellClicked, this, [this](int row, int column) {
-    if (auto* item = bigramTable_->item(row, 0)) {
-      const QString key = item->data(kKeyIdRole).toString();
-      if (!key.isEmpty()) {
-        if (column == kFocusColumn) emit toggleManualFocusRequested(false, key, currentStatsScope());
-        else emit openDetailRequested(false, key, {});
-      }
-    }
-  });
-  connect(bigramShowAllBtn_, &QPushButton::clicked, this, [this]() {
-    bigramShowAll_ = !bigramShowAll_;
-    applyBigramRowLimit();
   });
 }
 
@@ -1103,7 +1062,6 @@ void StatsView::rebuildFilteredViews() {
   const auto layout = currentStatsScope().layout;
   cachedImp_ = isUnfiltered && layout == settings_.layout ? globalImpact_
                                                           : core::MetricsEngine::computeImpact(cachedFiltered_, layout);
-  bigramShowAll_ = false;
   repopulateViews();
 }
 
@@ -1171,7 +1129,7 @@ void StatsView::populateTab(int index) {
   switch (index) {
     case 0: populateOverviewTab(cachedFiltered_, cachedAgg_, cachedImp_); break;
     case 1: populateTrendTab(cachedFiltered_); break;
-    case 2: populateWeaknessTab(cachedAgg_, cachedImp_); break;
+    case 2: populateWeaknessTab(); break;
     case 3: populateErrorsTab(cachedAgg_); break;
     case 4: populateRecordsTab(cachedFiltered_); break;
     default: break;
@@ -1269,15 +1227,12 @@ bool StatsView::eventFilter(QObject* watched, QEvent* event) {
     }
   }
   if (event->type() == QEvent::Resize) {
-    if ((lettersScroll_ && watched == lettersScroll_->viewport()) ||
-        (bigramsScroll_ && watched == bigramsScroll_->viewport()) ||
-        (v3WeaknessScroll_ && watched == v3WeaknessScroll_->viewport())) {
+    if (v3WeaknessScroll_ && watched == v3WeaknessScroll_->viewport()) {
       updateScatterHeights();
     } else if (errorsScroll_ && watched == errorsScroll_->viewport()) {
       updateErrorsLayoutDirection();
     } else if (auto* tbl = qobject_cast<QTableWidget*>(watched); tbl && tbl->property("wkExpanded").toBool()) {
-      if (tbl == letterTable_ || tbl == bigramTable_) fitFocusColumns(tbl, tbl == letterTable_);
-      else if (tbl == v3WeaknessTable_) fitV3WeaknessColumns(tbl, effectiveStatsTrack() == v3::Track::Code && weaknessSubIdx_ == 2);
+      if (tbl == v3WeaknessTable_) fitV3WeaknessColumns(tbl, effectiveStatsTrack() == v3::Track::Code && weaknessSubIdx_ == 2);
       fitTableHeight(tbl);
     }
   }

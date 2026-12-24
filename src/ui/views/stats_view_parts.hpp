@@ -28,7 +28,6 @@ inline constexpr int kSortTextRole = Qt::UserRole + 12;
 inline constexpr int kKeyIdRole = Qt::UserRole + 13;
 inline constexpr int kBarFractionRole = Qt::UserRole + 14;
 inline constexpr int kBarTextWidthRole = Qt::UserRole + 16;
-inline constexpr int kFocusColumn = 8;
 inline constexpr int kV3FocusColumn = 7;
 inline constexpr int kFilterBarH = 32;
 
@@ -165,27 +164,6 @@ class NumericTableItem final : public QTableWidgetItem {
   }
 };
 
-inline void fitFocusColumns(QTableWidget* table, bool letters) {
-  if (table->columnCount() != 9) return;
-  const int width = table->contentsRect().width();
-  const bool compact = width < 940;
-  const auto sizes = letters ? std::array{51, 48, 93, 69, 86, 72, 86, 77, 66}
-                             : std::array{52, 78, 46, 92, 65, 82, 84, 76, 66};
-  const QStringList brief = letters
-      ? QStringList{L("Key", "字母"), L("N", "次数"), L("Time", "词内耗时"), L("Diff.", "差值"), L("Errors", "出错率"),
-                    L("Start", "词首"), L("s/1k", "秒/千词"), L("Trend", "趋势"), L("Pin", "专练")}
-      : QStringList{L("Pair", "组合"), L("Type", "类型"), L("N", "次数"), L("Time", "耗时"), L("Diff.", "差值"),
-                    L("Errors", "出错率"), L("s/1k", "秒/千词"), L("Trend", "趋势"), L("Pin", "专练")};
-  const int extra = std::max(0, width - 650) / 9;
-  for (int column = 0; column < table->columnCount(); ++column) {
-    auto* header = table->horizontalHeaderItem(column);
-    if (!header) return;
-    if (header->toolTip().isEmpty()) header->setToolTip(header->text());
-    header->setText(compact ? brief[column] : header->toolTip());
-    table->setColumnWidth(column, sizes[static_cast<size_t>(column)] + extra);
-  }
-}
-
 inline void setBarFractions(QTableWidget* table, std::initializer_list<int> columns) {
   for (const int column : columns) {
     double maximum = 0.0;
@@ -210,7 +188,7 @@ inline void setBarFractions(QTableWidget* table, std::initializer_list<int> colu
 inline void fitV3WeaknessColumns(QTableWidget* table, bool isShiftSub) {
   if (!table || table->columnCount() != 8) return;
   const int width = table->contentsRect().width();
-  const std::array<int, 8> baseSizes = {112, 62, 84, 118, 108, 114, 112, 82};
+  const std::array<int, 8> baseSizes = {84, 52, 66, 100, 88, 100, 90, 72};
   int visibleCount = 0;
   int baseSum = 0;
   for (int c = 0; c < 8; ++c) {
@@ -224,6 +202,10 @@ inline void fitV3WeaknessColumns(QTableWidget* table, bool isShiftSub) {
     table->setColumnWidth(c, baseSizes[static_cast<std::size_t>(c)] + extra);
   }
 }
+
+// Automatic focus the next round would use (empty during cold start or with no candidates).
+std::vector<std::string> nextRoundAutoFocus(core::Mode mode, const std::vector<core::SessionRecord>& sessions,
+                                            const core::ImpactModel& impact, core::HistoryCache* cache);
 
 inline QString fmtPct(double r) {
   return QStringLiteral("%1%").arg(r * 100.0, 0, 'f', 1);

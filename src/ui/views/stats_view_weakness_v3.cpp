@@ -1,6 +1,7 @@
 #include "ui/views/stats_view.hpp"
 #include "ui/views/stats_view_parts.hpp"
 
+#include "core/keyboard_layout.hpp"
 #include "core/adaptive_engine.hpp"
 #include "core/metrics_engine.hpp"
 #include "core/session_generator.hpp"
@@ -20,6 +21,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <QPainterPath>
 #include <QStackedWidget>
 #include <QStyle>
@@ -177,10 +179,10 @@ class V3WeaknessDelegate final : public QStyledItemDelegate {
 
 }  // namespace
 
-QWidget* StatsView::buildV3WeaknessPage() {
+QWidget* StatsView::buildV3WeaknessPage(QWidget* parent) {
   QWidget* content = nullptr;
   QVBoxLayout* lay = nullptr;
-  v3WeaknessScroll_ = makeScrollPage(weaknessStack_, &content, &lay);
+  v3WeaknessScroll_ = makeScrollPage(parent, &content, &lay);
   v3WeaknessScroll_->viewport()->installEventFilter(this);
 
   // 1. Top Focus Control Bar (aligned with English rebuildFocusChips; no redundant sub-tab title)
@@ -235,6 +237,14 @@ QWidget* StatsView::buildV3WeaknessPage() {
       v3ScatterShowAll_ = !v3ScatterShowAll_;
       populateV3WeaknessTab(effectiveStatsTrack(), weaknessSubIdx_, false);
     });
+    minBigramLabel_ = new QLabel(v3ScatterCard_);
+    minBigramLabel_->setProperty("role", QStringLiteral("muted"));
+    repolishWidget(minBigramLabel_);
+    sHead->addWidget(minBigramLabel_);
+    minBigramNSpin_ = new QSpinBox(v3ScatterCard_);
+    minBigramNSpin_->setRange(1, 200);
+    minBigramNSpin_->setValue(10);
+    sHead->addWidget(minBigramNSpin_);
     sHead->addWidget(v3ScatterTopToggleBtn_, 0);
     sl->addLayout(sHead);
 
@@ -242,7 +252,7 @@ QWidget* StatsView::buildV3WeaknessPage() {
     v3Scatter_->setObjectName(QStringLiteral("v3ScatterPlot"));
     v3Scatter_->setFixedHeight(360);
     connect(v3Scatter_, &ScatterPlotWidget::itemClicked, this,
-            [this](const QString& key, const QStringList&) { openScopedDetail(key); });
+            [this](const QString& key, const QStringList& nearby) { openScopedDetail(key, nearby); });
     connect(v3Scatter_, &ScatterPlotWidget::itemToggledFocus, this, [this](const QString& key) {
       const bool isLetterSub = v3SubTabIsLetter(effectiveStatsTrack(), weaknessSubIdx_);
       emit toggleManualFocusRequested(isLetterSub, key, currentStatsScope());
@@ -355,7 +365,10 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
   const auto& filtEng = filteredEngine(scope);
   const auto impactV3 = filtEng.metrics.impact();
 
+  const bool own = ownModel(track);
+  const auto [english, englishCache] = englishModel();
   const std::vector<std::string> recommended =
+      !own ? nextRoundAutoFocus(subMode, allSessions_, english, englishCache) :
       // Until calibration ends the next round has no focus, so nothing is recommended yet.
       isShiftSub || fullImpact.health.regularSeq < core::kColdSessions ? std::vector<std::string>{}
                  : core::selectFocusV3Filtered(fullImpact, fullCapsules, subMode);
@@ -384,19 +397,8 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
     if (v3ScatterCard_) v3ScatterCard_->show();
   }
 
-  // Collect matching filtered rows (needed for both scatter plot and full table rebuild)
-  struct V3Row {
-    std::string key;
-    QString label;
-    core::CausalReasonVM causal;
-    std::optional<core::FocusCapsuleVM> capsule;
-    bool wasPastFocus = false;
-    std::optional<int> fadeLevel;
-    bool canPin = false;
-  };
-
   std::unordered_set<std::string> pastFocusSet;
-  if (!focusOnly) {
+  if (own && !focusOnly) {
     for (const auto& s : filterSessionsForScope(false)) {
       if (s.mode == core::Mode::Custom) continue;
       for (const auto& fk : s.focus) {
@@ -405,20 +407,26 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
     }
   }
 
-  std::vector<V3Row> rows;
+  std::vector<WeakRow> rows;
+  if (!own) rows = englishWeakRows(subMode);
   if (!focusOnly) cachedV3Details_.clear();
 
-  for (const auto& [k, causal] : impactV3.units) {
+  if (own) for (const auto& [k, causal] : impactV3.units) {
     if (!core::matchesWeaknessSubTab(track, subTab, k)) continue;
     if (!causal.hasSamples && causal.attempts <= 0.0) continue;
     if (v3HideLowSamples_ && causal.rawAttempts < 5) continue;
 
-    V3Row r;
+    WeakRow r;
     r.key = k;
     r.label = fmt::v3UnitLabel(k, track);
     r.causal = causal;
-    if (auto cit = fullCapsules.find(k); cit != fullCapsules.end()) r.capsule = cit->second;
-    r.wasPastFocus = (!r.capsule.has_value() && pastFocusSet.contains(k));
+    const auto cit = fullCapsules.find(k);
+    if (cit != fullCapsules.end()) {
+      r.state = fmt::focusStateOf(cit->second);
+      r.checks = cit->second.checks.size();
+    } else if (pastFocusSet.contains(k)) {
+      r.state = core::FocusState::Past;
+    }
     if (track == v3::Track::ZhShuangpin && k.rfind("final:", 0) == 0) {
       if (auto mit = fullImpact.mastery.levels.find(k); mit != fullImpact.mastery.levels.end()) {
         r.fadeLevel = mit->second;
@@ -436,7 +444,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
       ctx.track = track;
       ctx.scheme = sc;
       ctx.displayLabel = r.label;
-      ctx.capsule = r.capsule;
+      if (cit != fullCapsules.end()) ctx.capsule = cit->second;
       ctx.causal = r.causal;
       ctx.shuangpinFadeLevel = r.fadeLevel;
       if (r.fadeLevel) ctx.shuangpinSlotKey = QString::fromStdString(k);
@@ -445,7 +453,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
     rows.push_back(std::move(r));
   }
 
-  std::sort(rows.begin(), rows.end(), [](const V3Row& a, const V3Row& b) {
+  std::sort(rows.begin(), rows.end(), [](const WeakRow& a, const WeakRow& b) {
     return core::impactBefore(a.causal, a.key, b.causal, b.key);
   });
 
@@ -467,7 +475,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
     std::vector<ScatterDatum> scatterData;
     scatterData.reserve(plotKeys.size());
     for (const auto& r : rows) {
-      if (!plotKeys.contains(r.key)) continue;
+      if (!plotKeys.contains(r.key) || !r.compared) continue;
       const double errRate = r.causal.attempts > 0.0 ? (r.causal.errors / r.causal.attempts) : 0.0;
       ScatterDatum sd;
       sd.key = QString::fromStdString(r.key);
@@ -483,11 +491,16 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
       sd.errPenaltyMs = r.causal.errorCostMs;
       sd.unitSuffix = unitSuffix;
       sd.canPin = r.canPin;
+      if (track == v3::Track::En)
+        sd.categoryLabel = isLetterSub ? fmt::fingerForKey(static_cast<unsigned char>(r.key[0]), scope.layout)
+                                       : fmt::category(core::KeyboardLayout::bigramCategory(r.key[0], r.key[1], scope.layout));
       scatterData.push_back(std::move(sd));
     }
     markTopImpact(scatterData, 3);
 
-    const QString subtitle = L("Latency vs. baseline × error rate", "比基线耗时 × 出错率");
+    minBigramLabel_->setVisible(!own && !isLetterSub);
+    minBigramNSpin_->setVisible(!own && !isLetterSub);
+    const QString subtitle = L("Time vs. similar × error rate", "比同类耗时 × 出错率");
     if (v3ScatterSubtitle_) {
       v3ScatterSubtitle_->setText(
           totalEligible > kScatterCap && !v3ScatterShowAll_
@@ -523,12 +536,14 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
     v3WeaknessTable_->clear();
     v3WeaknessTable_->setColumnCount(8);
     v3WeaknessTable_->setHorizontalHeaderLabels({
-        L("Unit", "诊断维度"),
+        track == v3::Track::Keys ? L("Key", "键") : weaknessSubBtns_[static_cast<std::size_t>(subTab)]->text(),
         L("Samples", "样本"),
-        L("Avg time", "平均耗时"),
-        L("vs Baseline", "比基线耗时"),
+        L("Time", "耗时"),
+        L("vs. similar", "比同类"),
         L("Errors", "出错率"),
-        track == v3::Track::Keys ? L("Extra per key", "综合多耗时") : unitSuffix,
+        track == v3::Track::Keys ? L("Extra per key", "每键多花")
+        : track == v3::Track::En ? L("Per 1k words", "每千词多花")
+        : track == v3::Track::Code ? L("Per 1k chars", "每千字符多花") : L("Per 1k chars", "每千字多花"),
         L("Status", "状态"),
         L("Focus", "专练"),
     });
@@ -554,7 +569,8 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
           hasPred ? r.causal.predicted : 0.0, !hasPred);
 
       // Col 3: vs Baseline (inline bar; negative values get 0.0 fraction -> no filled bar)
-      auto* deltaItem = new NumericTableItem(fmtSignedMs(r.causal.latencyDeltaMs), r.causal.latencyDeltaMs);
+      auto* deltaItem = new NumericTableItem(r.compared ? fmtSignedMs(r.causal.latencyDeltaMs) : QStringLiteral("—"),
+                                             r.causal.latencyDeltaMs, !r.compared);
 
       // Col 4: Error rate
       const double errRate = r.causal.attempts > 0.0 ? (r.causal.errors / r.causal.attempts) : 0.0;
@@ -577,9 +593,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
       auto* impItem = new NumericTableItem(impText, impNull ? 0.0 : impSec, impNull);
 
       // Col 6: Status from the full history, plus the Shuangpin hint level L0-L3
-      std::optional<core::FocusState> state;
-      if (r.capsule) state = fmt::focusStateOf(*r.capsule);
-      else if (r.wasPastFocus) state = core::FocusState::Past;
+      const auto& state = r.state;
       QString stStr = state ? fmt::focusState(*state) : QStringLiteral("—");
       if (r.fadeLevel) {
         const QString lvl = QStringLiteral("L%1").arg(std::clamp(*r.fadeLevel, 0, 3));
@@ -587,7 +601,7 @@ void StatsView::populateV3WeaknessTab(v3::Track track, int subTab, bool focusOnl
       }
       auto* stItem = NumericTableItem::makeText(stStr, stStr);
       stItem->setData(kV3StatusRole, state ? static_cast<int>(*state) : -1);
-      if (state) stItem->setToolTip(fmt::focusStateTip(*state, r.capsule ? r.capsule->checks.size() : 0));
+      if (state) stItem->setToolTip(fmt::focusStateTip(*state, r.checks));
 
       v3WeaknessTable_->setItem(i, 0, kItem);
       v3WeaknessTable_->setItem(i, 1, nItem);

@@ -316,24 +316,22 @@ void checkFocus(MainWindow& window, int subTab) {
   };
   const auto before = position();
   require(scroll->value() > 0, "focus test needs a scrolled page");
-  require(table->columnCount() == 9 && table->rowCount() >= 5, "focus table");
+  require(table->columnCount() == 8 && table->rowCount() >= 5, "focus table");
   for (const int row : {0, 0, 0, 1, 2, 3, 4}) {
-    table->cellClicked(row, 8);
+    table->cellClicked(row, 7);
     settle();
     require(position() == before, "focus toggle moved plot or table");
   }
-  require(table->item(0, 8)->text() == L("+ Pin", "+ 专练"), "oldest pin evicted");
-  require(table->item(4, 8)->text() == L("Pinned ×", "已选 ×"), "newest pin selected");
-  for (auto* button : plot->parentWidget()->findChildren<QPushButton*>()) {
-    if (button->isVisible() && button->text() == L("Clear", "清空")) {
-      button->click();
-      settle();
-      require(position() == before, "clear moved plot or table");
-      require(table->item(4, 8)->text() == L("+ Pin", "+ 专练"), "clear failed");
-      return;
-    }
-  }
-  throw std::runtime_error("missing clear button");
+  require(table->item(0, 7)->text() == L("+ Pin", "+ 专练"), "oldest pin evicted");
+  require(table->item(4, 7)->text() == L("Pinned ×", "已选 ×"), "newest pin selected");
+  QPushButton* restore = nullptr;  // Replaced buttons linger until the event loop deletes them.
+  for (auto* button : window.findChildren<QPushButton*>(QStringLiteral("v3RestoreAutoBtn")))
+    if (button->isVisible()) restore = button;
+  require(restore, "missing button to go back to automatic");
+  restore->click();
+  settle();
+  require(position() == before, "clear moved plot or table");
+  require(table->item(4, 7)->text() == L("+ Pin", "+ 专练"), "clear failed");
 }
 
 void checkDetailClick(QWidget* viewport, const QPoint& pos, const QString& expected) {
@@ -1733,8 +1731,8 @@ void checkScopes() {
   require(layouts->findData(QStringLiteral("all")) < 0 && layouts->count() == 2 && layouts->currentData() == QStringLiteral("qwerty"),
           "the weakness page starts with the layout being practised");
   const auto recommends = [&](const QString& key) {
-    for (auto* label : stats.findChildren<QLabel*>())
-      if (label->isVisible() && label->text().startsWith(QStringLiteral("自动推荐 · ") + key)) return true;
+    for (auto* chip : stats.findChildren<QPushButton*>())
+      if (chip->isVisible() && chip->property("variant") == QStringLiteral("chip") && chip->text() == key) return true;
     return false;
   };
   require(recommends(QStringLiteral("e")), "QWERTY has its own weak key");
