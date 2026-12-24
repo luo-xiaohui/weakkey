@@ -2059,7 +2059,7 @@ void checkReplayLayout() {
     toggle->click();
     settle();
     for (const QSize size : {QSize(1026, 820), QSize(1240, 780), QSize(1000, 712), QSize(900, 560), QSize(1240, 920),
-                             QSize(1440, 1100)}) {
+                             QSize(1440, 1100), QSize(908, 816), QSize(1338, 806), QSize(981, 767), QSize(1111, 777)}) {
       win.resize(size);
       settle();
       const int before = keyboardHeight();
@@ -2069,10 +2069,20 @@ void checkReplayLayout() {
         return std::array{area->height(), area->verticalScrollBar()->value(), keyboardHeight(),
                           keyboard->mapTo(&win, QPoint()).y()};
       };
+      const auto still = [&](const auto& first, const char* what) {
+        auto last = place();
+        for (int pass = 0; pass < 6 && first == last; ++pass) {  // every step on the way could be painted
+          QApplication::processEvents();
+          last = place();
+        }
+        if (first == last) return;
+        std::string text = track + " " + std::to_string(size.width()) + "x" + std::to_string(size.height()) + ": " + what;
+        for (std::size_t i = 0; i < last.size(); ++i) text += " " + std::to_string(first[i]) + "->" + std::to_string(last[i]);
+        throw std::runtime_error(text);
+      };
       toggle->click();
       const auto opened = place();
-      settle();
-      require(opened == place(), "opening the replay shows no intermediate layout");
+      still(opened, "the page moves after the replay opens (area, scroll, keyboard height, keyboard y)");
       for (auto* slider : win.findChildren<QSlider*>()) {
         if (slider->isVisible() && slider->maximum() > 50) slider->setValue(slider->maximum());
       }
@@ -2097,8 +2107,7 @@ void checkReplayLayout() {
       }
       toggle->click();
       const auto closed = place();
-      settle();
-      require(closed == place(), "closing the replay shows no intermediate layout");
+      still(closed, "the page moves after the replay closes (area, scroll, keyboard height, keyboard y)");
       require(details->isVisible() && details->height() == table && keyboardHeight() == before,
               "closing the replay restores the page");
     }

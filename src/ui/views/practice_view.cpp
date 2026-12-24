@@ -53,6 +53,7 @@ QT_WARNING_POP
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <functional>
@@ -1164,7 +1165,6 @@ void PracticeView::updateKeyboardFit() {
     }
     // The heatmap only takes what is left, so it never squeezes the summary into scrolling.
     const int kbMax = std::clamp(room, kKeyboardMinPx, kKeyboardMaxPx);
-    keyboard_->setMaximumHeight(kbMax);
     updateKeyboardVisibility();
     fitReplayRoom(cardNeed - chrome, room, kbMax);
     return;
@@ -1224,10 +1224,12 @@ void PracticeView::fitReplayRoom(int natural, int room, int kbMax) {
     if (kbShown) {
       // Folding may free more than the replay needs; the keyboard gets the rest.
       const int shrink = std::clamp(need - avail, kbMax - kKeyboardMaxPx, give);
-      keyboard_->setMaximumHeight(kbMax - shrink);
+      kbMax -= shrink;
       cap = avail + shrink;
     }
   }
+  // Set once: a smaller limit resizes the keyboard on the spot, and it only grows back with the next layout.
+  keyboard_->setMaximumHeight(kbMax);
   details->setVisible(!foldDetails);
   adviceRow_->setVisible(!foldAdvice);
   scroll->setNaturalHeightCap(cap);
@@ -3412,19 +3414,28 @@ void PracticeView::toggleInlineReplay() {
   setUpdatesEnabled(true);
 }
 
-// Runs the pending layout passes now. The content, the card around it and the keyboard depend on each other,
-// and a change needs up to four passes to climb from the content to the page.
+// Lays the page out now, until nothing moves any more. The replay text, the content, the card around it and the
+// keyboard depend on each other. Left to the event loop, a change climbs one level per pass and every pass is painted.
 void PracticeView::settleResultLayout() {
-  resultContainer_->layout()->invalidate();
+  const auto state = [this] {
+    return std::array{resultScroll_->height(), resultContainer_->height(), replayBrowser_->width(),
+                      replayBrowser_->height(), keyboard_->y(), keyboard_->height(), keyboard_->maximumHeight()};
+  };
   int measured = -1;
-  for (int pass = 0; pass < 6; ++pass) {
+  for (int pass = 0; pass < 10; ++pass) {
+    const auto before = state();
     // Laying out the whole round is the slow part, and only a new width changes the result.
     if (const int width = replayBrowser_->viewport()->width(); width != measured) {
       measured = width;
       fitReplayBrowser();
     }
     updateKeyboardFit();
+    for (QWidget* w = resultContainer_; w; w = w == this ? nullptr : w->parentWidget()) {
+      if (w->layout()) w->layout()->invalidate();
+    }
+    layout()->activate();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    if (pass > 0 && state() == before) break;
   }
 }
 
