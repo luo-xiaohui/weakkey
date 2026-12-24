@@ -13,7 +13,7 @@ The release workflow publishes the section that matches `VERSION`.
 ### Changed
 
 - **One weakness page for every kind of practice.** English now has the same bar of current focus, chart and eight columns as the others. Counts no longer cover a neighbour's letter, and a few milliseconds no longer fill the whole chart. 所有练习共用一个弱点页：英文也用同样的重点条、弱点图和 8 列表格；弱点图上的计数不再盖住旁边的字母，几毫秒的差别也不会被放大到占满整张图。
-- **Plain names for the state of a focus.** Practising, Resting, To check, To review, Mastered and Practised before, each with an explanation on hover. 重点状态改成六个直白的名字：练习中、休息中、待检验、待复习、已练好、曾练过，鼠标停上去有解释。
+- **Plain names for the state of a focus.** Practicing, Resting, To check, To review, Mastered and Practiced, each with an explanation on hover. 重点状态改成六个直白的名字：练习中、休息中、待检验、待复习、已练好、曾练过，鼠标停上去有解释。
 - **The result of calibration is one line** above the usual results, with the first keys to practise. 校准结果并入结果页顶部的一行，直接列出先练哪几个。
 - The Chinese pacer is shown in characters per minute, like your speed. 中文领跑也用“字/分”显示。
 - Results name the main kind of mistake only when there are at least three, and Chinese results no longer repeat the same numbers. 结果页错够 3 处才归纳主要错误；中文结果页不再重复同一组数字。
