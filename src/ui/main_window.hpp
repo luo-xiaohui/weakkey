@@ -51,7 +51,7 @@ class MainWindow : public QMainWindow {
   }
   // Volumes of one split backup are read completely before the first write.
   bool importBackupFiles(const QStringList& paths, QString* messageOut = nullptr);
-  void openDetailDialogFor(bool isLetter, const QString& key, const QStringList& nearby = {});
+  void openDetailDialogFor(bool isLetter, const QString& key, const QStringList& nearby = {}, const core::ScopeKey& scope = {});
   void openV3DetailDialogFor(const QString& unitKey, const DetailDialog::V3Context& ctx);
   void openLexiconManager();
 

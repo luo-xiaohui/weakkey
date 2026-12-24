@@ -346,7 +346,8 @@ export class StatsView {
     const isNonEnSingle = resolvedTrack !== 'all' && resolvedTrack !== 'en';
     const scopeLayouts = [...new Set(schemePool.map((s) => s.layout || 'qwerty'))];
     // Weak keys belong to a layout. English results and trends may span several.
-    const oneLayout = isNonEnSingle || (resolvedTrack === 'en' && activeTab === 'weakness' && scopeLayouts.length > 1);
+    const oneLayout = isNonEnSingle ||
+      (resolvedTrack === 'en' && (activeTab === 'weakness' || Boolean(selectedDeckMeta?.partitionId)) && scopeLayouts.length > 1);
     const lockNonEnLayout = oneLayout && scopeLayouts.length >= 1;
     const defaultLayout = lockNonEnLayout
       ? (scopeLayouts.length === 1

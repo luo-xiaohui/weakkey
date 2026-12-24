@@ -444,37 +444,22 @@ void PracticeView::setKeyboardDimmed(bool dimmed) {
   if (keyboard_) keyboard_->setDimmed(dimmed);
 }
 
-int PracticeView::calibrationRoundsDone() const {
-  const v3::Track activeTrack = v3::parseTrack(settings_.track).value_or(v3::Track::En);
-  const core::WordBankRecord* bank = activeWordBank();
-  const bool useV3 = (activeTrack != v3::Track::En || bank != nullptr);
-  if (useV3) {
-    v3::SchemeId scheme = v3::parseSchemeId(settings_.schemeId).value_or(v3::defaultSchemeForTrack(activeTrack));
-    if (!v3::isValidTrackScheme(activeTrack, scheme)) {
-      scheme = v3::defaultSchemeForTrack(activeTrack);
-    }
-    const std::string wantTrack(v3::toString(activeTrack));
-    const std::string wantScheme(v3::toString(scheme));
-    const std::string wantPart =
-        (bank && bank->sandbox) ? (bank->hash.empty() ? bank->id : bank->hash) : std::string{};
-    int n = 0;
-    for (const auto& s : sessions_) {
-      if (s.drill || !core::trainingPolicy(s).contributesColdStart) continue;
-      if (s.layout != settings_.layout) continue;
-      const std::string sTrack = s.track.empty() ? "en" : s.track;
-      const std::string sScheme = s.schemeId.empty() ? "none" : s.schemeId;
-      const std::string sPart =
-          (s.source == "sandbox") ? ((s.bankHash && !s.bankHash->empty()) ? *s.bankHash : s.bankId.value_or(""))
-                                  : std::string{};
-      if (sTrack == wantTrack && sScheme == wantScheme && sPart == wantPart) ++n;
-    }
-    return n;
-  }
-  int n = 0;
-  for (const auto& s : sessions_) {
-    if (core::isEnBaselineSession(s) && s.layout == settings_.layout && core::trainingPolicy(s).contributesColdStart) ++n;
-  }
-  return n;
+core::ScopeKey PracticeView::currentScope() const {
+  const v3::Track track = v3::parseTrack(settings_.track).value_or(v3::Track::En);
+  auto scheme = v3::parseSchemeId(settings_.schemeId).value_or(v3::defaultSchemeForTrack(track));
+  if (!v3::isValidTrackScheme(track, scheme)) scheme = v3::defaultSchemeForTrack(track);
+  const auto* bank = activeWordBank();
+  return {settings_.layout, std::string(v3::toString(track)), std::string(v3::toString(scheme)),
+          !bank || !bank->sandbox ? std::string{} : bank->hash.empty() ? bank->id : bank->hash};
+}
+
+int PracticeView::calibrationRoundsDone(const core::ScopeKey& scope) const {
+  return static_cast<int>(std::count_if(sessions_.begin(), sessions_.end(), [&](const auto& s) {
+    auto own = core::trainingScope(s);
+    if (own.track.empty()) own.track = "en";
+    if (own.schemeId.empty()) own.schemeId = "none";
+    return own == scope && core::trainingPolicy(s).contributesColdStart;
+  }));
 }
 
 void PracticeView::retranslateUi() {
@@ -1025,7 +1010,7 @@ void PracticeView::setupUi() {
       if(auto parsed=fmt::parseDetailPath(path)) {
         if(lastCompletedRecord_ && (lastCompletedRecord_->track!="en" || lastCompletedRecord_->source=="sandbox"))
           emit openUnitRequested(parsed->second,core::trainingScope(*lastCompletedRecord_));
-        else emit openDetailRequested(parsed->first,parsed->second);
+        else emit openDetailRequested(parsed->first,parsed->second,core::trainingScope(lastCompletedRecord_?*lastCompletedRecord_:controller_.currentRecord()));
       }
     } else if (scheme == QStringLiteral("stats")) {
       emit openStatsRequested();
@@ -1144,7 +1129,7 @@ void PracticeView::updateTypingHint() {
   }
   const auto& pal = ThemeManager::instance().palette();
   // First run: a quiet one-line invitation under the card that disappears with the first key.
-  const bool firstRun = historyContextReady_ && calibrationRoundsDone() == 0 && !historyReplay_ &&
+  const bool firstRun = historyContextReady_ && calibrationRoundsDone(currentScope()) == 0 && !historyReplay_ &&
                         controller_.state() == core::SessionState::Ready && controller_.cursorPos() == 0 &&
                         (!stageStack_ || stageStack_->currentIndex() == 0) &&
                         controller_.generated().mode != core::Mode::Custom;
@@ -1665,11 +1650,12 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
     const auto cpIt = settings_.trackPrefs.find("code");
     const bool shiftGuideOn = (cpIt != settings_.trackPrefs.end()) ? cpIt->second.codeShiftGuide : true;
     keyboard_->setShiftGuideEnabled(shiftGuideOn);
-    if (controller_.state() != core::SessionState::Running && !historyReplay_) {
+    // The keyboard belongs to the round on screen. A new round brings its own.
+    if (controller_.generated().text.empty()) {
       keyboard_->setLayoutId(settings_.layout);
       syncShuangpinKeyboard();
     } else if (spKeycapHintChanged) {
-      syncShuangpinKeyboard();
+      syncShuangpinKeyboard(&controller_.generated().scope);
     }
     keyboard_->setDimmed(kbDimmed_);
   }
@@ -1704,10 +1690,10 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
       });
     } else if (lenChanged && gen.mode != core::Mode::Test && gen.mode != core::Mode::Custom) {
       const int len = settings_.len;
-      const bool zh = v3::capabilities(settings_.track).isChinese, keys = settings_.track == "keys";
-      showPendingSettingsHint([len, zh, keys] {
+      const bool chars = v3::capabilities(settings_.track).isChinese || settings_.track == "code", keys = settings_.track == "keys";
+      showPendingSettingsHint([len, chars, keys] {
         return L("Round length set to %1 — starts with the next round", "每组长度已改为 %1，将从下一组生效")
-            .arg(zh ? charsText(len) : keys ? groupsText(len) : wordsText(len));
+            .arg(chars ? charsText(len) : keys ? groupsText(len) : wordsText(len));
       });
     } else if (layoutChanged) {
       const auto id = settings_.layout;
@@ -1716,10 +1702,12 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
       showPendingSettingsHint([] { return L("Pinned focus updated — starts with the next round", "手动专练已更新，将从下一组生效"); });
     } else if (indentChanged) {
       showPendingSettingsHint([] { return L("Indent setting changed — starts with the next round", "缩进设置已更改，将从下一组生效"); });
+    } else if (paceChanged && controller_.generated().mode != core::Mode::Test && !gen.drill) {
+      showPendingSettingsHint([] { return L("Pacer changed — starts with the next round", "领跑设置已更改，将从下一组生效"); });
     } else if (strengthChanged && followsFocus) {
       showPendingSettingsHint([] { return L("Focus strength changed — starts with the next round", "重点强度已更改，将从下一组生效"); });
     }
-    if (paceCaretChanged || paceChanged || wrongCharHintChanged) {
+    if (paceCaretChanged || wrongCharHintChanged) {
       syncTypingUi();
     } else {
       updateLiveBar();
@@ -1727,7 +1715,8 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
     return;
   }
 
-  if (modeChanged || lenChanged || layoutChanged || trackChanged || indentChanged) {
+  if (modeChanged || lenChanged || layoutChanged || trackChanged ||
+      (indentChanged && state == core::SessionState::Ready && !gen.drill)) {
     if (!historyReplay_) {
       startFreshSession(false);
       return;
@@ -1951,6 +1940,7 @@ void PracticeView::startFreshSession(bool sameText) {
   }
 
   controller_.startNewSession(gen, paceWpm);
+  targetAcc_ = settings_.targetFor(gen.scope.track);
 
   canvas_->setImeWarning(bank && !gen.warning.empty() ?
     (gen.bankId?L("Skipped untrainable entries","已跳过无法练习的词条"):
@@ -1994,6 +1984,7 @@ void PracticeView::startDrillForRecord(const core::SessionRecord& record,
 
   if(gen.text.empty())return;
   controller_.startNewSession(gen, std::nullopt);
+  targetAcc_ = settings_.targetFor(gen.scope.track);
   canvas_->setImeWarning(QString());
   setCapsActive(false);
   syncCapsLockFromSystem();
@@ -2344,7 +2335,7 @@ void PracticeView::syncTypingUi() {
   const auto& gen = controller_.generated();
   const bool running = (controller_.state() == core::SessionState::Running);
   const auto& record = controller_.currentRecord();
-  const bool paceEnabled = settings_.paceOn && settings_.paceCaret && record.pace.has_value();
+  const bool paceEnabled = settings_.paceCaret && record.pace.has_value();
   // Backspace preserves the scored mistake, but dismisses the typed glyph. Reading the
   // latest event also restores the hint immediately when it is re-enabled mid-round.
   QString mistake;
@@ -2547,7 +2538,7 @@ void PracticeView::renderStatusBanner() {
                                                                : L("Standard Chinese benchmark", "中文常用词标准测试")));
     if (isSandbox) setStatusPill(T("sandbox.badge"), false);
   } else if (gen.cold) {
-    const int current = std::min(calibrationRoundsDone() + 1, core::kColdSessions);
+    const int current = std::min(calibrationRoundsDone(currentScope()) + 1, core::kColdSessions);
     if (calibrationBar_) {
       calibrationBar_->setProperty("done", current);
       calibrationBar_->setProperty("total", core::kColdSessions);
@@ -2592,7 +2583,7 @@ void PracticeView::renderStatusBanner() {
       if (gen.mode == core::Mode::Affix) pill->setEnabled(false);  // An affix has no page of its own.
       connect(pill, &QPushButton::clicked, this, [this, isLetter, fq,scope=gen.scope]() {
         if(scope.track!="en" || !scope.partitionId.empty())emit openUnitRequested(fq,scope);
-        else emit openDetailRequested(isLetter, fq);
+        else emit openDetailRequested(isLetter, fq, core::trainingScope(controller_.currentRecord()));
       });
       if (layout) {
         layout->addWidget(pill);
@@ -2633,7 +2624,7 @@ void PracticeView::renderRevealCard(const core::SessionRecord& rec) {
   if (!revealCard_) return;
   // Exactly the round that completes calibration (and only while it is the latest result).
   const bool reveal = !historyReplay_ && rec.cold && core::trainingPolicy(rec).contributesColdStart &&
-                      calibrationRoundsDone() == core::kColdSessions;
+                      calibrationRoundsDone(core::trainingScope(rec)) == core::kColdSessions;
   if (!reveal) {
     revealCard_->hide();
     return;
@@ -2652,7 +2643,8 @@ void PracticeView::renderRevealCard(const core::SessionRecord& rec) {
       items.push_back({k, std::max(0.0, u.latencyDeltaMs) + u.errorCostMs});
     }
   } else {
-    for (const auto& r : core::AdaptiveEngine::rankImpact(core::Mode::Letter, impact_)) items.push_back({r.key, r.excess});
+    for (const auto& r : core::AdaptiveEngine::rankImpact(core::Mode::Letter,
+             rec.layout == settings_.layout ? impact_ : core::MetricsEngine::computeImpact(sessions_, rec.layout))) items.push_back({r.key, r.excess});
   }
   if (items.size() > 3) items.resize(3);
 
@@ -2672,7 +2664,7 @@ void PracticeView::renderRevealCard(const core::SessionRecord& rec) {
     cap->setFocusPolicy(Qt::NoFocus);
     connect(cap, &QPushButton::clicked, this, [this, key, scope, own, letters]() {
       if (own) emit openUnitRequested(key, scope);
-      else emit openDetailRequested(letters, key);
+      else emit openDetailRequested(letters, key, scope);
     });
     auto* cost = new QLabel(QStringLiteral("+%1 ms").arg(std::round(item.excess), 0, 'f', 0), revealKeys_);
     cost->setObjectName(QStringLiteral("revealCost"));
@@ -2695,14 +2687,16 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
                                      bool preserveReplay) {
   const auto& pal = ThemeManager::instance().palette();
   const bool isKeysTrack = rec.track == "keys";
-  auto plain = isKeysTrack ? core::asPlainRounds(std::span(&rec, 1)) : std::vector{rec};
+  // The history aggregate leaves out letter groups and isolated decks. This page is about one round.
+  auto plain = isKeysTrack || (rec.track == "en" && rec.source == "sandbox") ? core::asPlainRounds(std::span(&rec, 1))
+                                                                         : std::vector{rec};
   if (rec.mode == core::Mode::Affix) plain.front().mode = core::Mode::Letter;
   auto one = core::MetricsEngine::aggregate(plain);
   const auto base=rec.track=="code"?core::computeTrackBaseStats(std::span(&rec,1)):core::TrackBaseStats{};
   if(rec.track=="code")one.confusions=base.confusions;
   const auto layoutId = rec.layout;
 
-  const int targetAcc = settings_.targetFor(rec.track);
+  const int targetAcc = rec.id == controller_.currentRecord().id ? targetAcc_ : settings_.targetFor(rec.track);
   const bool accOk = core::isAccOk(sum.acc, targetAcc);
   const bool accHigh = core::accTenths(sum.acc) >= (targetAcc + 1) * 10;
 
@@ -2958,7 +2952,12 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   QString focusSection;
   if (!rec.focus.empty() && rec.mode != core::Mode::Test && rec.mode != core::Mode::Custom && !rec.drill) {
     std::map<std::string,core::FocusItemStatus> fs;
-    if(recTrack=="en" && rec.source!="sandbox")fs=core::AdaptiveEngine::computeFocusStatus(rec.mode,sessions_,impact_,historyCache_);
+    if(recTrack=="en" && rec.source!="sandbox") {
+      core::HistoryCache other(rec.layout);
+      const bool own=rec.layout==settings_.layout;
+      fs=core::AdaptiveEngine::computeFocusStatus(rec.mode,sessions_,own?impact_:core::MetricsEngine::computeImpact(sessions_,rec.layout),
+                                                  own?historyCache_:&other);
+    }
     core::TrainingEngineV3 eng(core::trainingScope(rec));
     core::ImpactV3 progress;
     if(recTrack!="en" || rec.source=="sandbox") {

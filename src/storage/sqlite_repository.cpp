@@ -716,7 +716,8 @@ void SqliteSessionRepository::initializeSchema() {
     }
   }
   // Early builds stored the mode itself, which older versions cannot read.
-  db_->exec(R"(UPDATE sessions SET mode='custom', legacy_json='{"weakkey":{"mode":"affix"}}' WHERE mode='affix')");
+  db_->exec(R"(UPDATE sessions SET mode='custom', legacy_json=json_set(
+      CASE WHEN json_valid(legacy_json) THEN legacy_json ELSE '{}' END, '$.weakkey', json('{"mode":"affix"}')) WHERE mode='affix')");
 }
 
 std::vector<SessionRecord> SqliteSessionRepository::loadAllSessions() {

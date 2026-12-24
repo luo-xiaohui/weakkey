@@ -1277,13 +1277,18 @@ export class WeakKeyApp {
     return `${track}|${schemeId}`;
   }
 
+  // Code is prepared anew, because layout and indent settings may have changed.
+  _savedCustom() {
+    const saved = this.customSessions.get(this._customSessionKey());
+    const gen = saved?.rawText === undefined ? saved : this._customCode(saved.rawText, saved.schemeId);
+    return gen?.text.length >= 10 ? gen : null;
+  }
+
   startNewSession() {
     const mode = this.settings.mode;
     if (mode === 'custom') {
-      const saved = this.customSessions.get(this._customSessionKey());
-      // Code is prepared anew, because layout and indent settings may have changed.
-      const gen = saved?.rawText === undefined ? saved : this._customCode(saved.rawText, saved.schemeId);
-      if (gen?.text.length >= 10) this._beginSession(gen, null);
+      const gen = this._savedCustom();
+      if (gen) this._beginSession(gen, null);
       else this.customDialog.open();
       return;
     }
@@ -1475,6 +1480,7 @@ export class WeakKeyApp {
       mode: this.settings.mode === 'custom' ? 'letter' : this.settings.mode,
       track: 'en',
       schemeId: 'none',
+      layout: 'qwerty',
       activeBankId: '',
     };
     const cloned = parsed.sessions.map((s) => ({ ...s }));
@@ -1797,8 +1803,8 @@ export class WeakKeyApp {
     this.dom.bExitDemo.addEventListener('click', () => this.exitDemoMode());
 
     this.dom.customDialog.addEventListener('close', () => {
-      // On reload the mode persists but the private text does not. Cancel returns to practice.
-      if (this.settings.mode === 'custom' && this.engine.record?.mode !== 'custom') {
+      // The mode persists but the private text does not, and every scheme has its own. Cancel returns to practice.
+      if (this.settings.mode === 'custom' && !this._savedCustom()) {
         this._updateSettings({ mode: 'letter' });
         this._refreshChrome();
         this.startNewSession();

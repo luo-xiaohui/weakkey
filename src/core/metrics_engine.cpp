@@ -1040,7 +1040,7 @@ UnitRoundStats computeUnitRoundStats(const SessionRecord& s,std::string_view id)
 }
 std::vector<SessionRecord> asPlainRounds(std::span<const SessionRecord> sessions) {
   std::vector<SessionRecord> out(sessions.begin(),sessions.end());
-  for(auto& s:out) {s.track="en";s.schemeId="none";}
+  for(auto& s:out) {s.track="en";s.schemeId="none";s.source="builtin";}
   return out;
 }
 std::map<char,RawKeyStat> heatmapV3(std::span<const SessionRecord> sessions,const ScopeKey& scope) {

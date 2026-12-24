@@ -741,7 +741,7 @@ void MainWindow::setupUi() {
     openV3DetailDialogFor(key,ctx);
   });
   connect(practiceView_, &PracticeView::openDetailRequested, this,
-          [this](bool isLetter, const QString& key) { openDetailDialogFor(isLetter, key, {}); });
+          [this](bool isLetter, const QString& key, const core::ScopeKey& scope) { openDetailDialogFor(isLetter, key, {}, scope); });
   connect(practiceView_, &PracticeView::openStatsRequested, this, [this]() { switchToStatsTab(0); });
   connect(practiceView_, &PracticeView::openStatsTabRequested, this, &MainWindow::switchToStatsTab);
   connect(practiceView_, &PracticeView::clearManualFocusRequested, this,
@@ -764,7 +764,10 @@ void MainWindow::setupUi() {
   });
   connect(statsView_, &StatsView::startPracticeRequested, this, &MainWindow::switchToPracticeView);
   connect(statsView_, &StatsView::exploreDemoRequested, this, &MainWindow::enterDemoMode);
-  connect(statsView_, &StatsView::openDetailRequested, this, &MainWindow::openDetailDialogFor);
+  connect(statsView_, &StatsView::openDetailRequested, this,
+          [this](bool isLetter, const QString& key, const QStringList& nearby) {
+            openDetailDialogFor(isLetter, key, nearby, statsView_->currentStatsScope());
+          });
   connect(statsView_, &StatsView::openV3DetailRequested, this, &MainWindow::openV3DetailDialogFor);
   connect(statsView_, &StatsView::clearManualFocusRequested, this,
           [this](bool isLetter, const core::ScopeKey& scope) {
@@ -1676,19 +1679,15 @@ bool MainWindow::importBackupFiles(const QStringList& paths, QString* messageOut
   return true;
 }
 
-void MainWindow::openDetailDialogFor(bool isLetter, const QString& key, const QStringList& nearby) {
+void MainWindow::openDetailDialogFor(bool isLetter, const QString& key, const QStringList& nearby, const core::ScopeKey& scope) {
   const bool useFiltered = (mainStack_ && mainStack_->currentIndex() == 1 && statsView_);
-  const std::optional<core::ScopeKey> scopeOverride =
-      useFiltered ? std::make_optional(statsView_->currentStatsScope()) : std::nullopt;
-  auto toggleFromDetail = [this, scopeOverride](bool letter, const QString& item) {
-    onToggleManualFocus(letter, item, false, scopeOverride);
+  auto toggleFromDetail = [this, scope](bool letter, const QString& item) {
+    onToggleManualFocus(letter, item, false, scope);
   };
   core::AppSettings dlgSettings = settings_;
-  if (scopeOverride) {
-    dlgSettings.layout = scopeOverride->layout;
-    dlgSettings.track = scopeOverride->track;
-    dlgSettings.schemeId = scopeOverride->schemeId;
-  }
+  dlgSettings.layout = scope.layout;
+  dlgSettings.track = scope.track;
+  dlgSettings.schemeId = scope.schemeId;
   // Keep global badges across filtered detail views and letter-to-pair navigation.
   core::HistoryCache other(dlgSettings.layout);
   const bool own = dlgSettings.layout == settings_.layout;
@@ -1696,18 +1695,10 @@ void MainWindow::openDetailDialogFor(bool isLetter, const QString& key, const QS
   const auto fullImp = own ? impact_ : core::MetricsEngine::computeImpact(sessions_, dlgSettings.layout);
   auto globalFocus = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, sessions_, fullImp, &cache);
   globalFocus.merge(core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, sessions_, fullImp, &cache));
-  if (useFiltered) {
-    const auto filtered = statsView_->activeFilteredSessions();
-    if (filtered.size() != sessions_.size()) {
-      const auto filtAgg = core::MetricsEngine::aggregate(filtered);
-      const auto filtImp = core::MetricsEngine::computeImpact(filtered, dlgSettings.layout);
-      DetailDialog dlg(isLetter, key, nearby, filtered, filtAgg, filtImp, dlgSettings, std::move(globalFocus), this);
-      connect(&dlg, &DetailDialog::toggleManualFocusRequested, this, toggleFromDetail);
-      dlg.exec();
-      return;
-    }
-  }
-  DetailDialog dlg(isLetter, key, nearby, sessions_, agg_, fullImp, dlgSettings, std::move(globalFocus), this);
+  auto rounds = useFiltered ? statsView_->activeFilteredSessions() : sessions_;
+  std::erase_if(rounds, [&](const auto& s) { return s.layout != scope.layout; });
+  DetailDialog dlg(isLetter, key, nearby, rounds, core::MetricsEngine::aggregate(rounds), core::MetricsEngine::computeImpact(rounds),
+                   dlgSettings, std::move(globalFocus), this);
   connect(&dlg, &DetailDialog::toggleManualFocusRequested, this, toggleFromDetail);
   dlg.exec();
 }
@@ -2359,6 +2350,12 @@ void MainWindow::openDisplayMenu() {
         [] { return L("Jump past leading spaces after Enter", "换行后自动跳过行首缩进空格"); });
     auto* indentSw = makeSwitch(indentRow, codePrefs.codeAutoSkipIndent, [this, saveAndSync](bool on) {
       settings_.prefs("code").codeAutoSkipIndent = on;
+      if (settings_.mode == core::Mode::Custom && !customTextReady()) {
+        settings_.mode = core::Mode::Letter;
+        syncToolbarControls();
+        showNotice([] { return L("Without its indent the pasted code is too short, so letter practice is back.",
+                                 "跳过缩进后，粘贴的代码不足 10 个字符，已换回普通练习。"); });
+      }
       saveAndSync();
     });
     indentSw->setObjectName(QStringLiteral("codeAutoSkipIndentSwitch"));
@@ -2928,7 +2925,11 @@ void MainWindow::enterDemoMode() {
   wordBanks_.clear();
   settings_.track = "en";
   settings_.schemeId = "none";
+  settings_.layout = core::KeyboardLayoutId::QwertyUs;  // the layout of the demo rounds
+  if (settings_.mode == core::Mode::Custom) settings_.mode = core::Mode::Letter;
   settings_.clearBank();
+  customTexts_.clear();
+  practiceView_->setCustomTexts(customTexts_);
 
   auto demo = buildDemoSessions(QDateTime::currentMSecsSinceEpoch());
   sortByStart(demo);

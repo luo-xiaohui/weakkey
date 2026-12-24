@@ -1623,14 +1623,40 @@ void checkScopes() {
   require(view.currentRoundId() != id, "a pin reaches a round that has not started");
   view.startDrillForRecord(history.back(), summaries.at(history.back().id));
   id = view.currentRoundId();
+  auto* keyboard = view.findChild<KeyboardHeatmapWidget*>();
   settings.manualLetter = {"k"};
   settings.paceLock = 66;
   settings.focusStrength = "max";
   unchanged("a drill keeps the words it was made for");
+  require(keyboard && keyboard->layoutId() == KeyboardLayoutId::Dvorak, "and its keyboard");
   auto affix = history.front();
   affix.mode = Mode::Affix;
   view.startDrillForRecord(affix, summaries.at(affix.id));
   require(view.currentRoundId() == id, "affix rounds have no drill");
+
+  // The goal and the pacer belong to the round.
+  settings.targetAcc = 99;
+  settings.len = 12;
+  view.refreshSettings(settings);
+  const auto press = [&](char c) {
+    QKeyEvent ev(QEvent::KeyPress, c == ' ' ? int(Qt::Key_Space) : std::toupper(c), Qt::NoModifier, QString(QLatin1Char(c)));
+    QApplication::sendEvent(&view, &ev);
+  };
+  const auto text = view.currentRoundText();
+  press(text[0]);
+  press(text[1] == 'x' ? 'z' : 'x');
+  settings.targetAcc = 90;
+  settings.paceOn = false;
+  view.refreshSettings(settings);
+  auto* pending = view.findChild<QWidget*>(QStringLiteral("pendingHintBar"));
+  require(pending && !pending->isHidden(), "a new pacer waits for the next round");
+  for (std::size_t i = 1; i < text.size(); ++i) press(text[i]);
+  settle();
+  const auto shows = [&](const QString& part) {
+    for (auto* label : view.findChildren<QLabel*>()) if (label->isVisible() && label->text().contains(part)) return true;
+    return false;
+  };
+  require(shows(QStringLiteral("目标 99%")), "the goal of the round");
 
   auto* hint = view.findChild<QLabel*>(QStringLiteral("heatmapHintLabel"));
   settings.track = "keys";
@@ -1701,10 +1727,14 @@ void checkScopes() {
     req.focus = {"a"};
     auto gen = generateV3(req, bank);
     gen.mode = Mode::Letter;
-    auto rec = typed(gen, "sb" + std::to_string(i), 'a');
+    auto rec = typed(gen, "sb" + std::to_string(i), 'a', 'p');
     require(engine.append(rec), "isolated round");
     isolated.push_back(rec);
   }
+  view.replayHistoricalSession(isolated.back());
+  settle();
+  auto* details = view.findChild<QTextBrowser*>(QStringLiteral("resultSummaryBrowser"));
+  require(details && details->toPlainText().contains(QStringLiteral("p → x")), "missed keys of an isolated round are listed");
   settings.activeBankId = bank.id;
   settings.activeBankHash = bank.hash;
   StatsView own;

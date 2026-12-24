@@ -421,6 +421,7 @@ void affixStorage() {
     require(row.step() && row.columnInt(0) == 2, "old versions read custom text");
   }
   // Rows written by a build before this rule.
+  db.exec("UPDATE sessions SET mode='affix', legacy_json='{\"source\":\"elsewhere\"}' WHERE id='affix-1'");
   db.exec("UPDATE sessions SET mode='affix', legacy_json='' WHERE id='affix-2'");
   SqliteSessionRepository again(path);
   const auto rows = again.loadAllSessions();

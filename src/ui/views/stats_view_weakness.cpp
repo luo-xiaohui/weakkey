@@ -641,7 +641,7 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
       sd.isAutoRecommended = autoSet.count(ks) > 0;
       sd.isManual = rd.manual;
       sd.errPenaltyMs = exErr;
-      sd.categoryLabel = fmt::fingerForKey(static_cast<unsigned char>(ch), settings_.layout);
+      sd.categoryLabel = fmt::fingerForKey(static_cast<unsigned char>(ch), currentStatsScope().layout);
       // Samples / error rate / impact are already in the plot's own tooltip; only add the trend.
       sd.detailHint = trendText(rd.trend.change);
       scatterData.push_back(std::move(sd));
@@ -739,7 +739,7 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
     if (st.n < minN || bk.size() < 2) continue;
     RowData rd;
     rd.key = bk;
-    rd.cat = core::KeyboardLayout::bigramCategory(bk[0], bk[1], settings_.layout);
+    rd.cat = core::KeyboardLayout::bigramCategory(bk[0], bk[1], currentStatsScope().layout);
     rd.n = st.n;
     rd.lat = st.meanLat();
     rd.err = st.errRate();

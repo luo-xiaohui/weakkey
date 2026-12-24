@@ -906,7 +906,7 @@ void StatsView::syncScopeCombos() {
     const QSignalBlocker blk(layoutCombo_);
     layoutCombo_->clear();
     oneLayoutPage_ = currentTab() == kWeaknessTab;
-    if (curTrack != v3::Track::En || oneLayoutPage_) {
+    if (ownModel(curTrack) || oneLayoutPage_) {
       const bool filterByScheme =
           hasSchemes(curTrack) && !scopeScheme_.empty();
       std::set<core::KeyboardLayoutId> trackLayouts;
@@ -1013,7 +1013,7 @@ core::ScopeKey StatsView::effectiveV3ScopeKey(v3::Track tr, v3::SchemeId sc) con
     if (layouts.size() == 1) layout = *layouts.begin();
   }
 
-  if(scopeLayout_=="all" && tr!=v3::Track::En) {
+  if(scopeLayout_=="all" && ownModel(tr)) {
     for(auto it=cachedFiltered_.rbegin();it!=cachedFiltered_.rend();++it)
       if(it->schemeId==v3::toString(sc)) {layout=it->layout;break;}
   }
@@ -1090,7 +1090,8 @@ void StatsView::rebuildFilteredViews() {
   cachedScopeTotal_ = scopeAll.size();
   auto filtered = filterSessionsForScope(true);
   const bool isUnfiltered = (filtered.size() == allSessions_.size());
-  cachedAgg_ = effectiveStatsTrack() == v3::Track::Keys ? core::MetricsEngine::aggregate(core::asPlainRounds(filtered))
+  const auto shown = effectiveStatsTrack();
+  cachedAgg_ = shown == v3::Track::Keys || (shown == v3::Track::En && ownModel(shown)) ? core::MetricsEngine::aggregate(core::asPlainRounds(filtered))
                : isUnfiltered ? globalAgg_ : core::MetricsEngine::aggregate(filtered);
   cachedEngine_.reset();
   cachedFullEngine_.reset();

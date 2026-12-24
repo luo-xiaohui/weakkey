@@ -4836,6 +4836,7 @@ await uiTest('a running round keeps its target and pace, and only its own mode a
   let now=0;
   app.engine.nowFn=()=>now;
   app._updateSettings({targetAcc:99,len:10,paceOn:true,paceLock:60,manualLetter:['a']});
+  app._rebuildCaches();
   app.startNewSession();
   const rec=app.engine.record;
   key(rec.text[0]);
@@ -4846,7 +4847,7 @@ await uiTest('a running round keeps its target and pace, and only its own mode a
   now+=100;
   for(const c of rec.text.slice(1)) {now+=100;key(c);}
   assert.ok(collectText(app.dom.resultPanel).includes(EN['result.acc_miss'].replace('{t}',99)));
-  assert.ok(collectText(app.dom.resultPanel).includes('60 WPM'),'the pacer of the round');
+  assert.ok(collectText(app.dom.statusLeft).includes('60 WPM'),'the pacer of the round');
 
   app.startNewSession();
   const ready=app.engine.record;

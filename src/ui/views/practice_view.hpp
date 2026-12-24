@@ -75,7 +75,7 @@ class PracticeView : public QWidget {
  signals:
   void sessionCompleted(const core::SessionRecord& record);
   void openUnitRequested(const QString& key,const core::ScopeKey& scope);
-  void openDetailRequested(bool isLetter, const QString& key);
+  void openDetailRequested(bool isLetter, const QString& key, const core::ScopeKey& scope);
   void openStatsRequested();
   void openStatsTabRequested(int tabIndex);
   void clearManualFocusRequested(core::Mode mode, const core::ScopeKey& scope);
@@ -130,7 +130,8 @@ class PracticeView : public QWidget {
   void fitReplayBrowser();
   void fitReplayRoom(int natural, int room, int kbMax);
   void renderRevealCard(const core::SessionRecord& rec);
-  int calibrationRoundsDone() const;
+  core::ScopeKey currentScope() const;
+  int calibrationRoundsDone(const core::ScopeKey& scope) const;
   QString imeSwitchHint() const;
   const core::WordBankRecord* activeWordBank() const;
   void syncShuangpinKeyboard(const core::ScopeKey* overrideScope=nullptr);
@@ -139,6 +140,7 @@ class PracticeView : public QWidget {
   void refreshHeatmap();
 
   core::AppSettings settings_;
+  int targetAcc_ = 96;  // The goal belongs to the round, like its layout and pace.
   std::vector<core::WordBankRecord> wordBanks_;
   int regularShuangpinCount(const core::ScopeKey& scope) const;
   void loadShuangpinFadeOverrides();

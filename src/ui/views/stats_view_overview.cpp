@@ -680,6 +680,11 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   focusTitle_->parentWidget()->setVisible(!mixedUnits);
   if (focusBigramWidget_) focusBigramWidget_->setVisible(effTr != v3::Track::Keys);
   const bool own = ownModel(effTr);
+  // Results may span layouts, but weak keys belong to one, so say which.
+  const bool several = !own && std::any_of(scopeAllSessions.begin(), scopeAllSessions.end(),
+                                           [&](const auto& s) { return s.layout != effScope.layout; });
+  const QString layoutName = several ? QStringLiteral(" · ") + fmt::layout(effScope.layout) : QString();
+  focusTitle_->setText(L("Focus progress", "攻破进度") + layoutName);
   if (!own) {
     if (scopeBank_ == "default") {
       const auto [impact, cache] = englishModel();
@@ -1127,8 +1132,8 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       errHtml = confusionsHtml(L("No symbol slips recorded", "暂无误击符号对"));
     }
   } else {
-    bnLetterTitle_->setText(L("Letters to work on", "最该练的字母"));
-    bnBigramTitle_->setText(L("Bigrams to work on", "最该练的组合"));
+    bnLetterTitle_->setText(L("Letters to work on", "最该练的字母") + layoutName);
+    bnBigramTitle_->setText(L("Bigrams to work on", "最该练的组合") + layoutName);
     errMixTitle_->setText(L("Error mix", "最近错误分布"));
     bnLetterBody_->setText(css + renderBottlenecks(QStringLiteral("letter"), topLetters, fsl));
     bnBigramBody_->setText(css + renderBottlenecks(QStringLiteral("bigram"), topBigrams, fsb));
@@ -1145,7 +1150,7 @@ void StatsView::handleOverviewLink(const QString& link) {
   const QString path = url.path(QUrl::FullyDecoded);
   if (scheme == QStringLiteral("detail")) {
     if(auto parsed=fmt::parseDetailPath(path)) {
-      if(effectiveStatsTrack()!=v3::Track::En)openScopedDetail(parsed->second);
+      if(ownModel(effectiveStatsTrack()))openScopedDetail(parsed->second);
       else emit openDetailRequested(parsed->first,parsed->second,{});
     }
   } else if (scheme == QStringLiteral("track")) {
