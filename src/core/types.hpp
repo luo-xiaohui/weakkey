@@ -542,7 +542,16 @@ struct AppSettings {
     return b.id==activeBankId && (activeBankHash.empty() || b.hash==activeBankHash);
   }
   void clearBank(){activeBankId.clear();activeBankHash.clear();}
-  std::string family() const {return v3::capabilities(track).isChinese?"zh":track;}
+  static std::string familyOf(const std::string& t) {return v3::capabilities(t).isChinese?"zh":t.empty()?"en":t;}
+  std::string family() const {return familyOf(track);}
+  // Pasted texts are kept apart: a passage is no use as code.
+  std::string customKey() const {return track+"|"+schemeId;}
+  // The accuracy goal of a track, which need not be the one being practised.
+  int targetFor(const std::string& t) const {
+    if(familyOf(t)==family()) return targetAcc;
+    const auto it=trackPrefs.find(familyOf(t));
+    return it==trackPrefs.end()?TrackPrefs{}.targetAcc:it->second.targetAcc;
+  }
   std::string focusScope(Mode m,const std::string& partition={}) const {
     return track+"|"+schemeId+"|"+layoutToString(layout)+"|"+partition+"|"+modeToString(m);
   }

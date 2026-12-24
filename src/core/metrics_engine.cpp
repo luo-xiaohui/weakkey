@@ -123,11 +123,21 @@ void HistoryCache::clear() {
   prefixes_.clear();
 }
 
+void HistoryCache::setLayout(KeyboardLayoutId layout) {
+  if (layout_ == layout) return;
+  layout_ = layout;
+  clear();
+}
+
+bool HistoryCache::covers(const SessionRecord& session) const {
+  return isEnBaselineSession(session) && trainingPolicy(session).contributesImpact &&
+         (!layout_ || session.layout == *layout_);
+}
+
 void HistoryCache::sync(std::span<const SessionRecord> sessions) {
   std::size_t common = 0;
   while (common < ids_.size() && common < sessions.size() && ids_[common] == sessions[common].id &&
-         features_[common].adaptive == (isEnBaselineSession(sessions[common]) &&
-                                        trainingPolicy(sessions[common]).contributesImpact) &&
+         features_[common].adaptive == covers(sessions[common]) &&
          features_[common].eventCount == sessions[common].events.size()) ++common;
   if (common == ids_.size() && common == sessions.size()) return;
   prefixes_.erase(prefixes_.upper_bound(common), prefixes_.end());
@@ -138,7 +148,8 @@ void HistoryCache::sync(std::span<const SessionRecord> sessions) {
   features_.resize(common);
   for (const auto& session : sessions.subspan(common)) {
     if (!summaries_.contains(session.id)) summaries_.emplace(session.id, MetricsEngine::computeSummary(session));
-    features_.push_back(extract(session));
+    features_.push_back(covers(session) ? extract(session) : Features{});
+    features_.back().eventCount = session.events.size();
     ids_.push_back(session.id);
   }
 }
@@ -493,10 +504,11 @@ ImpactModel HistoryCache::impact() const {
   return buildImpact(features_);
 }
 
-ImpactModel MetricsEngine::computeImpact(std::span<const SessionRecord> sessions) {
+ImpactModel MetricsEngine::computeImpact(std::span<const SessionRecord> sessions, std::optional<KeyboardLayoutId> layout) {
+  const HistoryCache scope(layout);
   std::vector<HistoryCache::Features> features;
   features.reserve(sessions.size());
-  for (const auto& session : sessions) features.push_back(HistoryCache::extract(session));
+  for (const auto& session : sessions) features.push_back(scope.covers(session) ? HistoryCache::extract(session) : HistoryCache::Features{});
   return HistoryCache::buildImpact(features);
 }
 

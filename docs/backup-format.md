@@ -72,7 +72,7 @@ Use UTF-8 JSON. The [JSON Schema](../spec/backup-v3.schema.json) describes the v
 | Field | Meaning and constraints |
 | --- | --- |
 | `id` | Stable nonempty string, unique across both arrays. Preserve it on export. |
-| `mode` | `letter`, `bigram`, `test` or `custom`. Use the matching array. v3 also has `affix`, whose `focus` holds `prefix:`, `suffix:` and `root:` ids. |
+| `mode` | `letter`, `bigram`, `test` or `custom`. Use the matching array. Affix rounds are written as `custom` with `legacy.weakkey.mode` set to `affix`, so version 3.1.1 can still read the file. Their `focus` holds `prefix:`, `suffix:` and `root:` ids. |
 | `startedAt` | Integer Unix milliseconds between −8,640,000,000,000,000 and +8,640,000,000,000,000 in v3. |
 | `layout` | `qwerty` (default), `colemak`, `colemak-dh` or `dvorak`. This snapshot determines physical error attribution. |
 | `targetKeys` | Nonempty target, indexed by Unicode scalar. Code may contain LF. New custom prompts allow 10,000 target keys after normalization and tab expansion. |

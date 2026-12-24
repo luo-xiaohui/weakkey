@@ -721,6 +721,13 @@ void BackupPreferences::applyTo(AppSettings& settings) const {
   if (track) settings.track = *track;
   if (schemeId) settings.schemeId = *schemeId;
   if (activeBankId) {settings.activeBankId = *activeBankId;settings.activeBankHash.clear();}
+  const auto extra = extraJson.empty() ? Value{Object{}} : json::parse(extraJson);
+  readTrackSettings(settings, extra);
+  // Pasted text is never part of a backup, so its mode cannot be resumed.
+  for (auto& [id, prefs] : settings.trackPrefs) if (prefs.mode == Mode::Custom) prefs.mode = Mode::Letter;
+  if (extra.find("trackPrefs") && settings.trackPrefs.contains(settings.family())) settings.restoreTrack();
+  if (!settings.allowsMode(settings.mode) || settings.mode == Mode::Custom) settings.mode = Mode::Letter;
+  // The shared fields describe the active track and win over its remembered preferences.
   if (freqMode) settings.freqMode = *freqMode;
   if (rubyLayout) settings.rubyLayout = *rubyLayout;
   if (hintMode) settings.hintMode = *hintMode;
@@ -732,13 +739,8 @@ void BackupPreferences::applyTo(AppSettings& settings) const {
   if (statsRange) settings.statsRange = *statsRange;
   if (manualLetter) settings.manualLetter = *manualLetter;
   if (manualBigram) settings.manualBigram = *manualBigram;
-  if(!extraJson.empty()) {
-    auto extra=json::parse(extraJson);
-    readTrackSettings(settings,extra);
-    if(extra.find("trackPrefs") && settings.trackPrefs.contains(settings.family())) settings.restoreTrack();
-    // The shared fields describe the active track and win over its remembered preferences.
-    readPortableSettings(settings,extra);
-  }
+  if (!extraJson.empty()) readPortableSettings(settings, extra);
+  settings.rememberTrack();
 }
 
 ImportResult BackupCodec::parseBackupJson(std::string_view jsonText) {

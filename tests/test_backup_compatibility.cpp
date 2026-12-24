@@ -387,6 +387,71 @@ void releaseSafety() {
   require(extras.wordBanks.empty() && extras.clockWatermarks.empty() && extras.extensionsJson.empty(),"full clear");
 }
 
+// Version 3.1.1 must be able to open a history with affix rounds, and they must come back as they were.
+void affixStorage() {
+  SessionRecord s;
+  s.id = "affix-1";
+  s.mode = Mode::Affix;
+  s.text = "tion nation";
+  s.parts = "ttttttttttt";
+  s.pos = 11;
+  s.focus = {"suffix:tion"};
+  s.legacyJson = R"({"source":"elsewhere"})";
+  const auto json = BackupCodec::exportBackupJson({s});
+  require(json.find("\"affix\"") != json.npos && json.find("\"mode\":\"affix\"") == json.rfind("\"mode\":\"affix\"") &&
+          json.find("\"mode\":\"custom\"") != json.npos, "stored as custom text with a mark");
+  const auto back = BackupCodec::parseBackupJson(json);
+  const auto same = [&](const SessionRecord& x) {
+    return x.mode == Mode::Affix && x.focus == s.focus && x.text == s.text && x.legacyJson == s.legacyJson;
+  };
+  require(back.ok() && back.sessions.size() == 1 && same(back.sessions.front()), "affix backup roundtrip");
+  TestDirectory temp;
+  const auto path = (temp.path / "affix.db").string();
+  {
+    SqliteSessionRepository repo(path);
+    repo.saveSession(s);
+    auto plain = s;
+    plain.id = "affix-2";
+    plain.legacyJson.clear();
+    repo.saveSession(plain);
+  }
+  SqliteDb db(path);
+  {
+    SqliteStmt row(db, "SELECT count(*) FROM sessions WHERE mode='custom'");
+    require(row.step() && row.columnInt(0) == 2, "old versions read custom text");
+  }
+  // Rows written by a build before this rule.
+  db.exec("UPDATE sessions SET mode='affix', legacy_json='' WHERE id='affix-2'");
+  SqliteSessionRepository again(path);
+  const auto rows = again.loadAllSessions();
+  require(rows.size() == 2 && rows[0].mode == Mode::Affix && rows[1].mode == Mode::Affix &&
+          std::any_of(rows.begin(), rows.end(), same), "affix rows come back");
+  SqliteStmt left(db, "SELECT count(*) FROM sessions WHERE mode='affix'");
+  require(left.step() && left.columnInt(0) == 0, "old rows are rewritten once");
+}
+
+// The track comes first, then what it remembers, then the values of the page that was open.
+void preferenceOrder() {
+  AppSettings source;
+  source.track = "keys";
+  source.schemeId = "keys_smooth";
+  source.mode = Mode::Custom;
+  source.targetAcc = 98;
+  source.len = 25;
+  source.prefs("code").mode = Mode::Custom;
+  source.rememberTrack();
+  source.targetAcc = 97;
+  const auto parsed = BackupCodec::parseBackupJson(BackupCodec::exportBackupJson({}, BackupPreferences::fromSettings(source)));
+  const auto preferences = parsed.preferences.value_or(BackupPreferences::fromSettings(source));
+  AppSettings target;
+  target.targetAcc = 93;
+  preferences.applyTo(target);
+  require(target.track == "keys" && target.targetAcc == 97 && target.len == 25 && target.mode == Mode::Letter,
+          "restored settings of the open track");
+  require(target.prefs("code").mode == Mode::Letter && target.prefs("keys").targetAcc == 97, "no track waits for lost text");
+  require(target.targetFor("keys") == 97 && target.targetFor("en") == TrackPrefs{}.targetAcc, "each track has its target");
+}
+
 void goldenV3() {
   const auto fixture = readFile("tests/fixtures/golden_v3_backup.json");
   const auto parsed = BackupCodec::parseBackupJson(fixture);
@@ -535,6 +600,8 @@ int main() {
     migration();
     migrationV2();
     goldenV3();
+    affixStorage();
+    preferenceOrder();
     releaseSafety();
     compatibility();
     roundtrip();

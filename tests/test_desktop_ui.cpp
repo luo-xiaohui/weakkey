@@ -1,5 +1,7 @@
 #include "test_support.hpp"
 #include "core/pinyin_tables.hpp"
+#include "core/wordlist_codec.hpp"
+#include "core/typing_controller.hpp"
 #include <QUrl>
 #include "core/adaptive_engine.hpp"
 #include "core/metrics_engine.hpp"
@@ -1568,6 +1570,160 @@ void checkLetterGroups() {
 }
 
 // Affixes: an English exercise that is stored but kept out of the weak-key model.
+// Rounds, settings and statistics belong to one track, scheme, layout and deck.
+void checkScopes() {
+  using namespace weakkey::core;
+  I18n::instance().setLanguage(Language::Chinese, false);
+  const auto typed = [](const GeneratedSession& gen, const std::string& id, char slow, char missed = 0) {
+    TypingController::Clock::time_point now{};
+    TypingController controller([&] { return now; });
+    controller.startNewSession(gen, std::nullopt);
+    for (const char c : gen.text) {
+      now += std::chrono::milliseconds(c == slow ? 420 : 150);
+      if (c == missed) controller.handlePrintableKey(c == 'x' ? 'z' : 'x');
+      controller.handlePrintableKey(static_cast<unsigned char>(c));
+    }
+    auto rec = controller.finalizeRecord();
+    rec.id = id;
+    rec.startedAtMs = QDateTime::currentMSecsSinceEpoch() - 1000000 + static_cast<qint64>(id.back()) * 1000;
+    return rec;
+  };
+  AppSettings settings;
+  settings.len = 20;
+  std::vector<SessionRecord> history;
+  std::mt19937 rng(5);
+  for (const auto layout : {KeyboardLayoutId::QwertyUs, KeyboardLayoutId::Dvorak}) {
+    settings.layout = layout;
+    for (int i = 0; i < 4; ++i) {
+      auto gen = createSessionGenerator(Mode::Letter)->generate({settings, {}, {}, {}, rng});
+      history.push_back(typed(gen, layoutToString(layout) + std::to_string(i), layout == KeyboardLayoutId::Dvorak ? 't' : 'e', 'a'));
+    }
+  }
+  settings.layout = KeyboardLayoutId::QwertyUs;
+  std::unordered_map<std::string, SessionSummary> summaries;
+  for (const auto& s : history) summaries[s.id] = MetricsEngine::computeSummary(s);
+  const auto impact = MetricsEngine::computeImpact(history, settings.layout);
+
+  PracticeView view;
+  view.resize(1000, 760);
+  view.show();
+  view.refreshSettings(settings);
+  view.refreshHistoryContext(history, summaries, {}, impact);
+  settle();
+  auto id = view.currentRoundId();
+  const auto unchanged = [&](const char* message) {
+    view.refreshSettings(settings);
+    require(view.currentRoundId() == id, message);
+  };
+  settings.manualFor({KeyboardLayoutId::QwertyUs, "keys", "keys_random"}, Mode::Letter) = {"q"};
+  settings.manualFor({KeyboardLayoutId::Dvorak, "en", "none"}, Mode::Letter) = {"q"};
+  unchanged("pins of other scopes leave the round alone");
+  settings.manualLetter = {"z"};
+  view.refreshSettings(settings);
+  require(view.currentRoundId() != id, "a pin reaches a round that has not started");
+  view.startDrillForRecord(history.back(), summaries.at(history.back().id));
+  id = view.currentRoundId();
+  settings.manualLetter = {"k"};
+  settings.paceLock = 66;
+  settings.focusStrength = "max";
+  unchanged("a drill keeps the words it was made for");
+  auto affix = history.front();
+  affix.mode = Mode::Affix;
+  view.startDrillForRecord(affix, summaries.at(affix.id));
+  require(view.currentRoundId() == id, "affix rounds have no drill");
+
+  auto* hint = view.findChild<QLabel*>(QStringLiteral("heatmapHintLabel"));
+  settings.track = "keys";
+  settings.schemeId = "keys_random";
+  view.refreshSettings(settings);
+  settle();
+  require(hint && hint->isHidden(), "no heatmap, no hint");
+  settings.heatMode = HeatmapMode::Latency;
+  view.refreshSettings(settings);
+  require(!hint->isHidden(), "an empty heatmap says so at once");
+
+  settings.track = "code";
+  settings.schemeId = "code_cpp";
+  settings.mode = Mode::Custom;
+  view.setCustomTexts({{"code|code_cpp", {"if (a) {\n    b = 1;\n}"}}, {"en|none", {"a passage of prose"}}});
+  view.refreshSettings(settings);
+  const auto code = view.currentRoundText();
+  require(code.starts_with("if (a) {"), "pasted code");
+  settings.prefs("code").codeAutoSkipIndent = !settings.prefs("code").codeAutoSkipIndent;
+  view.refreshSettings(settings);
+  require(view.currentRoundText() != code && view.currentRoundText().starts_with("if (a) {"), "pasted code follows the indent setting");
+  settings.track = "en";
+  settings.schemeId = "none";
+  view.refreshSettings(settings);
+  require(view.currentRoundText() == "a passage of prose", "each track keeps its own text");
+
+  // Statistics: weak keys belong to one layout.
+  settings.mode = Mode::Letter;
+  settings.manualLetter.clear();
+  settings.manualFocusByScope.clear();
+  HistoryCache cache(settings.layout);
+  cache.sync(history);
+  StatsView stats;
+  stats.setHistoryCache(&cache);
+  stats.resize(1200, 900);
+  stats.show();
+  stats.refreshData(settings, history, summaries, MetricsEngine::aggregate(history), impact);
+  auto* layouts = stats.findChild<QComboBox*>(QStringLiteral("statsLayout"));
+  require(layouts && layouts->findData(QStringLiteral("all")) >= 0, "results may span layouts");
+  stats.setCurrentTab(2);
+  settle();
+  require(layouts->findData(QStringLiteral("all")) < 0 && layouts->count() == 2 && layouts->currentData() == QStringLiteral("qwerty"),
+          "the weakness page starts with the layout being practised");
+  const auto recommends = [&](const QString& key) {
+    for (auto* label : stats.findChildren<QLabel*>())
+      if (label->isVisible() && label->text().startsWith(QStringLiteral("自动推荐 · ") + key)) return true;
+    return false;
+  };
+  require(recommends(QStringLiteral("e")), "QWERTY has its own weak key");
+  layouts->setCurrentIndex(layouts->findData(QStringLiteral("dvorak")));
+  settle();
+  require(recommends(QStringLiteral("t")), "Dvorak has another");
+  stats.setCurrentTab(0);
+  settle();
+  require(layouts->findData(QStringLiteral("all")) >= 0, "all layouts are offered again");
+
+  // An isolated English deck has its own model.
+  weakkey::core::ParseOptions options;
+  options.sandbox = true;
+  options.bankId = "sb";
+  const auto bank = parseWordlistPreview("apple\nbanana\npeople\ncandle\nmarble", options).wordBankRecord;
+  TrainingEngineV3 engine({KeyboardLayoutId::QwertyUs, "en", "none", bank.hash});
+  std::vector<SessionRecord> isolated;
+  for (int i = 0; i < 5; ++i) {
+    GenerationV3 req;
+    req.scope = engine.metrics.scope();
+    req.seed = static_cast<std::uint32_t>(i + 1);
+    req.focus = {"a"};
+    auto gen = generateV3(req, bank);
+    gen.mode = Mode::Letter;
+    auto rec = typed(gen, "sb" + std::to_string(i), 'a');
+    require(engine.append(rec), "isolated round");
+    isolated.push_back(rec);
+  }
+  settings.activeBankId = bank.id;
+  settings.activeBankHash = bank.hash;
+  StatsView own;
+  own.resize(1200, 900);
+  own.show();
+  own.setWordBanks({bank});
+  own.refreshData(settings, isolated, {}, {}, {});
+  auto* banks = own.findChild<QComboBox*>(QStringLiteral("statsBank"));
+  require(banks, "deck filter");
+  banks->setCurrentIndex(banks->count() - 1);
+  own.setCurrentTab(2);
+  settle();
+  auto* table = own.findChild<QTableWidget*>(QStringLiteral("v3WeaknessTable"));
+  require(table && table->isVisible() && table->rowCount() > 5, "an isolated deck lists its keys");
+  own.setCurrentTab(0);
+  settle();
+  I18n::instance().setLanguage(Language::English, false);
+}
+
 void checkAffixRounds() {
   using weakkey::core::Mode;
   I18n::instance().setLanguage(Language::Chinese, false);
@@ -2495,6 +2651,7 @@ int main(int argc, char** argv) try {
   I18n::applyPlatformFont();
   app.setWindowIcon(appIcon());
   if (app.arguments().contains(QStringLiteral("--keys"))) {
+    checkScopes();
     checkAffixRounds();
     checkLetterGroups();
     return 0;
@@ -2575,6 +2732,7 @@ int main(int argc, char** argv) try {
   checkWaveB2QtPolishRegressions();
   checkWaveCFixQtRegressions();
   checkReplayLayout();
+  checkScopes();
   checkLetterGroups();
   checkAffixRounds();
   checkUiPolishRegressions();

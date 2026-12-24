@@ -57,8 +57,14 @@ struct ItemDetailReport {
 using ItemDetail = ItemDetailReport;
 
 // IDs identify immutable completed sessions. Clear after replacing an existing ID.
+// The English model covers one layout: a key that is weak on Dvorak says nothing about QWERTY.
+// Summaries still cover every round. Without a layout all of them count.
 class HistoryCache {
  public:
+  explicit HistoryCache(std::optional<KeyboardLayoutId> layout = std::nullopt) : layout_(layout) {}
+  void setLayout(KeyboardLayoutId layout);
+  const auto& layout() const { return layout_; }
+  bool covers(const SessionRecord& session) const;
   void sync(std::span<const SessionRecord> sessions);
   void clear();
   ImpactModel impact() const;
@@ -85,6 +91,7 @@ class HistoryCache {
   };
   static Features extract(const SessionRecord& session);
   static ImpactModel buildImpact(std::span<const Features> features);
+  std::optional<KeyboardLayoutId> layout_;
   std::vector<Features> features_;
   std::unordered_map<std::string, SessionSummary> summaries_;
   std::vector<std::string> ids_;
@@ -102,7 +109,8 @@ class MetricsEngine {
 
   static AggregateStats aggregate(const std::vector<SessionRecord>& sessions);
   static SessionSummary computeSummary(const SessionRecord& session);
-  static ImpactModel computeImpact(std::span<const SessionRecord> sessions);
+  static ImpactModel computeImpact(std::span<const SessionRecord> sessions,
+                                   std::optional<KeyboardLayoutId> layout = std::nullopt);
   static ImpactModel computeImpact(std::initializer_list<SessionRecord> sessions) {
     return computeImpact(std::span(sessions));
   }

@@ -308,6 +308,8 @@ function passes(looks,minTimed,speed) {
 }
 // The window is looked at after every round, so half a standard error keeps a slow key from passing by luck.
 const trained=t=>t.eased/t.timed+.15/Math.sqrt(t.timed)<=PASS_LOG;
+// At the check the latest window only has to agree.
+const steady=t=>t.eased/t.timed<=PASS_LOG;
 const verified=t=>t.log/t.timed<=CHECK_LOG;
 function excessOf(looks,errCost) {
   const t=tally(looks);
@@ -456,7 +458,7 @@ export class TrainingEngineV3 {
           state.checks=[...state.checks,look];
         }
         if(state.checks.length>=CHECKS)
-          verdict=passes(state.checks,CHECKS-1,verified)&&passes(run.recent,15,trained)?'pass':'fail';
+          verdict=passes(state.checks,CHECKS-1,verified)&&passes(run.recent,15,steady)?'pass':'fail';
         this.states[key]=state;
       }
       if(verdict) {

@@ -93,7 +93,7 @@ std::map<std::string, FocusItemStatus> AdaptiveEngine::computeFocusStatus(
   std::map<std::string, Run> runs;
   for (std::size_t i = 0; i < sessions.size(); ++i) {
     const auto& session = sessions[i];
-    if (!isEnBaselineSession(session) || !trainingPolicy(session).contributesRotation || session.mode != mode) continue;
+    if (!cache->covers(session) || !trainingPolicy(session).contributesRotation || session.mode != mode) continue;
     const auto index = modeSessions.size();
     modeSessions.push_back(i);
     for (const auto& key : session.focus) {
@@ -212,7 +212,8 @@ int AdaptiveEngine::computeAutoPace(
   std::vector<Sample> all, same, paced;
   for (const auto& session : sessions) {
     const auto it = summaries.find(session.id);
-    const bool inScope=settings.track=="en" && settings.activeBankId.empty()?isEnBaselineSession(session):
+    const bool inScope=settings.track=="en" && settings.activeBankId.empty()?
+      isEnBaselineSession(session) && session.layout==settings.layout:
       session.track==settings.track && session.schemeId==settings.schemeId && session.layout==settings.layout &&
       (settings.activeBankHash.empty() || session.bankHash==settings.activeBankHash) &&
       (session.source=="sandbox"?session.bankId==settings.activeBankId:settings.activeBankId.empty() || session.bankId==settings.activeBankId);
@@ -243,11 +244,18 @@ int AdaptiveEngine::computeAutoPace(
     } else if (previous < paceAsInt(base) && last.summary.wpm >= base) {
       candidate = paceAsInt(base);
     } else {
-      const auto strong = [&](const Sample& sample) {
-        return std::abs(*sample.record.pace - previous) < 0.5 && accTenths(sample.summary.acc) >= target + 10;
+      const auto recent = [&](std::size_t n, const auto& good) {
+        return paced.size() >= n && std::all_of(paced.end() - static_cast<std::ptrdiff_t>(n), paced.end(), good);
       };
-      candidate = paced.size() >= 2 && strong(last) && strong(paced[paced.size() - 2])
-          ? paceAsInt(std::max(previous + 2.0, previous * 1.05)) : paceAsInt(previous);
+      const auto kept = [&](std::size_t n, int margin) {
+        return recent(n, [&](const Sample& sample) {
+          return std::abs(*sample.record.pace - previous) < 0.5 && accTenths(sample.summary.acc) >= target + margin;
+        });
+      };
+      // Two rounds clearly above the target raise the pace. Just meeting it takes four, and then one step.
+      candidate = paceAsInt(kept(2, 10) ? std::max(previous + 2.0, previous * 1.05)
+          : kept(4, 0) && recent(4, [&](const Sample& sample) { return sample.summary.wpm >= previous; }) ? previous + 1
+                                                                                                         : previous);
     }
   }
   return std::clamp(candidate, lower, upper);
@@ -312,6 +320,8 @@ bool passes(const std::vector<FocusLook>& looks,int minTimed,auto speed) {
 }
 // The window is looked at after every round, so half a standard error keeps a slow key from passing by luck.
 bool trained(const Tally& t) {return t.eased/t.timed+.15/std::sqrt(static_cast<double>(t.timed))<=kPassLog;}
+// At the check the latest window only has to agree.
+bool steady(const Tally& t) {return t.eased/t.timed<=kPassLog;}
 bool verified(const Tally& t) {return t.log/t.timed<=kCheckLog;}
 double excessOf(const std::vector<FocusLook>& looks,double errCost) {
   const auto t=tally(looks);
@@ -516,7 +526,7 @@ bool TrainingEngineV3::append(const SessionRecord& s) {
         state.checks.push_back(look);
       }
       if(state.checks.size()>=kChecks)
-        verdict=passes(state.checks,static_cast<int>(kChecks)-1,verified) && passes(run.recent,15,trained)?Verdict::Pass:Verdict::Fail;
+        verdict=passes(state.checks,static_cast<int>(kChecks)-1,verified) && passes(run.recent,15,steady)?Verdict::Pass:Verdict::Fail;
     }
     if(verdict!=Verdict::None) {
       state=reduceFocus(state,{h.maxObservedDay,h.regularSeq,h.maxObservedTsMs,verdict});

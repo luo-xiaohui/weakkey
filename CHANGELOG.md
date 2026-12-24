@@ -21,6 +21,12 @@ The release workflow publishes the section that matches `VERSION`.
 
 ### Fixed
 
+- **Weak keys belong to a keyboard layout.** After a switch from QWERTY to Dvorak, English calibrates again and no longer suggests keys that were slow on the old layout. 弱点按键盘布局分开：换布局后英文会重新校准，不再推荐旧布局上的慢键。
+- **Settings take effect at the right time.** Pins, focus strength and the pacer reach a round that has not started, leave a drill alone, and never touch another track. Each track also keeps its own accuracy target and its own pasted text. 设置在该生效时生效：固定重点、重点强度和领跑会作用到还没开始的那一组，不会冲掉短训，也不会影响别的练习；准确率目标和粘贴的文本按练习分开保存。
+- An isolated English deck shows its own weak keys in the statistics. 独立统计的英文词库现在能看到自己的弱点。
+- The automatic pacer rises by 1 WPM after four rounds at the accuracy target. It used to wait for 1% above it. 自动领跑：连续 4 组达标就提高 1 WPM，不再要求超出目标 1%。
+- A restored backup no longer opens a track in custom-text mode without a text. 恢复备份后，不会再停在没有内容的“自定义文本”。
+- A 60-second test with fewer than 10 characters leaves nothing behind. 不足 10 字的 60 秒测试不会留下痕迹。
 - An open keystroke replay fits on the result page without scrolling or an empty box. 展开逐键回放后整页不再需要滚动，也没有大片空白。
 - The macOS icon matches the size of other apps in the Dock. macOS 图标大小与其他应用一致。
 

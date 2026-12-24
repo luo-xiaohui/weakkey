@@ -394,6 +394,42 @@ void testGraduationAndSlots() {
   check(pick().back() == "an", "bottlenecks must qualify");
 }
 
+// The English model and the pacer know one keyboard layout.
+void testLayouts() {
+  std::vector<SessionRecord> history;
+  std::unordered_map<std::string, SessionSummary> summaries;
+  for (int i = 0; i < 6; ++i) {
+    auto s = sample("", Mode::Letter);
+    s.id = "r" + std::to_string(i);
+    s.pace = 48;
+    addPair(s, "an", 180, 20);
+    history.push_back(s);
+    summaries[s.id].wpm = 48;
+    summaries[s.id].acc = .963;
+  }
+  HistoryCache cache(KeyboardLayoutId::Dvorak);
+  cache.sync(history);
+  check(cache.impact().letters.empty() && cache.summaries().size() == 6, "another layout has its own model");
+  cache.setLayout(KeyboardLayoutId::QwertyUs);
+  cache.sync(history);
+  check(cache.impact() == MetricsEngine::computeImpact(history), "the layout that was typed");
+  check(MetricsEngine::computeImpact(history, KeyboardLayoutId::Dvorak).letters.empty(), "one layout without a cache");
+  AppSettings settings;
+  settings.targetAcc = 96;
+  const auto pace = [&](std::size_t n) {
+    return AdaptiveEngine::computeAutoPace(Mode::Letter, settings, {history.end() - static_cast<std::ptrdiff_t>(n), history.end()}, summaries);
+  };
+  check(pace(3) == 48 && pace(4) == 49, "meeting the target takes four rounds for one step");
+  for (auto& [id, x] : summaries) x.wpm = 47.5;
+  check(pace(4) == 48, "falling behind the pacer is not keeping up");
+  settings.layout = KeyboardLayoutId::Dvorak;
+  std::mt19937 rng(3);
+  HistoryCache dvorak(KeyboardLayoutId::Dvorak);
+  check(pace(4) == AdaptiveEngine::computeAutoPace(Mode::Letter, settings, {}, {}), "a new layout starts its own pace");
+  check(createSessionGenerator(Mode::Letter)->generate({settings, history, {}, {}, rng, &dvorak}).cold,
+        "a new layout is calibrated first");
+}
+
 void testEvidenceAndCache() {
   auto before = sample("", Mode::Bigram);
   before.id = "before";
@@ -855,12 +891,12 @@ void testTimeoutAndActiveCap() {
   check(!shortRun.handleBackspace().accepted && shortRun.state() == SessionState::Running,
         "backspace leaves the expiry for the timer to report");
   check(shortRun.checkTestTimeout() && shortRun.state() == SessionState::Ready &&
-        shortRun.currentRecord().id == shortId && shortRun.currentRecord().events.size() == 9 &&
-        shortRun.cursorPos() == 9 && !shortRun.checkTestTimeout() && !shortRun.handlePrintableKey('a').accepted,
-        "60-second test discards nine characters and waits for a new session");
+        shortRun.currentRecord().id != shortId && shortRun.currentRecord().events.empty() &&
+        shortRun.cursorPos() == 0 && !shortRun.checkTestTimeout() && shortRun.handlePrintableKey('a').accepted,
+        "60-second test discards nine characters and starts over");
   const auto lateKey = shortOnKey.handlePrintableKey('a');
   check(lateKey.finished && lateKey.discardedTooShort && !lateKey.accepted &&
-        shortOnKey.state() == SessionState::Ready && shortOnKey.cursorPos() == 1,
+        shortOnKey.state() == SessionState::Ready && shortOnKey.cursorPos() == 0,
         "printable input at the deadline reports the discard to the caller");
   check(validRun.checkTestTimeout() && validRun.state() == SessionState::Done &&
         validRun.liveMetrics().remainingSec == 0 && !validRun.checkTestTimeout() &&
@@ -900,6 +936,7 @@ int main() {
     testGraduationAndSlots();
     testProbes();
     testEvidenceAndCache();
+  testLayouts();
     testMonteCarlo();
     testAggregateAndImpact();
     testSummaries();

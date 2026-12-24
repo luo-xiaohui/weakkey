@@ -745,7 +745,7 @@ void MainWindow::setupUi() {
   connect(practiceView_, &PracticeView::openStatsRequested, this, [this]() { switchToStatsTab(0); });
   connect(practiceView_, &PracticeView::openStatsTabRequested, this, &MainWindow::switchToStatsTab);
   connect(practiceView_, &PracticeView::clearManualFocusRequested, this,
-          [this](core::Mode mode) { clearManualFocus(mode); });
+          [this](core::Mode mode, const core::ScopeKey& scope) { clearManualFocus(mode, scope); });
   connect(practiceView_, &PracticeView::switchModeRequested, this, &MainWindow::selectMode);
   connect(practiceView_, &PracticeView::editCustomTextRequested, this, [this]() { openCustomTextDialog(false); });
 
@@ -1317,6 +1317,7 @@ void MainWindow::loadFromRepository() {
 
 void MainWindow::recomputeDerivedStats() {
   // Summaries are cached per immutable session id; only new / changed suffixes are recomputed.
+  historyCache_.setLayout(settings_.layout);
   historyCache_.sync(sessions_);
   summaries_ = historyCache_.summaries();
   agg_ = core::MetricsEngine::aggregate(sessions_);
@@ -1374,12 +1375,16 @@ void MainWindow::syncToolbarControls() {
   }
 }
 
+bool MainWindow::customTextReady() const {
+  const auto text = customTexts_.find(settings_.customKey());
+  const auto prefs = settings_.trackPrefs.find("code");
+  return text != customTexts_.end() && core::CustomTextGenerator::prepareForTrack(text->second, settings_.track,
+      prefs != settings_.trackPrefs.end() && prefs->second.codeAutoSkipIndent).size() >= 10;
+}
+
 void MainWindow::selectMode(core::Mode mode) {
   if (!settings_.allowsMode(mode)) return;
-  const auto cpIt = settings_.trackPrefs.find("code");
-  const bool skipIndent = (cpIt != settings_.trackPrefs.end()) ? cpIt->second.codeAutoSkipIndent : false;
-  if (mode == core::Mode::Custom &&
-      core::CustomTextGenerator::prepareForTrack(customRequest_, settings_.track, skipIndent).size() < 10) {
+  if (mode == core::Mode::Custom && !customTextReady()) {
     openCustomTextDialog(true);
     return;
   }
@@ -1394,12 +1399,12 @@ void MainWindow::selectMode(core::Mode mode) {
 void MainWindow::openCustomTextDialog(bool fromModePicker) {
   if(blockDuringTimedTest()) {syncToolbarControls();return;}
   const bool isZh = v3::capabilities(settings_.track).isChinese;
-  CustomTextDialog dlg(customRequest_, this, settings_.track == "code",
+  CustomTextDialog dlg(customTexts_[settings_.customKey()], this, settings_.track == "code",
                        settings_.prefs("code").codeAutoSkipIndent, isZh);
   if (dlg.exec() == QDialog::Accepted) {
     if (isZh) selectTrack(v3::Track::En);
-    customRequest_ = dlg.request();
-    practiceView_->setCustomTextRequest(customRequest_);
+    customTexts_[settings_.customKey()] = dlg.request();
+    practiceView_->setCustomTexts(customTexts_);
     const bool wasCustom = settings_.mode == core::Mode::Custom;
     settings_.mode = core::Mode::Custom;
     saveSettingsOrWarn();
@@ -1685,20 +1690,24 @@ void MainWindow::openDetailDialogFor(bool isLetter, const QString& key, const QS
     dlgSettings.schemeId = scopeOverride->schemeId;
   }
   // Keep global badges across filtered detail views and letter-to-pair navigation.
-  auto globalFocus = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, sessions_, impact_, &historyCache_);
-  globalFocus.merge(core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, sessions_, impact_, &historyCache_));
+  core::HistoryCache other(dlgSettings.layout);
+  const bool own = dlgSettings.layout == settings_.layout;
+  auto& cache = own ? historyCache_ : other;
+  const auto fullImp = own ? impact_ : core::MetricsEngine::computeImpact(sessions_, dlgSettings.layout);
+  auto globalFocus = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, sessions_, fullImp, &cache);
+  globalFocus.merge(core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, sessions_, fullImp, &cache));
   if (useFiltered) {
     const auto filtered = statsView_->activeFilteredSessions();
     if (filtered.size() != sessions_.size()) {
       const auto filtAgg = core::MetricsEngine::aggregate(filtered);
-      const auto filtImp = core::MetricsEngine::computeImpact(filtered);
+      const auto filtImp = core::MetricsEngine::computeImpact(filtered, dlgSettings.layout);
       DetailDialog dlg(isLetter, key, nearby, filtered, filtAgg, filtImp, dlgSettings, std::move(globalFocus), this);
       connect(&dlg, &DetailDialog::toggleManualFocusRequested, this, toggleFromDetail);
       dlg.exec();
       return;
     }
   }
-  DetailDialog dlg(isLetter, key, nearby, sessions_, agg_, impact_, dlgSettings, std::move(globalFocus), this);
+  DetailDialog dlg(isLetter, key, nearby, sessions_, agg_, fullImp, dlgSettings, std::move(globalFocus), this);
   connect(&dlg, &DetailDialog::toggleManualFocusRequested, this, toggleFromDetail);
   dlg.exec();
 }
@@ -1935,6 +1944,7 @@ void MainWindow::selectTrack(v3::Track track) {
     }
     if (!compatible) settings_.clearBank();
   }
+  if (settings_.mode == core::Mode::Custom && !customTextReady()) settings_.mode = core::Mode::Letter;
   saveSettingsOrWarn();
   retranslateUi();
   syncToolbarControls();
@@ -1957,6 +1967,7 @@ void MainWindow::selectScheme(v3::SchemeId scheme) {
     settings_.track = std::string(v3::toString(v3::Track::ZhShuangpin));
   }
   if(previous!=settings_.track) settings_.restoreTrack();
+  if (settings_.mode == core::Mode::Custom && !customTextReady()) settings_.mode = core::Mode::Letter;
   saveSettingsOrWarn();
   retranslateUi();
   syncToolbarControls();
@@ -2002,6 +2013,7 @@ void MainWindow::selectDeck(const QString& bankId) {
   if(previous!=settings_.track) settings_.restoreTrack();
   if(!settings_.activeBankId.empty() && settings_.mode!=core::Mode::Letter && settings_.mode!=core::Mode::Bigram)
     settings_.mode=core::Mode::Letter;
+  if (settings_.mode == core::Mode::Custom && !customTextReady()) settings_.mode = core::Mode::Letter;
   saveSettingsOrWarn();
   retranslateUi();
   syncToolbarControls();
@@ -2529,6 +2541,7 @@ void MainWindow::openDisplayMenu() {
                static_cast<int>(settings_.layout), [this, saveAndSync](int id) {
                  settings_.layout = static_cast<core::KeyboardLayoutId>(id);
                  saveAndSync();
+                 pushHistoryToViews();  // the English model covers one layout
                });
   addSep();
 
@@ -2903,7 +2916,7 @@ void MainWindow::enterDemoMode() {
   realPendingUnsaved_ = pendingUnsaved_;
   realExportedPendingIds_ = exportedPendingIds_;
   realLastSaveError_ = lastSaveError_;
-  realCustomRequest_ = customRequest_;
+  realCustomTexts_ = customTexts_;
   realLanguage_ = static_cast<int>(I18n::instance().language());
   demoKeyboardDim_ = QSettings().value(QString::fromLatin1(kKeyboardDimKey), false).toBool();
 
@@ -2953,8 +2966,9 @@ void MainWindow::exitDemoMode() {
   realExportedPendingIds_.clear();
   lastSaveError_ = realLastSaveError_;
   realLastSaveError_.clear();
-  customRequest_ = realCustomRequest_;
-  practiceView_->setCustomTextRequest(customRequest_);
+  customTexts_ = std::move(realCustomTexts_);
+  realCustomTexts_.clear();
+  practiceView_->setCustomTexts(customTexts_);
   demoRepo_.reset();
   historyCache_.clear();
   statsView_->setDemoMode(false);

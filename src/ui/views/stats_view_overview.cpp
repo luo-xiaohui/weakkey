@@ -677,16 +677,19 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
   std::map<std::string, core::FocusItemStatus> fsl;
   std::map<std::string, core::FocusItemStatus> fsb;
 
-  focusTitle_->parentWidget()->setVisible(!mixedUnits && bankPartition_.empty());
+  focusTitle_->parentWidget()->setVisible(!mixedUnits);
   if (focusBigramWidget_) focusBigramWidget_->setVisible(effTr != v3::Track::Keys);
-  if (effTr == v3::Track::En) {
-    if (scopeAllSessions.size() == allSessions_.size()) {
-      fsl = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, allSessions_, globalImpact_, historyCache_);
-      fsb = core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, allSessions_, globalImpact_, historyCache_);
+  const bool own = ownModel(effTr);
+  if (!own) {
+    if (scopeBank_ == "default") {
+      const auto [impact, cache] = englishModel();
+      fsl = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, allSessions_, impact, cache);
+      fsb = core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, allSessions_, impact, cache);
     } else {
-      const auto scopeImp = core::MetricsEngine::computeImpact(scopeAllSessions);
-      fsl = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, scopeAllSessions, scopeImp, nullptr);
-      fsb = core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, scopeAllSessions, scopeImp, nullptr);
+      core::HistoryCache cache(effScope.layout);
+      const auto scopeImp = core::MetricsEngine::computeImpact(scopeAllSessions, effScope.layout);
+      fsl = core::AdaptiveEngine::computeFocusStatus(core::Mode::Letter, scopeAllSessions, scopeImp, &cache);
+      fsb = core::AdaptiveEngine::computeFocusStatus(core::Mode::Bigram, scopeAllSessions, scopeImp, &cache);
     }
     auto toEntries = [](const std::map<std::string, core::FocusItemStatus>& fs) {
       std::vector<FocusProgressEntry> out;
@@ -746,6 +749,8 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
         else if (k.rfind("cpair:", 0) == 0) rightEntries.push_back(std::move(entry));
       } else if (isSingleKey) {
         leftEntries.push_back(std::move(entry));
+      } else if (core::matchesWeaknessSubTab(effTr, 1, k)) {
+        rightEntries.push_back(std::move(entry));
       }
     };
 
@@ -770,6 +775,9 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       rightTitle = L("In- & Cross-char", "字内与跨字");
     } else if (effTr == v3::Track::Keys) {
       leftTitle = L("Single keys", "单键练习");
+    } else if (effTr == v3::Track::En) {
+      leftTitle = fmt::mode(core::Mode::Letter);
+      rightTitle = fmt::mode(core::Mode::Bigram);
     } else {
       leftTitle = L("Symbols", "符号");
       rightTitle = L("Symbol pairs", "符号组合");
@@ -899,14 +907,14 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     overviewTiles_[0]->setSubtitle(L("best %1", "最好一组 %1").arg(std::round(bestWpm), 0, 'f', 0));
   }
   overviewTiles_[1]->setValue(fmtPct(avgAcc),
-                              core::isAccOk(avgAcc, settings_.targetAcc) ? MetricTile::Tone::Ok : MetricTile::Tone::Normal);
-  overviewTiles_[1]->setSubtitle(L("target %1%", "目标 %1%").arg(settings_.targetAcc));
+                              core::isAccOk(avgAcc, settings_.targetFor(std::string(v3::toString(effTr)))) ? MetricTile::Tone::Ok : MetricTile::Tone::Normal);
+  overviewTiles_[1]->setSubtitle(L("target %1%", "目标 %1%").arg(settings_.targetFor(std::string(v3::toString(effTr)))));
   overviewTiles_[2]->setValue(QString::number(filtered.size()));
   overviewTiles_[2]->setSubtitle(fmtDuration(totalDurMs));
   overviewTiles_[3]->setValue(rhyCount > 0 ? QStringLiteral("%1%").arg(std::round(avgRhy * 100.0), 0, 'f', 0)
                                            : QStringLiteral("—"));
   overviewTiles_[3]->setSubtitle(L("%1 hesitations / round", "平均卡顿 %1 处/组").arg(avgHes, 0, 'f', 1));
-  const auto overviewBase = (isSingleZh || isSingleCode || isKeys) ? core::computeTrackBaseStats(filtered) : core::TrackBaseStats{};
+  const auto overviewBase = (isSingleZh || isSingleCode || isKeys || own) ? core::computeTrackBaseStats(filtered) : core::TrackBaseStats{};
   if (isSingleZh || isSingleCode) {
     overviewTiles_[4]->setTitle(L("Avg keystroke", "平均击键间隔"),
                                 L("Average interval between valid keystrokes", "有效击键之间的平均耗时"));
@@ -976,7 +984,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
     return rows + QStringLiteral("</table>");
   };
 
-  if (isSingleZh || isSingleCode || isKeys) {
+  if (isSingleZh || isSingleCode || isKeys || (own && !mixedUnits)) {
     const auto& eng = filteredEngine(effScope);
     const auto v3Imp = eng.metrics.impact();
     std::vector<std::pair<std::string, core::CausalReasonVM>> v3Ranked(v3Imp.units.begin(), v3Imp.units.end());
@@ -1084,7 +1092,7 @@ void StatsView::populateOverviewTab(const std::vector<core::SessionRecord>& filt
       } else {
         errHtml = QStringLiteral("<div class='muted'>%1</div>").arg(L("No misses recorded", "没有错误记录"));
       }
-    } else if (isKeys) {
+    } else if (!isSingleCode) {
       bnBigramTitle_->setText(L("Wrong keys", "常见错键"));
       bnBigramBody_->setText(css + confusionsHtml(L("No misses recorded", "没有错误记录")));
       bnBigramLink_->setText(linkHtml(QStringLiteral("tab:errors"), L("Error types →", "看错误类型 →")));

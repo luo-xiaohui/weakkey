@@ -239,7 +239,9 @@ GeneratedSession generatePractice(Mode mode, const GeneratorContext& ctx) {
       pinned!=ctx.settings.manualFocusByScope.end()?pinned->second:empty;
   std::erase_if(manual,[&](const auto& k){return !validFocus("en",mode,k);});
   const auto normalSessions = std::count_if(ctx.sessions.begin(), ctx.sessions.end(),
-      [](const auto& s) { return isEnBaselineSession(s) && trainingPolicy(s).contributesColdStart; });
+      [&](const auto& s) {
+        return (ctx.cache ? ctx.cache->covers(s) : isEnBaselineSession(s)) && trainingPolicy(s).contributesColdStart;
+      });
 
   GeneratedSession result;
   result.layout = ctx.settings.layout;
@@ -341,7 +343,7 @@ DrillSessionGenerator::DrillSessionGenerator(SessionRecord sourceRecord, Session
 
 GeneratedSession DrillSessionGenerator::generate(const GeneratorContext& ctx) const {
   GeneratedSession result;
-  result.layout = ctx.settings.layout;
+  result.layout = sourceRecord_.layout;
   result.mode = mode();
   result.drill = true;
   result.focus = sourceRecord_.focus;

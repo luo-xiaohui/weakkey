@@ -367,8 +367,8 @@ void StatsView::populateTrendTab(const std::vector<core::SessionRecord>& filtere
   const auto metric = static_cast<TrendChartWidget::Metric>(trendMetricGroup_->checkedId());
   trendChart_->setMetric(metric);
   if (metric == TrendChartWidget::Metric::Accuracy) {
-    trendChart_->setTargetLine(static_cast<double>(settings_.targetAcc),
-                               L("Target %1%", "目标 %1%").arg(settings_.targetAcc));
+    const int target = settings_.targetFor(std::string(v3::toString(effectiveStatsTrack())));
+    trendChart_->setTargetLine(static_cast<double>(target), L("Target %1%", "目标 %1%").arg(target));
   } else {
     trendChart_->setTargetLine(std::nullopt);
   }

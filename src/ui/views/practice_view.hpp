@@ -53,7 +53,8 @@ class PracticeView : public QWidget {
   void setHistoryCache(core::HistoryCache* cache) { historyCache_ = cache; }
   // Text for Mode::Custom (memory only). Applies from the next round.
   void setCustomTextRequest(const core::CustomTextRequest& request);
-  const core::CustomTextRequest& customTextRequest() const { return customRequest_; }
+  // One text for each track and scheme.
+  void setCustomTexts(const std::map<std::string, core::CustomTextRequest>& texts) { customTexts_ = texts; }
   void setKeyboardDimmed(bool dimmed);
   // Re-renders every visible string in the current language without touching the typing state,
   // timers or replay position.
@@ -77,7 +78,7 @@ class PracticeView : public QWidget {
   void openDetailRequested(bool isLetter, const QString& key);
   void openStatsRequested();
   void openStatsTabRequested(int tabIndex);
-  void clearManualFocusRequested(core::Mode mode);
+  void clearManualFocusRequested(core::Mode mode, const core::ScopeKey& scope);
   void switchModeRequested(core::Mode mode);
   void editCustomTextRequested();
   // A Custom Text round finished: shown on the result page but never persisted automatically.
@@ -135,6 +136,7 @@ class PracticeView : public QWidget {
   void syncShuangpinKeyboard(const core::ScopeKey* overrideScope=nullptr);
   void applyCanvasForSession(const core::GeneratedSession& gen);
   void updateHeatmapHint(const std::map<char, core::RawKeyStat>& heat);
+  void refreshHeatmap();
 
   core::AppSettings settings_;
   std::vector<core::WordBankRecord> wordBanks_;
@@ -148,7 +150,7 @@ class PracticeView : public QWidget {
   core::ImpactModel impact_;
   core::TypingController controller_;
   core::HistoryCache* historyCache_ = nullptr;
-  core::CustomTextRequest customRequest_;
+  std::map<std::string, core::CustomTextRequest> customTexts_;
   bool kbDimmed_ = false;
   bool customSaved_ = false;
   std::function<QString()> pendingHintText_;

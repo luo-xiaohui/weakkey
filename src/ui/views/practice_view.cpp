@@ -436,7 +436,7 @@ QString PracticeView::imeSwitchHint() const {
 }
 
 void PracticeView::setCustomTextRequest(const core::CustomTextRequest& request) {
-  customRequest_ = request;
+  customTexts_[settings_.customKey()] = request;
 }
 
 void PracticeView::setKeyboardDimmed(bool dimmed) {
@@ -472,7 +472,7 @@ int PracticeView::calibrationRoundsDone() const {
   }
   int n = 0;
   for (const auto& s : sessions_) {
-    if (core::isEnBaselineSession(s) && core::trainingPolicy(s).contributesColdStart) ++n;
+    if (core::isEnBaselineSession(s) && s.layout == settings_.layout && core::trainingPolicy(s).contributesColdStart) ++n;
   }
   return n;
 }
@@ -588,7 +588,7 @@ void PracticeView::setupUi() {
   repolishWidget(backToAutoBtn_);
   headerRow->addWidget(backToAutoBtn_);
   connect(backToAutoBtn_, &QPushButton::clicked, this, [this]() {
-    emit clearManualFocusRequested(controller_.generated().mode);
+    emit clearManualFocusRequested(controller_.generated().mode, core::trainingScope(controller_.currentRecord()));
     focusTypingArea();
   });
 
@@ -1130,6 +1130,13 @@ void PracticeView::updateHeatmapHint(const std::map<char, core::RawKeyStat>& hea
   }
 }
 
+void PracticeView::refreshHeatmap() {
+  core::AggregateStats heat;
+  heat.letters = core::heatmapV3(sessions_, core::trainingScope(controller_.currentRecord()));
+  keyboard_->setAggregateStats(heat);
+  updateHeatmapHint(heat.letters);
+}
+
 void PracticeView::updateTypingHint() {
   auto* hint = findChild<QLabel*>(QStringLiteral("typingHintLabel"));
   if (hint == nullptr) {
@@ -1611,8 +1618,18 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
   const bool paceChanged = settings_.paceOn != settings.paceOn || settings_.paceLock != settings.paceLock;
   const bool paceCaretChanged = settings_.paceCaret != settings.paceCaret;
   const bool wrongCharHintChanged = settings_.wrongCharHint != settings.wrongCharHint;
-  const bool manualLetterChanged = settings_.manualLetter != settings.manualLetter || settings_.manualFocusByScope!=settings.manualFocusByScope;
-  const bool manualBigramChanged = settings_.manualBigram != settings.manualBigram || settings_.manualFocusByScope!=settings.manualFocusByScope;
+  // Pins of another track, layout or deck do not touch the round on screen.
+  const auto pins = [this](core::AppSettings s) {
+    return s.manualFor(core::trainingScope(controller_.currentRecord()), controller_.currentRecord().mode);
+  };
+  const bool pinsChanged = pins(settings_) != pins(settings);
+  const bool heatChanged = settings_.heatMode != settings.heatMode;
+  const auto skipsIndent = [](const core::AppSettings& s) {
+    const auto it = s.trackPrefs.find("code");
+    return it != s.trackPrefs.end() && it->second.codeAutoSkipIndent;
+  };
+  const bool indentChanged = settings.track == "code" && settings.mode == core::Mode::Custom &&
+                             skipsIndent(settings_) != skipsIndent(settings);
   const bool kbChanged = settings_.kbMode != settings.kbMode;
   const bool layoutChanged = settings_.layout != settings.layout;
   const bool trackChanged = settings_.track != settings.track ||
@@ -1669,12 +1686,9 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
 
   const core::SessionState state = controller_.state();
   const auto& gen = controller_.generated();
-  // Manual focus only matters to the mode it belongs to (and never to drills / tests).
-  const bool manualAffectsCurrent =
-      (manualLetterChanged && settings_.mode == core::Mode::Letter) ||
-      (manualBigramChanged && settings_.mode == core::Mode::Bigram);
-  const bool strengthAffectsCurrent =
-      strengthChanged && (settings_.mode == core::Mode::Letter || settings_.mode == core::Mode::Bigram);
+  // Focus only matters to the modes that follow it. A drill keeps the words it was made for.
+  const bool followsFocus = !gen.drill && (gen.mode == core::Mode::Letter || gen.mode == core::Mode::Bigram);
+  if (heatChanged && keyboard_ && stageStack_->currentIndex() == 0) refreshHeatmap();
 
   if (state == core::SessionState::Running) {
     if (trackChanged) {
@@ -1698,9 +1712,11 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
     } else if (layoutChanged) {
       const auto id = settings_.layout;
       showPendingSettingsHint([id] { return L("Layout set to %1 — starts with the next round", "键位布局已改为 %1，将从下一组生效").arg(fmt::layout(id)); });
-    } else if (manualAffectsCurrent && !gen.drill) {
+    } else if (pinsChanged && followsFocus) {
       showPendingSettingsHint([] { return L("Pinned focus updated — starts with the next round", "手动专练已更新，将从下一组生效"); });
-    } else if (strengthAffectsCurrent && !gen.drill) {
+    } else if (indentChanged) {
+      showPendingSettingsHint([] { return L("Indent setting changed — starts with the next round", "缩进设置已更改，将从下一组生效"); });
+    } else if (strengthChanged && followsFocus) {
       showPendingSettingsHint([] { return L("Focus strength changed — starts with the next round", "重点强度已更改，将从下一组生效"); });
     }
     if (paceCaretChanged || paceChanged || wrongCharHintChanged) {
@@ -1711,18 +1727,18 @@ void PracticeView::refreshSettings(const core::AppSettings& settings) {
     return;
   }
 
-  if (modeChanged || lenChanged || layoutChanged || trackChanged) {
+  if (modeChanged || lenChanged || layoutChanged || trackChanged || indentChanged) {
     if (!historyReplay_) {
       startFreshSession(false);
       return;
     }
   }
   // Untouched ready group: regenerate so newly pinned / removed manual focus shows up at once.
-  if ((manualAffectsCurrent || strengthAffectsCurrent) && state == core::SessionState::Ready && !gen.drill && !historyReplay_) {
+  if ((pinsChanged || strengthChanged) && followsFocus && state == core::SessionState::Ready && !historyReplay_) {
     startFreshSession(false);
     return;
   }
-  if (paceChanged && state == core::SessionState::Ready && !historyReplay_) {
+  if (paceChanged && state == core::SessionState::Ready && !gen.drill && !historyReplay_) {
     startFreshSession(true);
     return;
   }
@@ -1744,10 +1760,7 @@ void PracticeView::refreshHistoryContext(
   historyContextReady_ = true;
 
   if (keyboard_ && stageStack_->currentIndex() == 0) {
-    core::AggregateStats heat;
-    heat.letters=core::heatmapV3(sessions_,core::trainingScope(controller_.currentRecord()));
-    keyboard_->setAggregateStats(heat);
-    updateHeatmapHint(heat.letters);
+    refreshHeatmap();
   }
   if (historyReplay_) {
     return;  // keep the replayed record on screen; the next group is generated on exit
@@ -1860,8 +1873,10 @@ void PracticeView::startFreshSession(bool sameText) {
   const auto codePrefIt = genSettings.trackPrefs.find("code");
   const bool codeSkipIndent =
       (codePrefIt != genSettings.trackPrefs.end()) ? codePrefIt->second.codeAutoSkipIndent : false;
+  const auto customText = customTexts_.contains(genSettings.customKey()) ? customTexts_.at(genSettings.customKey())
+                                                                         : core::CustomTextRequest{};
   if (genSettings.mode == core::Mode::Custom &&
-      core::CustomTextGenerator::prepareForTrack(customRequest_, genSettings.track, codeSkipIndent).size() < 10) {
+      core::CustomTextGenerator::prepareForTrack(customText, genSettings.track, codeSkipIndent).size() < 10) {
     genSettings.mode = core::Mode::Letter;  // no usable custom text (yet): keep the user typing
   }
   const v3::Track activeTrack = v3::parseTrack(genSettings.track).value_or(v3::Track::En);
@@ -1883,7 +1898,7 @@ void PracticeView::startFreshSession(bool sameText) {
     gen.layout=genSettings.layout;
     gen.mode=core::Mode::Custom;
     gen.scope={gen.layout,genSettings.track,genSettings.schemeId,{}};
-    gen.prepared=core::prepareCodeText(customRequest_.text,
+    gen.prepared=core::prepareCodeText(customText.text,
                                        genSettings.prefs("code").codeAutoSkipIndent);
     gen.text=gen.prepared->targetKeys;
     gen.parts.assign(gen.text.size(),'c');
@@ -1917,7 +1932,7 @@ void PracticeView::startFreshSession(bool sameText) {
     gen.layout = genSettings.layout;
     gen.mode = genSettings.mode;
   } else {
-    auto generator = core::createSessionGenerator(genSettings.mode, customRequest_);
+    auto generator = core::createSessionGenerator(genSettings.mode, customText);
     core::GeneratorContext ctx{genSettings, sessions_, agg_, impact_, sharedRng(), historyCache_};
     gen = generator->generate(ctx);
   }
@@ -1951,11 +1966,8 @@ void PracticeView::startFreshSession(bool sameText) {
     keyboard_->setHeatmapMode(settings_.heatMode);
     keyboard_->setLayoutId(gen.layout);
     syncShuangpinKeyboard(&gen.scope);
-    core::AggregateStats heat;
-    heat.letters=core::heatmapV3(sessions_,core::trainingScope(controller_.currentRecord()));
-    keyboard_->setAggregateStats(heat);
+    refreshHeatmap();
     keyboard_->setFocusKeys(gen.focus, gen.mode);
-    updateHeatmapHint(heat.letters);
   }
   updateKeyboardVisibility();
 
@@ -1967,6 +1979,7 @@ void PracticeView::startFreshSession(bool sameText) {
 
 void PracticeView::startDrillForRecord(const core::SessionRecord& record,
                                        const core::SessionSummary& summary) {
+  if (record.mode == core::Mode::Affix) return;
   tickTimer_->stop();
   resetReplayUi();
   hidePendingSettingsHint();
@@ -1993,11 +2006,8 @@ void PracticeView::startDrillForRecord(const core::SessionRecord& record,
     keyboard_->setHeatmapMode(settings_.heatMode);
     keyboard_->setLayoutId(gen.layout);
     syncShuangpinKeyboard(&gen.scope);
-    core::AggregateStats heat;
-    heat.letters=core::heatmapV3(sessions_,core::trainingScope(controller_.currentRecord()));
-    keyboard_->setAggregateStats(heat);
+    refreshHeatmap();
     keyboard_->setFocusKeys(gen.focus, gen.mode);
-    updateHeatmapHint(heat.letters);
   }
   updateKeyboardVisibility();
 
@@ -2692,8 +2702,9 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   if(rec.track=="code")one.confusions=base.confusions;
   const auto layoutId = rec.layout;
 
-  const bool accOk = core::isAccOk(sum.acc, settings_.targetAcc);
-  const bool accHigh = core::accTenths(sum.acc) >= (settings_.targetAcc + 1) * 10;
+  const int targetAcc = settings_.targetFor(rec.track);
+  const bool accOk = core::isAccOk(sum.acc, targetAcc);
+  const bool accHigh = core::accTenths(sum.acc) >= (targetAcc + 1) * 10;
 
   const std::string recTrack = rec.track.empty() ? "en" : rec.track;
   const v3::Track recTr = v3::parseTrack(recTrack).value_or(v3::Track::En);
@@ -3085,7 +3096,7 @@ void PracticeView::renderResultPanel(const core::SessionRecord& rec,
   accTile_->setInlineBadge(!accOk ? L("Below target", "未达标")
                                   : accHigh ? L("On target", "达标") : L("Just on target", "刚好达标"),
                            !accOk ? MetricTile::Tone::Err : accHigh ? MetricTile::Tone::Ok : MetricTile::Tone::Accent);
-  accTile_->setTitle(L("Accuracy · target %1%", "准确率 · 目标 %1%").arg(settings_.targetAcc));
+  accTile_->setTitle(L("Accuracy · target %1%", "准确率 · 目标 %1%").arg(targetAcc));
   if (isCodeTrack && codeSymAttempts > 0) {
     const double symAcc = static_cast<double>(codeSymOk) / static_cast<double>(codeSymAttempts);
     const QString symStr = L("Symbols %1", "符号 %1").arg(pctStr(symAcc));

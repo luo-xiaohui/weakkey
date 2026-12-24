@@ -94,7 +94,7 @@ class StatsView : public QWidget {
   void startPracticeRequested();
 
  private:
-  static constexpr int kTabCount = 5;
+  static constexpr int kTabCount = 5, kWeaknessTab = 2;
 
   void setupUi();
   QWidget* buildOverviewPage();
@@ -120,6 +120,8 @@ class StatsView : public QWidget {
   void refreshTabIfDirty(int index);
   void populateTab(int index);
   void selectTab(int index, bool silent);
+  void syncTabLayout(int index);
+  bool oneLayoutPage_ = false;
   void syncNavFonts();
   void emitFilterChanges();
 
@@ -176,6 +178,12 @@ class StatsView : public QWidget {
   std::shared_ptr<core::TrainingEngineV3> cachedFullEngine_;
   const core::TrainingEngineV3& filteredEngine(const core::ScopeKey& scope);
   const core::TrainingEngineV3& fullHistoryEngine(const core::ScopeKey& scope);
+  // The English model of the layout on view. The shared cache only knows the layout being practised.
+  std::pair<const core::ImpactModel&, core::HistoryCache*> englishModel();
+  std::unique_ptr<core::HistoryCache> viewCache_;
+  core::ImpactModel viewImpact_;
+  // An isolated deck has a model of its own, like every track but English.
+  bool ownModel(v3::Track track) const { return track != v3::Track::En || !bankPartition_.empty(); }
   void openScopedDetail(const QString& key);
   int weaknessSubIdx_ = 0;
   std::vector<core::SessionRecord> allSessions_;

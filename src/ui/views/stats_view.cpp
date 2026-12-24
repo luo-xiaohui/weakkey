@@ -325,6 +325,14 @@ void StatsView::selectTab(int index, bool silent) {
   }
 }
 
+// The weakness page offers one layout at a time, so entering or leaving it changes the choices.
+void StatsView::syncTabLayout(int index) {
+  if (oneLayoutPage_ == (index == kWeaknessTab)) return;
+  const auto before = scopeLayout_;
+  syncScopeCombos();
+  if (scopeLayout_ != before) rebuildFilteredViews();
+}
+
 void StatsView::syncNavFonts() {
   for (int i = 0; i < statsNav_->count(); ++i) {
     if (QListWidgetItem* item = statsNav_->item(i)) {
@@ -595,6 +603,7 @@ void StatsView::setupUi() {
     if (idx < 0) return;
     pages_->setCurrentIndex(idx);
     syncNavFonts();
+    syncTabLayout(idx);
     refreshTabIfDirty(idx);
     settings_.statsTab = tabIndexToName(idx);
     emitFilterChanges();
@@ -732,6 +741,7 @@ void StatsView::refreshData(
   summaries_ = summaries;
   globalAgg_ = globalAgg;
   globalImpact_ = globalImpact;
+  viewCache_.reset();
 
   {
     const QSignalBlocker b1(rangeCombo_);
@@ -890,11 +900,13 @@ void StatsView::syncScopeCombos() {
     }
   }
 
-  // Layout combo: non-EN tracks lock to a single valid layout when >= 2 layouts exist (no "All layouts").
+  // Weak keys belong to a layout, so other tracks and the English weakness page show one at a time (no
+  // "All layouts"). English results and trends may span several.
   {
     const QSignalBlocker blk(layoutCombo_);
     layoutCombo_->clear();
-    if (curTrack != v3::Track::En) {
+    oneLayoutPage_ = currentTab() == kWeaknessTab;
+    if (curTrack != v3::Track::En || oneLayoutPage_) {
       const bool filterByScheme =
           hasSchemes(curTrack) && !scopeScheme_.empty();
       std::set<core::KeyboardLayoutId> trackLayouts;
@@ -1001,7 +1013,7 @@ core::ScopeKey StatsView::effectiveV3ScopeKey(v3::Track tr, v3::SchemeId sc) con
     if (layouts.size() == 1) layout = *layouts.begin();
   }
 
-  if(scopeLayout_=="all") {
+  if(scopeLayout_=="all" && tr!=v3::Track::En) {
     for(auto it=cachedFiltered_.rbegin();it!=cachedFiltered_.rend();++it)
       if(it->schemeId==v3::toString(sc)) {layout=it->layout;break;}
   }
@@ -1080,10 +1092,12 @@ void StatsView::rebuildFilteredViews() {
   const bool isUnfiltered = (filtered.size() == allSessions_.size());
   cachedAgg_ = effectiveStatsTrack() == v3::Track::Keys ? core::MetricsEngine::aggregate(core::asPlainRounds(filtered))
                : isUnfiltered ? globalAgg_ : core::MetricsEngine::aggregate(filtered);
-  cachedImp_ = isUnfiltered ? globalImpact_ : core::MetricsEngine::computeImpact(filtered);
   cachedEngine_.reset();
   cachedFullEngine_.reset();
   cachedFiltered_ = std::move(filtered);
+  const auto layout = currentStatsScope().layout;
+  cachedImp_ = isUnfiltered && layout == settings_.layout ? globalImpact_
+                                                          : core::MetricsEngine::computeImpact(cachedFiltered_, layout);
   bigramShowAll_ = false;
   repopulateViews();
 }
@@ -1119,9 +1133,8 @@ void StatsView::repopulateViews() {
     const bool schemeModified = schemeCombo_ && !schemeCombo_->isHidden() && !settings_.schemeId.empty() &&
                                 scopeScheme_ != settings_.schemeId;
     const bool layoutModified = layoutCombo_ && !layoutCombo_->isHidden() &&
-                                ((effectiveStatsTrack() == v3::Track::En && scopeLayout_ != "all") ||
-                                 (effectiveStatsTrack() != v3::Track::En &&
-                                  scopeLayout_ != core::layoutToString(settings_.layout)));
+                                scopeLayout_ != (layoutCombo_->findData(QStringLiteral("all")) >= 0
+                                                     ? std::string("all") : core::layoutToString(settings_.layout));
     resetFilterBtn_->setVisible(settings_.statsRange != core::StatsRange::All ||
                                 settings_.statsMode != "all" ||
                                 scopeTrack_ != defaultTrack ||
@@ -1314,6 +1327,17 @@ const core::TrainingEngineV3& StatsView::filteredEngine(const core::ScopeKey& sc
     if(syncClock)syncClock(*cachedEngine_);
   }
   return *cachedEngine_;
+}
+
+std::pair<const core::ImpactModel&, core::HistoryCache*> StatsView::englishModel() {
+  const auto layout = currentStatsScope().layout;
+  if (historyCache_ && layout == settings_.layout) return {globalImpact_, historyCache_};
+  if (!viewCache_ || viewCache_->layout() != layout) {
+    viewCache_ = std::make_unique<core::HistoryCache>(layout);
+    viewCache_->sync(allSessions_);
+    viewImpact_ = viewCache_->impact();
+  }
+  return {viewImpact_, viewCache_.get()};
 }
 
 const core::TrainingEngineV3& StatsView::fullHistoryEngine(const core::ScopeKey& scope) {

@@ -198,8 +198,9 @@ std::map<std::string, LatencyTrend> computeTrendMap(const std::vector<core::Sess
 // Automatic focus the next round would use (empty during cold start or with no candidates).
 std::vector<std::string> nextRoundAutoFocus(core::Mode mode, const std::vector<core::SessionRecord>& sessions,
                                                    const core::ImpactModel& impact, core::HistoryCache* cache) {
-  const auto normal = std::count_if(sessions.begin(), sessions.end(),
-                                    [](const auto& s) { return core::trainingPolicy(s).contributesColdStart; });
+  const auto normal = std::count_if(sessions.begin(), sessions.end(), [&](const auto& s) {
+    return cache->covers(s) && core::trainingPolicy(s).contributesColdStart;
+  });
   if (normal < core::kColdSessions) return {};
   return core::AdaptiveEngine::selectAutoFocus(mode, sessions, impact, cache);
 }
@@ -508,7 +509,7 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
   for (const auto& [unitKey, cap] : capsules) {
     if (!core::matchesWeaknessSubTab(tr, weaknessSubIdx_, unitKey)) continue;
     if (cap.flags.limitedCoverage) anyLimited = true;
-    if (tr == v3::Track::En) continue;  // English status comes from computeFocusStatus below
+    if (!ownModel(tr)) continue;  // English status comes from computeFocusStatus below
     const core::FocusState st = capsuleFocusState(cap);
     if (st == core::FocusState::Rest) {
       ++retestCount;
@@ -516,10 +517,11 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
       addPracticing(fmt::v3UnitLabel(unitKey, tr));
     }
   }
-  if (tr == v3::Track::En) {
+  if (!ownModel(tr)) {
     // Same source as the overview's focus-progress card, so both pages always agree.
+    const auto [impact, cache] = englishModel();
     const auto status = core::AdaptiveEngine::computeFocusStatus(
-        weaknessSubIdx_ == 0 ? core::Mode::Letter : core::Mode::Bigram, allSessions_, globalImpact_, historyCache_);
+        weaknessSubIdx_ == 0 ? core::Mode::Letter : core::Mode::Bigram, allSessions_, impact, cache);
     for (const auto& [key, info] : status) {
       if (info.status == core::FocusState::Active) addPracticing(QString::fromStdString(key));
       else if (info.status == core::FocusState::Rest) ++retestCount;
@@ -555,7 +557,7 @@ void StatsView::populateWeaknessTab(const core::AggregateStats& agg, const core:
     weaknessSummaryLabel_->setVisible(!parts.isEmpty());
   }
 
-  if (tr == v3::Track::En) {
+  if (!ownModel(tr)) {
     if (weaknessSubIdx_ == 0) {
       weaknessStack_->setCurrentIndex(0);
       populateLettersTab(agg, imp, focusOnly);
@@ -587,7 +589,8 @@ void StatsView::populateLettersTab(const core::AggregateStats& agg, const core::
   const auto& trends = letterTrends_;
   // What the next Letter round will actually practise: pinned items if any, else the automatic
   // recommendation computed on the full history (exactly as the session generator does).
-  const auto recommended = nextRoundAutoFocus(core::Mode::Letter, allSessions_, globalImpact_, historyCache_);
+  const auto [model, cache] = englishModel();
+  const auto recommended = nextRoundAutoFocus(core::Mode::Letter, allSessions_, model, cache);
   const std::unordered_set<std::string> autoSet(recommended.begin(), recommended.end());
   const auto& manualLetters = settings_.manualFor(currentStatsScope(), core::Mode::Letter);
   const std::unordered_set<std::string> manualSet(manualLetters.begin(), manualLetters.end());
@@ -712,7 +715,8 @@ void StatsView::populateBigramsTab(const core::AggregateStats& agg, const core::
   const int minN = minBigramNSpin_->value();
   if (!focusOnly) bigramTrends_ = computeTrendMap(cachedFiltered_, false);
   const auto& trends = bigramTrends_;
-  const auto recommended = nextRoundAutoFocus(core::Mode::Bigram, allSessions_, globalImpact_, historyCache_);
+  const auto [model, cache] = englishModel();
+  const auto recommended = nextRoundAutoFocus(core::Mode::Bigram, allSessions_, model, cache);
   const std::unordered_set<std::string> autoSet(recommended.begin(), recommended.end());
   const auto& manualBigrams = settings_.manualFor(currentStatsScope(), core::Mode::Bigram);
   const std::unordered_set<std::string> manualSet(manualBigrams.begin(), manualBigrams.end());

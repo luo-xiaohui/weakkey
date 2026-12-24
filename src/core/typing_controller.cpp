@@ -246,7 +246,9 @@ SessionRecord TypingController::finalizeRecord() const {
 void TypingController::finishSession(bool forceTestComplete) {
   if (state_ != SessionState::Running) return;
   if (forceTestComplete || static_cast<std::size_t>(pos_) == record_.text.size()) {
-    state_ = record_.mode == Mode::Test && pos_ < 10 ? SessionState::Ready : SessionState::Done;
+    // A test that is too short leaves nothing behind.
+    if (record_.mode == Mode::Test && pos_ < 10) return restartSameText();
+    state_ = SessionState::Done;
     if(record_.mode==Mode::Test && generated_.prepared && !record_.events.empty()) {
       const int last=record_.events.back().pos;
       const auto& units=generated_.prepared->units;

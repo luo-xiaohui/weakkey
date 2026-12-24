@@ -158,7 +158,8 @@ class MainWindow : public QMainWindow {
   core::ImpactModel impact_;
   core::HistoryCache historyCache_;
   bool statsDirty_ = true;
-  core::CustomTextRequest customRequest_;
+  std::map<std::string, core::CustomTextRequest> customTexts_;
+  bool customTextReady() const;
 
   // Demo mode
   bool demoMode_ = false;
@@ -170,7 +171,7 @@ class MainWindow : public QMainWindow {
   std::vector<core::SessionRecord> realPendingUnsaved_;
   std::unordered_set<std::string> realExportedPendingIds_;
   QString realLastSaveError_;
-  core::CustomTextRequest realCustomRequest_;
+  std::map<std::string, core::CustomTextRequest> realCustomTexts_;
   int realLanguage_ = 0;
 
   std::function<QString()> storageWarningText_;
